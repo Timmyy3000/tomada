@@ -31,7 +31,8 @@ pub fn read(asked: Option<&str>) -> Result<Guide> {
     };
     let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
     match topics().find(|t| plain(t.name) == plain(asked)) {
-        Some(t) => Ok(Guide { topic: Some(t.name.to_string()), text: t.text.to_string() }),
+        // An agent can type it as it stands: the engine isn't on its PATH.
+        Some(t) => Ok(Guide { topic: Some(t.name.to_string()), text: t.text.replace("tomada-mcp watch", &crate::watching::command()) }),
         None => Err(Error::new(Code::InvalidRequest, format!("the guide has no topic {asked:?}; it has\n{}", list()))),
     }
 }
@@ -43,13 +44,13 @@ mod tests {
     #[test]
     fn every_topic_is_short_and_found_by_its_name() {
         let names: Vec<&str> = topics().map(|t| t.name).collect();
-        assert_eq!(names, ["first film", "cutting", "zoom", "speed", "moments", "parts", "titles", "effects", "captions", "cutouts", "sound", "checking", "going back", "trouble"]);
+        assert_eq!(names, ["first film", "cutting", "zoom", "speed", "moments", "parts", "titles", "effects", "3d", "captions", "cutouts", "shots", "sound", "checking", "watching", "going back", "trouble"]);
         let index = read(None).unwrap();
         for t in topics() {
             assert!(t.text.chars().count() <= 3_000, "{}: {} characters", t.name, t.text.chars().count());
             assert!(index.text.contains(&format!("- {}: {}", t.name, t.about)));
             for asked in [t.name.to_string(), t.name.to_uppercase(), t.name.replace(' ', "_"), t.name.replace(' ', "-")] {
-                assert_eq!(read(Some(&asked)).unwrap().text, t.text);
+                assert_eq!(read(Some(&asked)).unwrap().text.replace(&crate::watching::command(), "tomada-mcp watch"), t.text);
             }
         }
         assert_eq!(read(Some(" ")).unwrap(), index);
@@ -63,7 +64,7 @@ mod tests {
     fn it_speaks_only_of_what_there_is() {
         let listed = serde_json::to_string(&crate::mcp::tools()).unwrap();
         // What replies and refusals say, and values of fields.
-        let known = "hash audio length notes note revision source_start layers leaves bounds sheet mask did author shows cell_width normalization nothing_to_redo stale_revision newer_format effect_not_allowed not_found gpu_lost gpu_memory out_of_memory unsafe_path talk next title music voiceover dialogue all cuts keys spring back fit fill true false start position green_screen sparks grade view matte key tolerance softness template screen multiply npx bunx npm";
+        let known = "hash audio length notes note revision source_start layers leaves bounds sheet mask did author shows cell_width normalization nothing_to_redo stale_revision newer_format effect_not_allowed not_found gpu_lost gpu_memory out_of_memory unsafe_path talk next title music voiceover dialogue all cuts keys spring back fit fill true false start position green_screen sparks grade view matte key tolerance softness template screen multiply model shape picture word outline profile size turn color metal rough coat glow round corner depth camera ground light table shadow strength box ball cylinder eye blur fov outline_bounds npx bunx npm params require shots frames seconds fps width height";
         for t in topics() {
             for (i, code) in t.text.replace("```", "").split('`').enumerate().filter(|(i, _)| i % 2 == 1) {
                 let word = code.split([' ', ':']).next().unwrap_or(code).trim_matches('"');

@@ -518,6 +518,8 @@ impl From<KeyValue> for ParamValue {
             KeyValue::Number(v) => ParamValue::Number(v),
             KeyValue::Point { x, y } => ParamValue::Point { x, y },
             KeyValue::Color(c) => ParamValue::Color(c),
+            // No effect takes three numbers, so what it is held to refuses this.
+            KeyValue::Space(_) => ParamValue::Toggle(false),
         }
     }
 }

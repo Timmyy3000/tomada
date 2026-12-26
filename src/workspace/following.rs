@@ -194,6 +194,7 @@ impl Workspace {
         let rest = match layer {
             Layer::Text(t) => (t.x, t.y),
             Layer::Vector(v) => (v.x, v.y),
+            Layer::Scene(_) => (0.0, 0.0),
             Layer::Title(_) => unreachable!("refused above"),
         };
         let mut told = Vec::new();

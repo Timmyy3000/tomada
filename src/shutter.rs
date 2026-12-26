@@ -146,7 +146,7 @@ fn speed(keys: &[Keyframe], i: usize) -> f64 {
     let both = |v: KeyValue| match v {
         KeyValue::Number(v) => (v, v),
         KeyValue::Point { x, y } => (x, y),
-        KeyValue::Color(_) => (0.0, 0.0),
+        KeyValue::Color(_) | KeyValue::Space(_) => (0.0, 0.0),
     };
     let ((x0, y0), (x1, y1)) = (both(a.value), both(b.value));
     (x1 - x0).hypot(y1 - y0) / (b.at.as_f64() - a.at.as_f64())

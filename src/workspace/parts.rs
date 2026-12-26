@@ -417,6 +417,7 @@ impl Drawn {
         match &self.laid {
             Laid::Title(l) => l.outline_bounds,
             Laid::Text(l) => l.outline_bounds,
+            Laid::Scene(..) => None,
             Laid::Vector(_, paths) => paths
                 .iter()
                 .flat_map(|p| [Some(&p.shape), p.stroke.as_ref().map(|s| &s.shape)])

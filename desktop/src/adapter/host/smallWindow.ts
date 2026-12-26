@@ -22,7 +22,7 @@ export async function openSmallWindow(width: number, height: number, closed: () 
   const page = window.open("/preview.html", LABEL, `width=${width},height=${height}`);
   if (!page) return null;
   // What it opens with is an empty page: its own comes in its place.
-  for (let i = 0; !(page.document?.documentElement.hasAttribute("data-small-window") && page.document.readyState === "complete"); i++) {
+  for (let i = 0; !(page.document?.documentElement?.hasAttribute("data-small-window") && page.document.readyState === "complete"); i++) {
     if (i === 100 || page.closed) return page.close(), null;
     await new Promise((r) => setTimeout(r, 50));
   }

@@ -28,6 +28,7 @@ mod sidecar;
 mod update;
 mod usage;
 mod video;
+mod watch;
 
 use session::{Project, Session};
 use std::sync::Arc;
@@ -256,11 +257,23 @@ pub fn run() {
     }
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(watch::Watch::of(&std::env::args().collect::<Vec<_>>()).is_none());
+    #[cfg(target_os = "macos")]
     let builder = builder.menu(mac::menu).on_menu_event(mac::chosen);
     builder
         // First, so a second start hands over its project and ends before anything else is set up.
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-            preview::show_editor(app.clone());
+            match watch::Watch::of(&args) {
+                None => preview::show_editor(app.clone()),
+                // Its page is saving, and opens nothing any more.
+                Some(watch) if app.state::<Closing>().0.load(std::sync::atomic::Ordering::SeqCst) => {
+                    if let Some(s) = app.state::<Option<Arc<Session>>>().as_ref() {
+                        let _ = s.answer(session::Answer { ask: watch.ask, shown: false, says: "Tomada was just closing. Try again in a moment.".into() });
+                    }
+                    return;
+                }
+                Some(_) => {}
+            }
             projects::opened_from_system(app, &args, Some(Path::new(&cwd)));
         }))
         .plugin(video.tell_page())
@@ -285,17 +298,24 @@ pub fn run() {
             if let Some(own) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
                 let _ = std::env::set_current_dir(own);
             }
-            for window in &app.config().app.windows {
-                let handle = app.handle().clone();
-                tauri::WebviewWindowBuilder::from_config(app, window)?.on_new_window(move |url, features| preview::asked_for(&handle, url, features)).build()?;
+            // After an update the one that was open, not the one this app was once started with, which comes along too.
+            let args = match app.path().app_config_dir().ok().and_then(|d| update::to_reopen(&d)) {
+                Some(project) => vec![String::new(), project],
+                None => std::env::args().collect::<Vec<_>>(),
+            };
+            let to_watch = watch::Watch::of(&args).is_some();
+            if to_watch {
+                app.state::<preview::Alone>().begins();
             }
-            #[cfg(target_os = "macos")]
-            log::note(&mac::about());
+            // Before the windows: while one is made, a second start can come in already and hand something over.
             // No per-user folder (no APPDATA/HOME): the app runs, agents just can't see it.
             let session = session::home().map(|h| Arc::new(Session::new(h, &app.package_info().version.to_string())));
             if let Some(s) = &session {
                 s.prune(std::time::SystemTime::now());
                 let _ = s.write();
+                if let Err(e) = std::env::current_exe().and_then(|exe| s.set_app(&exe)) {
+                    log::note(&format!("where the app is wasn't written down: {e}"));
+                }
                 let beat = Arc::clone(s);
                 std::thread::spawn(move || loop {
                     std::thread::sleep(session::HEARTBEAT);
@@ -304,13 +324,15 @@ pub fn run() {
             }
             app.manage(session);
             app.manage(projects::Projects::load(app.path().app_config_dir().ok()));
+            for window in &app.config().app.windows {
+                let window = &tauri::utils::config::WindowConfig { visible: !to_watch && window.visible, focus: !to_watch && window.focus, ..window.clone() };
+                let handle = app.handle().clone();
+                tauri::WebviewWindowBuilder::from_config(app, window)?.on_new_window(move |url, features| preview::asked_for(&handle, url, features)).build()?;
+            }
+            #[cfg(target_os = "macos")]
+            log::note(&mac::about());
             #[cfg(feature = "dev-app")]
             projects::opened_from_system(app.handle(), &dev_app::project_to_open(), None);
-            // After an update the one that was open, not the one this app was once started with, which comes along too.
-            let args = match app.path().app_config_dir().ok().and_then(|d| update::to_reopen(&d)) {
-                Some(project) => vec![String::new(), project],
-                None => std::env::args().collect(),
-            };
             projects::opened_from_system(app.handle(), &args, started_in.as_deref());
             // Last, so that one the person has just opened from Finder is the one that opens.
             #[cfg(target_os = "macos")]
@@ -328,6 +350,9 @@ pub fn run() {
                     let _ = app.fs_scope().allow_directory(dir, true);
                 }
             }
+            if to_watch {
+                preview::or_the_editor(app.handle());
+            }
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
                 set_big_icon(&window);
@@ -337,6 +362,7 @@ pub fn run() {
         })
         .manage(Closing::default())
         .manage(preview::Alone::default())
+        .manage(preview::Quiet::default())
         .manage(preview::Before::default())
         .on_window_event(|window, event| {
             // What follows is the editor's window: the floating preview has nothing to save, and takes no files.
@@ -375,6 +401,7 @@ pub fn run() {
             files_on_disk,
             ready_to_close,
             preview::show_editor,
+            preview::watch_answer,
             preview::preview_place,
             preview::place_preview,
             preview::preview_full,

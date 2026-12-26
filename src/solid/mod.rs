@@ -1,0 +1,720 @@
+//! Scenes in 3D: a layer with a camera, light, a ground and things that stand on it.
+//!
+//! A scene is a description, stored in the project like any layer. `set_scene` lays a
+//! change over it: what the change does not name stays as it is. Models, fonts and
+//! pictures are files of the project, named by their hashes.
+//!
+//! A frame is worked out from the description, the layer's keys and the time alone.
+//! See [`draw`] for how it is drawn.
+
+pub mod draw;
+pub mod glb;
+pub mod math;
+pub mod mesh;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::contract::{Animated, Canvas, Code, Error, KeyValue, Keyframes, Rect, Result, Time};
+use crate::effects::types::Rgb;
+use crate::svg::Affine;
+use crate::timeline::value_at;
+use math::{add, dot, point, sub, times, unit, M4, V3};
+use mesh::Mesh;
+
+/// Most things in a scene.
+pub const MAX_PARTS: usize = 64;
+/// Most triangles in a scene, all its things together.
+pub const MAX_TRIANGLES: usize = 1_000_000;
+/// Farthest anything is from the middle of the world.
+const FAR: f64 = 1_000.0;
+
+fn invalid(msg: impl Into<String>) -> Error {
+    Error::new(Code::InvalidOp, msg)
+}
+
+/// Lengths are in units of the scene's own, with y up. A model or shape stands on the ground at y = 0.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Space {
+    pub camera: Camera,
+    pub light: Light,
+    pub ground: Ground,
+    pub parts: BTreeMap<String, Part>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Camera {
+    /// Where it stands. Left out, it stands where everything is seen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eye: Option<V3>,
+    /// What it looks at, which is also what is sharp. Left out, the middle of everything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<V3>,
+    /// Degrees from the top of the picture to the bottom.
+    pub fov: f64,
+    /// How wide the lens is open: what is nearer or farther than `at` blurs with it. 0 keeps all sharp.
+    pub blur: f64,
+}
+
+impl Default for Camera {
+    fn default() -> Camera {
+        Camera { eye: None, at: None, fov: 30.0, blur: 0.0 }
+    }
+}
+
+/// A photo studio: a large soft light up on the left, which casts the shadows, and others round the scene.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Light {
+    pub strength: f64,
+    pub color: Rgb,
+    /// Degrees the whole studio is turned round the scene.
+    pub turn: f64,
+}
+
+impl Default for Light {
+    fn default() -> Light {
+        Light { strength: 1.0, color: Rgb([255.0; 3]), turn: 0.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GroundKind {
+    /// Nothing: the things alone.
+    #[default]
+    None,
+    /// Their shadow alone, on what lies below the layer.
+    Shadow,
+    /// A round slab of glass with light in it, which mirrors them a little.
+    Table,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ground {
+    pub kind: GroundKind,
+    pub color: Rgb,
+    /// From the middle of the table to its edge.
+    pub size: f64,
+}
+
+impl Default for Ground {
+    fn default() -> Ground {
+        Ground { kind: GroundKind::None, color: Rgb([255.0; 3]), size: 1.3 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Solid {
+    Box,
+    Ball,
+    Cylinder,
+}
+
+/// One thing: exactly one of `model`, `word`, `outline`, `profile` and `shape`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Part {
+    /// The hash of an imported .glb. Its longest side is made 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Letters 1 high, given depth.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub word: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    /// SVG path data, given depth. Its longest side is made 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline: Option<String>,
+    /// Points `[radius, height]` from the bottom up, turned round the upright axis, as a cup or a vase is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Vec<[f64; 2]>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape: Option<Solid>,
+    /// Width, height and depth of a `shape`.
+    pub size: V3,
+    /// How deep a word or outline is.
+    pub depth: f64,
+    /// The radius of the edges and, for a box, `corner` of its upright ones.
+    pub round: f64,
+    pub corner: f64,
+    pub at: V3,
+    /// Degrees round the axes to the right, up and to the viewer: tipped about the first, turned about the second.
+    pub turn: V3,
+    pub scale: f64,
+    /// Left out, a model's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metal: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rough: Option<f64>,
+    /// A layer of clear varnish.
+    pub coat: f64,
+    /// Light of its own: its colour or, with a `picture`, that as a screen shows it.
+    pub glow: f64,
+    /// The hash of an imported PNG, over the front and the back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+}
+
+impl Default for Part {
+    fn default() -> Part {
+        Part {
+            model: None,
+            word: None,
+            font: None,
+            outline: None,
+            profile: None,
+            shape: None,
+            size: [1.0; 3],
+            depth: 0.2,
+            round: 0.015,
+            corner: 0.0,
+            at: [0.0; 3],
+            turn: [0.0; 3],
+            scale: 1.0,
+            color: None,
+            metal: None,
+            rough: None,
+            coat: 0.0,
+            glow: 0.0,
+            picture: None,
+        }
+    }
+}
+
+/// `change` laid over `old`: objects field by field, `null` takes away, anything else takes the place of
+/// what was there (RFC 7386).
+pub fn patched(old: &Space, change: &Value) -> Result<Space> {
+    fn lay(old: &mut Value, change: &Value) {
+        let Value::Object(change) = change else {
+            *old = change.clone();
+            return;
+        };
+        if !old.is_object() {
+            *old = Value::Object(Default::default());
+        }
+        let old = old.as_object_mut().expect("made one");
+        for (name, value) in change {
+            if value.is_null() {
+                old.remove(name);
+            } else {
+                lay(old.entry(name.clone()).or_insert(Value::Null), value);
+            }
+        }
+    }
+    if !change.is_object() {
+        return Err(invalid("a scene is an object with camera, light, ground and parts"));
+    }
+    let mut all = serde_json::to_value(old).expect("a scene serialises");
+    lay(&mut all, change);
+    // Said with the part it is about, which the reader of the whole does not know.
+    if let Some(parts) = all.get("parts").and_then(Value::as_object) {
+        for (name, part) in parts {
+            serde_json::from_value::<Part>(part.clone()).map_err(|e| invalid(format!("part {name:?}: {e}")))?;
+        }
+    }
+    serde_json::from_value(all).map_err(|e| invalid(format!("scene: {e}")))
+}
+
+fn within(what: &str, v: f64, lo: f64, hi: f64) -> Result<()> {
+    if v.is_finite() && (lo..=hi).contains(&v) {
+        Ok(())
+    } else {
+        Err(invalid(format!("{what} must be from {lo} to {hi}, not {v}")))
+    }
+}
+
+impl Space {
+    /// Everything that can be said of it without its files.
+    pub fn valid(&self) -> Result<()> {
+        let place = |what: &str, p: V3| p.iter().try_for_each(|v| within(what, *v, -FAR, FAR));
+        let camera = &self.camera;
+        place("camera.eye", camera.eye.unwrap_or_default())?;
+        place("camera.at", camera.at.unwrap_or_default())?;
+        if camera.eye.zip(camera.at).is_some_and(|(e, a)| dot(sub(e, a), sub(e, a)) < 1e-6) {
+            return Err(invalid("camera.eye and camera.at are the same place"));
+        }
+        within("camera.fov", camera.fov, 1.0, 120.0)?;
+        within("camera.blur", camera.blur, 0.0, 10.0)?;
+        within("light.strength", self.light.strength, 0.0, 10.0)?;
+        within("light.turn", self.light.turn, -36_000.0, 36_000.0)?;
+        within("ground.size", self.ground.size, 0.01, FAR)?;
+        if self.parts.len() > MAX_PARTS {
+            return Err(invalid(format!("a scene holds at most {MAX_PARTS} parts")));
+        }
+        for (name, p) in &self.parts {
+            if name.len() > 40 || crate::effects::types::Name::new(name).is_none() || ["camera", "light", "ground"].contains(&name.as_str()) {
+                return Err(invalid(format!("{name:?} cannot name a part: 1 to 40 characters of a-z, A-Z, 0-9, '-' or '_', and not camera, light or ground")));
+            }
+            let said = |e: Error| invalid(format!("part {name:?}: {}", e.message));
+            p.valid().map_err(said)?;
+        }
+        Ok(())
+    }
+
+    /// [`Space::valid`], also with each of the keys.
+    pub fn valid_with(&self, lanes: &[Keyframes]) -> Result<()> {
+        self.valid()?;
+        let count: usize = lanes.iter().map(|l| l.keys.len().max(1)).sum();
+        if count > crate::contract::MAX_KEYS {
+            return Err(invalid(format!("a layer holds at most {} keys", crate::contract::MAX_KEYS)));
+        }
+        let small = self.light();
+        for lane in lanes.iter().filter(|l| l.property == Animated::Scene) {
+            let param = lane.param.as_ref().ok_or_else(|| invalid("keys of a scene need param"))?;
+            for k in &lane.keys {
+                let mut then = small.clone();
+                then.set(param.as_str(), k.value)?;
+                then.valid().map_err(|e| invalid(format!("the key of {:?} at {} s: {}", param.as_str(), k.at, e.message)))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The same but for what its shapes are made from, which can be long and which no key changes.
+    fn light(&self) -> Space {
+        let mut small = self.clone();
+        for p in small.parts.values_mut() {
+            p.outline = p.outline.as_ref().map(|_| String::new());
+            p.profile = p.profile.as_ref().map(|_| vec![[0.0; 2]; 2]);
+        }
+        small
+    }
+
+    /// Put a key's value in, by the name a key has for it.
+    pub fn set(&mut self, param: &str, value: KeyValue) -> Result<()> {
+        let (thing, what) = param.split_once('.').unwrap_or((param, ""));
+        let number = || if let KeyValue::Number(v) = value { Ok(v) } else { Err(invalid(format!("a {param} key is a number"))) };
+        let three = || if let KeyValue::Space(v) = value { Ok(v) } else { Err(invalid(format!("a {param} key is three numbers, [x, y, z]"))) };
+        let color = || if let KeyValue::Color(v) = value { Ok(v) } else { Err(invalid(format!("a {param} key is a colour, #rrggbb"))) };
+        match (thing, what) {
+            ("camera", "eye") => self.camera.eye = Some(three()?),
+            ("camera", "at") => self.camera.at = Some(three()?),
+            ("camera", "fov") => self.camera.fov = number()?,
+            ("camera", "blur") => self.camera.blur = number()?,
+            ("light", "strength") => self.light.strength = number()?,
+            ("light", "turn") => self.light.turn = number()?,
+            ("light", "color") => self.light.color = color()?,
+            ("ground", "color") => self.ground.color = color()?,
+            ("camera" | "light" | "ground", _) => return Err(invalid(format!("{param:?} takes no keys; these do: camera.eye, at, fov and blur, light.strength, turn and color, ground.color"))),
+            _ => {
+                let names: Vec<String> = self.parts.keys().cloned().collect();
+                let Some(p) = self.parts.get_mut(thing) else {
+                    return Err(invalid(format!("the scene has no part {thing:?} for the keys of {param:?}; its parts are {names:?}. param is such as camera.eye or <part>.turn")));
+                };
+                match what {
+                    "at" => p.at = three()?,
+                    "turn" => p.turn = three()?,
+                    "scale" => p.scale = number()?,
+                    "color" => p.color = Some(color()?),
+                    "metal" => p.metal = Some(number()?),
+                    "rough" => p.rough = Some(number()?),
+                    "coat" => p.coat = number()?,
+                    "glow" => p.glow = number()?,
+                    _ => return Err(invalid(format!("{param:?} takes no keys; of a part these do: at, turn, scale, color, metal, rough, coat, glow"))),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// An easing that runs past its key stays inside what a value can be.
+    fn held(mut self) -> Space {
+        let share = |v: f64| v.clamp(0.0, 1.0);
+        self.camera.fov = self.camera.fov.clamp(1.0, 120.0);
+        self.camera.blur = self.camera.blur.clamp(0.0, 10.0);
+        self.light.strength = self.light.strength.clamp(0.0, 10.0);
+        for p in self.parts.values_mut() {
+            p.scale = p.scale.clamp(0.0, FAR);
+            (p.metal, p.rough) = (p.metal.map(share), p.rough.map(share));
+            (p.coat, p.glow) = (share(p.coat), p.glow.clamp(0.0, 10.0));
+        }
+        self
+    }
+
+    /// What it is `t` seconds after the layer appears.
+    fn at(&self, lanes: &[Keyframes], t: Time) -> Result<Space> {
+        let mut now = self.clone();
+        for lane in lanes {
+            let param = lane.param.as_ref().ok_or_else(|| Error::new(Code::Corrupt, "keys of a scene without a param"))?;
+            now.set(param.as_str(), value_at(&lane.keys, t)?)?;
+        }
+        Ok(now.held())
+    }
+}
+
+impl Part {
+    fn valid(&self) -> Result<()> {
+        let kinds = [self.model.is_some(), self.word.is_some(), self.outline.is_some(), self.profile.is_some(), self.shape.is_some()];
+        if kinds.iter().filter(|k| **k).count() != 1 {
+            return Err(invalid("needs exactly one of model, word, outline, profile and shape"));
+        }
+        if self.word.is_some() != self.font.is_some() {
+            return Err(invalid("a word needs a font, and nothing else takes one"));
+        }
+        if self.word.as_ref().is_some_and(|w| w.trim().is_empty() || w.chars().count() > 64) {
+            return Err(invalid("a word is 1 to 64 characters"));
+        }
+        if self.outline.as_ref().is_some_and(|d| d.len() > 65_536) {
+            return Err(invalid("an outline is at most 65536 bytes of path data"));
+        }
+        if let Some(line) = &self.profile {
+            if !(2..=256).contains(&line.len()) || line.iter().any(|p| !(0.0..=FAR).contains(&p[0]) || !(-FAR..=FAR).contains(&p[1])) {
+                return Err(invalid(format!("a profile is 2 to 256 points [radius, height], the radius from 0 to {FAR}")));
+            }
+        }
+        if self.model.is_some() && self.picture.is_some() {
+            return Err(invalid("a picture goes on a word, outline, profile or shape; a model has its own"));
+        }
+        self.size.iter().try_for_each(|v| within("size", *v, 0.001, FAR))?;
+        within("depth", self.depth, 0.001, FAR)?;
+        within("round", self.round, 0.0, FAR)?;
+        within("corner", self.corner, 0.0, FAR)?;
+        self.at.iter().try_for_each(|v| within("at", *v, -FAR, FAR))?;
+        self.turn.iter().try_for_each(|v| within("turn", *v, -36_000.0, 36_000.0))?;
+        within("scale", self.scale, 0.0, FAR)?;
+        within("metal", self.metal.unwrap_or(0.0), 0.0, 1.0)?;
+        within("rough", self.rough.unwrap_or(0.0), 0.0, 1.0)?;
+        within("coat", self.coat, 0.0, 1.0)?;
+        within("glow", self.glow, 0.0, 10.0)
+    }
+
+    /// The files it names, with what each has to be.
+    pub fn files(&self) -> impl Iterator<Item = (&String, crate::contract::AssetKind)> {
+        use crate::contract::AssetKind::{Font, Image, Model};
+        [(&self.model, Model), (&self.font, Font), (&self.picture, Image)].into_iter().filter_map(|(hash, kind)| Some((hash.as_ref()?, kind)))
+    }
+
+    fn place(&self) -> M4 {
+        let turned = math::mul(math::turned(1, self.turn[1]), math::mul(math::turned(0, self.turn[0]), math::turned(2, self.turn[2])));
+        math::mul(math::moved(self.at[0], self.at[1], self.at[2]), math::mul(turned, math::scaled(self.scale, self.scale, self.scale)))
+    }
+}
+
+/// Triangles with their pictures: colour, roughness and metal, bumps, glow.
+pub struct Shape {
+    /// What it was made from: two of the same are one on the card.
+    pub key: String,
+    pub mesh: Mesh,
+    pub pics: [Option<Arc<glb::Pic>>; 4],
+}
+
+/// One shape of a part, and what its file says of its surface.
+#[derive(Clone)]
+struct Piece {
+    shape: Arc<Shape>,
+    /// Within the part.
+    place: M4,
+    base: [f64; 4],
+    metal: f64,
+    rough: f64,
+    glow: V3,
+    low: V3,
+    high: V3,
+}
+
+/// A scene with its files read and its shapes made.
+pub struct Laid {
+    /// Without what its shapes were made from, and the hash of it with that.
+    scene: Space,
+    made: String,
+    lanes: Vec<Keyframes>,
+    pieces: BTreeMap<String, Vec<Piece>>,
+    slab: Option<Arc<Shape>>,
+    /// Round everything, wherever keys take it: the light and its shadows are laid out for this.
+    middle: V3,
+    radius: f64,
+}
+
+/// A shape so large that its longest side is 1, or as it is, standing on the ground in the middle.
+fn stood(mesh: &Mesh, longest: bool) -> (M4, V3, V3) {
+    let (lo, hi) = mesh.bounds();
+    let side = (0..3).map(|i| hi[i] - lo[i]).fold(0.0, f64::max);
+    let s = if longest && side > 1e-9 { 1.0 / side } else { 1.0 };
+    let place = math::mul(math::scaled(s, s, s), math::moved(-(lo[0] + hi[0]) / 2.0, -lo[1], -(lo[2] + hi[2]) / 2.0));
+    (place, lo, hi)
+}
+
+impl Laid {
+    /// `read` gives the bytes of a file of the project.
+    pub fn new(scene: &Space, keyframes: &[Keyframes], mut read: impl FnMut(&str) -> Result<Arc<Vec<u8>>>) -> Result<Laid> {
+        // Also what a stored project says of itself: an edit has checked it, a stranger's file has not.
+        scene.valid_with(keyframes)?;
+        let mut pieces: BTreeMap<String, Vec<Piece>> = BTreeMap::new();
+        let mut room = glb::Room::default();
+        let mut pictures: BTreeMap<String, Arc<glb::Pic>> = BTreeMap::new();
+        for (name, p) in &scene.parts {
+            // A model that several parts show is read once, and is there once.
+            let same = scene.parts.iter().take_while(|(n, _)| *n != name).find(|(_, o)| p.model.is_some() && o.model == p.model);
+            let made = match same.and_then(|(n, _)| pieces.get(n)) {
+                Some(there) => {
+                    let count: usize = there.iter().map(|p| p.shape.mesh.index.len() / 3).sum();
+                    let left = room.triangles.checked_sub(count).zip(room.pieces.checked_sub(there.len()));
+                    (room.triangles, room.pieces) = left.ok_or_else(|| invalid(format!("the scene has more than {MAX_TRIANGLES} triangles or 1000 pieces with part {name:?}")))?;
+                    there.clone()
+                }
+                None => p.pieces(&mut read, &mut room, &mut pictures).map_err(|e| Error::new(e.code, format!("part {name:?}: {}", e.message)))?,
+            };
+            pieces.insert(name.clone(), made);
+        }
+        let lanes: Vec<Keyframes> = keyframes.iter().filter(|l| l.property == Animated::Scene).cloned().collect();
+        let slab = (scene.ground.kind == GroundKind::Table).then(|| Arc::new(Shape { key: "table".into(), mesh: mesh::extrude(&[mesh::circle(1.0)], 0.07, 0.016).unwrap_or_default(), pics: Default::default() }));
+        let (middle, radius) = ball_round(scene, &lanes, &pieces);
+        let made = crate::state::sha256_hex(&serde_json::to_vec(scene).expect("a scene serialises"));
+        Ok(Laid { scene: scene.light(), made, lanes, pieces, slab, middle, radius })
+    }
+
+    /// Whether anything in it changes with time.
+    pub fn moves(&self) -> bool {
+        !self.lanes.is_empty()
+    }
+
+    /// All that is drawn of it: at `t` or, with a shutter that is open for some
+    /// time, at one moment of that for each look. `lay` is how the layer lies on the canvas.
+    pub fn frame(&self, t: Time, open: Option<Time>, lay: Affine) -> Result<draw::Frame> {
+        let moments: Vec<Time> = match open.filter(|_| self.moves()) {
+            None => vec![t],
+            Some(open) => {
+                let n = draw::LOOKS as i64;
+                (0..n).map(|i| Time::new(2 * i + 1 - n, 2 * n).map_or(t, |part| open.times(part).and_then(|by| t.plus(by)).unwrap_or(t))).collect()
+            }
+        };
+        let scenes = moments.iter().map(|t| self.scene.at(&self.lanes, *t)).collect::<Result<Vec<_>>>()?;
+        let mut key = serde_json::to_vec(&(&self.made, &scenes)).expect("a scene serialises");
+        // Between keys a colour is finer than its text.
+        scenes.iter().flat_map(Space::colors).for_each(|c| c.0.iter().for_each(|v| key.extend(v.to_le_bytes())));
+        // What decides the light, the shadows and a camera nobody placed comes from all keys, not only from this moment.
+        lay.iter().chain(&self.middle).chain([&self.radius]).for_each(|v| key.extend(v.to_le_bytes()));
+        Ok(draw::Frame { moments: scenes.iter().map(|s| self.moment(s)).collect(), middle: self.middle, size: self.radius / 0.9, lay, key })
+    }
+
+    fn moment(&self, scene: &Space) -> draw::Moment {
+        let mut things = Vec::new();
+        for (name, pieces) in &self.pieces {
+            let p = &scene.parts[name];
+            if p.scale <= 0.0 {
+                continue;
+            }
+            let place = p.place();
+            let color = p.color.map(light);
+            for piece in pieces {
+                let shown = p.picture.is_some();
+                let mut base = color.map_or(piece.base, |c| [c[0], c[1], c[2], 1.0]);
+                let screen = shown && p.glow > 0.0;
+                let glow = match (p.glow > 0.0, screen) {
+                    (false, _) => piece.glow,
+                    (true, true) => [p.glow; 3],
+                    (true, false) => times([base[0], base[1], base[2]], p.glow),
+                };
+                if screen {
+                    base = [0.0, 0.0, 0.0, 1.0];
+                }
+                things.push(draw::Thing {
+                    shape: piece.shape.clone(),
+                    place: math::mul(place, piece.place),
+                    base,
+                    metal: p.metal.unwrap_or(piece.metal),
+                    rough: p.rough.unwrap_or(piece.rough),
+                    coat: if screen { p.coat.max(0.6) } else { p.coat },
+                    glow,
+                    screen,
+                    pics: [!screen, true, true, !shown || screen],
+                });
+            }
+        }
+        let ground = light(scene.ground.color);
+        if let Some(slab) = &self.slab {
+            let s = scene.ground.size;
+            things.push(draw::Thing {
+                shape: slab.clone(),
+                // Just under the table's own light, which is drawn at y = 0.
+                place: math::mul(math::moved(0.0, -0.043 * s, 0.0), math::mul(math::scaled(s * 1.012, s, s * 1.012), math::turned(0, 90.0))),
+                base: [ground[0] * 0.8, ground[1] * 0.8, ground[2] * 0.8, 1.0],
+                metal: 0.0,
+                rough: 0.3,
+                coat: 0.6,
+                glow: times(ground, 0.4),
+                screen: false,
+                pics: [false; 4],
+            });
+        }
+        let camera = &scene.camera;
+        let at = camera.at.unwrap_or(self.middle);
+        let far = self.radius * 1.15 / math::sine(camera.fov / 2.0).max(0.01);
+        draw::Moment {
+            eye: camera.eye.unwrap_or_else(|| add(at, times(unit([0.25, 0.3, 1.0]), far))),
+            at,
+            fov: camera.fov,
+            blur: camera.blur,
+            tint: times(light(scene.light.color), scene.light.strength),
+            turn: scene.light.turn,
+            ground: scene.ground.kind,
+            ground_color: ground,
+            ground_size: scene.ground.size,
+            things,
+        }
+    }
+
+    /// The box on the canvas round its things at `t`, without ground and shadow.
+    pub fn bounds(&self, t: Time, lay: Affine, canvas: Canvas) -> Result<Option<Rect>> {
+        let frame = self.frame(t, None, lay)?;
+        let moment = &frame.moments[0];
+        let view = frame.view(moment, (canvas.width, canvas.height));
+        let mut found: Option<Rect> = None;
+        for thing in moment.things.iter().filter(|t| t.shape.key != "table") {
+            let (low, high) = thing.shape.mesh.bounds();
+            let to = math::mul(view, thing.place);
+            for k in 0..8 {
+                let p: V3 = std::array::from_fn(|i| if k >> i & 1 == 0 { low[i] } else { high[i] });
+                let w = to[0][3] * p[0] + to[1][3] * p[1] + to[2][3] * p[2] + to[3][3];
+                if w <= 1e-6 {
+                    continue;
+                }
+                let at = point(to, p);
+                let (x, y) = ((at[0] / w + 1.0) / 2.0 * canvas.width as f64, (1.0 - at[1] / w) / 2.0 * canvas.height as f64);
+                found = Some(found.map_or(Rect { x0: x, y0: y, x1: x, y1: y }, |r| Rect { x0: r.x0.min(x), y0: r.y0.min(y), x1: r.x1.max(x), y1: r.y1.max(y) }));
+            }
+        }
+        Ok(found)
+    }
+}
+
+impl Space {
+    fn colors(&self) -> impl Iterator<Item = Rgb> + '_ {
+        [self.light.color, self.ground.color].into_iter().chain(self.parts.values().filter_map(|p| p.color))
+    }
+}
+
+/// sRGB as people write it, as light.
+fn light(c: Rgb) -> V3 {
+    c.0.map(|v| (v / 255.0).clamp(0.0, 1.0)).map(|v| if v < 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) })
+}
+
+/// A ball round all parts at rest and at each of their keys.
+fn ball_round(scene: &Space, lanes: &[Keyframes], pieces: &BTreeMap<String, Vec<Piece>>) -> (V3, f64) {
+    let mut balls: Vec<(V3, f64)> = Vec::new();
+    for (name, pieces) in pieces {
+        let p = &scene.parts[name];
+        let keys = |what: &str| lanes.iter().filter(|l| l.param.as_ref().is_some_and(|q| q.as_str().split_once('.') == Some((name, what)))).flat_map(|l| &l.keys).map(|k| k.value).collect::<Vec<_>>();
+        let sizes = keys("scale").into_iter().filter_map(|v| if let KeyValue::Number(v) = v { Some(v) } else { None }).fold(p.scale, f64::max);
+        // Farthest any corner is from where the part turns.
+        let reach = pieces.iter().flat_map(|q| (0..8).map(|k| point(q.place, std::array::from_fn(|i| if k >> i & 1 == 0 { q.low[i] } else { q.high[i] })))).map(|c| dot(c, c).sqrt()).fold(0.0, f64::max);
+        let places = keys("at").into_iter().filter_map(|v| if let KeyValue::Space(v) = v { Some(v) } else { None });
+        // A thing that stands still is round its own middle, and one that turns too round where it stands.
+        let turns = p.turn != [0.0; 3] || !keys("turn").is_empty();
+        let (up, wide) = if turns { (0.0, reach) } else { (reach / 2.0, reach * 0.6) };
+        balls.extend(places.chain([p.at]).map(|at| (add(at, [0.0, up * sizes, 0.0]), wide * sizes)));
+    }
+    if balls.is_empty() {
+        return ([0.0, 0.5, 0.0], 0.9);
+    }
+    let end = |pick: fn(f64, f64) -> f64, from: f64, sign: f64| -> V3 { std::array::from_fn(|i| balls.iter().fold(from, |m, (c, r)| pick(m, c[i] + sign * r))) };
+    let (lo, hi) = (end(f64::min, f64::MAX, -1.0), end(f64::max, f64::MIN, 1.0));
+    let middle = times(add(lo, hi), 0.5);
+    let radius = balls.iter().map(|(c, r)| dot(sub(*c, middle), sub(*c, middle)).sqrt() + r).fold(0.0, f64::max);
+    (middle, radius.clamp(1e-3, 4.0 * FAR))
+}
+
+impl Part {
+    fn pieces(&self, read: &mut impl FnMut(&str) -> Result<Arc<Vec<u8>>>, room: &mut glb::Room, pictures: &mut BTreeMap<String, Arc<glb::Pic>>) -> Result<Vec<Piece>> {
+        if let Some(hash) = &self.model {
+            let bytes = read(hash)?;
+            let (parts, pics) = glb::read(&bytes, room).map_err(|e| invalid(format!("the model cannot be used: {e}")))?;
+            let mut whole = Mesh::default();
+            // The box of all of it, as eight corners.
+            for (lo, hi) in parts.iter().map(|p| p.mesh.bounds()) {
+                [lo, hi].iter().for_each(|c| whole.verts.push([c[0] as f32, c[1] as f32, c[2] as f32, 0.0, 0.0, 0.0, 0.0, 0.0]));
+            }
+            let (place, ..) = stood(&whole, true);
+            return Ok(parts
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let (low, high) = p.mesh.bounds();
+                    Piece { shape: Arc::new(Shape { key: format!("model {hash} {i}"), pics: p.pics.map(|k| pics.get(k?)?.clone()), mesh: p.mesh }), place, base: p.base, metal: p.metal, rough: p.rough, glow: p.glow, low, high }
+                })
+                .collect());
+        }
+        let (w, h, d) = (self.size[0], self.size[1], self.size[2]);
+        // An edge is never rounder than the shape is thick.
+        let round = |least: f64| self.round.min(least * 0.45);
+        let detailed = || invalid(format!("its outline is too detailed: at most {} points, where a curve counts as {}, and fewer where many lie beside each other", mesh::MAX_POINTS, mesh::OUTLINE_STEPS));
+        let fits = |lines: Vec<Vec<[f64; 2]>>| {
+            if lines.iter().flatten().flatten().any(|v| !v.is_finite()) {
+                return Err(invalid("its outline has a point that is no place: a number in it is too large or too small"));
+            }
+            if lines.iter().map(Vec::len).sum::<usize>() > mesh::MAX_POINTS { Err(detailed()) } else { Ok(lines) }
+        };
+        let mesh = match (&self.word, &self.outline, &self.profile, self.shape) {
+            (Some(word), ..) => {
+                let font = self.font.as_ref().ok_or_else(|| invalid("a word needs a font"))?;
+                let lines = fits(mesh::word(&read(font)?, word).ok_or_else(|| invalid("the font cannot be read, or a letter of it is put together from too many parts"))?)?;
+                mesh::extrude(&lines, self.depth, round(self.depth.min(0.1))).ok_or_else(detailed)?
+            }
+            (_, Some(d), ..) => {
+                let lines = fits(mesh::outline(&crate::svg::parse_path(d)?))?;
+                let points = || lines.iter().flatten();
+                let side = |i: usize| points().map(|p| p[i]).fold(f64::MIN, f64::max) - points().map(|p| p[i]).fold(f64::MAX, f64::min);
+                let side = side(0).max(side(1));
+                if !(side.is_finite() && side > 1e-9) {
+                    return Err(invalid("the outline encloses nothing"));
+                }
+                let lines: Vec<Vec<[f64; 2]>> = lines.iter().map(|c| c.iter().map(|p| [p[0] / side, -p[1] / side]).collect()).collect();
+                mesh::extrude(&lines, self.depth, round(self.depth.min(0.1))).ok_or_else(detailed)?
+            }
+            (_, _, Some(line), _) => mesh::lathe(line),
+            (_, _, _, Some(Solid::Box)) => {
+                let least = w.min(h).min(d);
+                let corner = self.corner.clamp(round(least), w.min(h) / 2.0);
+                mesh::extrude(&[mesh::rounded(w / 2.0, h / 2.0, corner.max(1e-5))], d, round(least)).ok_or_else(detailed)?
+            }
+            (_, _, _, Some(Solid::Ball)) => {
+                let line: Vec<[f64; 2]> = (0..=64).map(|k| k as f64 / 64.0 * 180.0 - 90.0).map(|a| [(math::cosine(a) * 0.5).max(0.0), math::sine(a) * 0.5]).collect();
+                mesh::stretched(mesh::lathe(&line), [w, h, d])
+            }
+            (_, _, _, Some(Solid::Cylinder)) => {
+                let r = round(1.0f64.min(h / w.max(d))).max(1e-4);
+                let bend = |cy: f64, from: f64| (0..=6).map(move |k| from + k as f64 * 15.0).map(move |a| [0.5 - r + r * math::cosine(a), cy + r * math::sine(a)]);
+                let tall = h / w.max(d);
+                let line: Vec<[f64; 2]> = [[0.0, 0.0]].into_iter().chain(bend(r, -90.0)).chain(bend(tall - r, 0.0)).chain([[0.0, tall]]).collect();
+                mesh::stretched(mesh::lathe(&line), [w, h / tall, d])
+            }
+            _ => return Err(invalid("needs exactly one of model, word, outline, profile and shape")),
+        };
+        if mesh.index.is_empty() {
+            return Err(invalid("nothing of it can be drawn: its outline encloses no area"));
+        }
+        let pic = match &self.picture {
+            None => None,
+            Some(hash) => Some(match pictures.get(hash) {
+                Some(there) => there.clone(),
+                None => {
+                    let image = crate::image::decode_png(&read(hash)?)?;
+                    let pic = glb::small(glb::Pic { width: image.width, height: image.height, data: Arc::unwrap_or_clone(image.data) }, 4096);
+                    room.keep(&pic).map_err(invalid)?;
+                    let pic = Arc::new(pic);
+                    pictures.insert(hash.clone(), pic.clone());
+                    pic
+                }
+            }),
+        };
+        let left = room.triangles.checked_sub(mesh.index.len() / 3).zip(room.pieces.checked_sub(1));
+        (room.triangles, room.pieces) = left.ok_or_else(|| invalid(format!("the scene has more than {MAX_TRIANGLES} triangles with it")))?;
+        let (place, low, high) = stood(&mesh, self.outline.is_some());
+        let made = (&self.word, &self.font, &self.outline, &self.profile, &self.shape, self.size, self.depth, self.round, self.corner, &self.picture);
+        let shape = Shape { key: serde_json::to_string(&made).expect("it serialises"), mesh, pics: [pic.clone(), None, None, pic] };
+        Ok(vec![Piece { shape: Arc::new(shape), place, base: [0.7, 0.7, 0.7, 1.0], metal: 0.0, rough: 0.4, glow: [0.0; 3], low, high }])
+    }
+}
+
+#[cfg(test)]
+mod tests;

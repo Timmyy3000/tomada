@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.64.0";
+pub const CONTRACT_VERSION: &str = "0.68.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -406,12 +406,31 @@ pub struct Vector {
     pub staging: Staging,
 }
 
+/// A 3D scene, seen by its camera through the whole canvas. A layer's keys of
+/// position, scale, rotation and opacity move that picture as they do any other.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Scene {
+    /// Always `scene`.
+    pub kind: SceneKind,
+    pub id: String,
+    pub scene: crate::solid::Space,
+    #[serde(flatten)]
+    pub staging: Staging,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SceneKind {
+    Scene,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum LayerKind {
     Title,
     Text,
     Vector,
+    Scene,
 }
 
 /// One layer. In JSON a title has no `kind` field (as in every M0 and M1
@@ -422,6 +441,7 @@ pub enum Layer {
     Title(Title),
     Text(Text),
     Vector(Vector),
+    Scene(Scene),
 }
 
 impl Layer {
@@ -430,6 +450,7 @@ impl Layer {
             Layer::Title(t) => &t.id,
             Layer::Text(t) => &t.id,
             Layer::Vector(v) => &v.id,
+            Layer::Scene(s) => &s.id,
         }
     }
     pub fn kind(&self) -> LayerKind {
@@ -437,6 +458,7 @@ impl Layer {
             Layer::Title(_) => LayerKind::Title,
             Layer::Text(_) => LayerKind::Text,
             Layer::Vector(_) => LayerKind::Vector,
+            Layer::Scene(_) => LayerKind::Scene,
         }
     }
 }
@@ -452,6 +474,7 @@ impl<'de> Deserialize<'de> for Layer {
             None => serde_json::from_value(value).map(Layer::Title),
             Some("text") => serde_json::from_value(value).map(Layer::Text),
             Some("vector") => serde_json::from_value(value).map(Layer::Vector),
+            Some("scene") => serde_json::from_value(value).map(Layer::Scene),
             Some(other) => return Err(D::Error::custom(format!("unknown layer kind {other:?}"))),
         };
         layer.map_err(D::Error::custom)
@@ -654,6 +677,8 @@ pub enum Animated {
     /// [`Clip::gain_db`] is without keys. Between two keys it moves in
     /// decibels, and every sample takes the level at its own time.
     Gain,
+    /// A value of a 3D scene, named by `param`: `camera.eye`, `cup.turn`. See [`crate::solid::Space::set`].
+    Scene,
 }
 
 /// How a value changes on its way into a key, over the progress `p` from 0
@@ -719,6 +744,8 @@ pub enum KeyValue {
     Number(f64),
     Point { x: f64, y: f64 },
     Color(Rgb),
+    /// Three numbers, for a place or a turn in a 3D scene.
+    Space([f64; 3]),
 }
 
 /// One key of a lane.
@@ -753,7 +780,7 @@ pub struct Keyframes {
     /// The effect's id, for `property: "effect"` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect: Option<String>,
-    /// For `effect` and `mask`.
+    /// For `effect`, `mask` and `scene`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub param: Option<EffectParam>,
     pub keys: Vec<Keyframe>,
@@ -2528,6 +2555,10 @@ pub enum Op {
         layer: String,
         range: String,
     },
+    /// Makes a 3D scene as a layer named `layer`, or changes the one there is:
+    /// `scene` is laid over what it is now, `null` takes a thing away, and what
+    /// is not named stays. See [`crate::solid::Space`].
+    SetScene { layer: String, scene: serde_json::Value },
     /// Places an imported SVG. Its paths become selectable by id.
     AddVector {
         /// Assigned by the engine when omitted.
@@ -2661,6 +2692,8 @@ pub enum AssetKind {
     Image,
     Font,
     Svg,
+    /// A .glb, for a 3D scene.
+    Model,
 }
 
 /// Every call the engine accepts. The variant name in snake_case is the MCP
@@ -2747,6 +2780,33 @@ pub enum Request {
         #[serde(default)]
         points: Vec<MatteTouch>,
         /// The user has agreed to download the models.
+        #[serde(default)]
+        download: Agreed,
+    },
+    /// Draw a 3D shot with Blender, from a script, shut in on this machine:
+    /// a video with a clear background, linked to the project like any media.
+    /// Script and settings are kept beside it, to make it again with others.
+    ShotMake {
+        project: String,
+        /// What it is called: `shots/<name>-….mov` beside the project.
+        name: String,
+        /// JavaScript for Blender. Without one: that of the last shot of this name.
+        #[serde(default)]
+        script: Option<String>,
+        /// What the script reads from `params`. Without a script: what to change in the last one's.
+        #[serde(default)]
+        settings: Option<serde_json::Map<String, serde_json::Value>>,
+        /// How long it is. Without a script: as long as the last one.
+        #[serde(default)]
+        seconds: Option<Time>,
+        /// Default `preview`.
+        #[serde(default)]
+        quality: Option<ShotQuality>,
+        /// The most it may take. Default 5. One that would take longer is
+        /// refused after its first frame, with about how long that is.
+        #[serde(default)]
+        minutes: Option<u32>,
+        /// The user has agreed to download Blender.
         #[serde(default)]
         download: Agreed,
     },
@@ -3253,6 +3313,7 @@ pub const TOOLS: &[&str] = &[
     "media_peaks",
     "media_silences",
     "matte_make",
+    "shot_make",
     "transcribe",
     "branch_create",
     "timeline_inspect",
@@ -4420,6 +4481,49 @@ pub struct MatteOrder {
     pub person: Option<MattePoint>,
     pub points: Vec<MatteTouch>,
     pub download: Agreed,
+}
+
+/// How large and how fine a shot is drawn.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ShotQuality {
+    /// A quarter of the canvas each way, and rough: seconds.
+    #[default]
+    Preview,
+    /// Half the canvas each way.
+    Half,
+    /// All of it.
+    Final,
+}
+
+/// What to draw. See [`Request::ShotMake`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShotOrder {
+    pub name: String,
+    pub script: Option<String>,
+    pub settings: Option<serde_json::Map<String, serde_json::Value>>,
+    pub seconds: Option<Time>,
+    pub quality: Option<ShotQuality>,
+    pub minutes: Option<u32>,
+    pub download: Agreed,
+}
+
+/// A shot that was drawn.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Shot {
+    pub name: String,
+    /// The film as linked to the project.
+    pub media: MediaInfo,
+    /// Some of its frames over grey, to look at.
+    pub sheet: String,
+    pub quality: ShotQuality,
+    pub settings: serde_json::Map<String, serde_json::Value>,
+    pub seconds: Time,
+    pub frames: u64,
+    /// How long it took to make, in seconds.
+    pub took_s: f64,
+    /// True when the same shot had been made before and was used again.
+    pub reused: bool,
 }
 
 /// What to write down. See [`Request::Transcribe`].

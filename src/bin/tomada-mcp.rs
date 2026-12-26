@@ -81,8 +81,10 @@ unsafe impl GlobalAlloc for Counted {
 #[global_allocator]
 static ALLOCATOR: Counted = Counted;
 
-const USAGE: &str = "usage: tomada-mcp [--root <workspace directory>]... [--file <file>]... [--file-list <file>] [--no-app] [--no-cache | --cache-dir <directory>] [--cache-max-bytes <bytes>]
+const USAGE: &str = "usage: tomada-mcp watch <film.toma> [--at <seconds>]
+       tomada-mcp [--root <workspace directory>]... [--file <file>]... [--file-list <file>] [--no-app] [--no-cache | --cache-dir <directory>] [--cache-max-bytes <bytes>]
 
+  watch               Show the film in the Tomada app's small window, without the editor.
   --root              Everything the server reads and writes stays inside it. May be given more than once;
                       relative paths start at the first. Default: the Tomada app's project folders, or the
                       current directory when the app has recorded none.
@@ -112,6 +114,16 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some(together::FLAG) {
         return together::serve();
+    }
+    if std::env::args().nth(1).as_deref() == Some(tomada::watching::WORD) {
+        match tomada::watching::run(std::env::args().skip(2), |film| whole(film)) {
+            Ok(said) => println!("{said}"),
+            Err(why) => {
+                eprintln!("{why}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
     together::end_with_me(start.program.clone());
     if let Some(program) = &start.program {

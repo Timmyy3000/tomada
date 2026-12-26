@@ -18,6 +18,11 @@ pub struct Name {
 impl Name {
     /// `None` when `text` is not such a name.
     pub const fn new(text: &str) -> Option<Name> {
+        Name::read(text, false)
+    }
+
+    /// `dot`: it may be in parts, as `cup.turn` is.
+    const fn read(text: &str, dot: bool) -> Option<Name> {
         let from = text.as_bytes();
         if from.is_empty() || from.len() > 64 {
             return None;
@@ -26,7 +31,7 @@ impl Name {
         let mut i = 0;
         while i < from.len() {
             let b = from[i];
-            if !(b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            if !(b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || (dot && b == b'.')) {
                 return None;
             }
             bytes[i] = b;
@@ -90,10 +95,18 @@ impl<'de> Deserialize<'de> for EffectKind {
 }
 
 /// A parameter of an effect that keys can set: `radius` of a blur, or a
-/// number, colour or point of an effect file, by its name.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+/// number, colour or point of an effect file, by its name. Or a value of a 3D
+/// scene, such as `cup.turn`.
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(transparent)]
 pub struct EffectParam(pub Name);
+
+impl<'de> Deserialize<'de> for EffectParam {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<EffectParam, D::Error> {
+        let text = String::deserialize(d)?;
+        Name::read(&text, true).map(EffectParam).ok_or_else(|| serde::de::Error::custom(format!("{text:?} is not the name of a param: 1 to 64 characters of a-z, A-Z, 0-9, '-', '_' or, in a 3D scene, '.'")))
+    }
+}
 
 impl EffectParam {
     #[allow(non_upper_case_globals)]

@@ -529,7 +529,7 @@ fn looks_like(extension: &str, head: &[u8]) -> bool {
     match extension {
         "png" => head.starts_with(PNG_SIGNATURE),
         "mkv" => head.starts_with(b"\x1a\x45\xdf\xa3"),
-        "mp4" => head.len() >= 8 && &head[4..8] == b"ftyp",
+        "mp4" | "mov" => head.len() >= 8 && &head[4..8] == b"ftyp",
         "otio" => head.starts_with(b"{"),
         "wav" => head.starts_with(b"RIFF"),
         "srt" => head.strip_prefix("\u{feff}".as_bytes()).unwrap_or(head).first().is_some_and(u8::is_ascii_digit),

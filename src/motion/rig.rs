@@ -104,6 +104,7 @@ pub fn validate(m: &Motion, kind: LayerKind) -> Result<()> {
     let text_only = [("depth", m.depth.is_some()), ("opacity", m.opacity.is_some()), ("squash", m.squash.is_some()), ("tracking", m.tracking.is_some()), ("projection", m.projection.is_some()), ("camera", m.camera.is_some())];
     match kind {
         LayerKind::Title => return Err(invalid("a title cannot move: it is drawn without shaping and has no clusters to animate. Add the line with add_text")),
+        LayerKind::Scene => return Err(invalid("a 3D scene takes no motion: set keys of property scene, such as param camera.eye")),
         LayerKind::Text => {
             if m.trim.is_some() {
                 return Err(invalid("motion.trim draws the strokes of a vector layer; a text layer takes depth, opacity, squash, tracking, blur, projection and camera"));

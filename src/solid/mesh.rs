@@ -1,0 +1,409 @@
+//! Shapes made in place: outlines given depth with a round edge, and profiles turned about an axis.
+
+use super::math::{cosine, sine, unit, V3};
+use crate::text::Cmd;
+
+#[derive(Clone, Default)]
+pub struct Mesh {
+    /// Place, direction it faces, place in its pictures.
+    pub verts: Vec<[f32; 8]>,
+    pub index: Vec<u32>,
+}
+
+type P = [f64; 2];
+
+impl Mesh {
+    pub fn push(&mut self, p: V3, n: V3, uv: P) -> u32 {
+        let n = unit(n);
+        self.verts.push([p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1]].map(|v| v as f32));
+        self.verts.len() as u32 - 1
+    }
+    /// Lowest and highest corner.
+    pub fn bounds(&self) -> (V3, V3) {
+        let all = |pick: fn(f64, f64) -> f64, from: f64| std::array::from_fn(|i| self.verts.iter().fold(from, |m, v| pick(m, v[i] as f64)));
+        (all(f64::min, f64::MAX), all(f64::max, f64::MIN))
+    }
+}
+
+pub fn rounded(hw: f64, hh: f64, r: f64) -> Vec<P> {
+    let corner = 24;
+    let mut out = Vec::new();
+    for (cx, cy, from) in [(hw - r, hh - r, 0.0), (r - hw, hh - r, 0.25), (r - hw, r - hh, 0.5), (hw - r, r - hh, 0.75)] {
+        for k in 0..=corner {
+            let a = (from + 0.25 * k as f64 / corner as f64) * 360.0;
+            out.push([cx + r * cosine(a), cy + r * sine(a)]);
+        }
+    }
+    out
+}
+
+pub fn circle(r: f64) -> Vec<P> {
+    (0..128).map(|k| k as f64 / 128.0 * 360.0).map(|a| [r * cosine(a), r * sine(a)]).collect()
+}
+
+fn area(c: &[P]) -> f64 {
+    (0..c.len()).map(|i| (c[i], c[(i + 1) % c.len()])).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum::<f64>() / 2.0
+}
+
+/// The two directions its edges face at each point, and how the point moves when all edges move in by one.
+fn corners(c: &[P]) -> Vec<(P, P, P)> {
+    let n = c.len();
+    let out = |a: P, b: P| {
+        let d = [b[1] - a[1], a[0] - b[0]];
+        let l = d[0].hypot(d[1]).max(1e-12);
+        [d[0] / l, d[1] / l]
+    };
+    (0..n)
+        .map(|i| {
+            let (a, b) = (out(c[(i + n - 1) % n], c[i]), out(c[i], c[(i + 1) % n]));
+            let cos = a[0] * b[0] + a[1] * b[1];
+            let s = -1.0 / (1.0 + cos).max(0.35);
+            let way = [(a[0] + b[0]) * s, (a[1] + b[1]) * s];
+            // A bend is one round side, a corner two that meet.
+            if cos > 0.8 {
+                let m = [a[0] + b[0], a[1] + b[1]];
+                let l = m[0].hypot(m[1]);
+                let m = [m[0] / l, m[1] / l];
+                (m, m, way)
+            } else {
+                (a, b, way)
+            }
+        })
+        .collect()
+}
+
+/// Longest work and most pieces of one outline's front.
+const MAX_CROSSINGS: usize = 4_000_000;
+const MAX_PIECES: usize = 100_000;
+
+/// What lies to the left of more lines than to the right, in pieces with a level top and bottom:
+/// bottom left, bottom right, top right, top left. Lines may cross and lie over each other as
+/// they like. With it the share of the area that lies to the right of more lines: something is
+/// turned inside out there. The work is counted, and `None` is too much of it.
+fn filled(rings: &[Vec<P>]) -> Option<(Vec<[P; 4]>, f64)> {
+    struct Edge {
+        low: P,
+        high: P,
+        /// 1 where the filled side begins on the way to the right, -1 where it ends.
+        turns: i32,
+    }
+    impl Edge {
+        fn x(&self, y: f64) -> f64 {
+            let p = ((y - self.low[1]) / (self.high[1] - self.low[1])).clamp(0.0, 1.0);
+            self.low[0] + (self.high[0] - self.low[0]) * p
+        }
+    }
+    let mut edges: Vec<Edge> = rings
+        .iter()
+        .flat_map(|c| (0..c.len()).map(move |i| (c[i], c[(i + 1) % c.len()])))
+        .filter(|(a, b)| a[1] != b[1])
+        .map(|(a, b)| if a[1] > b[1] { Edge { low: b, high: a, turns: 1 } } else { Edge { low: a, high: b, turns: -1 } })
+        .collect();
+    edges.sort_by(|a, b| a.low[1].total_cmp(&b.low[1]));
+    let mut levels: Vec<f64> = edges.iter().flat_map(|e| [e.low[1], e.high[1]]).collect();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup();
+    // Each piece reaches this far into the next, so that no light shows between them.
+    let lap = levels.last().zip(levels.first()).map_or(0.0, |(a, b)| (a - b) * 1e-5);
+    let (mut coming, mut open, mut work, mut out) = (edges.iter().peekable(), Vec::<&Edge>::new(), 0, Vec::new());
+    let (mut inside, mut inverted) = (0.0, 0.0);
+    for band in levels.windows(2) {
+        let (low, high) = (band[0], band[1]);
+        open.retain(|e| e.high[1] > low);
+        while let Some(e) = coming.next_if(|e| e.low[1] <= low) {
+            open.push(e);
+        }
+        // Where lines cross on the way up the band is cut, so that within a piece none do.
+        let mut across: Vec<(f64, f64, &Edge)> = open.iter().map(|e| (e.x(low), e.x(high), *e)).collect();
+        across.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let mut cuts = vec![low, high];
+        if across.windows(2).any(|w| w[0].1 > w[1].1) {
+            work += across.len() * across.len();
+            if work > MAX_CROSSINGS {
+                return None;
+            }
+            for (i, a) in across.iter().enumerate() {
+                for b in across[i + 1..].iter().filter(|b| a.1 > b.1) {
+                    let (before, after) = (b.0 - a.0, a.1 - b.1);
+                    cuts.push(low + (high - low) * (before / (before + after)));
+                }
+            }
+            cuts.sort_by(f64::total_cmp);
+            cuts.dedup();
+        }
+        work += across.len() * (cuts.len() - 1);
+        if work > MAX_CROSSINGS || out.len() > MAX_PIECES {
+            return None;
+        }
+        for cut in cuts.windows(2) {
+            let (low, high) = (cut[0], cut[1]);
+            let mut across: Vec<(f64, &Edge)> = across.iter().map(|(_, _, e)| (e.x((low + high) / 2.0), *e)).collect();
+            across.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut depth = 0;
+            let mut from: Option<&Edge> = None;
+            let mut last = 0.0;
+            for (x, e) in across {
+                match depth {
+                    0 => {}
+                    1.. => inside += (x - last) * (high - low),
+                    _ => inverted += (x - last) * (high - low),
+                }
+                last = x;
+                depth += e.turns;
+                match from {
+                    None if depth > 0 => from = Some(e),
+                    Some(left) if depth <= 0 => {
+                        let (a, b) = (low - lap, high + lap);
+                        out.push([[left.x(a), a], [e.x(a), a], [e.x(b), b], [left.x(b), b]]);
+                        from = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Some((out, inverted / (inside + inverted + 1e-300)))
+}
+
+/// Outlines given `depth` about z = 0 and an edge of radius `bevel`. A hole is one that goes round the
+/// other way, as in SVG and fonts. Empty: they enclose nothing. `None`: they are too detailed.
+pub fn extrude(outlines: &[Vec<P>], depth: f64, wanted: f64) -> Option<Mesh> {
+    let mut rings: Vec<Vec<P>> = outlines.iter().map(|c| {
+        let mut c = c.clone();
+        c.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-9);
+        if c.len() > 1 && (c[0][0] - c[c.len() - 1][0]).hypot(c[0][1] - c[c.len() - 1][1]) < 1e-9 { c.pop(); }
+        c
+    }).filter(|c| c.len() > 2).collect();
+    // Fonts wind what is filled one way and holes the other, and may lay filled parts over each other.
+    // The largest outline is filled. Turned round where needed, what is filled lies to the left.
+    let main = rings.iter().map(|c| area(c)).fold(0.0, |m: f64, a| if a.abs() > m.abs() { a } else { m });
+    if main < 0.0 {
+        rings.iter_mut().for_each(|c| c.reverse());
+    }
+    let round: Vec<_> = rings.iter().map(|c| corners(c)).collect();
+    let moved_in = |r: usize, i: usize, by: f64| [rings[r][i][0] + round[r][i].2[0] * by, rings[r][i][1] + round[r][i].2[1] * by];
+    let (lo, hi) = rings.iter().flatten().fold(([f64::MAX; 2], [f64::MIN; 2]), |(l, h), p| ([l[0].min(p[0]), l[1].min(p[1])], [h[0].max(p[0]), h[1].max(p[1])]));
+    let uv = |p: P| [(p[0] - lo[0]) / (hi[0] - lo[0]), (hi[1] - p[1]) / (hi[1] - lo[1])];
+    let mut m = Mesh::default();
+    // Where a stroke is thinner than two edges it would turn inside out: then the edge is less round.
+    let inner = |bevel: f64| filled(&(0..rings.len()).map(|r| (0..rings[r].len()).map(|i| moved_in(r, i, bevel)).collect()).collect::<Vec<Vec<P>>>());
+    let (_, own) = inner(0.0)?;
+    let mut bevel = wanted;
+    let front = loop {
+        let (front, inverted) = inner(bevel)?;
+        if bevel == 0.0 || (inverted <= own + 1e-3 && !front.is_empty()) {
+            break front;
+        }
+        bevel = if bevel > wanted / 16.0 { bevel / 2.0 } else { 0.0 };
+    };
+    if front.is_empty() {
+        return Some(m);
+    }
+    for side in [1.0, -1.0] {
+        for piece in &front {
+            let first = m.verts.len() as u32;
+            for p in piece {
+                m.push([p[0], p[1], side * depth / 2.0], [0.0, 0.0, side], uv(*p));
+            }
+            m.index.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
+        }
+    }
+    let steps = 6;
+    // Down the front edge, along the side and round to the back.
+    let profile: Vec<(f64, f64, f64, f64)> = (0..=steps).map(|k| k as f64 / steps as f64 * 90.0).map(|a| (sine(a), cosine(a))).map(|(s, c)| (bevel * (1.0 - s), depth / 2.0 - bevel * (1.0 - c), s, c)).collect();
+    let profile: Vec<_> = profile.iter().copied().chain(profile.iter().rev().map(|&(i, z, s, c)| (i, -z, s, -c))).collect();
+    for (r, ring) in rings.iter().enumerate() {
+        for i in 0..ring.len() {
+            let j = (i + 1) % ring.len();
+            let first = m.verts.len() as u32;
+            for &(inset, z, s, c) in &profile {
+                for (at, n) in [(i, round[r][i].1), (j, round[r][j].0)] {
+                    let p = moved_in(r, at, inset);
+                    m.push([p[0], p[1], z], [n[0] * s, n[1] * s, c], uv(p));
+                }
+            }
+            for k in 0..profile.len() as u32 - 1 {
+                let a = first + 2 * k;
+                m.index.extend([a, a + 2, a + 1, a + 1, a + 2, a + 3]);
+            }
+        }
+    }
+    Some(m)
+}
+
+/// A closed or open line of (radius, height) turned about y. Bends sharper than 37 degrees stay edges.
+pub fn lathe(line: &[P]) -> Mesh {
+    let around = 160;
+    let mut m = Mesh::default();
+    let facing = |a: P, b: P| { let d = [b[1] - a[1], a[0] - b[0]]; let l = d[0].hypot(d[1]).max(1e-12); [d[0] / l, d[1] / l] };
+    let smooth = |own: P, other: Option<P>| other.filter(|o| own[0] * o[0] + own[1] * o[1] > 0.8).map_or(own, |o| [own[0] + o[0], own[1] + o[1]]);
+    let faces: Vec<P> = line.windows(2).map(|w| facing(w[0], w[1])).collect();
+    for (k, w) in line.windows(2).enumerate() {
+        let ends = [smooth(faces[k], k.checked_sub(1).map(|k| faces[k])), smooth(faces[k], faces.get(k + 1).copied())];
+        let first = m.verts.len() as u32;
+        for a in 0..=around {
+            let a360 = a as f64 / around as f64 * 360.0;
+            let (s, c) = (sine(a360), cosine(a360));
+            for (p, n) in w.iter().zip(ends) {
+                m.push([p[0] * c, p[1], p[0] * s], [n[0] * c, n[1], n[0] * s], [a as f64 / around as f64, k as f64 / line.len() as f64]);
+            }
+        }
+        for a in 0..around {
+            let i = first + 2 * a;
+            m.index.extend([i, i + 1, i + 2, i + 2, i + 1, i + 3]);
+        }
+    }
+    m
+}
+
+/// The same, so many times as wide, high and deep.
+pub fn stretched(mut m: Mesh, by: V3) -> Mesh {
+    for v in &mut m.verts {
+        let n = unit(std::array::from_fn(|i| v[3 + i] as f64 / by[i]));
+        for i in 0..3 {
+            v[i] = (v[i] as f64 * by[i]) as f32;
+            v[3 + i] = n[i] as f32;
+        }
+    }
+    m
+}
+
+/// SVG path data as closed outlines, curves in short straight pieces.
+pub fn outline(cmds: &[Cmd]) -> Vec<Vec<P>> {
+    let mut pen = Pen { out: Vec::new(), at: [0.0; 2], x: 0.0, s: 1.0, steps: OUTLINE_STEPS, count: 0 };
+    for c in cmds {
+        match *c {
+            Cmd::Move(x, y) => pen.start([x, y]),
+            Cmd::Line(x, y) => pen.line([x, y]),
+            Cmd::Quad(a, b, x, y) => pen.quad([a, b], [x, y]),
+            Cmd::Cubic(a, b, c, d, x, y) => pen.cubic([a, b], [c, d], [x, y]),
+            Cmd::Close => {
+                // What follows without a move goes on from where the outline began.
+                if let Some(first) = pen.out.last().and_then(|c| c.first().copied()) {
+                    pen.start(first);
+                }
+            }
+        }
+    }
+    pen.out
+}
+
+/// The outlines of a word, one em high, in the middle of x with its line at y = 0.
+pub fn word(font: &[u8], text: &str) -> Option<Vec<Vec<P>>> {
+    let face = ttf_parser::Face::parse(font, 0).ok()?;
+    let mut known = std::collections::HashMap::new();
+    let mut pen = Pen { out: Vec::new(), at: [0.0; 2], x: 0.0, s: 1.0 / face.units_per_em() as f64, steps: 10, count: 0 };
+    for g in text.chars().filter_map(|c| face.glyph_index(c)) {
+        if made_of(&face, g.0, 0, &mut known) > 1_000 {
+            return None;
+        }
+        face.outline_glyph(g, &mut pen);
+        pen.x += face.glyph_hor_advance(g).unwrap_or(0) as f64 * pen.s;
+    }
+    let half = pen.x / 2.0;
+    pen.out.iter_mut().flatten().for_each(|p| p[0] -= half);
+    Some(pen.out)
+}
+
+/// How many simple shapes a glyph is put together from. A font can name parts within parts so that
+/// a few of them are billions, and whoever draws it would draw them all.
+pub(super) fn made_of(face: &ttf_parser::Face, glyph: u16, depth: usize, known: &mut std::collections::HashMap<u16, u64>) -> u64 {
+    if let Some(count) = known.get(&glyph) {
+        return *count;
+    }
+    let table = |name: &[u8; 4]| face.raw_face().table(ttf_parser::Tag::from_bytes(name)).unwrap_or_default();
+    let (glyf, loca, long) = (table(b"glyf"), table(b"loca"), table(b"head").get(51) == Some(&1));
+    let word = |from: &[u8], at: usize| from.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+    let start = |g: usize| if long { Some((word(loca, 4 * g)? as usize) << 16 | word(loca, 4 * g + 2)? as usize) } else { Some(2 * word(loca, 2 * g)? as usize) };
+    let mut parts = || -> Option<u64> {
+        let data = glyf.get(start(glyph as usize)?..start(glyph as usize + 1)?)?;
+        // Fewer than no outlines of its own: it is made of others.
+        if (word(data, 0)? as i16) >= 0 {
+            return None;
+        }
+        let (mut at, mut count) = (10, 0u64);
+        loop {
+            let (flags, part) = (word(data, at)?, word(data, at + 2)?);
+            count = count.saturating_add(if depth > 32 { u64::MAX } else { made_of(face, part, depth + 1, known) });
+            at += 4 + if flags & 1 != 0 { 4 } else { 2 };
+            at += if flags & 8 != 0 { 2 } else if flags & 0x40 != 0 { 4 } else if flags & 0x80 != 0 { 8 } else { 0 };
+            if flags & 0x20 == 0 {
+                return Some(count);
+            }
+        }
+    };
+    let count = parts().unwrap_or(1).max(1);
+    known.insert(glyph, count);
+    count
+}
+
+/// Most points an outline is taken up to: one more says that there are more.
+pub const MAX_POINTS: usize = 20_000;
+
+/// A letter is of many short curves, an outline by hand often of a few long ones.
+pub const OUTLINE_STEPS: usize = 24;
+
+/// Draws outlines: `x` to the right of where they are, `s` times as large.
+struct Pen {
+    out: Vec<Vec<P>>,
+    at: P,
+    x: f64,
+    s: f64,
+    /// Straight pieces of a curve.
+    steps: usize,
+    count: usize,
+}
+
+impl Pen {
+    fn start(&mut self, p: P) {
+        if self.count > MAX_POINTS {
+            return;
+        }
+        self.out.push(Vec::new());
+        self.line(p);
+    }
+    fn line(&mut self, p: P) {
+        self.at = p;
+        self.count += 1;
+        if self.count > MAX_POINTS + 1 {
+            return;
+        }
+        let there = [self.x + p[0] * self.s, p[1] * self.s];
+        match self.out.last_mut() {
+            Some(c) => c.push(there),
+            None => self.out.push(vec![there]),
+        }
+    }
+    fn curve(&mut self, f: impl Fn(f64) -> P) {
+        for k in 1..=self.steps {
+            self.line(f(k as f64 / self.steps as f64));
+        }
+    }
+    fn quad(&mut self, q: P, r: P) {
+        let p = self.at;
+        self.curve(|t| std::array::from_fn(|i| (1.0 - t) * (1.0 - t) * p[i] + 2.0 * t * (1.0 - t) * q[i] + t * t * r[i]));
+    }
+    fn cubic(&mut self, q: P, r: P, e: P) {
+        let p = self.at;
+        self.curve(|t| {
+            let u = 1.0 - t;
+            std::array::from_fn(|i| u * u * u * p[i] + 3.0 * u * u * t * q[i] + 3.0 * u * t * t * r[i] + t * t * t * e[i])
+        });
+    }
+}
+
+impl ttf_parser::OutlineBuilder for Pen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.start([x as f64, y as f64]);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.line([x as f64, y as f64]);
+    }
+    fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) {
+        self.quad([a as f64, b as f64], [x as f64, y as f64]);
+    }
+    fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
+        self.cubic([a as f64, b as f64], [c as f64, d as f64], [x as f64, y as f64]);
+    }
+    fn close(&mut self) {}
+}

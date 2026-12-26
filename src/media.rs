@@ -193,6 +193,38 @@ fn output_of(mut c: Command, what: &str, file: Option<&Path>) -> Result<Vec<u8>>
     Ok(out.stdout)
 }
 
+/// Run to completion, asked again and again whether it may go on. When not, it is ended, and that is the answer.
+fn watched(mut c: Command, what: &str, go_on: &dyn Fn() -> Result<()>) -> Result<()> {
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = spawn(c)?;
+    // Read meanwhile, or it would wait with much to say.
+    let mut stderr = child.stderr.take().expect("it is piped");
+    let said = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let _ = stderr.read_to_end(&mut said);
+        said
+    });
+    let ended = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => {}
+            Err(e) => break Err(err(format!("{what}: {e}"))),
+        }
+        if let Err(e) = go_on() {
+            break Err(e);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    let said = said.join().unwrap_or_default();
+    let status = ended?;
+    if !status.success() {
+        return Err(encoding_error(&String::from_utf8_lossy(&said), &status));
+    }
+    Ok(())
+}
+
 /// Names the decoder: a hash of everything `ffmpeg -version` prints, which
 /// covers its version, its libraries and how it was built. Decoded frames
 /// kept for later are only reused by the same decoder.
@@ -1813,6 +1845,35 @@ fn encoding_error(said: &str, status: &ExitStatus) -> Error {
     failed("encoding", None, status, said.as_bytes())
 }
 
+/// The pictures `frame_0000.png` and on, as input: from the disk alone, as nothing but PNG, and none larger than any other picture may be.
+fn numbered(c: &mut Command, folder: &Path) {
+    c.args(["-max_pixels", "64000000", "-protocol_whitelist", "file", "-start_number", "0", "-f", "image2", "-pattern_type", "sequence", "-c:v", "png", "-i"]).arg(folder.join("frame_%04d.png"));
+}
+
+/// Make a film with a clear background of the pictures in `folder`: ProRes 4444, colours by BT.709, and the file says so.
+pub(crate) fn clear_film(folder: &Path, frames: i64, frame_rate: Time, output: &Path, go_on: &dyn Fn() -> Result<()>) -> Result<()> {
+    let mut c = ffmpeg();
+    c.args(["-y", "-framerate", &format!("{}/{}", frame_rate.num(), frame_rate.den())]);
+    numbered(&mut c, folder);
+    c.args(["-frames:v", &frames.to_string(), "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuva444p10le,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"]);
+    c.args(["-map_metadata", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-c:v", "prores_ks", "-profile:v", "4444", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-f", "mov"]);
+    c.arg(output);
+    watched(c, "making the shot's film", go_on)
+}
+
+/// `shown` of the pictures in `folder`, evenly over all of them, side by side on grey, four in a row.
+pub(crate) fn sheet_of(folder: &Path, frames: i64, shown: i64, (width, height): (u32, u32), output: &Path, go_on: &dyn Fn() -> Result<()>) -> Result<()> {
+    let step = (frames + shown - 1) / shown;
+    let count = (frames + step - 1) / step;
+    let (across, down) = (count.min(4), (count + 3) / 4);
+    let mut c = ffmpeg();
+    c.arg("-y");
+    numbered(&mut c, folder);
+    let graph = format!("color=0x808080:s={width}x{height}:r=25[grey];[grey][0:v]overlay=shortest=1:format=rgb,select='not(mod(n\\,{step}))',scale=480:-2,format=rgb24,tile={across}x{down}");
+    c.args(["-filter_complex", &graph, "-frames:v", "1", "-update", "1", "-f", "image2", "-c:v", "png"]).arg(output);
+    watched(c, "making the shot's sheet", go_on)
+}
+
 /// The length of a Matroska element, in the eight bytes it may always take.
 fn size(n: usize) -> [u8; 8] {
     (n as u64 | 1 << 56).to_be_bytes()
@@ -1943,9 +2004,20 @@ mod probe_tests {
         // The one that starts the engine itself to end what it started, with nothing but that argument.
         let together = code.remove("together.rs").unwrap();
         assert!(together.matches("Command::new").count() == 1 && together.contains("Command::new(program).arg(super::FLAG).stdin") && !together.contains("\"-i\""));
+        // The one that starts the person's Tomada app, which opens films in its own way: the app itself, and a Mac's `open` on it.
+        let watching = code.remove("watching.rs").unwrap();
+        assert!(watching.matches("Command::new").count() == 2 && watching.contains("Command::new(exe)") && watching.contains("Command::new(\"/usr/bin/open\")"));
+        assert!(["\"-i\"", "ffprobe\"", "TOMADA_FFMPEG\""].iter().all(|word| !watching.contains(word)));
         // And the one that unpacks the cutout models it downloaded and checked, with the system's `tar`.
         let models = code.remove("cutout/models.rs").unwrap();
         assert!(models.matches("Command::new").count() == 1 && models.contains("Command::new(tar)") && !models.contains("\"-i\""));
+        // The one that speaks to Blender, whose program was downloaded and checked, and the one that starts
+        // Blender's side: as itself on Linux, under `sandbox-exec` on a Mac, and with `icacls` before it on Windows.
+        let shots = code.remove("shots/mod.rs").unwrap();
+        assert!(shots.matches("Command::new").count() == 1 && shots.contains("Command::new(self.ba)") && !shots.contains("\"-i\""));
+        let walls = code.remove("shots/walls.rs").unwrap();
+        assert!(walls.matches("Command::new").count() == 3 && ["(order.program)", "(SANDBOX)", "(icacls)"].iter().all(|p| walls.contains(&format!("Command::new{p}"))) && !walls.contains("\"-i\""));
+        assert_eq!((shots.matches("together::with_engine(").count(), walls.matches("together::with_engine(").count()), (1, 2), "on Windows it is in the engine's job");
         // A file of tests is left out when its module is one for tests alone.
         let tests: Vec<String> = code.keys().filter(|n| n.ends_with("/tests.rs")).cloned().collect();
         for name in tests {
@@ -1962,8 +2034,9 @@ mod probe_tests {
         // Both read from the disk and from nowhere else, and a picture as what was found in it.
         assert_eq!(media[..encoder].matches("\"-protocol_whitelist\", \"file\", \"-i\"]").count(), 2);
         assert_eq!(media[..encoder].matches("\"-max_pixels\", \"64000000\", \"-f\", demuxer, \"-protocol_whitelist\"").count(), 1);
-        // Two of raw pictures and sound, and one of a matte's frames on its pipe.
-        assert_eq!(media[encoder..].matches("\"-i\"").count(), 3);
+        // Two of raw pictures and sound, one of a matte's frames on its pipe, and one of the pictures of a shot.
+        assert_eq!(media[encoder..].matches("\"-i\"").count(), 4);
+        assert_eq!(media[encoder..].matches("\"-max_pixels\", \"64000000\", \"-protocol_whitelist\", \"file\", \"-start_number\"").count(), 1);
         assert_eq!(media[encoder..].matches("\"-f\", \"matroska\", \"-i\", \"-\"").count(), 1);
         assert_eq!(media[encoder..].matches("\"-f\", \"rawvideo\"").count() + media[encoder..].matches("\"-f\", \"f32le\"").count(), 2);
         // Everything that is started ends with the engine.

@@ -76,6 +76,8 @@ pub struct Group<'a> {
     /// the canvas back to where it lies as painted. It is drawn as the mean of
     /// them, at most [`crate::shutter::MOST`]. Empty: as it is painted.
     pub smear: Vec<Affine>,
+    /// A 3D scene in place of the paints: see [`crate::solid`].
+    pub solid: Option<Arc<crate::solid::draw::Frame>>,
 }
 
 /// A picture drawn over the background, below the groups that say so. Stretched to
@@ -280,6 +282,7 @@ struct Stage<'a> {
     over: usize,
     looks: Option<&'a Looks>,
     smear: &'a [Affine],
+    solid: Option<&'a crate::solid::draw::Frame>,
     work: Vec<Work>,
 }
 
@@ -327,7 +330,7 @@ fn box_of(s: &&Shape) -> Area {
 impl Group<'_> {
     /// Where it can be seen, in canvas pixels, if that is known.
     fn extent(&self) -> Option<Area> {
-        let alone = self.looks.is_some() || !self.smear.is_empty();
+        let alone = self.looks.is_some() || !self.smear.is_empty() || self.solid.is_some();
         let shapes = self.paints.iter().flat_map(|p| &p.shapes).filter(|s| !s.is_empty()).map(box_of);
         (!alone).then(|| shapes.reduce(Area::round).map_or(Area::new(0, 0, 0, 0), |a| a.grown(blur_radius(self.blur) as i64)))
     }
@@ -336,7 +339,7 @@ impl Group<'_> {
 impl Stage<'_> {
     /// Whether it is composited alone and then laid over the picture.
     fn alone(&self) -> bool {
-        self.radius > 0 || self.looks.is_some() || !self.smear.is_empty()
+        self.radius > 0 || self.looks.is_some() || !self.smear.is_empty() || self.solid.is_some()
     }
 
     /// The box round everything it paints, in canvas pixels.
@@ -370,6 +373,11 @@ impl Stage<'_> {
             h.update([0xff]);
         }
         h.update(self.sigma.to_le_bytes());
+        if let Some(solid) = self.solid {
+            h.update([0xfd]);
+            h.update((solid.key.len() as u64).to_le_bytes());
+            h.update(&solid.key);
+        }
         if let Some(looks) = self.looks {
             h.update(looks.place.identity());
             for step in &looks.steps {
@@ -624,6 +632,8 @@ impl Scope {
 pub struct Renderer {
     /// The pipelines that draw onto a scope's canvas, once a frame has a scope.
     deep: Option<deep::Pipes>,
+    /// What draws 3D scenes, once a frame has one.
+    solid: Option<crate::solid::draw::Gpu>,
     asked: Asked,
     /// The layers the last frame drew alone, for the next that has one as it
     /// was. See [`Renderer::forget`].
@@ -928,7 +938,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { deep: None, asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), blend_pipes: Default::default(), compiled: Default::default(), masks })
+        Ok(Renderer { deep: None, solid: None, asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), blend_pipes: Default::default(), compiled: Default::default(), masks })
     }
 
     /// For tiles painted with gradients, onto the picture or a `float` layer.
@@ -985,7 +995,7 @@ impl Renderer {
         self.asked.start();
         let out = faults.watch(|| {
             self.compile(effects::files(steps_of(plates, groups, scopes)))?;
-            if self.deep.is_none() && (!scopes.is_empty() || groups.iter().flat_map(|g| &g.paints).any(|p| !p.folds.is_empty())) {
+            if self.deep.is_none() && (!scopes.is_empty() || groups.iter().any(|g| g.solid.is_some()) || groups.iter().flat_map(|g| &g.paints).any(|p| !p.folds.is_empty())) {
                 self.deep = Some(deep::Pipes::new(&self.device, &self.tex_layout, &self.masks));
             }
             self.draw(width, height, background, plates, groups, scopes)
@@ -1034,6 +1044,9 @@ impl Renderer {
         self.finished.clear();
         self.seen.clear();
         self.pools.clear();
+        if let Some(solid) = &mut self.solid {
+            solid.release();
+        }
     }
 
     /// Bytes of the textures held for the next frame: those it draws into, and
@@ -1082,6 +1095,7 @@ impl Renderer {
         let (w, h) = (width, height);
         let clock = crate::timing::start();
         let injected = self.injected.take();
+        let mut drawer = self.solid.take();
         let (device, queue) = (&self.device, &self.queue);
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
@@ -1176,10 +1190,10 @@ impl Renderer {
         for (i, group) in groups.iter().enumerate() {
             let radius = blur_radius(group.blur);
             match stages.last_mut() {
-                Some(last) if radius == 0 && group.looks.is_none() && group.smear.is_empty() && !last.alone() && last.over == group.over && !edge(i) && !folded(&group.paints) && !last.paints.iter().any(|p| !p.folds.is_empty()) => last.paints.extend(group.paints.iter()),
+                Some(last) if radius == 0 && group.looks.is_none() && group.smear.is_empty() && group.solid.is_none() && !last.alone() && last.over == group.over && !edge(i) && !folded(&group.paints) && !last.paints.iter().any(|p| !p.folds.is_empty()) => last.paints.extend(group.paints.iter()),
                 _ => {
                     firsts.push(i);
-                    stages.push(Stage { paints: group.paints.iter().collect(), sigma: group.blur, radius, over: group.over, looks: group.looks.as_ref(), smear: &group.smear, work: Vec::new() });
+                    stages.push(Stage { paints: group.paints.iter().collect(), sigma: group.blur, radius, over: group.over, looks: group.looks.as_ref(), smear: &group.smear, solid: group.solid.as_deref(), work: Vec::new() });
                 }
             }
         }
@@ -1200,7 +1214,8 @@ impl Renderer {
                 if seen.is_empty() {
                     return None;
                 }
-                window::plan(seen, s.ink(), s.radius as i64, &s.looks.map_or(Vec::new(), |l| l.reaches()))
+                // A scene may show anywhere on the canvas.
+                window::plan(seen, if s.solid.is_some() { Some(Area::new(0, 0, w as i64, h as i64)) } else { s.ink() }, s.radius as i64, &s.looks.map_or(Vec::new(), |l| l.reaches()))
             })
             .collect();
         let mut left = std::mem::take(&mut self.finished);
@@ -1580,6 +1595,8 @@ impl Renderer {
             laid: wgpu::BindGroup,
         }
         struct Making {
+            /// The picture of a 3D scene, laid on the layer first, and where.
+            solid: Option<(wgpu::BindGroup, [u32; 4])>,
             layer: wgpu::TextureView,
             ink: wgpu::BindGroup,
             /// Across and down, when it has a blur of its own.
@@ -1594,6 +1611,16 @@ impl Renderer {
             buffer("smear", bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM)
         };
         const LAYER: wgpu::TextureUsages = U::RENDER_ATTACHMENT.union(U::TEXTURE_BINDING);
+        // Scenes are drawn before the frame itself, each look of them handed to the card by itself.
+        let mut solids: Vec<Option<wgpu::Texture>> = Vec::new();
+        if stages.iter().all(|s| s.solid.is_none()) {
+            // No scene in sight: what the last one needed goes back.
+            drawer.iter_mut().for_each(|d| d.release());
+        }
+        for (stage, layer) in stages.iter().zip(&layers) {
+            let wanted = stage.solid.filter(|_| matches!(layer, Some((_, None))));
+            solids.push(wanted.map(|frame| drawer.get_or_insert_with(|| crate::solid::draw::Gpu::new(device, queue)).draw(device, queue, frame, (w, h))));
+        }
         let alone: Vec<Option<Alone>> = stages
             .iter()
             .zip(&plans)
@@ -1623,6 +1650,10 @@ impl Renderer {
                 let view = one.create_view(&Default::default());
                 let uniform = buffer("layer", bytemuck::cast_slice(&[lw as f32, lh as f32, tw as f32, th as f32, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
                 let ink = bind("layer", &self.tex_layout, &uniform, Some(&acc_view));
+                let solid = solids[i].as_ref().map(|picture| {
+                    let uniform = buffer("paste", bytemuck::cast_slice(&[window.x0 as f32, window.y0 as f32, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
+                    (bind("3D scene", &self.tex_layout, &uniform, Some(&picture.create_view(&Default::default()))), canvas.within(&window))
+                });
                 let make = effects::Make { tex: &scratch, done: &done, buffer: &buffer, bind: &bind, files: &files };
                 let mut turn = effects::Turn::new((tw, th), one);
                 let mut blur = Vec::new();
@@ -1647,7 +1678,7 @@ impl Renderer {
                     }
                     None => done(last),
                 }
-                Some(Alone { making: Some(Making { layer: view, ink, blur, steps }), laid })
+                Some(Alone { making: Some(Making { solid, layer: view, ink, blur, steps }), laid })
             })
             .collect();
 
@@ -1971,6 +2002,15 @@ impl Renderer {
                 // Start the layer empty, also when it has no batches to draw.
                 drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("layer"), color_attachments: &[attach(target, clear)], ..Default::default() }));
             }
+            if let (Some((bind, [x, y, across, down])), Some(d)) = (making.and_then(|m| m.solid.as_ref()), self.deep.as_ref()) {
+                if *across > 0 && *down > 0 {
+                    let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("3D scene"), color_attachments: &[attach(target, wgpu::LoadOp::Load)], ..Default::default() });
+                    p.set_pipeline(&d.paste);
+                    p.set_bind_group(0, bind, &[]);
+                    p.set_scissor_rect(*x, *y, *across, *down);
+                    p.draw(0..3, 0..1);
+                }
+            }
             let extra = &extras[s];
             let mut closes = extra.closes.iter();
             // What the tiles go on now: the target, or the canvas of a group faded in the drawing.
@@ -2102,6 +2142,7 @@ impl Renderer {
             told.ask();
         }
         self.finished = finished;
+        self.solid = drawer;
         Ok(Flight { width: w, height: h, row: padded, rgba: self.view.is_some(), readback, submitted, mapped, used: used.take(), asked: asked.clone(), marks, files: if told.is_some() { files } else { Vec::new() } })
     }
 
@@ -2177,7 +2218,7 @@ mod tests {
         let (red, veil) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.4, 1.0, 0.5]);
         let ink = |blur: f64| {
             let paints = |shape, color| vec![Paint { shapes: vec![shape], color, even_odd: false, ..Default::default() }];
-            vec![Group { paints: paints(&near, red), blur, over: 0, looks: None, smear: Vec::new() }, Group { paints: paints(&far, veil), blur: 0.0, over: 1, looks: None, smear: Vec::new() }]
+            vec![Group { paints: paints(&near, red), blur, over: 0, looks: None, smear: Vec::new(), solid: None }, Group { paints: paints(&far, veil), blur: 0.0, over: 1, looks: None, smear: Vec::new(), solid: None }]
         };
         type Drawing<'a> = Box<dyn Fn(&mut Renderer) -> Vec<u8> + 'a>;
         let drawings: Vec<Drawing> = vec![
@@ -2208,7 +2249,7 @@ mod tests {
     fn a_layer_that_stays_as_it_is_is_drawn_once() {
         let (one, two) = (picture(64, 48, 1), picture(64, 48, 2));
         let (near, far) = (square(4.0, 20.0), square(30.0, 9.0));
-        let group = |shape, color, blur: f64, looks: Option<Looks>| Group { paints: vec![Paint { shapes: vec![shape], color, even_odd: false, ..Default::default() }], blur, over: 0, looks, smear: Vec::new() };
+        let group = |shape, color, blur: f64, looks: Option<Looks>| Group { paints: vec![Paint { shapes: vec![shape], color, even_odd: false, ..Default::default() }], blur, over: 0, looks, smear: Vec::new(), solid: None };
         let looks = |sigma: f64, at: f64, fade: f32| {
             let place = crate::effects::look::Place::layer(crate::contract::Rect { x0: 0.0, y0: 0.0, x1: 40.0, y1: 40.0 }, [1.0, 0.0, 0.0, 1.0, at, 0.0]);
             Some(Looks { steps: vec![Step::Blur(sigma)], place, fade, blend: Default::default() })
@@ -2275,7 +2316,7 @@ mod tests {
         let textures = |steps: usize| {
             let place = crate::effects::look::Place::whole(64, 48);
             let looks = Looks { steps: vec![Step::Blur(1.0); steps], place: crate::effects::look::Place { open: true, ..place }, fade: 1.0, blend: Default::default() };
-            let group = Group { paints: vec![Paint { shapes: vec![&far], color: [1.0; 4], even_odd: false, ..Default::default() }], blur: 0.0, over: 0, looks: Some(looks), smear: Vec::new() };
+            let group = Group { paints: vec![Paint { shapes: vec![&far], color: [1.0; 4], even_odd: false, ..Default::default() }], blur: 0.0, over: 0, looks: Some(looks), smear: Vec::new(), solid: None };
             let image = picture(64, 48, 1);
             let steps = vec![Step::Blur(1.0); steps];
             let mut renderer = Renderer::new().unwrap();
@@ -2302,7 +2343,7 @@ mod tests {
                     let looks = Some(Looks { steps: vec![Step::Blur(1.0 + i as f64 / 8.0), Step::Blur(1.0)], place, fade: 0.9, blend: Default::default() });
                     // The first one moves on in every frame.
                     let color = [if i == 0 { moved } else { 0.5 }, i as f32 / 8.0, 0.3, 0.6];
-                    Group { paints: vec![Paint { shapes: vec![shape], color, even_odd: false, ..Default::default() }], blur, over: 0, looks, smear: Vec::new() }
+                    Group { paints: vec![Paint { shapes: vec![shape], color, even_odd: false, ..Default::default() }], blur, over: 0, looks, smear: Vec::new(), solid: None }
                 })
                 .collect();
             let before = renderer.asked.layers.get();
@@ -2351,7 +2392,7 @@ mod tests {
             let (a, b) = (from, from + 12.0);
             let shape = Shape { segs: vec![[b, a, b, b], [b, b, a, b], [a, b, a, a], [a, a, b, a]], ..square(from, 12.0) };
             let maps: Vec<Affine> = (0..9).map(|i| { let (cos, sin) = turn(i as f64 * 4.0 - 16.0); let k = 1.0 + i as f64 * 0.03; [cos * k, sin * k, -sin * k, cos * k, i as f64 * 2.5, i as f64] }).collect();
-            let group = |shape, smear| Group { paints: vec![Paint { shapes: vec![shape], color: [1.0, 0.5, 0.2, 0.9], even_odd: false, ..Default::default() }], blur: 0.0, over: 0, looks: None, smear };
+            let group = |shape, smear| Group { paints: vec![Paint { shapes: vec![shape], color: [1.0, 0.5, 0.2, 0.9], even_odd: false, ..Default::default() }], blur: 0.0, over: 0, looks: None, smear, solid: None };
             let carried: Vec<Shape> = maps.iter().map(|m| {
                 let segs = shape.segs.iter().map(|s| { let (a, b) = (crate::svg::point(*m, s[0], s[1]), crate::svg::point(*m, s[2], s[3])); [a.0, a.1, b.0, b.1] }).collect::<Vec<_>>();
                 let x = segs.iter().flat_map(|s| [s[0], s[2]]);

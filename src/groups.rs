@@ -429,7 +429,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Op
             }
             for lane in keyframes {
                 let of_effect = lane.property == Animated::Effect;
-                if matches!(lane.property, Animated::Mask | Animated::Number | Animated::Gain) || of_effect != (lane.effect.is_some() && lane.param.is_some()) {
+                if matches!(lane.property, Animated::Mask | Animated::Number | Animated::Gain | Animated::Scene) || of_effect != (lane.effect.is_some() && lane.param.is_some()) {
                     return Err(invalid("a group's keyframes set position, scale, rotation and opacity, or property effect with effect, the id of one of its effects, and param"));
                 }
                 if let Some(id) = lane.effect.as_ref().filter(|id| !new.effects.iter().any(|e| e.id == **id)) {
