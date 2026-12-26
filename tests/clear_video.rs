@@ -267,6 +267,26 @@ fn a_project_that_never_asked_the_file_does_when_it_is_imported_again() {
 }
 
 #[test]
+fn a_video_on_a_surface_shows_its_transparency_once_it_is_imported_again() {
+    let mut s = Studio::new("surface", "over.webm");
+    let (blue, over) = (s.import("blue.mkv")["hash"].clone(), s.import("over.webm")["hash"].clone());
+    s.record(&over, "json_remove(info, '$.video.clear')");
+    // It fills the picture, thirds and all.
+    s.edit(json!([clip("b", &blue, 0, 0, 4), { "op": "set_scene", "layer": "a", "scene": { "camera": { "eye": [0, 0.5, 3], "at": [0, 0.5, 0] }, "parts": {
+        "wall": { "shape": "box", "size": [2.8, 1.575, 0.05], "at": [0, -0.2875, 0], "color": "#000000", "glow": 1, "video": { "media": over } } } } }]));
+    let old = s.thirds(10);
+    assert!(old.iter().all(|c| c[0] > 230), "red all over: {old:?}");
+    // The same engine, with the old picture in its cache, its memory and on its card.
+    s.import("over.webm");
+    let new = s.frame(10);
+    let [solid, half, clear] = thirds(&new);
+    assert!(solid[0] > 230 && (150..225).contains(&half[0]) && clear[0] < 110, "{:?}", thirds(&new));
+    // As one that never saw the old one draws it.
+    s.ws = Workspace::new(&s.root.0).unwrap();
+    assert!(s.ws.render_frame_pixels_clean(P, None, 10).unwrap().1 == new);
+}
+
+#[test]
 fn a_clip_is_put_back_as_it_was_given() {
     let mut s = Studio::new("restore", "over.mov");
     let (blue, over) = (s.import("blue.mkv")["hash"].clone(), s.import("over.mov")["hash"].clone());

@@ -174,7 +174,7 @@
         "moments": {"enum": ["cuts", "keys", "all"], "description": "cuts: both sides of each cut, middle of each transition; keys: where keys and motions begin and end"},
         "of": {"type": "string", "description": "Only the moments of this layer, clip or group"} } } },
   { "name": "layer_inspect",
-    "description": "Measure layers as drawn: ink_bounds (tight box, x1/y1 exclusive), outline and line boxes, canvas cut, text ranges, paths with id. With frame: as posed then, with draw order.",
+    "description": "Measure layers as drawn: ink_bounds (tight box, x1/y1 exclusive), outline and line boxes, canvas cut, text ranges, paths with id, a model's materials. With frame: as posed then, with draw order.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project"],
       "properties": {
         "frame": {"minimum": 0, "type": "integer", "description": "Measure at this timeline frame, not at rest. Not with range or path"},

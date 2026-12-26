@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.73.0";
+pub const CONTRACT_VERSION: &str = "0.74.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -3486,6 +3486,9 @@ pub struct AssetInfo {
     pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    /// Of a model, when it is imported: the names of its materials, for `materials` of a part in `set_scene`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -4157,6 +4160,22 @@ pub struct PathInspection {
     pub length: Option<f64>,
 }
 
+/// What the files of one part of a 3D scene say.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PartInspection {
+    pub id: String,
+    /// The materials of its model by name, as the file has them. `color` is multiplied with the model's
+    /// own picture where it has one, and `glow` is left out where nothing glows.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub materials: std::collections::BTreeMap<String, crate::solid::Material>,
+    /// The second at which its video's file is over, counted as `from` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_end: Option<Time>,
+    /// When its video stands still for good, in seconds after the layer appears. Absent when it loops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_stops: Option<Time>,
+}
+
 /// One cluster of a text layer at one frame.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ClusterMotion {
@@ -4277,6 +4296,9 @@ pub struct Inspection {
     /// The paths of a vector layer, in paint order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<PathInspection>,
+    /// Of a 3D scene, what its files say of the parts that show a model or a video.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<PartInspection>,
     pub adapter: Adapter,
     /// Present when a `frame` was asked for and the layer has a motion.
     /// Everything measured above is then the layer at that frame; `shaping`

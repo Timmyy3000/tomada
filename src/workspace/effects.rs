@@ -982,9 +982,12 @@ impl Workspace {
             data: Arc::new(vec![255; width as usize * height as usize * 4]),
         };
         let (mut moments, mut pictures, mut places) = (Vec::new(), Vec::new(), Vec::new());
+        let library = self.library(conn)?;
         for i in 0..count.min(5) {
             self.job.check()?;
             let frame = first + if count <= 5 { i } else { i * (count - 1) / 4 };
+            let mut screens = self.screens(&scene, &library, &[frame], |_, _| true, false, &mut HashMap::new())?;
+            self.show_films(&scene, &library, &mut screens, 0, &[false], true)?;
             // What shows of white behind it is what it lets through.
             let on_black = self.composite(&scene, None, &[], &[Some(0)], Some(frame), &Default::default())?;
             let on_white = self.composite(&scene, Some(&white), &[], &[Some(0)], Some(frame), &Default::default())?;

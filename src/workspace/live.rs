@@ -18,6 +18,18 @@ const NOTHING_YET: i64 = 1;
 /// and whether a clip does that plays from small copies: it goes backwards, or too many play at once.
 pub(super) type Plan = HashMap<(String, i64), (i64, i64, bool)>;
 
+/// A video on a part of a 3D scene, over the output frames `first .. end` its layer is there.
+struct OnSurface<'a> {
+    /// Its place among the layers.
+    layer: usize,
+    video: &'a crate::solid::Video,
+    media: &'a timeline::Media,
+    first: i64,
+    end: i64,
+    /// When the layer appears.
+    began: Time,
+}
+
 /// A revision of a project, read for one request of a live preview.
 pub struct Film {
     project: String,
@@ -119,6 +131,17 @@ impl Workspace {
                 };
                 ends.insert((hash, until, last), i);
             }
+        }
+        // The videos on 3D scenes: always sharp, as no copy of them is made.
+        for f in Self::films_of(state, library)? {
+            let (Some(video), Some(until)) = (f.media.info.video.as_ref(), Time::int(f.end).over(tl.frame_rate).ok()) else { continue };
+            let shows = Time::int(f.first).over(tl.frame_rate)?;
+            let pixels = budget::weight(u64::from(video.width) * u64::from(video.height), video.clear == Some(true));
+            let load = budget::load(video.frame_rate.as_f64() * f.video.speed.as_f64(), pixels, f.media.info.bytes as f64 * 8.0 / video.frames.max(1) as f64);
+            let shown = f64::from(canvas.width) * f64::from(canvas.height) * smaller;
+            needs.push(Need { from: shows.minus(Time::int(AHEAD_SECONDS))?, shows, until, pixels, load, shown, fits_copy: None });
+            of.push(Vec::new());
+            reads.push((f.video.media.as_str(), 0, f.media.index.pts.len() as i64 - 1));
         }
         // Without a preview that is watched there is no limit to keep to.
         let copied = if self.warm.live { allot::copied(&needs, self.warm.most, budget::cores()) } else { vec![false; needs.len()] };
@@ -286,7 +309,62 @@ impl Workspace {
                 shown.push((Source { media: hash.clone(), file, width: video.width, height: video.height, clear }, frame, at));
             }
         }
+        // Those on 3D scenes have no small copies, which is what `all` asks for.
+        if !all {
+            shown.extend(self.live_films(film, first, end)?);
+            // What comes first is opened first.
+            shown.sort_by_key(|(.., at)| *at);
+        }
         Ok(shown)
+    }
+
+    /// The videos on the 3D scenes that show in a film, each over the frames its layer is there.
+    fn films_of<'a>(state: &'a State, library: &'a Library) -> Result<Vec<OnSurface<'a>>> {
+        let (rate, frames) = (timeline::of(state)?.frame_rate, timeline::frames(state)?);
+        let mut out = Vec::new();
+        for (i, layer) in state.layers.iter().enumerate().filter(|(_, l)| !order::hidden(state, l)) {
+            let Layer::Scene(s) = layer else { continue };
+            let span = pose::span(layer, rate)?;
+            let (first, end) = (span.map_or(0, |s| s.first), span.and_then(|s| s.end).unwrap_or(frames).min(frames));
+            let began = layer.time().map_or(Time::ZERO, |(start, _)| start);
+            // One that is not imported any more is said when it is drawn.
+            out.extend(s.scene.videos().filter(|_| first < end).filter_map(|(_, video)| Some(OnSurface { layer: i, video, media: library.get(&video.media)?, first, end, began })));
+        }
+        Ok(out)
+    }
+
+    /// Of those the ones in frames `first .. end`: their files, the source frame each comes in with, and when.
+    fn live_films(&mut self, film: &Film, first: i64, end: i64) -> Result<Vec<(Source, i64, i64)>> {
+        let mut folders = HashMap::new();
+        let mut out = Vec::new();
+        let films: Vec<OnSurface> = Self::films_of(&film.state, &film.library)?.into_iter().filter(|f| first.max(f.first) < end.min(f.end)).collect();
+        if films.is_empty() {
+            return Ok(out);
+        }
+        // A layer behind a clip that fills the canvas shows nothing.
+        let stacks = timeline::stacks(timeline::of(&film.state)?, &film.library, film.state.canvas, first, end)?;
+        let seats = (first..).zip(&stacks).map(|(k, stack)| order::seats(&film.state, &film.library, stack, k)).collect::<Result<Vec<_>>>()?;
+        for f in films {
+            let Some(video) = f.media.info.video.as_ref() else { continue };
+            let Some(at) = (first.max(f.first)..end.min(f.end)).find(|k| seats[(k - first) as usize][f.layer].is_some()) else { continue };
+            let Ok(file) = self.locate_in(&f.media.info, &mut folders) else { continue };
+            let of = film_source(&f.media.info, video, file);
+            let shows = |k: i64| f.video.frame(&f.media.index, Time::int(k).over(film.frame_rate)?.minus(f.began)?, video.end);
+            let mut last = shows(at)?;
+            out.push((of.clone(), last, at));
+            if f.video.end == crate::solid::End::Loop {
+                // Where it begins again it needs a decoder that stands there, beside the one that comes to its end.
+                for k in at + 1..end.min(f.end) {
+                    let now = shows(k)?;
+                    if now < last {
+                        out.push((of, now, k));
+                        break;
+                    }
+                    last = now;
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The end of what is opened ahead of `frame`.
@@ -621,6 +699,10 @@ impl Workspace {
     /// quick: its footage is in memory, or a decoder has it next.
     pub fn live_soft(&mut self, film: &Film, frame: i64, view: (u32, u32)) -> Result<Option<Arc<Vec<u8>>>> {
         if !(0..film.frames).contains(&frame) {
+            return Ok(None);
+        }
+        // A video on a 3D scene that has to be waited for makes this no quicker.
+        if !self.live_films(film, frame, frame + 1)?.iter().all(|(of, source, _)| self.warm.ready(of, *source) || self.sources.get(&of.name(), *source).is_some()) {
             return Ok(None);
         }
         let shown = self.live_shown(film, frame, frame + 1, true)?;
