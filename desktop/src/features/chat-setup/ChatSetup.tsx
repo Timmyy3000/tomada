@@ -5,7 +5,7 @@ import { Button } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
 import { openPage, type Page } from "../../adapter/host/host";
 import { COMPUTER, isMac } from "../../platform";
-import { useEditor, useEditorApi, type AgentProviderId } from "../../state/store";
+import { chatWorks, useEditor, useEditorApi, type AgentProviderId } from "../../state/store";
 import { closeChatSetup, useChatSetup, type SetupFrom } from "./store";
 import styles from "./ChatSetup.module.css";
 
@@ -67,11 +67,11 @@ const ENTER = isMac ? "Return" : "Enter";
 
 function ChatSetup({ from }: { from: SetupFrom }) {
   const api = useEditorApi();
-  const providers = useEditor((s) => s.agentProviders);
+  const programs = useEditor((s) => s.programs);
+  const used = { claude: useEditor((s) => chatWorks(s, "claude")), codex: useEditor((s) => chatWorks(s, "codex")) };
   const [who, setWho] = useState<AgentProviderId>(() => {
     // With one that works, it's the other that there is something to do for.
-    const { programs } = api.getState();
-    const works = IDS.filter((id) => providers[id].connected && !providers[id].signedOut && programs[id]?.signedIn !== false);
+    const works = IDS.filter((id) => used[id]);
     return from.provider ?? (works.length === 1 ? IDS.find((id) => !works.includes(id))! : "claude");
   });
   const [step, setStep] = useState<Step>(from.provider ? "sign" : "choose");
@@ -92,10 +92,12 @@ function ChatSetup({ from }: { from: SetupFrom }) {
   const [slow, setSlow] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const maker = MAKERS[who];
-  const here = found[who];
+  // Settings has looked already: until it's looked at here, that holds.
+  const seen = { ...programs, ...found };
+  const here = seen[who];
   const body = useRef<HTMLDivElement>(null);
-  /** The chat uses it already, as far as is known. */
-  const works = (id: AgentProviderId) => providers[id].connected && !providers[id].signedOut && !!found[id]?.signedIn;
+  /** The chat uses it already. Not one that refused the person: its own word says yes all the same. */
+  const works = (id: AgentProviderId) => used[id] && (refusal?.who !== id || refusal.why === "again");
   const working = IDS.filter(works);
 
   const look = useCallback(
@@ -128,7 +130,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
   };
   /** The person says it's done: what they wrote is in the chat again, to send. */
   const trust = () => {
-    api.getState().chatIsReady(who);
+    api.getState().chatIsReady(who, refused === "again");
     finish();
   };
   const latest = useRef(go);
@@ -198,7 +200,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
                   <strong>{MAKERS[id].name}</strong> <span className={styles.by}>{MAKERS[id].known}</span>
                   <span className={styles.needs}>{MAKERS[id].needs}</span>
                 </span>
-                {found[id]?.installed && (refusal?.who !== id || refusal.why === "again") && <span className={styles.there}>{works(id) ? "Connected" : found[id].signedIn ? "Ready" : `On this ${COMPUTER}`}</span>}
+                {(works(id) || (seen[id]?.installed && refusal?.who !== id)) && <span className={styles.there}>{works(id) ? "Connected" : seen[id]?.signedIn ? "Ready" : `On this ${COMPUTER}`}</span>}
               </label>
             ))}
           </div>
@@ -216,7 +218,8 @@ function ChatSetup({ from }: { from: SetupFrom }) {
           <Button
             variant="primary"
             onClick={() => {
-              if (!works(who) || (refused && refused !== "again")) return go(next(here));
+              // On a key of their own, or an old one: what there is to do is what it is for anybody.
+              if (!works(who) || here?.old || here?.signedIn === false) return go(next(here));
               setRefusal({ who, why: "again" });
               go("sign");
             }}

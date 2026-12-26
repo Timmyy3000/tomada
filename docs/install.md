@@ -70,7 +70,7 @@ to Home.
 
 The chat uses your own Claude Code or Codex, and your own account with Anthropic or OpenAI. Tomada doesn't install either
 one. It shows you the line to install it and the line to sign in, and notices when each is done. You find these steps again
-under **Help > Set up the chat**. If yours is installed and signed in already, choose **Connect** beside it in
+under **Help > Set up the chat** and at the top of **Settings > Chat**. If yours is installed and signed in already, choose **Connect** beside it in
 **Settings > Chat**.
 
 It works with Codex 0.178 to 0.180, and asks before it tries a newer one.
