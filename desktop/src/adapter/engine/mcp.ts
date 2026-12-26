@@ -184,11 +184,11 @@ export class McpClient {
    * A tools/list or tools/call passed on as it is, for an agent's MCP client (agent-host/bridge.ts): the engine's
    * result unchanged, a tool error included (isError), so the agent reads it as the engine wrote it.
    */
-  async forward(method: "tools/list" | "tools/call", params: unknown, signal?: AbortSignal): Promise<unknown> {
+  async forward(method: "tools/list" | "tools/call", params: unknown, signal?: AbortSignal, onProgress?: (p: Progress) => void): Promise<unknown> {
     const call = isObj(params) ? params : {};
     const long = method === "tools/call" && LONG_CALLS.has(String(call.name));
     try {
-      return await this.request(method, call, { timeoutMs: long ? LONGEST_CALL_MS : AGENT_CALL_MS, ...(signal ? { signal } : {}) });
+      return await this.request(method, call, { timeoutMs: long ? LONGEST_CALL_MS : AGENT_CALL_MS, ...(signal ? { signal } : {}), ...(onProgress && method === "tools/call" ? { onProgress } : {}) });
     } catch (e) {
       if (!long || !(e instanceof EngineError) || e.code !== "timeout") throw e;
       throw new EngineError("timeout", `${e.message} It was stopped, and what it has done is kept: the same call again goes on where it stopped.`);
