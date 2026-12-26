@@ -111,6 +111,8 @@ class Ba:
     def __call__(self, name, session="cup", limit=900, **params):
         way = ["--session", session]
         if self.walls:
+            # On Windows a program between walls can't ask for the full name of a folder, so it gets no folder at all.
+            params.pop("root", None)
             self.start(session)
             way = ["--session", session, "--socket", self.inside[session][0], "--token", self.inside[session][1], "--no-start"]
         r = self.raw(*way, name, "--json", json.dumps(params), limit=limit)
@@ -155,7 +157,7 @@ def shot(ba, settings, out, first=None, last=None, session="cup", keep=False):
     began, step = time.time(), {}
     ba("session.reset", session, width=settings["width"], height=settings["height"], fps=settings["fps"])
     step["open"] = round(time.time() - began, 2)
-    ba("script.run", session, path=str(shutil.copy(HERE / "cup.js", ba.own / "work")), root=str(ba.own / "work"), params=settings)
+    ba("script.run", session, code=(HERE / "cup.js").read_text(), root=str(ba.own / "work"), params=settings)
     step["scene"] = round(time.time() - began, 2)
     span = {} if first is None else {"frame_start": first, "frame_end": last}
     ba("render.sequence", session, limit=1500, out_dir=str(out), **span)
