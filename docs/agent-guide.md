@@ -268,14 +268,14 @@ render_png {"project":"film.toma","frame":112}
 
 ## 3D
 
-A 3D scene is a layer: a camera, light and parts on the ground. Behind them the footage shows.
+A 3D scene is a layer: camera, light and parts, over the footage.
 
 - **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` takes a part away. A blue cup: `{"parts":{"cup":{"color":"#1d4ed8"}}}`.
 - **A part** is one of: `model` (hash of a .glb from `asset_import` with `kind` `model`; its longest side is made 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
-- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat` (varnish), each of these three from 0 to 1, and `glow`. `round` and `corner` round the edges of a box; `depth` is that of a word or outline.
-- **A picture on it:** `picture`, the hash of a PNG; with `glow` 1 a lit screen. Not a video yet.
+- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat` (varnish), these three 0 to 1, and `glow`. `round`, `corner`: edges of a box; `depth`: of a word or outline.
+- **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front, as wide and high as the part: leave room round a logo. `wrap` true: all round a cup, can or ball. With `glow` 1 a lit screen. Not a video yet.
 - **`camera`:** `eye`, `at`, `fov`, and `blur` for a soft background (0.02). Without `eye` and `at` all is in view.
-- **`ground`:** `kind` `none` (the default), `shadow` (only that, on the footage) or `table` (a round white slab, with `size` and `color`). **`light`:** `strength`, `color`, `turn`.
+- **`ground`:** `kind` `none` (the default), `shadow` (on the footage) or `table` (a round white slab, with `size` and `color`). **`light`:** `strength`, `color`, `turn`.
 - **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `cup.turn`, `cup.color`. `set_shutter` 180 blurs what is fast.
 
 Here `film.toma` is at revision 1 and lasts at least 6 s.
@@ -293,11 +293,11 @@ render_sheet {"project":"film.toma","of":"product"}
 
 **Check:** a large `render_png`. `layer_inspect` says where the parts lie (`outline_bounds`).
 
-**Time:** without a graphics card (a render's reply says so under adapter: software) a 1080p frame takes 3 to 8 s, 10 s of film up to half an hour. Tell the person before a long render.
+**Time:** without a graphics card (a reply says adapter: software) a 1080p frame takes 3 to 8 s, 10 s of film up to half an hour. Say so before.
 
 **Usual mistakes**
-- `color` colours all of a model, coffee and cup: what keeps its colour needs a part of its own.
-- Parts turn each round its own middle: turn the camera, or use one model.
+- `color` colours all of a model: what keeps its colour needs a part of its own.
+- Each part turns round its own middle: turn the camera.
 - A thin thing looks flat from the front: turn it 20 degrees.
 - People, liquids, glass: topic shots.
 

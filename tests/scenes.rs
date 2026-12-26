@@ -181,3 +181,55 @@ fn ground_shadow_words_models_and_pictures() {
     assert!(said.contains("takes no motion"), "{said}");
     assert!(s.refused(json!([{ "op": "set_scene", "layer": "a", "scene": {} }])).contains("changes nothing"));
 }
+
+#[test]
+fn a_picture_lies_right_on_what_is_round() {
+    let mut s = Studio::new("print");
+    // Red and blue above, yellow and nothing below.
+    let rgba: Vec<u8> = (0..64 * 64).flat_map(|i| match (i % 64 < 32, i / 64 < 32) {
+        (true, true) => [255, 0, 0, 255],
+        (false, true) => [0, 0, 255, 255],
+        (true, false) => [255, 255, 0, 255],
+        (false, false) => [0, 0, 0, 0],
+    }).collect();
+    std::fs::write(s.root.join("four.rgba"), rgba).unwrap();
+    ffmpeg(&s.root, &["-f", "rawvideo", "-pix_fmt", "rgba", "-s", "64x64", "-i", "four.rgba", "four.png"]);
+    let picture = s.call("asset_import", json!({ "path": "four.png", "kind": "image" })).unwrap()["hash"].as_str().unwrap().to_string();
+    let named = |[r, g, b]: [u8; 3]| {
+        let (r, g, b) = (r as i32, g as i32, b as i32);
+        match () {
+            _ if r > g + 40 && r > b + 40 => "red",
+            _ if b > r + 40 && b > g + 40 => "blue",
+            _ if r > b + 40 && g > b + 40 => "yellow",
+            _ if g > r + 40 && b > r + 40 => "cyan",
+            _ => "none of them",
+        }
+    };
+    let cup = json!([[0, 0], [0.4, 0], [0.45, 0.05], [0.5, 1], [0.46, 1], [0.42, 0.08], [0, 0.08]]);
+    for thing in [json!({ "shape": "ball" }), json!({ "shape": "cylinder" }), json!({ "profile": cup }), json!({ "shape": "box" })] {
+        for (wrap, turn, glow, wanted) in [
+            (false, 0, 0, ["red", "blue", "yellow", "cyan"]),
+            (false, 0, 1, ["red", "blue", "yellow", "cyan"]),
+            (true, 0, 0, ["red", "blue", "yellow", "cyan"]),
+            // Behind, its right end comes before its left one; without wrap there is nothing.
+            (true, 180, 0, ["blue", "red", "cyan", "yellow"]),
+            (false, 180, 0, ["cyan"; 4]),
+        ] {
+            let flat = thing["shape"] == json!("box");
+            if flat && (wrap || turn != 0) {
+                continue;
+            }
+            let mut part = thing.clone();
+            for (name, value) in [("picture", json!(picture)), ("wrap", json!(wrap)), ("turn", json!([0, turn, 0])), ("glow", json!(glow)), ("color", json!("#10c0c0")), ("rough", json!(1))] {
+                part[name] = value;
+            }
+            s.edit(json!([{ "op": "set_scene", "layer": "a", "scene": { "camera": { "eye": [0, 0.5, 4], "at": [0, 0.5, 0], "fov": 30 }, "parts": { "it": null } } }]));
+            s.edit(json!([{ "op": "set_scene", "layer": "a", "scene": { "parts": { "it": part } } }]));
+            let px = s.frame(0).1;
+            let four = [(-9, -9), (9, -9), (-9, 9), (9, 9)].map(|(x, y)| at(&px, (W as i32 / 2 + x) as usize, (H as i32 / 2 + y) as usize));
+            assert_eq!(four.map(named), wanted, "{thing} wrap {wrap} turn {turn} glow {glow}: {four:?}");
+        }
+    }
+    let said = s.refused(json!([{ "op": "set_scene", "layer": "a", "scene": { "parts": { "it": { "wrap": true } } } }]));
+    assert!(said.contains("wrap takes a picture round"), "{said}");
+}

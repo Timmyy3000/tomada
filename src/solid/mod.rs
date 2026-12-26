@@ -160,9 +160,13 @@ pub struct Part {
     pub coat: f64,
     /// Light of its own: its colour or, with a `picture`, that as a screen shows it.
     pub glow: f64,
-    /// The hash of an imported PNG, over the front and the back.
+    /// The hash of an imported PNG, over the front and the back, or the front of what is round. Where it
+    /// is clear the part's colour shows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picture: Option<String>,
+    /// The picture goes all the way round a profile, ball or cylinder.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub wrap: bool,
 }
 
 impl Default for Part {
@@ -187,6 +191,7 @@ impl Default for Part {
             coat: 0.0,
             glow: 0.0,
             picture: None,
+            wrap: false,
         }
     }
 }
@@ -375,6 +380,9 @@ impl Part {
         if self.model.is_some() && self.picture.is_some() {
             return Err(invalid("a picture goes on a word, outline, profile or shape; a model has its own"));
         }
+        if self.wrap && self.profile.is_none() && !matches!(self.shape, Some(Solid::Ball | Solid::Cylinder)) {
+            return Err(invalid("wrap takes a picture round a profile, ball or cylinder, and nothing else"));
+        }
         self.size.iter().try_for_each(|v| within("size", *v, 0.001, FAR))?;
         within("depth", self.depth, 0.001, FAR)?;
         within("round", self.round, 0.0, FAR)?;
@@ -508,16 +516,13 @@ impl Laid {
             let color = p.color.map(light);
             for piece in pieces {
                 let shown = p.picture.is_some();
-                let mut base = color.map_or(piece.base, |c| [c[0], c[1], c[2], 1.0]);
+                let base = color.map_or(piece.base, |c| [c[0], c[1], c[2], 1.0]);
                 let screen = shown && p.glow > 0.0;
                 let glow = match (p.glow > 0.0, screen) {
                     (false, _) => piece.glow,
                     (true, true) => [p.glow; 3],
                     (true, false) => times([base[0], base[1], base[2]], p.glow),
                 };
-                if screen {
-                    base = [0.0, 0.0, 0.0, 1.0];
-                }
                 things.push(draw::Thing {
                     shape: piece.shape.clone(),
                     place: math::mul(place, piece.place),
@@ -527,7 +532,8 @@ impl Laid {
                     coat: if screen { p.coat.max(0.6) } else { p.coat },
                     glow,
                     screen,
-                    pics: [!screen, true, true, !shown || screen],
+                    print: shown,
+                    pics: [!shown, true, true, !shown],
                 });
             }
         }
@@ -544,6 +550,7 @@ impl Laid {
                 coat: 0.6,
                 glow: times(ground, 0.4),
                 screen: false,
+                print: false,
                 pics: [false; 4],
             });
         }
@@ -671,7 +678,7 @@ impl Part {
                 let lines: Vec<Vec<[f64; 2]>> = lines.iter().map(|c| c.iter().map(|p| [p[0] / side, -p[1] / side]).collect()).collect();
                 mesh::extrude(&lines, self.depth, round(self.depth.min(0.1))).ok_or_else(detailed)?
             }
-            (_, _, Some(line), _) => mesh::lathe(line),
+            (_, _, Some(line), _) => mesh::lathe(line, self.wrap),
             (_, _, _, Some(Solid::Box)) => {
                 let least = w.min(h).min(d);
                 let corner = self.corner.clamp(round(least), w.min(h) / 2.0);
@@ -679,14 +686,14 @@ impl Part {
             }
             (_, _, _, Some(Solid::Ball)) => {
                 let line: Vec<[f64; 2]> = (0..=64).map(|k| k as f64 / 64.0 * 180.0 - 90.0).map(|a| [(math::cosine(a) * 0.5).max(0.0), math::sine(a) * 0.5]).collect();
-                mesh::stretched(mesh::lathe(&line), [w, h, d])
+                mesh::stretched(mesh::lathe(&line, self.wrap), [w, h, d])
             }
             (_, _, _, Some(Solid::Cylinder)) => {
                 let r = round(1.0f64.min(h / w.max(d))).max(1e-4);
                 let bend = |cy: f64, from: f64| (0..=6).map(move |k| from + k as f64 * 15.0).map(move |a| [0.5 - r + r * math::cosine(a), cy + r * math::sine(a)]);
                 let tall = h / w.max(d);
                 let line: Vec<[f64; 2]> = [[0.0, 0.0]].into_iter().chain(bend(r, -90.0)).chain(bend(tall - r, 0.0)).chain([[0.0, tall]]).collect();
-                mesh::stretched(mesh::lathe(&line), [w, h / tall, d])
+                mesh::stretched(mesh::lathe(&line, self.wrap), [w, h / tall, d])
             }
             _ => return Err(invalid("needs exactly one of model, word, outline, profile and shape")),
         };
@@ -698,8 +705,8 @@ impl Part {
             Some(hash) => Some(match pictures.get(hash) {
                 Some(there) => there.clone(),
                 None => {
-                    let image = crate::image::decode_png(&read(hash)?)?;
-                    let pic = glb::small(glb::Pic { width: image.width, height: image.height, data: Arc::unwrap_or_clone(image.data) }, 4096);
+                    let pic = glb::picture(&read(hash)?, u64::MAX).ok_or_else(|| invalid("its picture is not a usable PNG image of at most 8192 pixels a side"))?;
+                    let pic = glb::small(glb::filled(pic), 4096);
                     room.keep(&pic).map_err(invalid)?;
                     let pic = Arc::new(pic);
                     pictures.insert(hash.clone(), pic.clone());
@@ -710,8 +717,8 @@ impl Part {
         let left = room.triangles.checked_sub(mesh.index.len() / 3).zip(room.pieces.checked_sub(1));
         (room.triangles, room.pieces) = left.ok_or_else(|| invalid(format!("the scene has more than {MAX_TRIANGLES} triangles with it")))?;
         let (place, low, high) = stood(&mesh, self.outline.is_some());
-        let made = (&self.word, &self.font, &self.outline, &self.profile, &self.shape, self.size, self.depth, self.round, self.corner, &self.picture);
-        let shape = Shape { key: serde_json::to_string(&made).expect("it serialises"), mesh, pics: [pic.clone(), None, None, pic] };
+        let made = (&self.word, &self.font, &self.outline, &self.profile, &self.shape, self.size, self.depth, self.round, self.corner, &self.picture, self.wrap);
+        let shape = Shape { key: serde_json::to_string(&made).expect("it serialises"), mesh, pics: [pic, None, None, None] };
         Ok(vec![Piece { shape: Arc::new(shape), place, base: [0.7, 0.7, 0.7, 1.0], metal: 0.0, rough: 0.4, glow: [0.0; 3], low, high }])
     }
 }
