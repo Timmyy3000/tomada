@@ -916,9 +916,9 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(pair()).toHaveLength(2);
     const whole = pair().find((c) => c.id === v.id)!;
     for (const c of pair()) expect([c.ramps?.length, speeds(c)]).toEqual([2, [0.25, 1]]);
-    // As much of the file as before, in a longer time.
+    // As much of the file as before, in a longer time: 82.5 frames of the film, which the app shows as 83.
     expect(sourceSpan(whole)[1]).toBeGreaterThan(v.duration - 1);
-    expect(sourceSpan(whole)[1]).toBeLessThanOrEqual(v.duration + 1e-6);
+    expect(sourceSpan(whole)[1]).toBeLessThanOrEqual(v.duration + 0.5);
     expect(whole.duration).toBeGreaterThan(v.duration);
     // Cut at any frame the engine says where the second part begins in the file: that is where the app has it.
     for (const at of [8, 15, 19, 24, 29, 37, 45, 48, 55, 62]) {
