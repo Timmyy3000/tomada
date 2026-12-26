@@ -4,6 +4,8 @@
 //! Everything here is a pure function of its samples, so a preview of a few
 //! samples and a render of the whole programme agree sample for sample.
 
+pub(crate) mod speech;
+
 use crate::limiter::{Highest, Meter, REACH};
 use crate::contract::{KeyEase, KeyValue, Keyframe, Levels, Result, Time, GAIN_DB};
 

@@ -4,6 +4,8 @@
 //! millisecond, as it went into the sum. Later questions, such as what is in
 //! a peak, are answered from those without mixing again.
 
+pub(crate) mod rhythm;
+
 use crate::contract::{ClipLevel, ClipLoudest, Result, Time};
 use crate::limiter::{Meter, REACH};
 use crate::peaks;
@@ -89,6 +91,12 @@ impl Trace {
             self.top = next.top;
         }
         self.broken = self.broken.or(next.broken);
+    }
+
+    /// Largest millisecond peak overlapping a non-empty timeline sample range.
+    pub(crate) fn peak_in(&self, first: i64, end: i64, rate: u32) -> f32 {
+        let at = |ms: i64| (ms - self.from).clamp(0, self.highs.len() as i64) as usize;
+        self.highs[at(millisecond(first, rate))..at(millisecond(end - 1, rate) + 1)].iter().copied().fold(0.0, f32::max)
     }
 
     /// How high it was within a millisecond or so of sample `n`.

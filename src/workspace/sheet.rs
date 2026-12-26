@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+mod visual;
+
 use super::{How, Look, Workspace};
 use crate::contract::*;
 use crate::effects::strip::{Sheet, PAPER};

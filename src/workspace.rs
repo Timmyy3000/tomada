@@ -4246,7 +4246,7 @@ impl Workspace {
     /// given to `each`: the same samples in as much memory as a block takes.
     /// What comes back has no samples of its own.
     #[allow(clippy::too_many_arguments)]
-    fn mix_through(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64, tracks: Option<&[u32]>, factor: f64, clean: bool, mut each: impl FnMut(&[f32]) -> Result<()>) -> Result<Mixed> {
+    fn mix_through(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64, tracks: Option<&[u32]>, factor: f64, clean: bool, mut speech: Option<&mut audio::speech::Meter>, mut each: impl FnMut(&[f32]) -> Result<()>) -> Result<Mixed> {
         let whole = self.job.range;
         let Heard { spans, gains, fades, ducks, silent_tracks } = Self::heard(tl, library, first, end, tracks)?;
         let mut all = Mixed { pcm: Vec::new(), spans, gains, fades, ducks, silent_tracks, sources: AudioReuse { mode: self.mode(clean), reused: 0, decoded: 0 }, heard: Vec::new(), decoded_clips: Vec::new(), traces: Vec::new(), exact: true };
@@ -4261,7 +4261,7 @@ impl Workspace {
                 let to = (at + block).min(end);
                 let share = |s: i64| whole.0 + (whole.1 - whole.0) * (s - first) as f64 / (end - first) as f64;
                 self.job.stage(share(at), share(to));
-                let mut mixed = self.mix(tl, library, at, to, tracks, clean)?;
+                let mut mixed = self.mix(tl, library, at, to, tracks, clean, speech.as_deref_mut())?;
                 if factor != 1.0 {
                     mixed.pcm.iter_mut().for_each(|v| *v = audio::scaled(*v, factor));
                 }
@@ -4309,7 +4309,8 @@ impl Workspace {
     /// Every output sample is a function of the timeline and its own index
     /// alone: nothing carries from one sample to the next, so any range of a
     /// mix equals the same samples of the whole.
-    fn mix(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64, tracks: Option<&[u32]>, clean: bool) -> Result<Mixed> {
+    #[allow(clippy::too_many_arguments)]
+    fn mix(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64, tracks: Option<&[u32]>, clean: bool, mut speech: Option<&mut audio::speech::Meter>) -> Result<Mixed> {
         let track_of: HashMap<&str, u32> = tl.clips.iter().map(|c| (c.id.as_str(), c.track)).collect();
         let clip_db: HashMap<&str, f64> = tl.clips.iter().map(|c| (c.id.as_str(), c.gain_db)).collect();
         let track_db: HashMap<u32, f64> = tl.audio_tracks.iter().map(|t| (t.track, t.gain_db)).collect();
@@ -4323,6 +4324,9 @@ impl Workspace {
         }
         let Heard { spans, gains, fades, ducks, silent_tracks } = Self::heard(tl, library, first, end, tracks)?;
         let count = (end - first).max(0) as usize;
+        if let Some(review) = speech.as_mut() {
+            review.begin(count);
+        }
         let (mut out, mut written) = (vec![0f32; count * 2], vec![false; count]);
         let (mut reused, mut decoded) = (0, 0);
         let job = self.job.clone();
@@ -4368,6 +4372,9 @@ impl Workspace {
                 reused += 1;
             }
             let start = span.first_sample + skip;
+            if let Some(review) = speech.as_mut() {
+                review.source(track_of[span.clip.as_str()], &span.clip, start, &pcm);
+            }
             // Each sample of the clip is multiplied once, by the product of
             // its fades, of the level change over it, of the clip's own
             // level times its track's level, and of its track's duck. Where
@@ -4412,6 +4419,9 @@ impl Workspace {
             }
             traces.push(listen::Trace::new(&span.clip, track_of[span.clip.as_str()], starts[span.clip.as_str()], &pcm, start, tl.audio_rate));
             let at = (start - first) as usize;
+            if let Some(review) = speech.as_mut() {
+                review.add(track_of[span.clip.as_str()], at, &pcm);
+            }
             for (i, frame) in pcm.chunks_exact(2).enumerate() {
                 let o = at + i;
                 if written[o] {
@@ -4423,6 +4433,9 @@ impl Workspace {
                     written[o] = true;
                 }
             }
+        }
+        if let Some(review) = speech {
+            review.finish_block();
         }
         // The master fader multiplies the sum once.
         let master = audio::amplitude(tl.master_gain_db);
@@ -4482,7 +4495,7 @@ impl Workspace {
     /// gives the same samples for the same range.
     #[allow(clippy::too_many_arguments)]
     fn mix_fixed(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64, tracks: Option<&[u32]>, master_gain_db: f64, clean: bool) -> Result<Mixed> {
-        let mut mixed = self.mix(tl, library, first, end, tracks, clean)?;
+        let mut mixed = self.mix(tl, library, first, end, tracks, clean, None)?;
         let factor = audio::amplitude(master_gain_db);
         mixed.pcm.iter_mut().for_each(|v| *v = audio::scaled(*v, factor));
         Ok(mixed)
@@ -4536,7 +4549,7 @@ impl Workspace {
         let (tracks, rate) = (options.tracks.as_deref(), tl.audio_rate);
         let Some(target) = options.loudness_target else {
             let master_gain_db = Self::master(options)?;
-            let mixed = self.mix_through(tl, library, first, end, tracks, audio::amplitude(master_gain_db), options.clean, |pcm| out.write(pcm))?;
+            let mixed = self.mix_through(tl, library, first, end, tracks, audio::amplitude(master_gain_db), options.clean, None, |pcm| out.write(pcm))?;
             return Ok((mixed, master_gain_db, None));
         };
         let ceiling = options.peak_ceiling.unwrap_or(-1.0);
@@ -4545,7 +4558,7 @@ impl Workspace {
         self.job.range.1 = stage.0 + (stage.1 - stage.0) * 0.8;
         let mut take = Take::new((whole_end - whole_first) as usize, rate, scratch, false)?;
         let (mut measured, mut finite) = (audio::Measured::new(rate), true);
-        let mut whole = self.mix_through(tl, library, whole_first, whole_end, tracks, 1.0, options.clean, |pcm| {
+        let mut whole = self.mix_through(tl, library, whole_first, whole_end, tracks, 1.0, options.clean, None, |pcm| {
             measured.push(pcm);
             finite &= pcm.iter().all(|v| v.is_finite());
             take.push(pcm)
@@ -4708,6 +4721,16 @@ impl Workspace {
     /// Measure the loudness and peaks of a range of a revision's mix at a
     /// fixed level. Writes nothing.
     pub fn audio_measure(&mut self, project: &str, options: &MixOptions) -> Result<Loudness> {
+        self.audio_review(project, options, false, false)
+    }
+
+    /// Also compare voice levels with the background on role-labelled tracks.
+    pub fn audio_measure_speech(&mut self, project: &str, options: &MixOptions) -> Result<Loudness> {
+        self.audio_review(project, options, true, false)
+    }
+
+    /// Opt in to either or both reviews during the same mix.
+    pub fn audio_review(&mut self, project: &str, options: &MixOptions, speech: bool, timing: bool) -> Result<Loudness> {
         if options.loudness_target.is_some() || options.peak_ceiling.is_some() || options.limiter {
             return Err(Error::new(Code::InvalidRequest, "audio_measure measures at a fixed level; loudness_target, peak_ceiling and limiter belong to render_audio and render_range"));
         }
@@ -4723,7 +4746,8 @@ impl Workspace {
         let scratch = std::env::temp_dir().join(format!("tomada-mix-{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
         let mut take = Take::new((end - first) as usize, rate, &scratch, false)?;
         let (mut measured, mut finite) = (audio::Measured::new(rate), true);
-        let mixed = self.mix_through(tl, &library, first, end, options.tracks.as_deref(), own, options.clean, |pcm| {
+        let mut review = speech.then(|| audio::speech::Meter::new(tl, first));
+        let mixed = self.mix_through(tl, &library, first, end, options.tracks.as_deref(), own, options.clean, review.as_mut(), |pcm| {
             measured.push(pcm);
             finite &= pcm.iter().all(|v| v.is_finite());
             take.push(pcm)
@@ -4744,7 +4768,9 @@ impl Workspace {
         let mut clips = listen::loudest(&mixed.traces, rate, factor);
         let more_clips = clips.len().saturating_sub(MOST_CLIPS);
         clips.truncate(MOST_CLIPS);
-        Ok(Loudness { revision, state_hash, audio_rate: rate, first_sample: first, end_sample: end, master_gain_db, levels: measured.levels(), peaks, quiet, more_quiet, clips, more_clips, silent_tracks: mixed.silent_tracks, sources: mixed.sources })
+        let speech = review.map(|r| r.report(&mixed.traces, factor, options.tracks.as_deref()));
+        let timing = timing.then(|| listen::rhythm::review(&state, &mixed.traces, first, end, factor)).transpose()?;
+        Ok(Loudness { timing, speech, revision, state_hash, audio_rate: rate, first_sample: first, end_sample: end, master_gain_db, levels: measured.levels(), peaks, quiet, more_quiet, clips, more_clips, silent_tracks: mixed.silent_tracks, sources: mixed.sources })
     }
 
     /// Samples `start_sample .. start_sample + n_samples` of a pinned
@@ -4829,7 +4855,7 @@ impl Workspace {
                 let to = ((at / SOUND_PIECE + 1) * SOUND_PIECE).min(end);
                 let share = |s: i64| (s - start_sample) as f64 / (end - start_sample) as f64;
                 self.job.stage(share(at), share(to));
-                let mixed = self.mix(tl, &library, at, to, tracks, false)?;
+                let mixed = self.mix(tl, &library, at, to, tracks, false, None)?;
                 mode = mixed.sources.mode;
                 heard.extend(mixed.heard);
                 decoded.extend(mixed.decoded_clips);
@@ -5221,9 +5247,9 @@ impl Workspace {
         let (first_sample, end_sample) = (timeline::sample_at_frame(longer, first_frame)?, timeline::sample_at_frame(longer, end_frame)?);
         self.job.stage(0.9, 0.95);
         let (mut pcm_a, mut pcm_b) = (Vec::new(), Vec::new());
-        self.mix_through(tl_a, &library, first_sample, end_sample, None, 1.0, true, |pcm| Ok(pcm_a.extend_from_slice(pcm)))?;
+        self.mix_through(tl_a, &library, first_sample, end_sample, None, 1.0, true, None, |pcm| Ok(pcm_a.extend_from_slice(pcm)))?;
         self.job.stage(0.95, 1.0);
-        self.mix_through(tl_b, &library, first_sample, end_sample, None, 1.0, true, |pcm| Ok(pcm_b.extend_from_slice(pcm)))?;
+        self.mix_through(tl_b, &library, first_sample, end_sample, None, 1.0, true, None, |pcm| Ok(pcm_b.extend_from_slice(pcm)))?;
         self.job.progress(1.0, "done");
         self.job.stage(0.0, 1.0);
         let differs = |i: usize| pcm_a[i * 2].to_bits() != pcm_b[i * 2].to_bits() || pcm_a[i * 2 + 1].to_bits() != pcm_b[i * 2 + 1].to_bits();
@@ -6086,8 +6112,14 @@ impl Workspace {
             Request::CaptionsExport { project, output, revision, overwrite } => out(self.captions_export(&project, &output, revision, overwrite)?),
             Request::RenderPng { only: Some(only), .. } if only.is_empty() => Err(Error::new(Code::InvalidRequest, "only names nothing: give at least one layer or clip, or leave it out for the whole frame")),
             Request::RenderPng { only: Some(_), without, .. } if !without.is_empty() => Err(Error::new(Code::InvalidRequest, "give only or without, not both: two calls make two pictures")),
-            Request::RenderSheet { output: None, picture: Some(false), .. } | Request::RenderPng { output: None, picture: Some(false), .. } => Err(Error::new(Code::InvalidRequest, "give output for a file, or leave picture out to have the picture in the reply")),
-            Request::RenderSheet { project, output, picture, revision, frames, start, end, every, moments, of, region, overwrite, clean } => {
+            Request::RenderSheet { visual: true, project, output, picture, revision, frames, start, end, every, moments, of, region, overwrite, clean } => {
+                if output.is_some() || picture == Some(true) || overwrite {
+                    return Err(Error::new(Code::InvalidRequest, "visual returns measurements only. Leave out output, picture and overwrite, or omit visual for a sheet"));
+                }
+                out(self.visual_review(&project, revision, &Moments { frames, start, end, every, of_kind: moments, of }, region, clean)?)
+            }
+            Request::RenderSheet { visual: false, output: None, picture: Some(false), .. } | Request::RenderPng { output: None, picture: Some(false), .. } => Err(Error::new(Code::InvalidRequest, "give output for a file, or leave picture out to have the picture in the reply")),
+            Request::RenderSheet { visual: false, project, output, picture, revision, frames, start, end, every, moments, of, region, overwrite, clean } => {
                 let look = picture.unwrap_or(output.is_none());
                 out(self.render_sheet(&project, output.as_deref(), look, revision, &Moments { frames, start, end, every, of_kind: moments, of }, region, overwrite, clean)?)
             }
@@ -6118,8 +6150,8 @@ impl Workspace {
             Request::EffectList { project } => out(self.effect_list(project.as_deref())?),
             Request::EffectRead { effect, project } => out(self.effect_read(&effect, project.as_deref())?),
             Request::EffectAllow { project, effect } => out(self.effect_allow(&project, effect.as_deref())?),
-            Request::AudioMeasure { project, revision, start, end, tracks, master_gain_db, clean } => {
-                out(self.audio_measure(&project, &MixOptions { revision, start, end, tracks, master_gain_db, clean, ..MixOptions::default() })?)
+            Request::AudioMeasure { project, revision, start, end, tracks, master_gain_db, clean, speech, timing } => {
+                out(self.audio_review(&project, &MixOptions { revision, start, end, tracks, master_gain_db, clean, ..MixOptions::default() }, speech, timing)?)
             }
         }
     }

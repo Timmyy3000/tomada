@@ -217,6 +217,51 @@ The mix itself is never cached. It is computed on every call.
 
 `render_range` and `render_compare` still decode their sound on every call.
 
+## Check pacing and repeated sound cues
+
+Use `set_track` to label separate sound effects as `effects`. Include the start of each clip and several repetitions in the range.
+
+```json
+{"name":"audio_measure","arguments":{"project":"film.toma","start":0,"end":8,"timing":true}}
+```
+
+The SDK call is `Workspace::audio_review(project, &options, false, true)`. Set both flags to true for speech and timing in one mix. Timing uses existing millisecond peaks. It requires no picture render or additional audio decode.
+
+- Read `entrances` even on a silent timeline. A two-frame clip at 30 fps lasts about 67 ms. `gap_ms` is the spacing between successive starts, regardless of how long clips overlap. Simultaneous starts count as one moment. Durations cover the whole scheduled clip or layer, even outside the range.
+- Compare `attacks` with those starts. A null `picture_ms` means no unambiguous partner. `picture_minus_sound_ms` gives the minimum, median and maximum across pairs. Positive means the picture comes later. A consistent lead or lag may be intentional.
+- `review` names changes worth checking. For example, if the usual offset is −30 ms and `picture_shift_ms` is −150, the sound now arrives 180 ms after the picture. To restore that rhythm with the picture fixed, move the effect clip 150 ms earlier from its existing start. Keep its leading silence. Recheck the same range and compare coverage.
+- `insufficient_pattern` means no pair could be checked against a baseline. `partial_coverage` means some moments or attacks went unpaired. `measured` means the checked pairs stayed below the alert threshold. Always read `checked_pairs` alongside `paired`, `picture_moments` and `effect_attacks`. None of these statuses proves sync.
+
+The report lists the first 32 entrances and 32 attacks and up to 10 changes. Narrow the range when a `more_*` count is positive. Pairing uses the entire requested range. For simultaneous starts, a change names the first ID in sorted order. Inspect the other layers at that frame too.
+
+**Limits.** Video clip and timed layer starts are scheduled events. A split, fade or covered layer may produce no visible change. Hidden tracks and hidden layers are skipped. The check cannot see motion within a shot, identify music beats, or distinguish a whoosh's start from its intended impact. Each selected effects clip starting in range contributes at most one attack. After gain, the first millisecond peak reaching 0.015 full scale starts a 60 ms search for the first crossing of half the local peak.
+
+**Check fast sequences by hand before moving a clip.** If pictures arrive every 200 ms and each click is 150 ms late, the next picture is just 50 ms away. That can reverse the apparent direction of the offset. Inspect unmatched edges, especially when an offset approaches half the spacing. Stacked effects such as a click and whoosh less than 40 ms apart can also go unpaired.
+
+The experimental matcher requires mutual nearest neighbours within 210 ms with at least 40 ms separation from the next candidate in each direction. It compares each pair with the median of 3–8 preceding consecutive pairs using the same media and source start. Unpaired events, a different sound or a deviation greater than 35 ms or one frame (whichever is larger) reset the history. A change of at least 80 ms is flagged before reset. Smaller shifts and gradual drift may appear only in the raw offsets.
+
+## Check speech against the background
+
+Label separate audio tracks with `set_track`. Use `dialogue` or `voiceover` for voices and `music` or `effects` for the background. Ask for the additional check over MCP with
+
+```json
+{"name":"audio_measure","arguments":{"project":"film.toma","start":2,"end":8,"speech":true}}
+```
+
+The Rust SDK equivalent is `Workspace::audio_measure_speech`. Omitting `speech` keeps the usual measurement and reply. The check runs locally while mixing, after clip and track levels, fades and ducking. It uses no transcription, model or second decode.
+
+Read `speech.status` before acting.
+
+- `review` means the background was louder for a sustained stretch. Inspect `passages` for timeline seconds, the worst window's start, its `margin_lu` (voice minus background) and the clips active there. A value of −6 means the voice was 6 LU below the background. Up to four clips per side are listed by peak within 20 dB of that side's highest peak. A listed clip was active and may be unrelated to the problem.
+- `measured` means no sustained stretch met the rule. A single loud hit can still make `minimum_margin_lu` negative.
+- `unknown` means there was insufficient evidence. Read `note`. Use separate sources if speech and music are baked into the same file. Check for missing roles, muted tracks and short or quiet ranges. A role is a label, so the engine cannot detect an incorrectly labelled premix.
+
+Check `timeline_inspect` for voice fades and gain changes at the flagged time first. If the voice level dropped unexpectedly, restore it. Lowering the music alone can clear the warning while leaving both tracks too quiet. If the music is too loud, try a short `set_gain` with a ramp. Recheck the same range and selection after editing. The meter estimates level competition. It cannot tell which words were understood, recognise speech in noise, or separate simultaneous speakers.
+
+**How the experimental check works.** The two stereo sums are K-weighted separately. In each 400 ms window, stepped every 100 ms from the requested start, at least three 100 ms intervals must have both active voice and background. Source activity uses the louder of a fixed energy floor (−42 dB) and a threshold 25 dB below the 80th percentile of above-floor intervals in that voice clip in the range. A quiet source boosted above the fixed floor can also qualify. This heuristic may include noisy rooms or miss soft phrases. It requires both mixed signals above a −70 dB energy floor. Common master gain cancels from the ratio. An alert requires a negative combined margin and at least three intervals with louder background. Adjacent or overlapping alerts merge. The eight worst passages appear in timeline order, with `more_passages` counting the rest.
+
+`windows` counts complete windows, `compared` those with enough overlap, and `low_voice_windows` those excluded because the mixed voice was very low despite source activity and background. A `tracks` filter limits the check to `selected_tracks`. Narrowing a range can change the activity reference and window alignment.
+
 ## Loudness
 
 Loudness is a separate step for the finished programme. It is not part of a preview.

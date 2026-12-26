@@ -145,7 +145,7 @@
         "scale": {"type": "number", "description": "Reply picture size; 1 is every pixel"},
         "without": {"items": {"type": "object"}, "type": "array", "description": "All but these, as in only"} } } },
   { "name": "render_sheet",
-    "description": "Many frames as one sheet in the reply, each with time and frame number; for looking over an animation or cut. Give frames, start/end/every, or moments for the frames that matter, each with why; default 12 spread over the timeline. At most 60.",
+    "description": "Up to 60 labelled frames. Give frames, start/end/every or moments. Default 12 across the timeline.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project"],
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Times are exact seconds, an integer or a fraction string such as \"1/5\", never a decimal."} },
@@ -161,8 +161,9 @@
         "region": {"properties": {"x0": {"type": "integer"}, "x1": {"type": "integer"}, "y0": {"type": "integer"}, "y1": {"type": "integer"}}, "required": ["x0", "y0", "x1", "y1"], "type": "object"},
         "revision": {"type": "integer"},
         "start": {"$ref": "#/$defs/t"},
-        "moments": {"enum": ["cuts", "keys", "all"], "description": "cuts: both sides of each cut, middle of each transition; keys: where keys and motions begin and end"},
-        "of": {"type": "string", "description": "Only the moments of this layer, clip or group"} } } },
+        "visual": {"type":"boolean","description":"Text-only pixel changes. Add of for contribution."},
+        "moments": {"enum": ["cuts", "keys", "all"], "description": "Cut edges and transition middles, or key and motion boundaries"},
+        "of": {"type": "string", "description": "Layer, clip or group for moments. Visual: one layer or video clip"} } } },
   { "name": "layer_inspect",
     "description": "Measure layers as rendered: ink_bounds (tight box, x1/y1 exclusive), outline and line boxes, canvas cut. Text: clusters and ranges. Vector: paths with id, data, paint. With frame: also pose, motion channel values and draw order.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project"],
@@ -346,6 +347,8 @@
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Times are exact seconds, an integer or a fraction string such as \"1/5\", never a decimal."} },
       "properties": {
+        "timing": {"type":"boolean","description":"Picture spacing and sync changes against repeated effects-track hits."},
+        "speech": {"type":"boolean","description":"Check dialogue/voiceover levels against music/effects. Label tracks first."},
         "clean": {"type": "boolean", "description": "Skip the sound cache"},
         "end": {"$ref": "#/$defs/t"},
         "master_gain_db": {"maximum": 24, "minimum": -120, "type": "number"},

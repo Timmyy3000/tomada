@@ -41,6 +41,23 @@ One picture comes back, with the frames small beside each other, from left to ri
 
 `output` and `picture` work as they do for `render_png`.
 
+## Measure the finished picture
+
+With `visual: true`, `render_sheet` returns text only. Leave out `output`, `overwrite` and `picture`. The SDK equivalent is `Workspace::visual_review`.
+
+```json
+{"name":"render_sheet","arguments":{"project":"film.toma","visual":true,"of":"badge","frames":[14,15,16,17,18,19,20,21]}}
+```
+
+If a badge should appear at frame 15, check `target_scheduled`, `target_hidden` and `target_contribution.changed_pixels`. A scheduled, unhidden badge with zero changed pixels through frame 20 makes no difference to the final image in the sampled region. Check the paint order, opacity, position and background. After editing, repeat the same call and verify the frame before the intended entrance too.
+
+- Without `of`, each sample after the first reports `change_from_previous` against the preceding sampled frame. Equal frames can hide motion between them. To check a short movement, request consecutive frames.
+- In visual mode `of` names one layer or video clip. Tomada also renders the same frames without that item to measure its contribution, including changes to effects that depend on the item. This costs a second pass. With no range, frames or moments specified, sampling covers the target's scheduled span, including dissolve extensions. Hidden items still have a schedule. Use an ordinary sheet to select a group.
+- Samples are sorted and deduplicated. The usual 60-frame limit applies. With `moments`, read `why` and follow `next_start` when present. Use `region` to measure a crop in canvas coordinates.
+- Each pixel's delta is the largest absolute difference in red, green or blue on a 0–255 scale. `changed_pixels` counts any difference. `mean_max_delta` averages over the whole region. `peak_channel_delta` is the maximum. To reduce the influence of compression noise, `percent_at_least_16` and `bounds` cover only pixels with a delta of at least 16. Bounds use exclusive right and bottom edges and are null when no pixel meets that threshold.
+
+A small badge may fill less than 1% of the frame even when fully visible. Check its bounds or pass a tight `region`. These measurements cannot establish whether a viewer noticed a change or could read a title.
+
 ## Where an edit put things
 
 `edit_apply` answers with `layers`: each text or vector layer the edit added or changed, those of a changed group and, after a change of the canvas, all of them.

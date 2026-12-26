@@ -2517,6 +2517,9 @@ pub enum Request {
     /// Frames of a timeline as small pictures on one sheet, each with its time.
     RenderSheet {
         project: String,
+        /// Return pixel measurements instead of a contact sheet.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        visual: bool,
         /// As for `RenderPng`: absent, the reply has the picture.
         #[serde(default)]
         output: Option<String>,
@@ -2751,6 +2754,12 @@ pub enum Request {
         master_gain_db: Option<f64>,
         #[serde(default)]
         clean: bool,
+        /// Compare the selected dialogue and voiceover tracks with music and effects.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        speech: bool,
+        /// Inspect picture spacing and repeated effects cues.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        timing: bool,
     },
     /// Check an effect file, compile it and store it in the project. Give
     /// its text as `source`, or the `path` of a `.wgsl` file. Not an edit.
@@ -3294,6 +3303,45 @@ pub struct FrameSheet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
     pub reuse: SheetReuse,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct VisualReview {
+    pub revision: i64,
+    pub state_hash: String,
+    pub frame_rate: Time,
+    pub region: PixelRect,
+    pub target: Option<DrawnItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_hidden: Option<bool>,
+    pub frames: Vec<VisualSample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_start: Option<Time>,
+    pub note: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct VisualSample {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_scheduled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub why: Vec<String>,
+    pub frame: i64,
+    pub time: Time,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_from_previous: Option<PixelChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_contribution: Option<PixelChange>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PixelChange {
+    pub changed_pixels: u64,
+    pub peak_channel_delta: u8,
+    pub mean_max_delta: f64,
+    pub percent_at_least_16: f64,
+    /// Canvas bounds of pixels with a channel delta of at least 16.
+    pub bounds: Option<PixelRect>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -4178,8 +4226,108 @@ pub struct Levels {
     pub sample_peak_dbfs: Option<f64>,
 }
 
+/// Evidence from the selected tracks. A level comparison cannot determine what a listener understood.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SpeechReview {
+    pub status: SpeechStatus,
+    pub note: String,
+    /// Full 400 ms windows inspected and those with enough voice and background activity.
+    pub windows: usize,
+    pub compared: usize,
+    /// When present, only these requested tracks were considered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_tracks: Option<Vec<u32>>,
+    /// Windows excluded because the source was active but the mixed voice was very low.
+    pub low_voice_windows: usize,
+    /// Lowest voice minus background level, including when voice stays above it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_margin_lu: Option<f64>,
+    pub passages: Vec<SpeechPassage>,
+    pub more_passages: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeechStatus {
+    Unknown,
+    Measured,
+    Review,
+}
+
+/// Timeline seconds. Clip IDs describe activity in the worst window, not causation.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SpeechPassage {
+    pub start: Time,
+    pub end: Time,
+    pub worst_start: Time,
+    pub margin_lu: f64,
+    pub active_voice: Vec<String>,
+    pub active_background: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TimingStatus {
+    InsufficientPattern,
+    PartialCoverage,
+    Measured,
+    Review,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TimingReview {
+    pub status: TimingStatus,
+    pub note: String,
+    pub frame_rate: Time,
+    pub entrances: Vec<PictureEntrance>,
+    pub more_entrances: usize,
+    pub picture_moments: usize,
+    pub effect_attacks: usize,
+    pub attacks: Vec<EffectAttack>,
+    pub more_attacks: usize,
+    /// Minimum, median and maximum across all paired moments.
+    pub picture_minus_sound_ms: Option<[i64; 3]>,
+    pub paired: usize,
+    pub checked_pairs: usize,
+    pub changes: Vec<TimingChange>,
+    pub more_changes: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PictureEntrance {
+    pub id: String,
+    pub first_frame: i64,
+    pub duration_frames: i64,
+    pub at_ms: i64,
+    pub gap_ms: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct EffectAttack {
+    pub effect: String,
+    pub sound_ms: i64,
+    pub picture_ms: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TimingChange {
+    pub picture: String,
+    pub picture_ms: i64,
+    pub effect: String,
+    pub effect_start_sample: i64,
+    pub sound_ms: i64,
+    pub prior_pairs: usize,
+    pub prior_picture_minus_sound_ms: i64,
+    /// Positive when the picture is later relative to sound than before.
+    pub picture_shift_ms: i64,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Loudness {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<TimingReview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech: Option<SpeechReview>,
     pub revision: i64,
     pub state_hash: String,
     pub audio_rate: u32,

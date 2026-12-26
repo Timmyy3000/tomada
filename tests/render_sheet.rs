@@ -300,3 +300,98 @@ fn what_no_picture_shows_does_not_stop_a_sheet() {
     let e = call(&mut ws, json!({ "frames": [0, 45, 100] })).unwrap_err();
     assert!(e.message.contains("gone.mkv"), "{}", e.message);
 }
+
+#[test]
+fn visual_measures_video_and_motion_in_canvas_pixels() {
+    let (_root, mut ws) = film("visual");
+    let args = json!({"visual":true,"of":"a","frames":[60,59,59]});
+    let measured = call(&mut ws, args.clone()).unwrap();
+    assert_eq!(frames(&measured), [59, 60]);
+    assert_eq!(measured["target"], json!({"clip":"a"}));
+    assert!(measured["frames"][0]["target_contribution"]["changed_pixels"].as_u64().unwrap() > 0);
+    assert_eq!(measured["frames"][1]["target_contribution"]["changed_pixels"], 0);
+    assert!(measured["frames"][0].get("change_from_previous").is_none());
+    let a = ws.render_frame_pixels_clean(P, None, 59).unwrap().1;
+    let b = ws.render_frame_pixels_clean(P, None, 60).unwrap().1;
+    let count = a.chunks_exact(3).zip(b.chunks_exact(3)).filter(|(a, b)| a != b).count();
+    assert_eq!(measured["frames"][1]["change_from_previous"]["changed_pixels"], count);
+    let mut clean = args;
+    clean["clean"] = json!(true);
+    assert_eq!(call(&mut ws, clean).unwrap(), measured);
+    let global = call(&mut ws, json!({"visual":true,"frames":[59,60]})).unwrap();
+    assert_eq!(global["frames"][1]["change_from_previous"], measured["frames"][1]["change_from_previous"]);
+    assert!(global["frames"][1].get("target_contribution").is_none());
+    for bad in [
+        json!({"visual":true,"output":"missing.png"}),
+        json!({"visual":true,"picture":true}),
+        json!({"visual":true,"of":"missing"}),
+    ] {
+        assert!(call(&mut ws, bad).is_err());
+    }
+}
+
+#[test]
+fn visual_detects_a_covered_layer_and_rechecks_after_edit() {
+    let dir = std::env::temp_dir().join(format!("tomada-visual-cover-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = Root(dir.canonicalize().unwrap());
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, 64, 36, Time::int(30), None).unwrap();
+    let ops: Vec<Op> = serde_json::from_value(json!([
+        {"op":"add_vector","id":"badge","path":"M0 0H20V10H0Z","fill":"#ffffff","x":10,"y":10,"start":"1/10","duration":1},
+        {"op":"add_vector","id":"wipe","path":"M0 0H64V36H0Z","fill":"#000000","start":0,"duration":"1/5"}
+    ]))
+    .unwrap();
+    ws.edit_apply(P, 0, &ops, None, None).unwrap();
+    let ask = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"render_sheet","arguments":{"project":P,"visual":true,"of":"badge","frames":[2,3,4,5,6,7],"region":{"x0":12,"y0":12,"x1":16,"y1":17}}}});
+    let before = tomada::mcp::handle(&mut ws, &ask).unwrap()["result"].clone();
+    assert_eq!(before["isError"], false, "{before}");
+    assert_eq!(before["content"].as_array().unwrap().len(), 1);
+    let t = &before["structuredContent"]["frames"];
+    for sample in &t.as_array().unwrap()[..4] {
+        assert_eq!(sample["target_contribution"]["changed_pixels"], 0);
+        assert!(sample["target_contribution"]["bounds"].is_null());
+    }
+    assert_eq!(
+        t[4]["target_contribution"],
+        json!({"changed_pixels":20,"peak_channel_delta":255,"mean_max_delta":255.0,"percent_at_least_16":100.0,"bounds":{"x0":12,"y0":12,"x1":16,"y1":17}})
+    );
+    assert_eq!(t[5]["change_from_previous"]["changed_pixels"], 0);
+    let fix: Op = serde_json::from_value(json!({"op":"set_layer","layer":"wipe","duration":"1/10"})).unwrap();
+    ws.edit_apply(P, 1, &[fix], None, None).unwrap();
+    let after = tomada::mcp::handle(&mut ws, &ask).unwrap();
+    assert_eq!(after["result"]["structuredContent"]["frames"][1]["target_contribution"]["changed_pixels"], 20);
+    let mut pinned = ask;
+    pinned["params"]["arguments"]["revision"] = json!(1);
+    assert_eq!(
+        tomada::mcp::handle(&mut ws, &pinned).unwrap()["result"]["structuredContent"],
+        before["structuredContent"]
+    );
+}
+
+#[test]
+fn visual_defaults_to_the_target_even_when_brief_or_hidden() {
+    let (_root, mut ws) = film("brief");
+    let ops: Vec<Op> = serde_json::from_value(json!([
+        {"op":"add_vector","id":"flash","path":"M0 0H50V50H0Z","fill":"#ffffff","start":"7/30","duration":"1/15"},
+        {"op":"add_transition","id":"cross","transition":"dissolve","from":"a","to":"b","before":"1/2","after":"1/2"}
+    ]))
+    .unwrap();
+    ws.edit_apply(P, 1, &ops, None, None).unwrap();
+    let ask = json!({"visual":true,"of":"flash"});
+    let brief = call(&mut ws, ask.clone()).unwrap();
+    assert_eq!(frames(&brief), [7, 8]);
+    assert_eq!(brief["target_hidden"], false);
+    assert_eq!(brief["frames"][0]["target_scheduled"], true);
+    assert!(brief["frames"][0]["target_contribution"]["changed_pixels"].as_u64().unwrap() > 0);
+    let at = call(&mut ws, json!({"visual":true,"of":"a","moments":"cuts"})).unwrap();
+    let middle = at["frames"].as_array().unwrap().iter().find(|f| f["frame"] == 60).unwrap();
+    assert_eq!(middle["target_scheduled"], true);
+    assert_eq!(middle["why"], json!(["middle of cross"]));
+    assert!(middle["target_contribution"]["changed_pixels"].as_u64().unwrap() > 0);
+    let hide: Op = serde_json::from_value(json!({"op":"set_layer","layer":"flash","hidden":true})).unwrap();
+    ws.edit_apply(P, 2, &[hide], None, None).unwrap();
+    let hidden = call(&mut ws, ask).unwrap();
+    assert_eq!(hidden["target_hidden"], true);
+    assert_eq!(hidden["frames"][1]["target_contribution"]["changed_pixels"], 0);
+}
