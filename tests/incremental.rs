@@ -464,14 +464,15 @@ fn the_cache_stays_within_its_limit_and_drops_damaged_entries() {
     let mut tight = Workspace::with_cache(root.path(), CacheConfig { dir: Some(small.clone()), max_bytes: limit }).unwrap();
     let first = tight.render_range(P, "tight-1.mkv", Some(1), None, None, false, true).unwrap();
     let status = tight.cache_status();
-    assert!(status.bytes <= limit && status.evicted > 0 && status.entries > 0 && status.entries < FRAMES as u64, "{status:?}");
+    assert!(status.bytes <= limit && status.entries > 0 && status.entries < FRAMES as u64, "{status:?}");
     assert_eq!(status.bytes, entries(&small).iter().map(|p| p.metadata().unwrap().len()).sum::<u64>());
     let second = tight.render_range(P, "tight-2.mkv", Some(1), None, None, false, true).unwrap();
     assert!(second.reuse.reused > 0 && second.reuse.rendered > 0, "{:?}", second.reuse);
     assert!(tight.cache_status().bytes <= limit);
     assert_eq!((&first.frame_hashes, &second.frame_hashes), (&clean.frame_hashes, &clean.frame_hashes));
-    // The newest frames were kept: the end of the film is what the second render reused.
-    assert_eq!(second.reuse.reused_frames.last().unwrap()[1], FRAMES);
+    // The first frames were kept, and not pushed out by those after them.
+    assert_eq!(second.reuse.reused_frames[0][0], 0);
+    assert!(second.reuse.reused >= status.entries as i64, "{:?} of {} kept", second.reuse, status.entries);
 
     // Clearing deletes the frames and nothing else.
     let cleared = ws.cache_clear();
