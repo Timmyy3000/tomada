@@ -181,14 +181,14 @@ pub fn valid_value(param: EffectParam, value: KeyValue) -> Result<KeyValue> {
     };
     let (lo, hi) = range(param)?;
     match (kind, value) {
-        (Param::Position, KeyValue::Number(_) | KeyValue::Color(_)) => Err(invalid(
+        (Param::Position, KeyValue::Number(_) | KeyValue::Color(_) | KeyValue::Name(_)) => Err(invalid(
             "a mask position key is a point: { \"x\": .., \"y\": .. }, in the units of the mask's x and y",
         )),
         (Param::Position | Param::Scale, KeyValue::Point { x, y }) => Ok(KeyValue::Point {
             x: within(x, lo, hi)?,
             y: within(y, lo, hi)?,
         }),
-        (_, KeyValue::Point { .. } | KeyValue::Color(_)) => Err(invalid(format!("a mask {} key is a number", param.as_str()))),
+        (_, KeyValue::Point { .. } | KeyValue::Color(_) | KeyValue::Name(_)) => Err(invalid(format!("a mask {} key is a number", param.as_str()))),
         (_, KeyValue::Number(v)) => Ok(KeyValue::Number(within(v, lo, hi)?)),
     }
 }
@@ -552,6 +552,7 @@ fn vector(m: &Mask, svg: &str) -> Vector {
         opacity: 1.0,
         paths: Vec::new(),
         motion: None,
+        figure: None,
         staging: Default::default(),
     }
 }
@@ -569,7 +570,9 @@ fn path_doc(d: &str) -> Doc {
             stroke: None,
             clips: Default::default(),
             folds: Vec::new(),
+            part: None,
         }],
+        parts: Vec::new(),
     }
 }
 

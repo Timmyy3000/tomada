@@ -788,7 +788,10 @@ pub(crate) fn judge(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<()
         Op::SetLayer {
             layer, group: Some(Some(_)), ..
         }
-        | Op::UpdatePath { layer, .. } => one(layer),
+        | Op::UpdatePath { layer, .. }
+        | Op::SetFigure { layer, .. }
+        | Op::SetKeyframes { layer: Some(layer), part: Some(_), .. }
+        | Op::SetKeyframes { layer: Some(layer), property: Animated::Pose, .. } => one(layer),
         Op::SetKeyframe {
             layer: Some(layer),
             property: Animated::Scale,

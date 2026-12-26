@@ -630,6 +630,7 @@ pub(crate) fn valid_key_value(property: Animated, param: Option<EffectParam>, va
         (Animated::Effect, KeyValue::Number(v)) => KeyValue::Number(within("effect", v, f64::MIN, f64::MAX)?),
         (Animated::Effect, KeyValue::Point { x, y }) => KeyValue::Point { x: within("effect x", x, f64::MIN, f64::MAX)?, y: within("effect y", y, f64::MIN, f64::MAX)? },
         (Animated::Effect, KeyValue::Color(c)) => KeyValue::Color(c),
+        (Animated::Trim | Animated::Shape | Animated::Pose, _) | (_, KeyValue::Name(_)) => return Err(invalid("trim, shape and pose are of a part of a vector layer: name layer and part")),
         (_, KeyValue::Point { .. } | KeyValue::Color(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
         (Animated::Scale, KeyValue::Number(v)) => KeyValue::Number(within("scale", v, MIN_SCALE, MAX_SCALE)?),
         (Animated::Rotation, KeyValue::Number(v)) => KeyValue::Number(within("rotation", v, -MAX_ROTATION, MAX_ROTATION)?),
@@ -650,7 +651,7 @@ pub(crate) fn held_key_value(c: &Clip, lane: &Keyframes, value: KeyValue, check:
         (Animated::Rotation, _) => (-MAX_ROTATION, MAX_ROTATION),
         (Animated::Opacity, _) => (0.0, 1.0),
         (Animated::Gain, _) => GAIN_DB,
-        (Animated::Mask, None) | (Animated::Number, _) => return Ok(value),
+        (Animated::Mask, None) | (Animated::Number | Animated::Trim | Animated::Shape | Animated::Pose, _) => return Ok(value),
     };
     Ok(match value {
         KeyValue::Number(v) => KeyValue::Number(v.clamp(lo, hi) + 0.0),
@@ -1256,6 +1257,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
     if let Some(done) = mask::apply(state, op, check)? {
         return Ok(done);
     }
+    if let Some(done) = crate::figure::apply(state, op, check)? {
+        return Ok(done);
+    }
     if let Some(done) = staging::apply(state, op, rev, index_in_batch, check)? {
         return Ok(done);
     }
@@ -1546,7 +1550,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
         Op::AddVector { id, index, svg, path: _, fill: _, x, y, scale, opacity, paths, motion, start, start_on, duration, below_track, group } => {
             let (id, index) = new_layer_id(state, id, "vector", rev, index_in_batch, index)?;
             validate_motion(state, motion, LayerKind::Vector)?;
-            let v = Vector { kind: VectorKind::Vector, id: id.clone(), svg: svg.clone(), x: *x, y: *y, scale: *scale, opacity: *opacity, paths: paths.clone(), motion: motion.clone(), staging: staged(state, (*start, start_on), *duration, *below_track, group)? };
+            let v = Vector { kind: VectorKind::Vector, id: id.clone(), svg: svg.clone(), x: *x, y: *y, scale: *scale, opacity: *opacity, paths: paths.clone(), motion: motion.clone(), figure: None, staging: staged(state, (*start, start_on), *duration, *below_track, group)? };
             validate_vector(&v, check)?;
             let stored = add_vector_op(&v, index);
             let layer = Layer::Vector(v);
@@ -2461,10 +2465,13 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let lane = lane_of(c, *property, effect, param)?;
             let l = find_lane(c, &lane).ok_or_else(|| invalid(format!("{property:?} of clip {clip:?} has no keys to clear").to_lowercase()))?;
             let gone = c.keyframes.remove(l);
-            let inverse = Op::SetKeyframes { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1.clone(), param: lane.2, keys: gone.keys };
+            let inverse = Op::SetKeyframes { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1.clone(), param: lane.2, keys: gone.keys, part: None, repeat: None };
             Ok((Op::ClearKeyframes { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1, param: lane.2 }, inverse))
         }
-        Op::SetKeyframes { clip: Some(clip), layer: _, property, effect, param, keys } => {
+        Op::SetKeyframes { clip: Some(clip), layer: _, property, effect, param, keys, part, repeat } => {
+            if part.is_some() || repeat.is_some() {
+                return Err(invalid("part and repeat are for a vector layer"));
+            }
             let tl = timeline(state)?;
             let i = find_clip(tl, clip)?;
             let c = &mut tl.clips[i];
@@ -2488,7 +2495,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             valid_keyframes(c)?;
             valid_effects(c)?;
-            let whole = |keys: Vec<Keyframe>| Op::SetKeyframes { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1.clone(), param: lane.2, keys };
+            let whole = |keys: Vec<Keyframe>| Op::SetKeyframes { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1.clone(), param: lane.2, keys, part: None, repeat: None };
             Ok((whole(new), whole(before)))
         }
         Op::RemoveClip { id, alone: _ } => {
@@ -2502,6 +2509,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             };
             Ok((Op::RemoveClip { id: id.clone(), alone: false }, inverse))
         }
+        Op::SetPlot { .. } => Err(invalid("set_plot comes to other edits; it is not one itself")),
         Op::TakeOut { .. } => Err(invalid("take_out comes to other edits; it is not one itself")),
         Op::SetSpeed { .. } => Err(invalid("set_speed comes to other edits; it is not one itself")),
         Op::ReplaceClips { clips } => replace_clips(timeline(state)?, clips, check),
@@ -2556,6 +2564,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             Ok((op.clone(), set_gain_op(clip, g)))
         }
         Op::SetMask { .. } | Op::SetLayer { .. } | Op::RestoreLayer { .. } | Op::AddEffect { .. } | Op::UpdateEffect { .. } | Op::RemoveEffect { .. } | Op::SetKeyframe { .. } | Op::MoveKeyframe { .. } | Op::RemoveKeyframe { .. } | Op::ClearKeyframes { .. } | Op::SetKeyframes { .. } => unreachable!("mask::apply and staging::apply answer these first"),
+        Op::SetFigure { .. } => unreachable!("figure::apply answers it first"),
         Op::SetShutter { .. } => unreachable!("shutter::apply answers it first"),
         Op::SetGroup { .. } | Op::MoveGroup { .. } | Op::TrimGroup { .. } | Op::RenameGroup { .. } | Op::RemoveGroup { .. } | Op::ShiftBeside { .. } | Op::GroupRange { .. } | Op::RestoreLayers { .. } => unreachable!("groups::apply answers these first"),
         Op::SetMoment { .. } | Op::RemoveMoment { .. } | Op::FollowMoments { .. } => crate::moments::apply(state, op),
@@ -2664,7 +2673,7 @@ mod tests {
                 scale: 3.0,
                 opacity: 0.5,
                 paths: vec![PathEdit { path: "p".into(), d: Some("M0 0H1".into()), fill: Some("none".into()), opacity: Some(0.5) }],
-                motion: motion(),
+                motion: motion(), figure: None,
                 staging: staging(),
             }),
         ];

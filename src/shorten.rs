@@ -343,6 +343,18 @@ fn words(id: &str, times: Vec<Time>) -> Result<Op> {
     serde_json::from_value(op).map_err(|e| invalid(e.to_string()))
 }
 
+/// Keys that name poses or shapes, at the same moments of the film. Of those that come to one moment the last stands.
+fn by_name(keys: &[Keyframe], from: Time, gone: &Gone) -> Result<Vec<Keyframe>> {
+    let start = gone.now(from)?;
+    let mut out: Vec<Keyframe> = Vec::new();
+    for k in keys {
+        let at = gone.now(from.plus(k.at)?)?.minus(start)?;
+        out.retain(|o| o.at != at);
+        out.push(Keyframe { at, ..*k });
+    }
+    Ok(out)
+}
+
 /// A layer's new time and keys.
 fn layer(l: &Layer, gone: &Gone, rate: Time, check: &dyn AssetCheck, out: &mut Vec<Op>) -> Result<()> {
     // One without a time of its own is there from the start on.
@@ -358,7 +370,18 @@ fn layer(l: &Layer, gone: &Gone, rate: Time, check: &dyn AssetCheck, out: &mut V
         for lane in &s.keyframes {
             let new = keys(lane, from, gone, rate, &|v| held(&s.effects, lane, v, check))?;
             if new != *lane {
-                out.push(Op::SetKeyframes { clip: None, layer: Some(id.clone()), property: lane.property, effect: lane.effect.clone(), param: lane.param, keys: new.keys });
+                out.push(Op::SetKeyframes { clip: None, layer: Some(id.clone()), property: lane.property, effect: lane.effect.clone(), param: lane.param, keys: new.keys, part: None, repeat: None });
+            }
+        }
+    }
+    if let Layer::Vector(crate::contract::Vector { figure: Some(f), .. }) = l {
+        for (part, lane) in f.lanes() {
+            let new = match lane.property {
+                Animated::Pose | Animated::Shape => by_name(&lane.keys, from, gone)?,
+                _ => keys(&lane, from, gone, rate, &Ok)?.keys,
+            };
+            if new != lane.keys {
+                out.push(Op::SetKeyframes { clip: None, layer: Some(id.clone()), property: lane.property, effect: None, param: None, keys: new, part, repeat: None });
             }
         }
     }

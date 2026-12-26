@@ -245,7 +245,7 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
             Layer::Text(t) => format!("text {:?}", t.text),
             Layer::Vector(_) => "the vector layer".to_string(),
         };
-        let moves = matches!(layer, Layer::Text(t) if t.motion.is_some()) || matches!(layer, Layer::Vector(v) if v.motion.is_some());
+        let moves = matches!(layer, Layer::Text(t) if t.motion.is_some()) || matches!(layer, Layer::Vector(v) if v.motion.is_some() || v.figure.is_some());
         note(&mut report.dropped, layer.id(), format!("{what}{} is not part of a cuts-only export", if moves { " and its motion" } else { "" }));
     }
     if state.background.is_some() {

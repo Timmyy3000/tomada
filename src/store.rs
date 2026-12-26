@@ -1051,8 +1051,9 @@ impl AssetCheck for Check<'_> {
     fn place_vector(&self, v: &Vector, outer: f64) -> Result<()> {
         let doc = svg::parse(&asset_bytes(self.0, &v.svg)?)?;
         let placed = svg::place(&doc, v)?;
+        crate::figure::judge(&doc, v)?;
         // Keys may draw it larger than it rests: judge it at that size too.
-        let largest = crate::staging::largest_scale(&v.staging) * outer;
+        let largest = crate::staging::largest_scale(&v.staging) * outer * v.figure.as_ref().map_or(1.0, |f| f.largest(&doc));
         if largest > 1.0 {
             svg::judge(&doc, &Vector { scale: v.scale * largest, ..v.clone() })?;
         }
@@ -1247,7 +1248,11 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], bat
             None => op,
         };
         // An edit of a linked clip is one of each it is linked with.
-        let steps = match links.spread(&state, op, revision, i, &Check(&tx)) {
+        let spread = match op {
+            Op::SetPlot { group, asked } => plotted(&tx, &state, group, asked),
+            _ => links.spread(&state, op, revision, i, &Check(&tx)),
+        };
+        let steps = match spread {
             Ok(steps) => steps,
             // Seen before anything was changed.
             Err(e) if state::unchanged(&e) => {
@@ -1380,6 +1385,18 @@ fn with_file(tx: &Connection, op: &Op) -> Result<Option<Op>> {
         (*left, *top) = (x + corner.0 * scale, y + corner.1 * scale);
     }
     Ok(Some(made))
+}
+
+/// The edits a graph comes to, with its drawings in the project.
+fn plotted(tx: &Connection, state: &State, group: &str, asked: &crate::plot::Asked) -> Result<Vec<crate::links::Step>> {
+    let embed = |file: &str| Ok(embed(tx, "graph.svg", AssetKind::Svg, file.as_bytes())?.hash);
+    let ops = crate::plot::steps(state, group, asked, |hash| asset_bytes(tx, hash), embed)?;
+    ops.into_iter()
+        .map(|op| {
+            let op = with_file(tx, &op)?.unwrap_or(op);
+            Ok(crate::links::Step { op: with_fonts(tx, &op)?.unwrap_or(op), partner: None })
+        })
+        .collect()
 }
 
 /// A line of text whose fonts are given by name: the same op with their

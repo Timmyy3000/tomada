@@ -17,7 +17,7 @@ const NEW: usize = 20;
 pub(super) fn ops(asked: &[Op], commit: &Commit, seen: Option<&Seen>) -> Option<Value> {
     // What moments did is in the notes; its stored form is for the engine.
     let row = |op: &Op| if matches!(op, Op::FollowMoments { .. }) { json!({ "op": "follow_moments" }) } else { json!(op) };
-    if !asked.iter().any(|op| matches!(op, Op::TakeOut { .. })) {
+    if !asked.iter().any(|op| matches!(op, Op::TakeOut { .. } | Op::SetPlot { .. })) {
         if commit.ops.iter().any(|op| matches!(op, Op::FollowMoments { .. })) {
             return Some(commit.ops.iter().map(row).collect());
         }
@@ -34,6 +34,13 @@ pub(super) fn ops(asked: &[Op], commit: &Commit, seen: Option<&Seen>) -> Option<
         let until = at + came_of[at..].iter().take_while(|n| **n == i).count();
         let steps = &commit.ops[at..until];
         at = until;
+        if matches!(asked[i], Op::SetPlot { .. }) {
+            let made: Vec<&String> = steps.iter().filter_map(|op| if let Op::AddText { id: Some(id), .. } | Op::AddVector { id: Some(id), .. } = op { Some(id) } else { None }).collect();
+            let mut one = row(&asked[i]);
+            one["layers"] = json!(made);
+            out.push(one);
+            continue;
+        }
         if !matches!(asked[i], Op::TakeOut { .. }) {
             out.extend(steps.iter().map(row));
             continue;

@@ -126,6 +126,15 @@ pub struct SvgPath {
     /// It shows only inside all of them.
     pub clips: Arc<Vec<ClipPath>>,
     pub folds: Folds,
+    /// The part it is, or the innermost it is in, by its place in [`Doc::parts`].
+    pub part: Option<usize>,
+}
+
+/// An element with an id: it and all in it can move as one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub id: String,
+    pub inside: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -151,6 +160,8 @@ pub struct Doc {
     pub view: [f64; 4],
     /// In paint order.
     pub paths: Vec<SvgPath>,
+    /// What is round a part comes before it.
+    pub parts: Vec<Node>,
 }
 
 fn unsupported(msg: impl Into<String>) -> Error {
@@ -736,6 +747,31 @@ impl Placed {
         making.work.take(stroke::work(&lines, &pen))?;
         Ok(Some(stroke::outline_through(lines, &pen, pose.map_sized())))
     }
+
+    /// The path, or `cmds` instead, filled where `map` carries it, `size` times as large at most.
+    pub fn fill_through(&self, cmds: Option<&[Cmd]>, map: Affine, size: f64, making: &mut Making) -> Result<Shape> {
+        if let Some(part) = self.clipped(None, map, size, making)? {
+            return Ok(part);
+        }
+        let (cmds, m) = (cmds.unwrap_or(&self.cmds), compose(map, self.matrix));
+        making.count(cmds, m, None)?;
+        Ok(shape_through(cmds, m, None))
+    }
+
+    /// The first `fraction` of its stroke, the same way.
+    pub fn stroke_through(&self, cmds: Option<&[Cmd]>, map: Affine, size: f64, fraction: f64, making: &mut Making) -> Result<Shape> {
+        let Some(s) = self.stroke.as_ref().filter(|_| fraction > 0.0) else { return Ok(Shape::new()) };
+        if let Some(part) = self.clipped(Some(fraction), map, size, making)? {
+            return Ok(part);
+        }
+        let (cmds, m) = (cmds.unwrap_or(&self.cmds), compose([size, 0.0, 0.0, size, 0.0, 0.0], self.matrix));
+        making.count(cmds, m, None)?;
+        let lines = stroke::flatten(&moved(cmds, m));
+        let lines = if fraction >= 1.0 { lines } else { stroke::trim(&lines, fraction * stroke::length(&lines)) };
+        let pen = s.pen.sized(size);
+        making.work.take(stroke::work(&lines, &pen))?;
+        Ok(stroke::outline_through(lines, &pen, compose(map, [1.0 / size, 0.0, 0.0, 1.0 / size, 0.0, 0.0])))
+    }
 }
 
 /// One path of a vector layer with the layer's edits applied, on the canvas.
@@ -984,7 +1020,7 @@ mod tests {
     fn dashes_are_placed_with_their_path() {
         let ink = |more: &str| {
             let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 10"><path d="M0 5h100" fill="none" stroke="#000" stroke-width="2" {more}/></svg>"##);
-            let v = Vector { kind: crate::contract::VectorKind::Vector, id: "v".into(), svg: String::new(), x: 0.0, y: 0.0, scale: 2.0, opacity: 1.0, paths: Vec::new(), motion: None, staging: Default::default() };
+            let v = Vector { kind: crate::contract::VectorKind::Vector, id: "v".into(), svg: String::new(), x: 0.0, y: 0.0, scale: 2.0, opacity: 1.0, paths: Vec::new(), motion: None, figure: None, staging: Default::default() };
             place(&parse(svg.as_bytes()).unwrap(), &v).map(|p| {
                 let s = p[0].stroke.as_ref().unwrap();
                 let edges = |shape: &Shape| {
@@ -1011,7 +1047,7 @@ mod tests {
         let rects: String = (0..200).map(|i| format!(r##"<rect x="{}" y="{}" width="9" height="9" stroke="red"/>"##, i % 20 * 10, i / 20 * 10)).collect();
         let curves: String = (0..300).map(|i| format!("M{} {}c9 -9 30 40 60 0z", i % 20 * 10, i / 20 * 7)).collect();
         let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><clipPath id="c"><path d="{curves}"/></clipPath><g clip-path="url(#c)">{rects}</g></svg>"##);
-        let v = Vector { kind: crate::contract::VectorKind::Vector, id: "v".into(), svg: String::new(), x: 0.0, y: 0.0, scale: 1.0, opacity: 1.0, paths: Vec::new(), motion: None, staging: Default::default() };
+        let v = Vector { kind: crate::contract::VectorKind::Vector, id: "v".into(), svg: String::new(), x: 0.0, y: 0.0, scale: 1.0, opacity: 1.0, paths: Vec::new(), motion: None, figure: None, staging: Default::default() };
         let placed = place(&parse(svg.as_bytes()).unwrap(), &v).unwrap();
         let frame = |scale: f64, turned: f64| {
             let mut making = Making::frame();

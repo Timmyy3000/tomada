@@ -13,6 +13,8 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Moments](#moments): keep titles, shakes and level dips on a word, also after a new take
 - [Parts of a film](#parts-of-a-film): move, hide, trim or remove a whole stretch with everything in it
 - [Titles and motion](#titles-and-motion): text, keyframes, words on the beat, counters, shapes, groups
+- [Characters](#characters): a figure with joints, poses, walking, waving, blinking, a mouth that speaks
+- [Maths graphics](#maths-graphics): a formula as a graph that draws itself, a running value, one shape into another
 - [Captions and speech](#captions-and-speech): what is said, cues, their look, .srt files
 - [Cutouts](#cutouts): a person cut out, soft backgrounds, words behind someone
 - [Sound and loudness](#sound-and-loudness): music under a voice, levels, fades, -14 LUFS
@@ -233,6 +235,66 @@ render_sheet {"project":"film.toma","of":"card"}
 **Usual mistakes**
 - A group faded to 0 stays at 0: a later layer in it is never seen. The reply notes it.
 - Too short to read: allow about a second and a third of a second for each word.
+
+## Characters
+
+One SVG holds the whole figure. Every element with an `id` is a part and takes along what is inside it: a hand goes in its arm's `<g>`.
+
+1. **Draw it** with a viewBox, what lies behind first, limbs hanging down. `asset_import` with `kind` `svg`, then `add_vector`.
+2. **`set_figure`:** `pivot` is a joint in viewBox units: the shoulder, the hip. A pose says how parts lie: `rotation` (degrees clockwise), `position` (a step from where it is drawn), `scale`, `opacity`, `shape`. What it doesn't name is as drawn; `rest` is the drawing.
+3. **`set_keyframes` with `property` `pose`** blends from pose to pose. With `part` too, that part follows poses of its own: legs walk while an arm waves. `repeat` plays the keys so many times.
+4. **One value of a `part`:** `rotation`, `position`, `scale`, `opacity`, `trim` (of a stroke). They go before poses.
+
+- **Walk:** two poses, one leg ahead in each, about 0.4 s a step, and `position` keys without `part`.
+- **Blink:** `scale` `{"x":1,"y":0.1}` of the eyes for a tenth of a second.
+- **Mouth:** give its path `shapes`. `transcribe` says when each word is: a key for each syllable by its vowel, `rest` for m, b, p and pauses.
+
+Here `film.toma` is at revision 1. `pip.svg` has the parts `arm-r`, `leg-l`, `leg-r`, `eyes` and `mouth`, in a viewBox of 200 by 300.
+
+```
+asset_import {"project":"film.toma","path":"pip.svg","kind":"svg"}
+edit_apply {"project":"film.toma","expected_revision":1,"label":"Pip walks in and waves","ops":[
+  {"op":"add_vector","id":"pip","svg":"<hash of pip.svg>","x":860,"y":500,"scale":1.5,"start":0,"duration":6},
+  {"op":"set_figure","layer":"pip","parts":{"arm-r":{"pivot":{"x":140,"y":130}},"leg-l":{"pivot":{"x":80,"y":200}},"leg-r":{"pivot":{"x":120,"y":200}},"mouth":{"shapes":{"open":"M85 90Q100 85 115 90Q100 120 85 90Z"}}},
+   "poses":{"left":{"leg-l":{"rotation":-25},"leg-r":{"rotation":25}},"right":{"leg-l":{"rotation":25},"leg-r":{"rotation":-25}},"up":{"arm-r":{"rotation":-150}},"out":{"arm-r":{"rotation":-110}}}},
+  {"op":"set_keyframes","layer":"pip","property":"position","keys":[{"at":0,"value":{"x":-320,"y":500}},{"at":"12/5","value":{"x":860,"y":500}}]},
+  {"op":"set_keyframes","layer":"pip","property":"pose","repeat":3,"keys":[{"at":0,"value":"rest"},{"at":"1/5","value":"left"},{"at":"3/5","value":"right"},{"at":"4/5","value":"rest"}]},
+  {"op":"set_keyframes","layer":"pip","part":"arm-r","property":"pose","keys":[{"at":3,"value":"rest"},{"at":"33/10","value":"up"},{"at":"36/10","value":"out"},{"at":"39/10","value":"up"},{"at":"42/10","value":"rest","ease":"smooth"}]},
+  {"op":"set_keyframes","layer":"pip","part":"eyes","property":"scale","keys":[{"at":2,"value":1},{"at":"21/10","value":{"x":1,"y":0.1}},{"at":"22/10","value":1}]},
+  {"op":"set_keyframes","layer":"pip","part":"mouth","property":"shape","keys":[{"at":3,"value":"rest"},{"at":"31/10","value":"open"},{"at":"33/10","value":"rest"}]}]}
+render_sheet {"project":"film.toma","frames":[6,18,63,99,108]}
+```
+
+**Usual mistakes**
+- No `pivot`: the part turns about its own middle, and the arm comes off.
+- A layer for each limb: they don't hang together, and every change is to all of them.
+
+## Maths graphics
+
+**A graph** is one operation: `set_plot` with a `group`, a name for it, and `y`, the formula. It makes layers of that group: axes with their numbers, the formula in words, the curve, a point that runs along it and its value.
+
+- **The formula** has `x`, numbers, pi, e, + - * / ^, brackets, sin, cos, tan, asin, acos, atan, exp, ln, log, sqrt and abs. Where it has no value the curve has a gap.
+- **What it takes:** `x` from where to where, such as `["-pi","pi"]` (at first 0 to 2 pi); `range`, the lowest and highest value shown; `start` and `duration`, and `draw`, the seconds the curve takes; the axes come in the second before it. `frame` with `x`, `y`, `width`, `height` is where the axes lie; `color` is the curve's, `ink` that of axes and words: dark on a light film.
+- **Changing it:** the same `group` with only what changes. The rest stays as it was, layers of your own in the group too. What you changed on its layers by hand is made anew.
+- **Move, fade or hide** all of it with `set_group`.
+- **Words beside it** are layers of your own, `add_text`: 0 to 1 s for the axes, then with the curve.
+
+**One shape into another:** an SVG path with `shapes` in `set_figure`, then keys of `shape`: see the topic characters. **Something that draws itself:** a stroke with keys of `trim`.
+
+Here `film.toma` is at revision 1 and lasts at least 6 s.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"A sine wave","ops":[
+  {"op":"add_vector","id":"board","path":"M0 0H1920V1080H0Z","fill":"#0f1b2d"},
+  {"op":"set_plot","group":"wave","y":"sin(x)","x":[0,"2*pi"],"start":0,"draw":4}]}
+edit_apply {"project":"film.toma","expected_revision":2,"label":"Twice the frequency","ops":[
+  {"op":"set_plot","group":"wave","y":"sin(2*x)"}]}
+render_sheet {"project":"film.toma","frames":[15,60,100,150]}
+```
+
+**Usual mistakes**
+- A formula that grows without end, such as 1/x, needs `range`.
+- Fractions and roots over several lines aren't set: a formula is one line.
 
 ## Captions and speech
 

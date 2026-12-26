@@ -192,7 +192,8 @@ pub(crate) fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValu
         (Animated::Gain, _) => return Err(invalid("a layer makes no sound: keys of property gain are for an audio clip")),
         // Its range is the effect's to say: see `stored::valid` and `stored::checked`.
         (Animated::Effect, _) => valid_key_value(property, None, value)?,
-        (_, KeyValue::Point { .. } | KeyValue::Color(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
+        (Animated::Trim | Animated::Shape | Animated::Pose, _) => return Err(invalid("trim, shape and pose are of a part of a vector layer: name it with part")),
+        (_, KeyValue::Point { .. } | KeyValue::Color(_) | KeyValue::Name(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
     })
 }
 
@@ -387,6 +388,8 @@ impl Lane {
             effect: self.effect.clone(),
             param: self.param,
             keys,
+            part: None,
+            repeat: None,
         }
     }
 }
@@ -692,7 +695,12 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             effect,
             param,
             keys,
+            part: _,
+            repeat,
         } => {
+            if repeat.is_some() {
+                return Err(invalid("repeat is for the keys of a part or a pose"));
+            }
             let lane = lane(state, id, *property, effect, param)?;
             if live {
                 keys.iter().try_for_each(|k| valid_key_time(k.at))?;
@@ -826,7 +834,7 @@ pub(crate) fn largest_of(lanes: &[Keyframes]) -> f64 {
     let both = |v: KeyValue| match v {
         KeyValue::Number(v) => (v, v),
         KeyValue::Point { x, y } => (x, y),
-        KeyValue::Color(_) => (1.0, 1.0),
+        KeyValue::Color(_) | KeyValue::Name(_) => (1.0, 1.0),
     };
     let mut most = 1.0f64;
     for lane in lanes.iter().filter(|l| l.property == Animated::Scale) {
