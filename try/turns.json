@@ -1,0 +1,150 @@
+[
+ {
+  "ask": "Cut the ums and shorten the long pauses. Show me the list first.",
+  "calls": [
+   [
+    "mcp__tomada__transcribe",
+    {
+     "project": "By the sea.toma",
+     "clip": "voice"
+    }
+   ]
+  ],
+  "say": "I can only show you half the list so far: the pauses. Finding the ums needs a speech model that isn't on this machine. Nothing has been cut yet.\n\n**Pauses of 0.5 s or more in `Voice.wav`**\n\n| # | From | To | Length |\n|---|---|---|---|\n| 1 | 2.17 s | 3.43 s | 1.26 s |\n| 2 | 3.69 s | 4.61 s | 0.92 s |\n| 3 | 6.07 s | 9.12 s | 3.05 s |\n| 4 | 10.63 s | 11.98 s | 1.35 s |\n| 5 | 12.18 s | 13.19 s | 1.01 s |\n| 6 | 15.26 s | 18.72 s | 3.46 s |\n| 7 | 20.61 s | 23.27 s | 2.67 s |\n| 8 | 25.37 s | 26.12 s | 0.74 s (after the last sound) |\n\nThere are two very short sounds with a pause on both sides, at **3.43–3.69 s** and **11.98–12.18 s**. They could be ums, but that's a guess from their length, and I can't confirm it without the speech model.\n\n**Is it OK to download the speech model?** It's 671 MB, from huggingface.co and the makers of ONNX Runtime. You only need to download it once. After that it works offline, and your footage never leaves the machine.\n\nIf you say yes, I'll transcribe the voice and show you the full list of ums and pauses before I cut anything. I'd shorten the long pauses to about 0.5 s each, unless you'd like them tighter or looser."
+ },
+ {
+  "ask": "Yes, download it.",
+  "calls": [
+   [
+    "mcp__tomada__transcribe",
+    {
+     "project": "By the sea.toma",
+     "clip": "voice",
+     "download": "671 MB 90a816"
+    }
+   ],
+   [
+    "mcp__tomada__speech_tighten",
+    {
+     "project": "By the sea.toma",
+     "expected_revision": 1,
+     "clip": "voice",
+     "list": true
+    }
+   ]
+  ],
+  "say": "Here's the full list. Nothing has been cut yet.\n\n| # | What goes | Cut from | To | Removed | Where |\n|---|---|---|---|---|---|\n| 1 | **\"Um\"** and the pauses around it | 2.43 s | 4.05 s | 1.62 s | \"before breakfast. / the old pier\" |\n| 2 | Pause | 6.32 s | 8.86 s | 2.53 s | \"still there. / Nobody else\" |\n| 3 | **\"Uh\"** and the pauses around it | 10.88 s | 12.91 s | 2.03 s | \"on the beach. / Just us\" |\n| 4 | Pause | 15.52 s | 18.46 s | 2.93 s | \"the waves. / We stayed\" |\n| 5 | Pause | 20.87 s | 23.01 s | 2.13 s | \"turned pink. / And we promised\" |\n\nAbout 0.5 s of pause stays at each cut. In total, about 11.2 s goes, so the film drops from 31 s to about 19.8 s.\n\n- **The \"Um\" (1):** the automatic pass would leave this one in, because it wasn't sure the \"Um\" was clear of the next word. The sound level shows quiet on both sides, so I'd cut it separately. The \"the\" right after it is very quiet, so listen to that spot afterwards.\n- **Picture:** the shots aren't chopped up at these cuts. Pier, Waves and Beach each play on and end sooner, and Sunset moves up with the voice.\n- **Missed ums:** the model only lists the ums it recognised, so listen through once for any others.\n\n**Shall I make all five cuts?** You can also tell me which to leave out, or if you'd like the pauses shorter or longer than 0.5 s."
+ },
+ {
+  "ask": "Go ahead.",
+  "calls": [
+   [
+    "mcp__tomada__edit_apply",
+    {
+     "project": "By the sea.toma",
+     "expected_revision": 1,
+     "label": "Take out ums and shorten long pauses",
+     "ops": [
+      {
+       "op": "take_out",
+       "clips": [
+        "voice"
+       ],
+       "stretches": [
+        [
+         "73/30",
+         "121/30"
+        ],
+        [
+         "190/30",
+         "266/30"
+        ],
+        [
+         "326/30",
+         "387/30"
+        ],
+        [
+         "466/30",
+         "554/30"
+        ],
+        [
+         "626/30",
+         "690/30"
+        ]
+       ]
+      }
+     ]
+    }
+   ],
+   [
+    "mcp__tomada__transcribe",
+    {
+     "project": "By the sea.toma"
+    }
+   ]
+  ],
+  "say": "All five cuts are made. The film now runs **19.8 s instead of 31 s**. The \"Um\" and \"Uh\" are gone, and all 41 other words are still in the transcript. I can't listen to the result, so please play the cuts yourself.\n\n| Listen at | Where |\n|---|---|\n| **2.43 s** | \"before breakfast. / the old pier\" (the \"Um\") |\n| 4.73 s | \"still there. / Nobody else\" |\n| 6.73 s | \"on the beach. / Just us\" (the \"Uh\") |\n| 9.37 s | \"the waves. / We stayed\" |\n| 11.77 s | \"turned pink. / And we promised\" |\n\nThe first one matters most, because the \"the\" just after it is very quiet. Each cut leaves about 0.5 s of pause.\n\n**Picture:** there are no gaps or black frames. The shots now change at 4.87 s (Waves), 9.37 s (Beach) and 13.77 s (Sunset). The voice ends at about 14.1 s, so Sunset runs on for over 5 s without speech, about as long as before.\n\nIt's all one step on the timeline, so a single undo brings everything back."
+ },
+ {
+  "ask": "Add captions to what is said. Show three words at a time.",
+  "calls": [
+   [
+    "mcp__tomada__captions_make",
+    {
+     "project": "By the sea.toma",
+     "expected_revision": 2,
+     "words": 3
+    }
+   ],
+   [
+    "mcp__tomada__edit_apply",
+    {
+     "project": "By the sea.toma",
+     "expected_revision": 3,
+     "label": "Correct \"pier\" and hold two short captions longer",
+     "ops": [
+      {
+       "op": "update_cue",
+       "id": "cue-3-0-3",
+       "text": "the old pier"
+      },
+      {
+       "op": "update_cue",
+       "id": "cue-3-0-8",
+       "text": "the wind and",
+       "end": "8459/1000"
+      },
+      {
+       "op": "update_cue",
+       "id": "cue-3-0-9",
+       "text": "the waves.",
+       "start": "8459/1000"
+      },
+      {
+       "op": "update_cue",
+       "id": "cue-3-0-12",
+       "end": "12037/1000"
+      }
+     ]
+    }
+   ],
+   [
+    "mcp__tomada__edit_apply",
+    {
+     "project": "By the sea.toma",
+     "expected_revision": 4,
+     "label": "Dark outline on captions",
+     "ops": [
+      {
+       "op": "set_caption_style",
+       "outline_color": "#10202c",
+       "outline_width": 6,
+       "weight": 700
+      }
+     ]
+    }
+   ]
+  ],
+  "say": "The captions are in: 16 of them, up to three words each, from 0.1 s to 14.4 s. They're at the bottom of the picture on the caption track, timed to the shortened voice. A few have only one or two words, because they stop at a comma, the end of a sentence or a natural break.\n\nI changed a few things from the automatic version:\n- **Spelling:** the model wrote \"the old **peer**\", and I corrected it to \"**pier**\".\n- **Timing:** \"the wind\" was on screen for only about a quarter of a second, so it's now \"the wind and\" / \"the waves.\" I also kept \"pink.\" up a little longer.\n- **Look:** plain white text got lost against the foam and the white beach chairs. The captions are now bold white with a dark outline, and they were readable in the frames I checked.\n\n**Please check \"the old pier\" at 2.7 s against the sound.** The model was unsure of both \"the\" and \"pier\" there.\n\n\"The wind and\" is still quick, at about 0.4 s, because it's spoken fast. If it feels rushed, I can put \"the wind and the waves.\" in one caption, which would be five words."
+ }
+]

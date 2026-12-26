@@ -1,0 +1,83 @@
+name: Get started, tried
+on:
+  push:
+    branches: [ci/get-started-080]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [hand, claude, codex, chat, talk, missing, float, newer, warning]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PART: ${{ matrix.part }}
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Tomada 0.8.0 as people get it
+        run: |
+          . .\try\common.ps1
+          New-Item -ItemType Directory -Force C:\in, C:\Films | Out-Null; Push-Location C:\in
+          npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1 | Out-Null
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f | Out-Null
+          gh run download 51871146970 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
+          $f = Get-ChildItem C:\in -Recurse -Filter *setup.exe | Select-Object -First 1; "$($f.Name) $((Get-FileHash $f.FullName).Hash)"
+          if ($env:PART -ne 'warning') { Start-Process $f.FullName -ArgumentList '/S' -Wait }
+          Pop-Location; Find claude; Find codex
+      - name: The step
+        run: |
+          . .\try\common.ps1
+          # The runner's own console lies over the desktop.
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Set-DisplayResolution -Width 1920 -Height 1080 -Force; Start-Sleep 2
+          $T = "$env:USERPROFILE\Documents\Tomada"; $exe = "$env:LOCALAPPDATA\Tomada\tomada-desktop.exe"; $film = "`"$T\By the sea.toma`""; Copy-Item try\film\Pier.mp4 C:\Films
+          if ($env:PART -eq 'warning') { .\try\warning.ps1; exit 0 }
+          if ($env:PART -eq 'newer') { node try\newer.mjs "$env:LOCALAPPDATA\Tomada" C:\out; exit 0 }
+          if ($env:PART -in 'chat', 'talk', 'missing', 'float') {
+            New-Item -ItemType Directory -Force "$T\media" | Out-Null; Copy-Item try\film\*.mp*, try\film\*.wav "$T\media"
+            Copy-Item $(if ($env:PART -eq 'talk') { 'try\talk.toma' } else { 'try\film\By the sea.toma' }) "$T\By the sea.toma"
+          }
+          if ($env:PART -eq 'missing') { New-Item -ItemType Directory C:\Elsewhere | Out-Null; Move-Item "$T\media\Waves.mp4" C:\Elsewhere }
+          if ($env:PART -in 'chat', 'talk', 'missing') { irm https://claude.ai/install.ps1 | iex }
+          if ($env:PART -in 'chat', 'talk') {
+            New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude" | Out-Null
+            [IO.File]::WriteAllText("$env:USERPROFILE\.claude\settings.json", '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8766","ANTHROPIC_API_KEY":"sk-ant-made-up","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}}')
+            Start-Process node -ArgumentList 'try\claudemodel.mjs', $(if ($env:PART -eq 'chat') { 'try\old-turns.json' } else { 'try\turns.json' }), 'C:\out\model.txt' -WindowStyle Hidden; Start-Sleep 2
+          }
+          if ($env:PART -in 'hand', 'claude', 'codex') { Start-Process explorer.exe $exe } else { Start-Process $exe $film }
+          Start-Sleep 5; node try\walk.mjs $env:PART
+          Get-Content C:\out\model.txt -ea 0 | Select-Object -Last 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: win-${{ matrix.part }}
+          path: C:/out
+          retention-days: 7
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        who: [claude, codex]
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: gh run download 51871146977 -R ${{ github.repository }} -n tomada-mac -D /tmp/tomada-mac && bash try/mac.sh ${{ matrix.who }} /tmp/tomada-mac
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: mac-${{ matrix.who }}
+          path: out
+          retention-days: 7

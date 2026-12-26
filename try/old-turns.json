@@ -1,0 +1,389 @@
+[
+ {
+  "ask": "Cut the first two seconds.",
+  "calls": [
+   [
+    "mcp__tomada__edit_apply",
+    {
+     "project": "By the sea.toma",
+     "expected_revision": 1,
+     "label": "Cut the first two seconds",
+     "ops": [
+      {
+       "op": "trim_clip",
+       "id": "pier",
+       "edge": "start",
+       "to": 2
+      },
+      {
+       "op": "move_clip",
+       "id": "pier",
+       "start": 0
+      },
+      {
+       "op": "move_clip",
+       "id": "waves",
+       "start": 7
+      },
+      {
+       "op": "move_clip",
+       "id": "beach",
+       "start": 15
+      },
+      {
+       "op": "move_clip",
+       "id": "sunset",
+       "start": 23
+      }
+     ]
+    }
+   ]
+  ],
+  "say": "The first two seconds are gone. The film now opens two seconds into the Pier shot, and everything after it moved up to close the gap, with sound still in sync. It runs 29 seconds instead of 31.\n\nYou can undo it in one step if you want the opening back."
+ },
+ {
+  "ask": "Play the second shot at half speed, and move everything after it along.",
+  "calls": [
+   [
+    "mcp__tomada__edit_apply",
+    {
+     "project": "By the sea.toma",
+     "expected_revision": 2,
+     "label": "Second shot at half speed",
+     "ops": [
+      {
+       "op": "set_speed",
+       "clip": "waves",
+       "speed": "1/2",
+       "push": true
+      }
+     ]
+    }
+   ]
+  ],
+  "say": "The Waves shot now plays at half speed, so it lasts 16 seconds instead of 8 (0:07 to 0:23). Beach and Sunset moved 8 seconds later with their sound, with no gaps, and the film now runs 37 seconds.\n\nThe sound of the waves is slowed down too, so it's **lower in pitch**. Tomada can't keep the original pitch yet. If it sounds too deep, I can mute that shot's sound or put its normal-speed sound back, though that would only cover the first 8 of the 16 seconds unless I repeat it."
+ },
+ {
+  "ask": "Put the title “A day by the sea” over the first shot. Fade it in and out.",
+  "calls": [
+   [
+    "mcp__tomada__edit_apply",
+    {
+     "project": "By the sea.toma",
+     "expected_revision": 3,
+     "label": "Title over the first shot",
+     "ops": [
+      {
+       "op": "add_text",
+       "id": "title",
+       "text": "A day by the sea",
+       "font": "DM Sans 700",
+       "size_px": 150,
+       "x": 960,
+       "y": 590,
+       "align": "center",
+       "color": "#ffffff",
+       "start": "1/2",
+       "duration": 6
+      },
+      {
+       "op": "add_effect",
+       "layer": "title",
+       "id": "title-shadow",
+       "effect": "soft_shadow"
+      },
+      {
+       "op": "set_keyframes",
+       "layer": "title",
+       "property": "opacity",
+       "keys": [
+        {
+         "at": 0,
+         "value": 0
+        },
+        {
+         "at": 1,
+         "value": 1,
+         "ease": "smooth"
+        },
+        {
+         "at": 5,
+         "value": 1
+        },
+        {
+         "at": 6,
+         "value": 0,
+         "ease": "smooth"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  ],
+  "say": "The title “A day by the sea” now sits in the centre of the first shot, over the water. It starts fading in at half a second, taking one second, and has faded out again by 6.5 seconds, just before the cut to the waves.\n\nIt's in bold white DM Sans, and I added a soft shadow so it stays readable over the foam and the dark posts. The wording, font, size, position and timing can all still be changed."
+ },
+ {
+  "ask": "Make the whole film a little warmer.",
+  "calls": [
+   [
+    "mcp__tomada__edit_apply",
+    {
+     "project": "By the sea.toma",
+     "expected_revision": 4,
+     "label": "Whole film a little warmer",
+     "ops": [
+      {
+       "op": "add_effect",
+       "clip": "pier",
+       "id": "pier-warm",
+       "effect": "colour_adjust",
+       "params": {
+        "temperature": 0.3
+       }
+      },
+      {
+       "op": "add_effect",
+       "clip": "waves",
+       "id": "waves-warm",
+       "effect": "colour_adjust",
+       "params": {
+        "temperature": 0.3
+       }
+      },
+      {
+       "op": "add_effect",
+       "clip": "beach",
+       "id": "beach-warm",
+       "effect": "colour_adjust",
+       "params": {
+        "temperature": 0.3
+       }
+      },
+      {
+       "op": "add_effect",
+       "clip": "sunset",
+       "id": "sunset-warm",
+       "effect": "colour_adjust",
+       "params": {
+        "temperature": 0.2
+       }
+      }
+     ]
+    }
+   ]
+  ],
+  "say": "All four shots are a little warmer now. The sand and clouds have a more golden tone, and the sky is still blue. I warmed the sunset slightly less than the others because it was already pink and orange. The title stays pure white.\n\nIf you want it stronger or subtler, tell me which way and I'll adjust all four shots together."
+ },
+ {
+  "ask": "Put the music under the film, quietly, and fade it out at the end.",
+  "calls": [
+   [
+    "mcp__tomada__edit_apply",
+    {
+     "project": "By the sea.toma",
+     "expected_revision": 5,
+     "label": "Quiet music under the film",
+     "ops": [
+      {
+       "op": "add_clip",
+       "id": "music",
+       "media": "70fca39dbdf06bb381176eca32863b47d69252c39330a7e9135d1c43368c3ecb",
+       "stream": "audio",
+       "track": 1,
+       "start": 0,
+       "source_in": "221/9600",
+       "duration": 37
+      },
+      {
+       "op": "set_track",
+       "track": 1,
+       "role": "music"
+      },
+      {
+       "op": "set_clip_gain",
+       "clip": "music",
+       "gain_db": -12
+      },
+      {
+       "op": "set_fade",
+       "clip": "music",
+       "fade_out": 4
+      }
+     ]
+    }
+   ],
+   [
+    "mcp__tomada__edit_apply",
+    {
+     "project": "By the sea.toma",
+     "expected_revision": 6,
+     "label": "Music quiet but audible",
+     "ops": [
+      {
+       "op": "set_clip_gain",
+       "clip": "music",
+       "gain_db": 2
+      }
+     ]
+    }
+   ]
+  ],
+  "say": "The music now runs under the whole film, from the first frame to the end, and fades out over the last four seconds (0:33 to 0:37).\n\nIt sits about 7 dB below the sound of the sea overall, so it should stay in the background. I set this from measured levels, not by ear, so have a listen. The sunset shot's own sound is much quieter than the others, so the music will stand out more there until it fades.\n\nIf you want the music louder or softer, or a longer fade, just say so."
+ },
+ {
+  "ask": "Now make it a 15 second film: keep the best moments, cut to the beat, and end on the words “See you next summer”.",
+  "calls": [
+   [
+    "mcp__tomada__edit_apply",
+    {
+     "project": "By the sea.toma",
+     "expected_revision": 7,
+     "label": "15 second film, cut to the beat",
+     "ops": [
+      {
+       "op": "trim_clip",
+       "id": "pier",
+       "edge": "end",
+       "to": 4
+      },
+      {
+       "op": "trim_clip",
+       "id": "waves",
+       "edge": "start",
+       "to": 19
+      },
+      {
+       "op": "move_clip",
+       "id": "waves",
+       "start": 4
+      },
+      {
+       "op": "trim_clip",
+       "id": "beach",
+       "edge": "start",
+       "to": 29
+      },
+      {
+       "op": "move_clip",
+       "id": "beach",
+       "start": 8
+      },
+      {
+       "op": "trim_clip",
+       "id": "sunset",
+       "edge": "start",
+       "to": 32
+      },
+      {
+       "op": "move_clip",
+       "id": "sunset",
+       "start": 10
+      },
+      {
+       "op": "set_fade",
+       "clip": "sunset-sound",
+       "fade_out": 1
+      },
+      {
+       "op": "set_fade",
+       "clip": "music",
+       "fade_out": 0
+      },
+      {
+       "op": "trim_clip",
+       "id": "music",
+       "edge": "end",
+       "to": 15
+      },
+      {
+       "op": "set_fade",
+       "clip": "music",
+       "fade_out": 2
+      },
+      {
+       "op": "set_keyframes",
+       "layer": "title",
+       "property": "opacity",
+       "keys": [
+        {
+         "at": 0,
+         "value": 0
+        },
+        {
+         "at": "1/2",
+         "value": 1,
+         "ease": "smooth"
+        },
+        {
+         "at": "11/4",
+         "value": 1
+        },
+        {
+         "at": "13/4",
+         "value": 0,
+         "ease": "smooth"
+        }
+       ]
+      },
+      {
+       "op": "set_layer",
+       "layer": "title",
+       "start": "1/2",
+       "duration": "13/4"
+      },
+      {
+       "op": "add_text",
+       "id": "ending",
+       "text": "See you next summer",
+       "font": "DM Sans 700",
+       "size_px": 150,
+       "x": 960,
+       "y": 590,
+       "align": "center",
+       "color": "#ffffff",
+       "start": 12,
+       "duration": 3
+      },
+      {
+       "op": "add_effect",
+       "layer": "ending",
+       "id": "ending-shadow",
+       "effect": "soft_shadow"
+      },
+      {
+       "op": "set_keyframes",
+       "layer": "ending",
+       "property": "opacity",
+       "keys": [
+        {
+         "at": 0,
+         "value": 0
+        },
+        {
+         "at": "1/2",
+         "value": 1,
+         "ease": "smooth"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  ],
+  "say": "The film is now exactly 15 seconds and ends on “See you next summer”. Every cut lands on the first beat of a bar in the music.\n\n| Time | Shot | What I kept |\n|---|---|---|\n| 0:00–0:04 | Pier | The dark posts in the surf, with “A day by the sea” |\n| 0:04–0:08 | Waves | The closest view of the old posts, still at half speed |\n| 0:08–0:10 | Beach | The white beach chairs, with a gull flying past |\n| 0:10–0:15 | Sunset | The golden light behind the trees, then the calm pink sea |\n\n- **Ending:** the closing words fade in on the beat at 0:12 and stay until the last frame, in the same style as the opening title.\n- **Opening title:** it's now on screen for a little over three seconds, to fit the shorter first shot.\n- **Sound:** the music fades out over the last two seconds, and the sea over the last one. The sunset shot's own sound is much quieter than the others, so the sea drops away at 0:10 and the music carries the ending. I checked the levels and the beat by measurement, not by ear, so give it a listen.\n\nThe 37-second version is still in the project history, and one undo brings it back. I haven't exported a video file yet. When you're happy with the cut, I can make the MP4."
+ },
+ {
+  "ask": "Undo that.",
+  "calls": [
+   [
+    "mcp__tomada__edit_undo",
+    {
+     "project": "By the sea.toma",
+     "expected_revision": 8
+    }
+   ]
+  ],
+  "say": "The 37-second version is back exactly as it was, with the full-length shots, the original title timing, and the music fading out over the last four seconds. The “See you next summer” ending is gone too.\n\nThe 15-second cut isn't lost: say “redo” before making any other edits and it comes straight back. If it was close but not quite right, tell me what bothered you and I'll try a different version."
+ }
+]
