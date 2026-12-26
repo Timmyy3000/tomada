@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { clipEnd, withLinked } from "../../domain/edits";
 import { groupsMap, throughGroups, turnOf } from "../../domain/groupMotion";
-import { barNow, layersAfter, placeOf, wordsOf, type LayerAct } from "../../domain/layerEdits";
+import { barNow, filledReason, layersAfter, placeOf, wordsOf, type LayerAct } from "../../domain/layerEdits";
 import { barsFor, groupsOf, pathTo, type Layer, type LayerBar } from "../../domain/layers";
 import { placedAt } from "../../domain/properties";
 import type { Clip, Frames, Id, Project } from "../../domain/types";
@@ -222,7 +222,7 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
       return (e as Error).message;
     }
   };
-  const editable = !!bar && !picking && !bar.layers.some((l) => l.locked) && !byHand(bar, { do: "move", dx: 0, dy: 0 }) && !api.getState().unsupported("layers");
+  const editable = !!bar && !picking && !bar.layers.some((l) => l.locked) && !filledReason(bar) && !byHand(bar, { do: "move", dx: 0, dy: 0 }) && !api.getState().unsupported("layers");
   useEffect(() => {
     let live = true;
     setMids(null);

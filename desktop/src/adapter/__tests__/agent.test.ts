@@ -338,6 +338,27 @@ describe("the app's link to the agent host", () => {
     expect(sent.find((c) => c.cmd === "mcp.result")).toMatchObject({ callId: "m1", error: "cancelled" });
   });
 
+  it("opens a chat again, with its conversation, once the person signed in anew", async () => {
+    const { link, claude, codex } = setup([[{ text: "one" }], [{ text: "two" }]]);
+    const say = (chat: string, model: string) => link.send(chat, "C:/work/cut.toma", "cut.toma", message("a"), { id: `${model}:default` }, () => {});
+    await say("c1", "claude");
+    await say("c2", "codex");
+    link.signedInAnew("claude");
+    await say("c1", "claude");
+    await say("c2", "codex");
+    expect(claude.opened.map((o) => o.resume)).toEqual([undefined, "fake-session"]);
+    expect(codex.opened).toHaveLength(1);
+    // While one is opening: that one has the old sign-in, so it is for this request alone.
+    const open = claude.open.bind(claude);
+    link.signedInAnew("claude");
+    claude.open = async (o) => (link.signedInAnew("claude"), open(o));
+    await say("c1", "claude");
+    claude.open = open;
+    await say("c1", "claude");
+    await say("c1", "claude");
+    expect(claude.opened).toHaveLength(4);
+  });
+
   it.each(["signIn", "key"] as const)("opens every chat on a provider again after a refusal (%s), resuming only a conversation that had begun", async (rejected) => {
     const opens: { chatId: string; resume?: string }[] = [];
     let emit: (o: object) => void = () => {};

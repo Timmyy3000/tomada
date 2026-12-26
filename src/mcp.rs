@@ -29,7 +29,7 @@ SHAPES: add_vector takes path data with a fill for a bar, panel or circle, or pl
 MOTION: give a layer start and duration, then set_keyframes for position, scale, rotation or opacity, as for a clip; ease spring or back overshoots and settles. \
 set_motion moves letters one by one (stagger), draws strokes (trim) and zooms on a letter (camera).\n\
 GROUPS: layers that belong together, such as a card or a line set word by word, get one group (add_text, add_vector or set_layer). What moves together takes its keys once, on the group with set_group, not on every layer: so does a camera over a page.\n\
-EFFECTS: add_effect on a clip, layer or group: blur, colour_adjust (exposure, temperature, contrast, saturation), glow, soft_shadow, or one of effect_list; its numbers take keys. New look: effect_read template, then effect_create and effect_test.\n\
+EFFECTS: add_effect on a clip, layer or group: blur, colour_adjust (exposure, temperature), glow, soft_shadow, green_screen, sparks, grade, or one of effect_list; its numbers take keys. Your own: effect_read template, effect_create, effect_test.\n\
 SOUND: all tracks are summed. set_clip_gain is for a whole clip, set_gain for part of one, such as a word, set_fade for its ends, and keys of property gain, in dB, for a level that moves. For music under a voice, give the voice's track a role with set_track, then set_duck on the music's track. \
 At the end, audio_measure gives loudness and which clip peaks when, and render_range or render_audio with loudness_target (-14 for the web) and limiter sets it.\n\
 CAPTIONS: captions_make from speech, or add_cue; set_caption_style sets font, colour, outline; captions_export writes .srt or .vtt.\n\
@@ -437,7 +437,7 @@ mod tests {
         let listed = tools();
         let ops = &listed.as_array().unwrap().iter().find(|t| t["name"] == "edit_apply").unwrap()["inputSchema"]["properties"]["ops"]["items"]["oneOf"];
         let ops: Vec<&str> = ops.as_array().unwrap().iter().map(|o| o["properties"]["op"]["const"].as_str().unwrap()).collect();
-        let known = ["stale_revision", "frame_rate", "source_in", "colour_adjust", "soft_shadow", "block_wipe", "loudness_target", "word_times"];
+        let known = ["stale_revision", "frame_rate", "source_in", "colour_adjust", "soft_shadow", "block_wipe", "green_screen", "loudness_target", "word_times"];
         for word in INSTRUCTIONS.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| w.contains('_')) {
             assert!(TOOLS.contains(&word) || ops.contains(&word) || known.contains(&word), "{word} is no tool or operation");
         }
@@ -603,7 +603,7 @@ mod tests {
                     (_, "kind") => schema["enum"][0].clone(),
                     (_, "detail") => json!("full"),
                     (_, "moments") => json!("cuts"),
-                    (_, "quality") => json!("high"),
+                    (_, "quality") => schema["enum"].as_array().and_then(|all| all.last()).unwrap().clone(),
                     (_, "region") => json!({ "x0": 0, "y0": 0, "x1": 1, "y1": 1 }),
                     (_, "format") => json!("array"),
                     (_, "ops") => json!([{ "op": "remove_clip", "id": "x" }]),
@@ -615,6 +615,7 @@ mod tests {
                     (Some("array"), _) if schema["items"]["type"] == "object" => json!([{ "layer": "x" }]),
                     (Some("array"), _) => json!([1]),
                     (Some("boolean"), _) => json!(true),
+                    (Some("object"), _) => json!({}),
                     _ => json!("1"),
                 };
                 args.insert(key.clone(), value);

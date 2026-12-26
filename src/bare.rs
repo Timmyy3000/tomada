@@ -210,7 +210,7 @@ impl<'a> Film<'a> {
             clips.push(Shown { clip, drawn, first: grid(from, tl.frame_rate)?, end: grid(until, tl.frame_rate)?, size: OnceCell::new() });
         }
         let mut drawings = Vec::new();
-        for layer in state.layers.iter().filter(|l| matches!(l, Layer::Vector(_)) && !groups::hidden(state, l)) {
+        for layer in state.layers.iter().filter(|l| matches!(l, Layer::Vector(v) if v.staging.blend.is_normal()) && !groups::hidden(state, l)) {
             let span = pose::span(layer, tl.frame_rate)?;
             drawings.push(Drawing { layer, first: span.map_or(0, |s| s.first), end: span.and_then(|s| s.end).unwrap_or(i64::MAX), made: OnceCell::new() });
         }

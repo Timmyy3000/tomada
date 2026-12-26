@@ -212,7 +212,21 @@ describe("Transform and keyframes in Properties (17F)", () => {
     const { store, user } = await setup();
     await user.clear(field("Scale in percent"));
     await user.type(field("Scale in percent"), "70");
-    await act(() => store.getState().settle());
+    await act(async () => expect(await store.getState().settle()).toBeNull());
     expect(product(store).transform?.scale).toBe(70);
+  });
+
+  it("says what can't be saved, but not what is being saved just now", async () => {
+    const { store, user } = await setup();
+    await user.clear(field("Scale in percent"));
+    await user.type(field("Scale in percent"), "80");
+    // Leaving the field saves it; the app asks before that is through.
+    act(() => field("Scale in percent").blur());
+    await act(async () => expect(await store.getState().settle()).toBeNull());
+    expect(product(store).transform?.scale).toBe(80);
+    await user.clear(field("Scale in percent"));
+    await user.type(field("Scale in percent"), "wide");
+    await act(async () => expect(await store.getState().settle()).toBe("wide"));
+    expect(product(store).transform?.scale).toBe(80);
   });
 });

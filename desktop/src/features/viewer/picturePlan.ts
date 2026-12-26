@@ -44,7 +44,7 @@ function drawsClip(c: Json): boolean {
     (none(c.keyframes) ||
       (Array.isArray(c.keyframes) &&
         c.keyframes.every(
-          (l) => only(l, ["property", "effect", "param", "keys"]) && LANES.includes(l.property) && (l.param === undefined || l.param === "radius") && Array.isArray(l.keys) && l.keys.every((k: unknown) => only(k, ["at", "value", "ease"]) && drawsEase((k as Json).ease)),
+          (l) => only(l, ["property", "effect", "param", "keys"]) && LANES.includes(l.property) && (l.param === undefined || l.param === "radius") && Array.isArray(l.keys) && l.keys.every((k: unknown) => only(k, ["at", "value", "ease", "on"]) && drawsEase((k as Json).ease)),
         )))
   );
 }
@@ -175,7 +175,7 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
   for (const s of times) if (times.filter((o) => o.from <= s.from && o.to > s.from).length > MAX_LAYERS) spans.push(s);
 
   const rest = (o: Json, drop: string[]) => Object.fromEntries(Object.entries(o).filter(([k, v]) => !drop.includes(k) && !none(v)));
-  const base = { state: rest(state, ["timeline", "layers", "layer_groups", "name"]), timeline: rest(timeline, tracksKnown ? [...NOT_PICTURE, "video_tracks"] : NOT_PICTURE), captions: captions && rest(captions, ["cues", "locked", "source"]) };
+  const base = { state: rest(state, ["timeline", "layers", "layer_groups", "moments", "name"]), timeline: rest(timeline, tracksKnown ? [...NOT_PICTURE, "video_tracks"] : NOT_PICTURE), captions: captions && rest(captions, ["cues", "locked", "source"]) };
   if (!only(base.state, ["canvas"]) || !only(base.timeline, ["frame_rate"])) spans.push(ALWAYS);
   const common = JSON.stringify(base);
 

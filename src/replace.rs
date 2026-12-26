@@ -3,7 +3,7 @@
 //! keys, its level, its group and what it is linked with. What came from the
 //! same file and is linked with it, as its sound does, goes along.
 
-use crate::contract::{Animated, Clip, Code, Error, MediaInfo, Op, Result, State, Stream, Time};
+use crate::contract::{Animated, Clip, Code, Error, Layer, MediaInfo, Op, Result, State, Stream, Time};
 use crate::links::{end, partners, Step};
 use crate::state::AssetCheck;
 use crate::timeline;
@@ -105,6 +105,10 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
         now.gains.retain(|g| g.offset < long);
         crate::speed::shortened(now, until)?;
         said.push(format!("{:?} is shorter than what clip {:?} showed, so it ends at {until} s and not at {was} s. What comes after it stayed where it was", new.name, now.id));
+    }
+    let follows = |l: &&Layer| l.staging().and_then(|s| s.follow.as_ref()).is_some_and(|f| group.iter().any(|g| g.id == f.clip));
+    for l in state.layers.iter().filter(follows) {
+        said.push(format!("layer {:?} follows a point of the old file and keeps those keys: clear_keyframes of its position, put it where it belongs, and send follow again", l.id()));
     }
     let others: Vec<String> = tl.clips.iter().filter(|c| c.media == clip.media && !group.iter().any(|g| g.id == c.id)).map(|c| format!("{:?}", c.id)).collect();
     if !others.is_empty() {

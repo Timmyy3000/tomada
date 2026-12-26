@@ -13,8 +13,10 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Moments](#moments): keep titles, shakes and level dips on a word, also after a new take
 - [Parts of a film](#parts-of-a-film): move, hide, trim or remove a whole stretch with everything in it
 - [Titles and motion](#titles-and-motion): text, keyframes, words on the beat, counters, shapes, groups
+- [Effects and looks](#effects-and-looks): green screens, sparks, light, one look over a film
 - [Captions and speech](#captions-and-speech): what is said, cues, their look, .srt files
 - [Cutouts](#cutouts): a person cut out, soft backgrounds, words behind someone
+- [3D shots](#3d-shots): a cup that turns, a logo in space: made by Blender from a script
 - [Sound and loudness](#sound-and-loudness): music under a voice, levels, fades, -14 LUFS
 - [Checking your work](#checking-your-work): what to look at before you say it's done
 - [Going back](#going-back): undo, redo, earlier steps, trying another version
@@ -234,6 +236,33 @@ render_sheet {"project":"film.toma","of":"card"}
 - A group faded to 0 stays at 0: a later layer in it is never seen. The reply notes it.
 - Too short to read: allow about a second and a third of a second for each word.
 
+## Effects and looks
+
+- **Green or blue screen:** put the clip on a track above the new background and give it `green_screen` with `add_effect`. Its `key` is the screen's colour beside the subject: read it in a frame. Then look with its `view` at `matte`: the subject white, the rest black. Screen left over: more `tolerance`. Holes in the subject: less, or less `softness`. Lamps and stands outside the screen go with `set_mask`. A person without a screen: topic cutouts.
+- **Sparks:** `add_vector` with `effect` and no `svg` or `path` is an empty layer as large as the canvas, for an effect that draws by itself. The burst begins when the layer does, so `set_layer` with `start` moves it, and `update_effect` changes its colour: the effect's id is the layer's. For one more burst add one more layer.
+- **Light adds up:** give such a layer `blend` `add` or `screen` with `set_layer`. `multiply` darkens, for shadows and paper.
+- **A label that sticks to something moving:** place the layer as it should lie in one frame, in an edit before. Then `set_layer` with `follow`: `clip`, `x` and `y` of a point with an edge or a pattern on the thing, and `at`, the time you see it there. The note says from when to when it held, and when to look for yourself. It does not turn or grow with the thing. When the clip is later moved, trimmed or framed anew, the keys stay: clear them, place the layer, send `follow` again.
+- **One look for all of it:** put clips and layers in a group with `group_range`, then `add_effect` with `group` and `grade`: colours for shadows, midtones and highlights, where grey is neutral. Set single shots right with `colour_adjust` before.
+- **Something else:** `effect_read` with `template`, or `sparks` for one that draws from nothing, then `effect_create` and `effect_test`. Work all of it out from the time and the seed.
+
+Here `film.toma` is at revision 1, with `talk` from 0 to 8 s on a canvas of 1920 × 1080.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"Sparks at 3 s and one look","ops":[
+  {"op":"add_vector","id":"burst","effect":"sparks","start":3,"duration":2,"params":{"at":{"x":0.6,"y":0.5}}},
+  {"op":"set_layer","layer":"burst","blend":"add"},
+  {"op":"group_range","group":"film","start":0,"end":8},
+  {"op":"add_effect","group":"film","effect":"grade","id":"look","params":{"shadows":"#5f7f90","highlights":"#90806a"}}]}
+edit_apply {"project":"film.toma","expected_revision":2,"label":"Half a second later and blue","ops":[
+  {"op":"set_layer","layer":"burst","start":"7/2"},
+  {"op":"update_effect","layer":"burst","id":"burst","params":{"color":"#3a7bff"}}]}
+render_png {"project":"film.toma","frame":112}
+```
+
+**Usual mistakes**
+- Sparks put on a clip: there they begin with the clip's source, and are often over before the clip starts.
+- A strong grade on skin. Keep the midtones near grey.
+
 ## Captions and speech
 
 1. `transcribe` the clip or file. The first time it is refused with a download size: ask the person, then repeat with its phrase as `download`.
@@ -301,6 +330,39 @@ render_sheet {"project":"film.toma","moments":"all"}
 - Leaving out `matte_start` when the mask from the reply has it: the cutout falls out of step.
 - `grow` together with `clean_edge`: it makes a hard edge of soft hair.
 - A cutout of a picture: `matte_make` is for video. Use a PNG with transparency, or a shape with `path`.
+
+## 3D shots
+
+`shot_make` runs a script in Blender, shut in on this machine, and links a video with a clear background, for `add_clip` like any other.
+
+1. **The first time it's refused** with the size of a download and a phrase. Ask the person, and tell them what the refusal says of size, licence and speed. If they agree, repeat the call with the phrase as `download`. Never agree for them.
+2. **Make a `preview` first** and look at `sheet`: a quarter of the canvas, seconds of work.
+3. **Then `half` or `final`.** On the processor, so slow. One over `minutes` (default 5) is refused after its first frame, with about how long all of it takes: tell the person before giving more.
+4. **To change it,** call again with the same `name` and only the new `settings`. You get another file; `replace_media` puts it in the clip, all else staying.
+
+**The script** is JavaScript with Blender's names: `D` is bpy.data, `C` is bpy.context, `bpy.ops` works, keyword arguments are one object. No Python, `require`, file or network; bring no pictures. The scene is empty: make objects, materials, lights and a camera, and set `C.scene.camera`. Read what may change from `params`: your `settings`, and `frames`, `fps`, `seconds`, `width`, `height`. Frames are 0 to `params.frames - 1`, drawn with Cycles.
+
+```
+shot_make {"project":"film.toma","name":"cup","seconds":2,"settings":{"colour":[0.8,0.05,0.03]},"script":"
+bpy.ops.mesh.primitive_cylinder_add({radius:1,depth:2,vertices:96});
+const cup=C.active_object, m=D.materials.new('glaze'); m.use_nodes=true;
+const p=m.node_tree.nodes.get('Principled BSDF').inputs;
+p.get('Base Color').default_value=[...params.colour,1]; p.get('Roughness').default_value=0.25;
+cup.data.materials.append(m);
+cup.rotation_euler=[0.4,0,0]; cup.keyframe_insert('rotation_euler',{frame:0});
+cup.rotation_euler=[0.4,0,3.1]; cup.keyframe_insert('rotation_euler',{frame:params.frames});
+const l=D.objects.new('light',D.lights.new('light','AREA')); l.data.energy=600; l.data.size=3; l.location=[3,-4,5]; l.rotation_euler=[0.8,0,0.6];
+C.scene.collection.objects.link(l);
+const c=D.objects.new('camera',D.cameras.new('camera')); c.location=[0,-8,0]; c.rotation_euler=[1.5708,0,0];
+C.scene.collection.objects.link(c); C.scene.camera=c;"}
+shot_make {"project":"film.toma","name":"cup","settings":{"colour":[0.02,0.12,0.67]}}
+```
+
+**Good to know**
+- Colours are linear, 0 to 1, not `#rrggbb`.
+- Film, sheet, script and settings are in `shots` beside the project. `project_export` takes the film if a clip uses it, not its script and settings: copy the `shots` folder too, or it can't be changed there.
+- A film from the person's own Blender, or any program, is as good: `media_import`, then `add_clip` or `replace_media`. Write each version to a new file.
+- A shot plays and exports on every computer. Only making one needs Blender, on Windows or Linux for now; on a Mac shot_make says it is not available yet.
 
 ## Sound and loudness
 

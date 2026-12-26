@@ -1,0 +1,179 @@
+//! A layer that sticks to a point of a video. Needs ffmpeg and, for the last
+//! picture, a graphics adapter.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use serde_json::{json, Value};
+use tomada::{Animated, Code, KeyValue, Op, State, Time, Workspace};
+
+const P: &str = "follow.toma";
+
+struct Desk {
+    ws: Workspace,
+    root: PathBuf,
+    head: i64,
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Desk {
+    /// A patterned card goes from left to right in 3 s and out of the picture
+    /// from 2 s on, 70 pixels a second and then faster.
+    fn new(name: &str) -> Desk {
+        let dir = std::env::temp_dir().join(format!("tomada-follow-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let made = Command::new("ffmpeg")
+            .current_dir(&root)
+            .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=0x406080:s=320x180:r=30:d=3,format=gbrp", "-f", "lavfi", "-i", "testsrc=s=64x64:r=1:d=1,format=gbrp"])
+            .args(["-filter_complex", "[0][1]overlay=x='if(lt(t,2),20+70*t,160+300*(t-2))':y='40+10*t':format=gbrp:eof_action=repeat,format=bgr0", "-c:v", "ffv1", "card.mkv"])
+            .status()
+            .expect("run ffmpeg");
+        assert!(made.success());
+        let mut ws = Workspace::without_cache(&root).unwrap();
+        ws.project_create_timeline(P, 640, 360, Time::int(30), None).unwrap();
+        let mut desk = Desk { ws, root, head: 0 };
+        let card = desk.ws.media_import(P, "card.mkv").unwrap().hash;
+        desk.edit(json!([
+            { "op": "add_clip", "id": "card", "media": card, "stream": "video", "track": 0, "start": 1, "duration": 3 },
+            { "op": "add_vector", "id": "label", "path": "M0 0H30V10H0Z", "x": 200, "y": 60, "start": "3/2" } ]))
+            .unwrap();
+        desk
+    }
+
+    fn edit(&mut self, ops: Value) -> tomada::Result<Vec<String>> {
+        let ops: Vec<Op> = serde_json::from_value(ops).unwrap();
+        let done = self.ws.edit_apply(P, self.head, &ops, None, None)?;
+        self.head = done.revision;
+        Ok(done.notes)
+    }
+
+    fn state(&mut self) -> State {
+        self.ws.project_status(P, None).unwrap().state
+    }
+
+    /// Where the layer is told to be, `at` timeline seconds.
+    fn at(&mut self, at: f64) -> (f64, f64) {
+        let state = self.state();
+        let staging = state.layers[0].staging().unwrap();
+        let keys = &staging.keyframes.iter().find(|l| l.property == Animated::Position).unwrap().keys;
+        let own = at - staging.start.as_f64();
+        let point = |i: usize| if let KeyValue::Point { x, y } = keys[i].value { (x, y) } else { panic!("no point") };
+        let after = keys.iter().position(|k| k.at.as_f64() > own);
+        let (a, b) = match after {
+            Some(0) => return point(0),
+            None => return point(keys.len() - 1),
+            Some(i) => (i - 1, i),
+        };
+        let p = (own - keys[a].at.as_f64()) / (keys[b].at.as_f64() - keys[a].at.as_f64());
+        (point(a).0 + (point(b).0 - point(a).0) * p, point(a).1 + (point(b).1 - point(a).1) * p)
+    }
+}
+
+/// Where the card's corner is on the canvas, twice as large as the video, `t` seconds into it.
+fn card(t: f64) -> (f64, f64) {
+    ((if t < 2.0 { 20.0 + 70.0 * t } else { 160.0 + 300.0 * (t - 2.0) }) * 2.0, (40.0 + 10.0 * t) * 2.0)
+}
+
+#[test]
+fn a_layer_keeps_its_place_on_what_moves_under_it() {
+    let mut desk = Desk::new("sticks");
+    // 1 s into the video: the point is inside the card, 40 and 60 from its corner.
+    let then = card(1.0);
+    let follow = json!([{ "op": "set_layer", "layer": "label", "follow": { "clip": "card", "x": then.0 + 40.0, "y": then.1 + 60.0, "at": 2 } }]);
+    let notes = desk.edit(follow.clone()).unwrap();
+    let note = notes.iter().find(|n| n.contains("follows the point")).unwrap_or_else(|| panic!("{notes:?}"));
+    assert!(note.contains("LOST") && note.contains("send follow again"), "it goes out of the picture: {note}");
+    let check = |desk: &mut Desk, moved: (f64, f64), by: f64| {
+        for t in [0.5, 0.7, 1.0, 1.4, 1.9, 2.1] {
+            let (now, got) = (card(t), desk.at(1.0 + t));
+            let want = (200.0 + (now.0 - then.0) * by + moved.0, 60.0 + (now.1 - then.1) * by + moved.1);
+            assert!((got.0 - want.0).abs() < 2.5 && (got.1 - want.1).abs() < 2.5, "{t} s: {got:?}, not {want:?}");
+        }
+    };
+    check(&mut desk, (0.0, 0.0), 1.0);
+    let state = desk.state();
+    let staging = state.layers[0].staging().unwrap();
+    assert_eq!(staging.follow.as_ref().map(|f| (f.clip.as_str(), f.at)), Some(("card", Time::int(2))));
+
+    // The reply says what was asked, and not every key.
+    let request = serde_json::from_value(json!({ "tool": "edit_apply", "args": { "project": P, "expected_revision": desk.head, "ops": [{ "op": "set_layer", "layer": "label", "follow": { "clip": "card", "x": then.0 + 40.0, "y": then.1 + 62.0, "at": 2 } }] } })).unwrap();
+    let reply = desk.ws.execute(request).unwrap();
+    desk.head = reply["revision"].as_i64().unwrap();
+    assert!(reply["ops"].as_array().unwrap().len() == 1 && reply["ops"][0]["follow"]["clip"] == "card" && reply["notes"].to_string().contains("follows the point"), "{reply}");
+
+    // Nothing is measured again by itself, and asking again does.
+    desk.edit(json!([{ "op": "set_transform", "clip": "card", "scale": 0.5 }])).unwrap();
+    check(&mut desk, (0.0, 0.0), 1.0);
+    let half = |v: f64, middle: f64| middle + (v - middle) / 2.0;
+    desk.edit(json!([{ "op": "set_layer", "layer": "label", "follow": { "clip": "card", "x": half(then.0 + 40.0, 320.0), "y": half(then.1 + 60.0, 180.0), "at": 2 } }])).unwrap();
+    check(&mut desk, (0.0, 0.0), 0.5);
+    let again = desk.head;
+    let undone = desk.ws.edit_undo(P, again).unwrap().revision;
+    desk.head = undone;
+    check(&mut desk, (0.0, 0.0), 1.0);
+    // Another file in the clip is told, as the keys are of the old one.
+    std::fs::copy(desk.root.join("card.mkv"), desk.root.join("take2.mkv")).unwrap();
+    std::fs::OpenOptions::new().append(true).open(desk.root.join("take2.mkv")).and_then(|mut f| std::io::Write::write_all(&mut f, &[0xec, 0x81, 0])).unwrap();
+    let take = desk.ws.media_import(P, "take2.mkv").unwrap().hash;
+    let notes = desk.edit(json!([{ "op": "replace_media", "clip": "card", "media": take }])).unwrap();
+    assert!(notes.iter().any(|n| n.contains("layer \"label\" follows a point of the old file")), "{notes:?}");
+    // It is a picture like any other, the same whenever it is drawn.
+    let (_, a) = desk.ws.render_frame_pixels(P, None, 75).unwrap();
+    desk.ws.render_frame_pixels(P, None, 60).unwrap();
+    assert!(desk.ws.render_frame_pixels(P, None, 75).unwrap().1 == a);
+}
+
+/// In a group that moves both, on a clip that goes backwards, and asked twice.
+#[test]
+fn it_starts_where_the_point_is_seen() {
+    let mut desk = Desk::new("seen");
+    let then = card(1.0);
+    desk.edit(json!([{ "op": "set_speed", "clip": "card", "speed": -1 }])).unwrap();
+    desk.edit(json!([
+        { "op": "group_range", "group": "both", "clips": ["card"], "layers": ["label"] },
+        { "op": "set_group", "group": "both", "keyframes": [{ "property": "position", "keys": [{ "at": 0, "value": { "x": 60, "y": 20 } }, { "at": 4, "value": { "x": -60, "y": 20 } }] }] } ]))
+        .unwrap();
+    // Backwards, the clip's third second is the video's first: at 3 s it shows 1 s. There the group has gone 30 to the left.
+    let ops: Vec<Op> = serde_json::from_value(json!([{ "op": "set_layer", "layer": "label", "follow": { "clip": "card", "x": then.0 + 40.0 - 30.0, "y": then.1 + 60.0 + 20.0, "at": 3 } }])).unwrap();
+    let old = desk.ws.edit_apply(P, desk.head - 1, &ops, Some("once"), None).unwrap_err();
+    assert_eq!(old.code, Code::StaleRevision, "{old}");
+    let first = desk.ws.edit_apply(P, desk.head, &ops, Some("once"), None).unwrap();
+    // Within its group the label goes as the card does there, and the group moves both.
+    for t in [0.9, 1.0, 1.4, 1.9] {
+        let (now, got) = (card(t), desk.at(4.0 - t));
+        let want = (200.0 + now.0 - then.0, 60.0 + now.1 - then.1);
+        assert!((got.0 - want.0).abs() < 2.5 && (got.1 - want.1).abs() < 2.5, "{t} s: {got:?}, not {want:?}");
+    }
+    // A retry has its answer without the file.
+    std::fs::rename(desk.root.join("card.mkv"), desk.root.join("gone.mkv")).unwrap();
+    let again = desk.ws.edit_apply(P, desk.head, &ops, Some("once"), None).unwrap();
+    assert!(again.retried && again.revision == first.revision && again.notes == first.notes, "{:?} {:?}", again.notes, first.notes);
+}
+
+#[test]
+fn what_cannot_be_followed_is_told_and_changes_nothing() {
+    let mut desk = Desk::new("refused");
+    let was = desk.head;
+    for (follow, says) in [
+        (json!({ "clip": "card", "x": 600, "y": 20, "at": 2 }), "nothing to go by"),
+        (json!({ "clip": "card", "x": 900, "y": 20, "at": 2 }), "is not at x 900"),
+        (json!({ "clip": "card", "x": 200, "y": 150, "at": 9 }), "is not on screen at 9 s"),
+        (json!({ "clip": "cart", "x": 200, "y": 150, "at": 2 }), "no clip with id"),
+    ] {
+        let e = desk.edit(json!([{ "op": "set_layer", "layer": "label", "follow": follow }])).unwrap_err();
+        assert!(e.code == Code::InvalidOp && e.message.contains(says) && e.message.contains("Nothing was committed"), "{says}: {e}");
+    }
+    let follow = json!({ "clip": "card", "x": 220, "y": 150, "at": 2 });
+    let e = desk.edit(json!([{ "op": "set_layer", "layer": "label", "follow": follow, "hidden": true }])).unwrap_err();
+    assert!(e.message.contains("goes alone"), "{e}");
+    let e = desk.edit(json!([{ "op": "remove_layer", "id": "label" }, { "op": "set_layer", "layer": "label", "follow": follow }])).unwrap_err();
+    assert!(e.message.contains("an edit of its own"), "{e}");
+    assert_eq!(desk.ws.project_status(P, None).unwrap().revision, was);
+}

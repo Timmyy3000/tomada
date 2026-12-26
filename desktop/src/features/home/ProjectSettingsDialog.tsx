@@ -278,7 +278,7 @@ export function useProjectForm({ mode, initial, onSubmit, onClose }: Props) {
     </DialogFrame>
   );
 
-  return { fields, footer, question, dismiss };
+  return { fields, footer, question, dismiss, dirty };
 }
 
 /** New project. An open one's settings are a page of Settings. */

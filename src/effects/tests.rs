@@ -50,7 +50,10 @@ fn built_in_files_keep_their_hashes() {
             ("colour_adjust", "64a5b5150475eb02"),
             ("glow", "64df6ac2b02a3a33"),
             ("soft_shadow", "3c285cffc5bbf174"),
-            ("block_wipe", "76fe5281cc0f52cc")
+            ("block_wipe", "76fe5281cc0f52cc"),
+            ("green_screen", "f888a88a72546305"),
+            ("sparks", "3c850883e80314e3"),
+            ("grade", "1bf1e40420983785")
         ]
     );
 }
@@ -405,7 +408,8 @@ fn a_manifest_says_what_is_wrong_with_it() {
         ("\"version\": \"1\"", "\"version\": \"\"", Code::InvalidEffect, "version"),
         ("\"use_when\": \"u\"", "\"use_when\": \" \"", Code::InvalidEffect, "use_when"),
         ("\"fails_when\": \"f\",", "", Code::InvalidEffect, "fails_when"),
-        ("\"filter\"", "\"generator\"", Code::Unsupported, "generator"),
+        ("\"filter\"", "\"generator\"", Code::InvalidEffect, "reads no picture"),
+        ("\"filter\", \"inputs\": [\"picture\"]", "\"generator\", \"reach\": 3, \"inputs\": []", Code::InvalidEffect, "are for filters"),
         ("[\"picture\"]", "[\"picture\", \"backdrop\"]", Code::Unsupported, "backdrop"),
         ("[\"picture\"]", "[\"time\"]", Code::InvalidEffect, "reads a picture"),
         (
@@ -543,6 +547,7 @@ fn a_pixel_of_a_layer_is_the_same_in_any_window() {
                 steps: vec![Step::Look(look)],
                 place,
                 fade: 1.0,
+                blend: Default::default(),
             });
             let paints = [Some(&ink), more]
                 .into_iter()

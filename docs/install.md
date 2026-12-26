@@ -1,7 +1,7 @@
 # Installing Tomada on Windows (alpha)
 
 Download `Tomada_<version>_x64-setup.exe` from [Releases](https://github.com/Timmyy3000/tomada/releases). It is for
-Windows 11, 64-bit: about 161 MB to download and 405 MB installed. Windows 10 should work but hasn't been tested.
+Windows 11, 64-bit: about 170 MB to download and 425 MB installed. Windows 10 should work but hasn't been tested.
 
 `SHA256SUMS.txt` beside it holds the installer's SHA-256, in its first line. Compare it with
 `Get-FileHash .\Tomada_<version>_x64-setup.exe` in PowerShell to check the download.
@@ -32,7 +32,8 @@ says so when it first starts, with a switch for each. See [feedback and usage co
   Tomada, wherever it is. Uninstalling removes this.
 - Adds a Start menu entry and an uninstaller (Settings → Apps → Installed apps → Tomada).
 
-The alpha has no automatic updates. To update, run a newer installer over the old one.
+To update, press **Update** in the top bar when a newer version is out, or run its installer over the old one. See
+[updates](updates.md).
 
 ## "Windows protected your PC"
 
@@ -73,7 +74,7 @@ to Home.
 
 The chat uses your own Claude Code or Codex, and your own account with Anthropic or OpenAI. Tomada doesn't install either
 one. It shows you the line to install it and the line to sign in, and notices when each is done. You find these steps again
-under **Help > Set up the chat**. If yours is installed and signed in already, choose **Connect** beside it in
+under **Help > Set up the chat** and at the top of **Settings > Chat**. If yours is installed and signed in already, choose **Connect** beside it in
 **Settings > Chat**.
 
 It works with Codex 0.178 to 0.180, and asks before it tries a newer one.

@@ -1498,12 +1498,15 @@ fn an_agent_makes_a_look_over_mcp() {
             ("glow", "built_in"),
             ("soft_shadow", "built_in"),
             ("block_wipe", "built_in"),
+            ("green_screen", "built_in"),
+            ("sparks", "built_in"),
+            ("grade", "built_in"),
             ("dusk", "library"),
             ("half_done", "library")
         ]
     );
-    assert!(listed["effects"][6]["problem"].as_str().unwrap().contains("manifest"));
-    let created = s.call("effect_create", json!({ "project": P, "path": listed["effects"][5]["path"] })).unwrap();
+    assert!(listed["effects"][9]["problem"].as_str().unwrap().contains("manifest"));
+    let created = s.call("effect_create", json!({ "project": P, "path": listed["effects"][8]["path"] })).unwrap();
     assert_eq!((&created["name"], created["params"].as_array().unwrap().len()), (&json!("dusk"), 5));
     let sheet = s
         .call("effect_test", json!({ "project": P, "effect": "dusk", "output": "dusk.png", "clip": "v" }))
@@ -1882,7 +1885,7 @@ fn the_ready_made_effects_pass_their_own_test() {
     let root = Root::new("own");
     let mut ws = root.workspace();
     project(&mut ws);
-    for name in ["glow", "soft_shadow", "block_wipe"] {
+    for name in ["glow", "soft_shadow", "block_wipe", "green_screen", "sparks"] {
         let seen = ws.effect_test(P, name, "own.png", None, true).unwrap();
         assert!(seen.warnings.iter().all(|w| w.contains("ms; Tomada's own")), "{name}: {:?}", seen.warnings);
         assert!(
@@ -1891,6 +1894,227 @@ fn the_ready_made_effects_pass_their_own_test() {
             seen.cells
         );
     }
+}
+
+/// A film with `below` on the lowest track and a thing before a screen above it.
+fn before_a_screen(root: &Root, ws: &mut Workspace, screen: &str) -> i64 {
+    let made = Command::new("ffmpeg")
+        .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg(format!("color={screen}:size=128x72:rate=30:duration=3,format=rgb24,drawbox=x=40:y=20:w=40:h=30:color=0xd08040:t=fill"))
+        .args(["-c:v", "ffv1"])
+        .arg(root.0.join("screen.mkv"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    ws.project_create_timeline(P, W as u32, H as u32, Time::int(30), None).unwrap();
+    let below = ws.media_import(P, "flat.mkv").unwrap().hash;
+    let screen = ws.media_import(P, "screen.mkv").unwrap().hash;
+    ws.edit_apply(P, 0, &[add_clip("below", &below, 0, Time::ZERO), add_clip("v", &screen, 1, Time::ZERO)], None, None).unwrap().revision
+}
+
+#[test]
+fn a_green_or_blue_screen_goes_and_what_stands_before_it_stays() {
+    // The second is in shade and paler than the colour asked for.
+    for (screen, key) in [("0x00b140", "#00b140"), ("0x1c7038", "#00b140"), ("0x1030c0", "#0047bb")] {
+        let root = Root::new(&format!("screen-{screen}"));
+        let mut ws = root.workspace();
+        before_a_screen(&root, &mut ws, screen);
+        let on = edit(&mut ws, json!([{ "op": "add_effect", "clip": "v", "effect": "green_screen", "id": "k", "params": { "key": key } }]));
+        let seen = frame(&mut ws, on, 10);
+        for (x, y) in [(3, 3), (20, 40), (120, 60)] {
+            assert!(near(at(&seen, x, y), [32.0, 96.0, 192.0], 2.0), "{screen} at {x}, {y}: {:?}", at(&seen, x, y));
+        }
+        assert!(near(at(&seen, 60, 35), [208.0, 128.0, 64.0], 2.0), "{screen}: {:?}", at(&seen, 60, 35));
+        let matte = edit(&mut ws, json!([{ "op": "update_effect", "clip": "v", "id": "k", "params": { "view": "matte" } }]));
+        let matte = frame(&mut ws, matte, 10);
+        assert_eq!((at(&matte, 3, 3), at(&matte, 60, 35)), ([0; 3], [255; 3]), "{screen}");
+    }
+}
+
+/// A burst belongs to its layer: it moves with it, and each frame is the same
+/// however one comes to it.
+#[test]
+fn sparks_follow_from_the_seed_and_the_time_alone() {
+    let root = Root::new("sparks");
+    let mut ws = root.workspace();
+    let (_, below) = card(&root, &mut ws);
+    // The card is 20 pixels high and lies from row 20 to 40; the sparks fly past it.
+    let on = edit(
+        &mut ws,
+        json!([{ "op": "set_layer", "layer": "card", "start": "1/3" }, { "op": "add_effect", "layer": "card", "effect": "sparks", "id": "s", "params": { "speed": 5, "thickness": 20 } }]),
+    );
+    assert!(frame(&mut ws, on, 9) == below, "nothing before the layer is there");
+    let changed = |f: &[u8]| (0..W * H).filter(|i| (i / W < 20 || i / W > 40) && f[i * 3..i * 3 + 3] != below[i * 3..i * 3 + 3]).count();
+    let forward: Vec<Vec<u8>> = (12..20).map(|k| frame(&mut ws, on, k)).collect();
+    assert!(changed(&forward[7]) > 40, "{} pixels", changed(&forward[7]));
+    ws.cache_clear();
+    for k in [19, 12, 15] {
+        assert!(frame(&mut ws, on, k) == forward[k as usize - 12], "frame {k}");
+    }
+    // Half a second later and blue: one edit.
+    let later = edit(&mut ws, json!([{ "op": "set_layer", "layer": "card", "start": "5/6" }]));
+    assert!(frame(&mut ws, later, 31) == forward[4], "the same burst, 15 frames on");
+    let blue = edit(&mut ws, json!([{ "op": "update_effect", "layer": "card", "id": "s", "params": { "color": "#2060ff" } }]));
+    let blue = frame(&mut ws, blue, 34);
+    let sum = |f: &[u8], c: usize| (0..W * H).filter(|i| i / W > 42).map(|i| f[i * 3 + c] as i64).sum::<i64>();
+    assert!(sum(&blue, 2) > sum(&forward[7], 2) && sum(&blue, 0) < sum(&forward[7], 0));
+}
+
+#[test]
+fn a_grade_moves_the_part_of_the_tones_it_names() {
+    let root = Root::new("grade");
+    let mut ws = root.workspace();
+    let (made, _) = project(&mut ws);
+    let plain = frame(&mut ws, made, 10);
+    let on = edit(&mut ws, json!([{ "op": "add_effect", "clip": "v", "effect": "grade", "id": "g" }]));
+    assert!(frame(&mut ws, on, 10) == plain, "at its defaults it changes nothing");
+    let luma = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let teal = [0.0, 96.0 / 255.0, 128.0 / 255.0];
+    let on = edit(&mut ws, json!([{ "op": "update_effect", "clip": "v", "id": "g", "params": { "shadows": "#006080", "highlight_level": 0.5, "amount": 0.8 } }]));
+    for (got, was) in frame(&mut ws, on, 10).chunks_exact(3).zip(plain.chunks_exact(3)) {
+        let c = [was[0], was[1], was[2]].map(|v| v as f64 / 255.0);
+        let light = luma(c);
+        let want = [0, 1, 2].map(|i| {
+            let shift = (1.0 - light).powi(2) * 0.5 * (teal[i] - luma(teal)) + light * light * 0.15;
+            (c[i] + shift * 0.8).clamp(0.0, 1.0) * 255.0
+        });
+        assert!(near([got[0], got[1], got[2]], want, 1.0), "{was:?} became {got:?}, not {want:?}");
+    }
+}
+
+/// A name the engine takes later is still the project's where it was there before.
+#[test]
+fn a_projects_own_effect_keeps_a_name_the_engine_takes_later() {
+    let root = Root::new("own-names");
+    let mut ws = root.workspace();
+    project(&mut ws);
+    for name in ["green_screen", "sparks", "grade"] {
+        let own = |version: &str, by: &str| file(name, version, "\"picture\"", AMOUNT, &format!("fn effect(uv: vec2f) -> vec4f {{\n    let c = sample(uv);\n    return vec4f(c.{by}, c.a) * vec4f(vec3f(1.0 - params.amount), 1.0);\n}}\n"));
+        let first = ws.effect_create(P, Some(&own("1", "bgr")), None).unwrap();
+        let on = edit(&mut ws, json!([{ "op": "add_effect", "clip": "v", "effect": name, "id": "e" }]));
+        assert_eq!(effect(&mut ws).hash.as_deref(), Some(first.hash.as_str()), "{name}: the project's, not the engine's");
+        let seen = frame(&mut ws, on, 10);
+        let mut again = root.workspace();
+        again.cache_clear();
+        assert!(again.render_frame_pixels(P, Some(on), 10).unwrap().1 == seen, "{name}: the same after opening it again");
+        assert!(again.effect_read(name, Some(P)).unwrap().source.unwrap().contains("c.bgr"), "{name}");
+        // And its maker can go on with it.
+        let second = ws.effect_create(P, Some(&own("2", "grb")), None).unwrap();
+        edit(&mut ws, json!([{ "op": "update_effect", "clip": "v", "id": "e", "effect": name }]));
+        assert_eq!(effect(&mut ws).hash.as_deref(), Some(second.hash.as_str()), "{name}");
+        edit(&mut ws, json!([{ "op": "remove_effect", "clip": "v", "id": "e" }]));
+    }
+}
+
+/// An effect that draws from nothing has a layer of its own, made and undone in one.
+#[test]
+fn a_layer_can_be_nothing_but_what_an_effect_draws() {
+    let root = Root::new("made");
+    let mut ws = root.workspace();
+    let (_, busy) = project(&mut ws);
+    assert!(!busy.is_empty());
+    let half = file("half", "1", "", TINT, "fn effect(uv: vec2f) -> vec4f {\n    return vec4f(params.tint, select(0.0, 0.5, uv.x < 0.5));\n}\n").replace("\"filter\"", "\"generator\"");
+    ws.effect_create(P, Some(&half), None).unwrap();
+    let bare = ws.project_status(P, None).unwrap().revision;
+    let below = frame(&mut ws, bare, 40);
+    let made = edit(&mut ws, json!([{ "op": "add_vector", "id": "wash", "effect": "half", "start": 1, "duration": "1/2", "params": { "tint": "#ff0000" } }]));
+    assert!(frame(&mut ws, made, 29) == frame(&mut ws, bare, 29) && frame(&mut ws, made, 45) == frame(&mut ws, bare, 45));
+    let seen = frame(&mut ws, made, 40);
+    for (x, y) in [(3, 3), (60, 70), (30, 40)] {
+        let was = at(&below, x, y).map(f64::from);
+        assert!(near(at(&seen, x, y), [(was[0] + 255.0) / 2.0, was[1] / 2.0, was[2] / 2.0], 1.5), "{was:?} {:?}", at(&seen, x, y));
+        assert_eq!(at(&seen, 127 - x, y), at(&below, 127 - x, y), "the other half");
+    }
+    // What is stored are ops of their own, and one undo takes both back.
+    let undone = ws.edit_undo(P, made).unwrap().revision;
+    assert!(ws.project_status(P, None).unwrap().state.layers.is_empty() && frame(&mut ws, undone, 40) == below);
+    // A filter has nothing to draw on there; on a shape it has.
+    assert!(refused(&mut ws, json!([{ "op": "add_vector", "effect": "glow" }])).message.contains("nothing for \"glow\" to draw on"));
+    assert!(refused(&mut ws, json!([{ "op": "add_vector", "path": "M0 0H9V9H0Z", "params": { "radius": 3 } }])).message.contains("params with effect"));
+    let lit = edit(&mut ws, json!([{ "op": "add_vector", "id": "bar", "path": "M20 20H60V40H20Z", "effect": "glow", "params": { "radius": 9 } }]));
+    let state = ws.project_status(P, None).unwrap().state;
+    assert_eq!((state.layers.len(), state.layers[0].staging().unwrap().effects[0].id.as_str()), (1, "bar"));
+    assert_eq!(at(&frame(&mut ws, lit, 10), 40, 30), [255; 3]);
+}
+
+/// A group that fades keeps its light on the film: no frame differs in kind
+/// from the one before.
+#[test]
+fn a_blend_goes_on_while_its_group_fades() {
+    let root = Root::new("fading");
+    let mut ws = root.workspace();
+    let (_, busy) = project(&mut ws);
+    assert!(!busy.is_empty());
+    let bare = ws.project_status(P, None).unwrap().revision;
+    for blend in ["add", "multiply"] {
+        let made = edit(
+            &mut ws,
+            json!([
+                { "op": "add_vector", "id": "a", "path": "M20 10H100V60H20Z", "fill": "#404040", "group": "g" },
+                { "op": "add_vector", "id": "b", "path": "M60 5H70V65H60Z", "fill": "#a0a0a0", "group": "g" },
+                { "op": "set_layer", "layer": "a", "blend": blend },
+                { "op": "set_group", "group": "g", "keyframes": [{ "property": "opacity", "keys": [{ "at": 0, "value": 1 }, { "at": 2, "value": 0 }] }] } ]),
+        );
+        for k in [0i64, 1, 20, 40] {
+            let (below, seen) = (frame(&mut ws, bare, k), frame(&mut ws, made, k));
+            let faded = 1.0 - k as f64 / 60.0;
+            let (was, s) = (at(&below, 30, 30).map(|v| v as f64 / 255.0), 64.0 / 255.0);
+            let want = was.map(|b| if blend == "add" { b + s * faded } else { b * (1.0 - faded + s * faded) }.min(1.0) * 255.0);
+            assert!(near(at(&seen, 30, 30), want, 1.6), "{blend}, frame {k}: {:?}, not {want:?}", at(&seen, 30, 30));
+        }
+        edit(&mut ws, json!([{ "op": "remove_group", "group": "g" }]));
+    }
+}
+
+/// Each blend is the sum it is known by, on the picture and inside a group
+/// that is drawn as one, whose own effect changes nothing.
+#[test]
+fn a_blend_says_how_a_layer_lies_on_what_is_below() {
+    let root = Root::new("blends");
+    let mut ws = root.workspace();
+    let (_, busy) = project(&mut ws);
+    assert!(!busy.is_empty());
+    let bare = ws.project_status(P, None).unwrap().revision;
+    let below = frame(&mut ws, bare, 10);
+    let on = edit(
+        &mut ws,
+        json!([{ "op": "add_vector", "id": "card", "path": "M20 10H100V60H20Z", "fill": "#6040c0", "opacity": 0.75 }]),
+    );
+    let plain = frame(&mut ws, on, 10);
+    let ink = [0x60, 0x40, 0xc0].map(|v| v as f64 / 255.0);
+    let mut hashes = std::collections::HashSet::from([ws.project_status(P, None).unwrap().state_hash]);
+    for grouped in [false, true] {
+        if grouped {
+            edit(&mut ws, json!([{ "op": "group_range", "group": "all", "clips": ["v"], "layers": ["card"] }, { "op": "add_effect", "group": "all", "effect": "grade", "id": "g" }]));
+        }
+        for (blend, sum) in [
+            ("add", (|b, s, a| b + s * a) as fn(f64, f64, f64) -> f64),
+            ("screen", |b, s, a| b + s * a - b * s * a),
+            ("multiply", |b, s, a| b * (1.0 - a) + b * s * a),
+            ("normal", |b, s, a| b * (1.0 - a) + s * a),
+        ] {
+            let made = edit(&mut ws, json!([{ "op": "set_layer", "layer": "card", "blend": blend }]));
+            hashes.insert(ws.project_status(P, None).unwrap().state_hash);
+            let seen = frame(&mut ws, made, 10);
+            for (x, y) in [(25, 15), (60, 35), (95, 55), (5, 5), (110, 40)] {
+                let was = at(&below, x, y).map(|v| v as f64 / 255.0);
+                let inside = x > 20 && x < 100;
+                let want = [0, 1, 2].map(|i| if inside { sum(was[i], ink[i], 0.75).min(1.0) * 255.0 } else { was[i] * 255.0 });
+                assert!(near(at(&seen, x, y), want, 1.5), "{blend}, in a group: {grouped}, at {x}, {y}: {:?}, not {want:?}", at(&seen, x, y));
+            }
+            ws.cache_clear();
+            assert!(frame(&mut ws, made, 10) == seen, "{blend}: the same drawn again");
+            if blend == "normal" && !grouped {
+                assert!(seen == plain, "normal is as it was");
+            }
+        }
+    }
+    assert_eq!(hashes.len(), 8, "a blend is part of the state, and normal is as if it was never set");
+    // Undo brings the blend before back.
+    let add = edit(&mut ws, json!([{ "op": "set_layer", "layer": "card", "blend": "add" }]));
+    ws.edit_undo(P, add).unwrap();
+    assert!(ws.project_status(P, None).unwrap().state.layers[0].staging().unwrap().blend.is_normal());
+    assert!(refused(&mut ws, json!([{ "op": "set_layer", "layer": "card", "blend": "normal" }])).message.contains("changes nothing"));
 }
 
 /// Two clips that meet at 2 s, and what is needed to name them.
