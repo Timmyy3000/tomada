@@ -207,7 +207,7 @@ impl<'a> Links<'a> {
                     // Each keeps its place against the other. Only where they are in step and one ends
                     // sooner because its file is over, as the sound of many files, they end together.
                     let shorter = if (was < old) == (*edge == Edge::End) { p } else { clip };
-                    let in_step = p.speed == clip.speed && p.shows_at(Time::ZERO)? == clip.shows_at(Time::ZERO)?;
+                    let in_step = p.in_step(clip)?;
                     let over = || Ok::<_, Error>(last_of(shorter, *edge, check)?.is_some_and(|e| shorter.shows_at(e).is_ok_and(|e| edge_of(shorter).is_ok_and(|at| if *edge == Edge::End { at >= e } else { at <= e }))));
                     let level = was == old || in_step && over()?;
                     let mut to = if level { new } else { was.plus(new.minus(old)?)? };

@@ -1,9 +1,9 @@
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { words } from "./main.js";
-import { ask, download, HERE, megabytes, SYSTEM } from "./system.js";
+import { ask, byHand, download, HERE, megabytes, remove, SYSTEM } from "./system.js";
 
 function run(program, args) {
   const said = spawnSync(program, args, { encoding: "utf8", windowsHide: true });
@@ -44,16 +44,16 @@ const SYSTEMS = {
       const fresh = `${where}.new`;
       try {
         mkdirSync(join(where, ".."), { recursive: true });
-        rmSync(fresh, { recursive: true, force: true });
+        remove(fresh);
         run("/usr/bin/ditto", [join(disk, "Tomada.app"), fresh]);
         run("/usr/bin/codesign", ["--verify", "--deep", "--strict", fresh]);
         // The old one goes only when the new one is whole.
         if (existsSync(where)) renameSync(where, join(work, "old.app"));
         renameSync(fresh, where);
       } finally {
-        rmSync(fresh, { recursive: true, force: true });
+        remove(fresh);
         spawnSync("/usr/bin/hdiutil", ["detach", disk, "-force"]);
-        rmSync(work, { recursive: true, force: true });
+        remove(work);
       }
       return () => run("/usr/bin/open", [where]);
     },
@@ -69,7 +69,7 @@ export async function app(args) {
   if (!file || !system) {
     const here = process.platform === "darwin" ? "the Mac" : process.platform === "linux" ? "Linux" : SYSTEM;
     console.log(`There is no Tomada app for ${here} yet, only for Windows 10 and 11 (64-bit). Nothing was downloaded.`);
-    if (process.platform === "linux") console.log("The engine works here without it: npx tomada setup");
+    if (process.platform === "linux") console.log(`The engine works here without it. To connect an agent to it, ${byHand("setup")}`);
     return 1;
   }
   const where = system.where();
@@ -88,9 +88,9 @@ export async function app(args) {
     await download(file.url, to, file);
     const open = system.install(to, where);
     open();
-    console.log("Tomada is installed and opens now. To update it later: npx tomada@latest app");
+    console.log("Tomada is installed and opens now. To update it later, run this in a folder of your own: npx tomada@latest app");
   } finally {
-    rmSync(work, { recursive: true, force: true });
+    remove(work);
   }
   return 0;
 }

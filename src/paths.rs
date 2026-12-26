@@ -10,14 +10,22 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::contract::{Code, Error, Result};
+use crate::leftovers::{self, Noted};
 use crate::spelling::{self, Base, Refused, Spelled};
 
 /// Numbers the temporary names of this process.
-static COUNTER: AtomicU32 = AtomicU32::new(0);
+/// For temporary names, beside the number of the process. In a container each
+/// engine can have the same one, so this does not begin at the same number.
+pub(crate) fn number() -> u64 {
+    static FIRST: OnceLock<u64> = OnceLock::new();
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let first = FIRST.get_or_init(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_millis() as u64 % 100_000_000));
+    first + NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -462,7 +470,7 @@ impl Root {
         }
         PendingFolder::vacant(&target, path)?;
         sweep(target.parent().unwrap_or(&self.main));
-        let stem = format!(".{name}.{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
+        let stem = format!(".{name}.{}-{}", std::process::id(), number());
         let io = |e: std::io::Error| Error::new(Code::Io, format!("making {path:?}: {e}"));
         let held = target.with_file_name(format!("{stem}{HELD}"));
         let lock = fs::OpenOptions::new().write(true).create_new(true).open(&held).map_err(io)?;
@@ -500,10 +508,11 @@ impl Root {
         if fs::symlink_metadata(&target).is_ok_and(|m| m.is_symlink()) && self.existing(path, extension).is_err() {
             return Err(refuse(format!("{path:?} exists and is not a regular file (symlinks and directories are never replaced)")));
         }
-        let stem = format!(".{name}.{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
-        let mut pending = Pending { tmp: target.with_file_name(format!("{stem}.tmp")), side: target.with_file_name(format!("{stem}.side.tmp")), target, path: path.to_string(), extension: extension.to_string(), overwrite, kept: Vec::new(), main: self.main.clone(), allowed: self.look(), cleared: self.cleared.clone() };
+        let stem = format!(".{name}.{}-{}", std::process::id(), number());
+        let mut pending = Pending { tmp: target.with_file_name(format!("{stem}.tmp")), side: target.with_file_name(format!("{stem}.side.tmp")), target, path: path.to_string(), extension: extension.to_string(), overwrite, kept: Vec::new(), main: self.main.clone(), allowed: self.look(), cleared: self.cleared.clone(), _noted: None };
         pending.kept = kept.to_vec();
         pending.check()?;
+        pending._noted = leftovers::note(&[&pending.tmp, &pending.side]);
         Ok(pending)
     }
 }
@@ -614,6 +623,8 @@ pub struct Pending {
     main: PathBuf,
     allowed: Arc<Allowed>,
     cleared: Arc<Mutex<Cleared>>,
+    /// Dropped after both files are removed, which is what it is about.
+    _noted: Option<Noted>,
 }
 
 impl Pending {
@@ -751,7 +762,7 @@ pub fn making(dir: &Path) -> Result<Making> {
             let _ = fs::remove_file(&path);
         }
     }
-    let path = dir.join(format!("{MAKING}{}-{}{LOCK}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+    let path = dir.join(format!("{MAKING}{}-{}{LOCK}", std::process::id(), number()));
     let io = |e: std::io::Error| Error::new(Code::Io, format!("making {}: {e}", path.display()));
     let lock = fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(io)?;
     lock.try_lock().map_err(|e| Error::new(Code::Io, format!("locking {}: {e}", path.display())))?;

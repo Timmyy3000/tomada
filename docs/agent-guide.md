@@ -1,6 +1,6 @@
 # Tomada for agents
 
-How to use [Tomada](https://github.com/Timmyy3000/tomada), a local video editor with an MCP server, and what to do when something is in the way. An agent that is connected gets the same text from the tool `guide`, a topic at a time. To connect one: `npx tomada setup` (Windows and Linux for now), or **Settings > Agent** in the app.
+How to use [Tomada](https://github.com/Timmyy3000/tomada), a local video editor with an MCP server, and what to do when something is in the way. An agent that is connected gets the same text from the tool `guide`, a topic at a time. To connect one: the person runs `npx tomada setup` in a terminal, outside of folders from others, because npx takes settings and programs from the folder it is started in (Windows and Linux for now). Or they use **Settings > Agent** in the app.
 
 In the examples, a line begins with the tool and its arguments follow as JSON. `<hash of talk.mp4>` stands for the hash that `media_import` gave.
 
@@ -115,6 +115,7 @@ render_sheet {"project":"film.toma","moments":"keys","of":"talk"}
 
 - **Faster or slower:** `speed` 2 is twice as fast, `"1/2"` half. Or give `duration`, how long the clip is to last, and leave `speed` out. The clip keeps its start.
 - **The pitch follows:** sound gets higher when faster and lower when slower, like a tape. Keeping it isn't possible yet. Say so before you speed up someone who is speaking.
+- **A speed ramp:** `speed` with `at`, a time on the timeline: from there the clip goes over to that speed within `duration` seconds, half a second when left out. For slow motion from 3 s to 6 s give two in one batch, in order of time: `"speed":"1/4","at":3` and `"speed":1,"at":6`. Both are times of the finished film. The reply says how long the clip is now. The same `at` again replaces a ramp; `speed` without `at` removes all of them.
 - **Backwards:** below 0; `-1` is the same speed backwards. The sound plays backwards too. If that isn't wanted, remove the sound with `alone: true`.
 - **Hold a frame:** `speed` 0 with `at`, a time on the timeline, and `duration`. For the last frame, `at` is the clip's end, not the frame before it: that would leave a scrap of one frame, heard as a blip after the hold. No split is needed. With `sound` `on` (the default) the sound goes on and nothing moves. With `pause` it waits, and what comes after moves back.
 - **`push: true`** lets later clips on those tracks move along: back when more room is needed, up when the clip gets shorter. Without it the edit is refused if there's no room, and a shorter clip leaves a gap.
@@ -363,15 +364,16 @@ The last call is refused with `nothing_to_redo`: going back to a step is an edit
 
 Say what a protection does and let the person decide. Never advise switching one off.
 
-**Windows: "Windows protected your PC".** SmartScreen doesn't know the installer, because it isn't signed yet. If it's from Tomada's own releases page on GitHub: **More info**, then **Run anyway**.
-**Windows: Smart App Control blocked it.** There's no way past for unsigned apps, so Tomada won't run on that PC until it's signed. Don't suggest turning it off.
-**Mac: "Tomada" was blocked.** There's an early test for Apple silicon, not checked by Apple yet, so macOS stops it. If it's from the releases page: open it once, then **System Settings > Privacy & Security > Open Anyway**. `npx tomada` runs on Macs with Apple silicon too, not on Intel Macs.
-**Mac: the picture stays black.** **Settings > General**: turn off **Live preview**, and tell us, either way it goes. Exports aren't affected.
+**Windows: "Windows protected your PC".** SmartScreen doesn't know the installer, because it isn't signed yet. If it's from Tomada's releases page on GitHub: **More info**, then **Run anyway**.
+**Windows: Smart App Control blocked it.** Tomada won't run on that PC until it's signed.
+**Mac: "Tomada" was blocked.** The early test for Apple silicon isn't checked by Apple yet, so macOS stops it. If it's from the releases page: open it once, then **System Settings > Privacy & Security > Open Anyway**. `npx tomada` needs Apple silicon too.
+**Mac: the picture stays black.** **Settings > General**: turn off **Live preview**, and tell us how it goes. Exports aren't affected.
 **Windows: the screen flickers or goes black while playing.** Update the graphics driver first. Then, in **Settings > General**: turn on **Play video without the graphics card** and restart Tomada; if only the preview misbehaves, turn off **Live preview**. With the first one on, HEVC files play only on the timeline and in exports.
 **"This Codex version isn't supported yet".** The app's chat checks each version; the message names those that work. Install one of them, or use Claude Code. Codex in a terminal isn't held to this.
 **`matte_make` or `transcribe` asks for a download.** About 140 MB for cutouts, 0.7 GB for speech, once. Ask, then repeat with the phrase from the refusal. If it was cut off, the same call goes on where it stopped.
-**"cannot run ffmpeg".** With npm: ask, then run `npx tomada ffmpeg --yes`; no restart needed. Otherwise install FFmpeg. The Windows app brings its own.
-**`newer_format`.** A newer Tomada saved this project. Update Tomada; the file is fine. Nothing makes it open in the old one.
+**"cannot run ffmpeg".** With npm: the person runs `npx tomada setup` again, then restarts you. Otherwise install FFmpeg. The Windows app brings its own.
+**Never run `npx`, `bunx` or `npm` for Tomada in a project's folder:** it can hold programs that run instead. Ask the person to do it in their own terminal, elsewhere.
+**`newer_format`.** A newer Tomada saved this project. Update Tomada; the file is fine.
 **`effect_not_allowed`.** The project brings an effect from another computer: a small program that draws, with no access to files or the internet. The person allows it in the app if they trust where the project came from. Or set the effect's `bypass`.
 **`not_found` for media.** The file was moved or changed. Ask where it is and `media_import` it from there; same content, same clips.
 **`gpu_lost`, `gpu_memory`.** The graphics card stopped or was full. Call again; if it comes back, update the driver.

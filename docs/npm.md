@@ -2,6 +2,17 @@
 
 [`tomada`](https://www.npmjs.com/package/tomada) brings the engine to an agent with one command. The engine itself is in a package for each system, `@tomada/win32-x64` and `@tomada/linux-x64`, of which npm installs the one that fits. `npm/build.mjs` makes them all; the version is the app's, from `desktop/src-tauri/tauri.conf.json`.
 
+## What setup gives an agent
+
+An agent starts its servers in the project's folder, which can come from anyone, and `npx`, `bunx`, Bun and Node all take something from there. So `tomada setup` copies the engine out of the npm package to `engine-<version>` in Tomada's npm folder (`home()` in `npm/tomada/lib/system.js`), and the agent's settings name that program and FFmpeg by their whole paths. Nothing else runs at start.
+
+- The copy is compared with the package's engine and started once before it gets its name and before any settings change, so half a copy, or an engine that doesn't run here, is never given to an agent.
+- Each version has a folder of its own. The next `setup` removes those that neither an agent's settings nor a note for undo names, except the one it just replaced and any that is running. `setup --undo` removes them all, except one that is running, which it names. If an agent's settings can't be read, both leave the copies and say so.
+- `setup --print` makes the same copy and prints the entry for another MCP client. Where that ends up can't be seen, so `setup.json` notes that it was printed: no `setup` removes that copy, and `setup --undo` without an agent's name asks first.
+- The notes for undo (`setup.json`) are kept for each settings file, so `CLAUDE_CONFIG_DIR` or `CODEX_HOME` can name a second one.
+- A message that an agent can read never tells it to run `npx`: it says to ask the person, outside the project's folder.
+- `npm/test/planted.mjs` starts what `setup` wrote in a folder full of planted files.
+
 ## With every release
 
 1. **Publish the app's release on GitHub first,** and have `main` on its commit. The package names the installer with its hash.

@@ -62,6 +62,8 @@ struct Sounds {
     /// Milliseconds into the file's sound at the clip's start, and how fast it goes.
     from: f64,
     pace: f64,
+    /// For a clip with speed ramps, which that does not say: the clip, and where its file's sound begins.
+    ramped: Option<(Clip, Time)>,
     loud: Arc<Vec<Loud>>,
 }
 
@@ -71,7 +73,12 @@ impl Sounds {
         if at + tighten::STEP as f64 <= self.start || at >= self.end {
             return Loud::Quiet;
         }
-        let step = |t: f64| ((self.from + (t.clamp(self.start, self.end) - self.start) * self.pace) / tighten::STEP as f64).floor() as i64;
+        let even = |t: f64| self.from + (t - self.start) * self.pace;
+        let place = |t: f64| match &self.ramped {
+            Some((c, start)) => Time::new(t as i64, 1000).and_then(|t| Some(c.source_at(t.minus(c.start).ok()?).ok()?.minus(*start).ok()?.as_f64() * 1000.0)).unwrap_or(even(t)),
+            None => even(t),
+        };
+        let step = |t: f64| (place(t.clamp(self.start, self.end)) / tighten::STEP as f64).floor() as i64;
         let (a, b) = (step(at), step(at + tighten::STEP as f64 - 1.0));
         (a.min(b)..=a.max(b)).filter_map(|i| self.loud.get(usize::try_from(i).ok()?).copied()).max().unwrap_or(Loud::Quiet)
     }
@@ -104,6 +111,16 @@ impl Workspace {
         let moving = shorten::moving(&state, &store::asset_check(&conn))?;
         drop(conn);
         let music = |c: &Clip| tl.audio_tracks.iter().any(|t| t.track == c.track && t.role == Role::Music);
+        let (from, until) = (order.start.map_or(Ok(0), ms)?, order.end.map_or(Ok(i64::MAX), ms)?);
+        if until <= from {
+            return Err(invalid("end must be after start".into()));
+        }
+        // A part taken out of a ramp would be a jump in speed.
+        let speaks = |c: &Clip| spoken.words.iter().any(|w| spoken.clips[w.of].id == c.id);
+        let asked = |c: &Clip| c.start.plus(c.duration).and_then(ms).is_ok_and(|e| e > from) && ms(c.start).is_ok_and(|s| s < until);
+        if let Some(c) = spoken.clips.iter().find(|c| c.ramps_inside() && !music(c) && asked(c) && only.map_or_else(|| speaks(c), |o| o.id == c.id)) {
+            return Err(invalid(format!("clip {:?} has speed ramps, and speech_tighten cannot take pauses out of such a clip yet: it would cut into the ramps. Tighten first and set the ramps after, give it one speed with set_speed and no at, or name another clip with clip, or a stretch beside it with start and end", c.id)));
+        }
         let about: Vec<bool> = spoken.clips.iter().map(|c| only.is_none_or(|o| o.id == c.id) && !music(c) && !c.backwards()).collect();
         if !about.contains(&true) {
             return Err(invalid(match only {
@@ -115,10 +132,6 @@ impl Workspace {
             }));
         }
 
-        let (from, until) = (order.start.map_or(Ok(0), ms)?, order.end.map_or(Ok(i64::MAX), ms)?);
-        if until <= from {
-            return Err(invalid("end must be after start".into()));
-        }
         let said: Vec<&Placed> = spoken.words.iter().filter(|w| !music(spoken.clips[w.of])).collect();
         let (mut words, mut fillers_go) = (Vec::new(), Vec::new());
         for w in &said {
@@ -168,6 +181,7 @@ impl Workspace {
                 end: clip.start.plus(clip.duration)?.as_f64() * thousand,
                 from: clip.source_in.minus(audio.start)?.as_f64() * thousand,
                 pace: clip.pace().as_f64(),
+                ramped: clip.ramped().then(|| ((*clip).clone(), audio.start)),
                 loud: files[clip.media.as_str()].clone(),
             });
         }

@@ -1,6 +1,6 @@
 # Speed
 
-`set_speed` plays a clip faster, slower or backwards, or holds a frame of it.
+`set_speed` plays a clip faster, slower or backwards, goes over from one speed to another, or holds a frame.
 
 ## Faster and slower
 
@@ -26,6 +26,34 @@ With `push`, a clip that moves and is in another group takes that whole group al
 The keys of its own group stay where they are.
 
 A clip whose group cannot move, for something that stays in its way or a lock, refuses the edit. All this holds for a held frame too, from the frame on for `pause`, and from the clip's end on when the hold goes past it.
+
+## Speed ramps
+
+```json
+{ "op": "set_speed", "clip": "run", "speed": "1/4", "at": 3, "duration": 1 }
+{ "op": "set_speed", "clip": "run", "speed": 1, "at": 6, "duration": 1 }
+```
+
+With `at` the clip goes over to `speed` from that moment on, and stays at it until its next ramp or its end. `duration` is how long the change takes. Here the clip is slow from 4 to 6 s, and as filmed again from 7 s on.
+
+- **`at` and `duration` are seconds of the timeline** as the edits before this one have left it. A ramp moves nothing before its own `at`. So with the ramps in order of time in one batch, every `at` is a time of the finished film.
+- **Without `duration`** it takes half a second, or less where there is no room. The reply says how long it is.
+- **The change is smooth.** It begins and ends level, along `3x² - 2x³`. Over it the clip plays as much of its source as at the average of the two speeds.
+- **The end of the clip moves,** as it plays the same stretch of its source as before. `push` moves later clips along, as [above](#faster-and-slower). A longer `duration` than what is left of the source allows is refused, and the refusal names the longest.
+- **Ramps behind it stay on their place in the source.** They keep how long they last and the speed they go to, and their time on the timeline changes.
+- **To change a ramp,** give the same `at` once more. With the speed the clip has before it, the ramp goes. `speed` without `at` gives the whole clip one speed and takes away all its ramps.
+- **What it is linked with** goes along, also a sound that begins before or after its picture. All of them have to go at the same speed before.
+- **Keys, fades and level changes** stay on the moment of the source they were on. What moves between two keys goes evenly in time between them, and does not get slower with the clip.
+- **The pitch follows** the speed all through.
+- **All of the clip's sound is resampled,** also where it goes as filmed. That leaves out what is above about 22.8 kHz at 48 kHz, which nobody hears, and those samples are no longer the file's own. Where you need them bit for bit, cut the clip before the ramp and set it on the part behind.
+
+The reply says how long the clip is now, where it ends, and for how many seconds it shows fewer frames than the film has. Frames repeat there: none are made between them, and footage with more frames a second looks better.
+
+Split, trim, join and move such a clip like any other. Both parts of a cut inside a ramp show and sound exactly as the whole did.
+
+Not possible yet: a ramp backwards or through 0, other curves, and `speech_tighten` or `take_out` on a clip with ramps. Tighten first, and set the ramps after.
+
+In the state `speed` is the speed before the first ramp. `ramps` lists for each `at`, in seconds after the clip's start, `duration`, `to` and `from`, the place in the source where it begins. After a cut a part keeps the ramps outside it too, so `at` can lie below 0 or behind the clip's end. An export for other editors has the average speed as a time warp, and says so. A project with a ramp needs contract 0.61.0.
 
 ## Backwards
 

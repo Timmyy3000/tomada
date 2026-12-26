@@ -450,9 +450,10 @@ fn spawn_at(mut c: Command, aside: bool) -> Result<Child> {
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
         c.creation_flags(CREATE_NO_WINDOW | if aside { BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
     }
+    crate::together::with_engine(&mut c);
     let name = c.get_program().to_string_lossy().into_owned();
     // Who started the engine can know a better way (npm/tomada/lib/serve.js).
-    let help = || std::env::var("TOMADA_FFMPEG_HELP").unwrap_or_else(|_| "Install FFmpeg or set TOMADA_FFMPEG and TOMADA_FFPROBE".into());
+    let help = || std::env::var("TOMADA_FFMPEG_HELP").unwrap_or_else(|_| "If `npx tomada setup` connected this server, ask the person to run it again (with --print, if the entry was printed) in a terminal of their own, outside this project's folder. Don't run it here, because npx takes settings and programs from the project's folder. Otherwise install FFmpeg, or name it with TOMADA_FFMPEG and TOMADA_FFPROBE".into());
     let child = c.spawn().map_err(|e| if crate::memory::refused(&e) { crate::memory::error("FFmpeg could not be started.") } else { err(format!("cannot run {name:?}: {e}. {}", help())) })?;
     // Elsewhere right after it began: the threads it starts from then on have it too.
     #[cfg(unix)]
@@ -973,8 +974,9 @@ pub fn decode_audio(file: &Path, channels: u32, first: i64, end: i64) -> Result<
 
 /// How much just-read sound a [`SoundReader`] keeps, in samples per channel,
 /// so a request that starts a little before where the last one ended (a
-/// resampler's halo, a window that overlaps the last) still reads on.
-const SOUND_TAIL: usize = 16384;
+/// resampler's halo, a window that overlaps the last) still reads on. That of
+/// a hundred times the speed, from 192 kHz to 48, is 51,200 long.
+const SOUND_TAIL: usize = 65536;
 
 /// An FFmpeg process decoding a file's sound from the start, as
 /// [`decode_audio`] does, left waiting part-way through: a request for
@@ -2320,6 +2322,9 @@ mod probe_tests {
         // The one that starts the engine itself, to check an effect file apart. It is given no file.
         let apart = code.remove("effects/apart.rs").unwrap();
         assert!(apart.matches("Command::new").count() == 1 && apart.contains("Command::new(program)") && !apart.contains("\"-i\""));
+        // The one that starts the engine itself to end what it started, with nothing but that argument.
+        let together = code.remove("together.rs").unwrap();
+        assert!(together.matches("Command::new").count() == 1 && together.contains("Command::new(program).arg(super::FLAG).stdin") && !together.contains("\"-i\""));
         // And the one that unpacks the cutout models it downloaded and checked, with the system's `tar`.
         let models = code.remove("cutout/models.rs").unwrap();
         assert!(models.matches("Command::new").count() == 1 && models.contains("Command::new(tar)") && !models.contains("\"-i\""));
@@ -2344,6 +2349,11 @@ mod probe_tests {
         assert_eq!(media[encoder..].matches("\"-i\"").count(), 3);
         assert_eq!(media[encoder..].matches("\"-f\", \"matroska\", \"-i\", \"-\"").count(), 1);
         assert_eq!(media[encoder..].matches("\"-f\", \"rawvideo\"").count() + media[encoder..].matches("\"-f\", \"f32le\"").count(), 2);
+        // Everything that is started ends with the engine.
+        for (name, text) in [("media.rs", &media), ("effects/apart.rs", &apart), ("cutout/models.rs", &models)] {
+            assert_eq!(text.matches("together::with_engine(").count(), 1, "{name}");
+        }
+        assert_eq!(media.matches(".spawn().map_err").count(), 1, "all in `spawn_at`");
         assert_eq!(media.matches("Command::new(").count(), 4, "ffmpeg, ffprobe twice and the decoder's version");
     }
 

@@ -5,19 +5,22 @@
  *
  *   node npm/test/first-edit.mjs --work <new folder> [--without-ffmpeg "<command that downloads it>"] -- npx -y tomada@0.4.0
  *
- * With --without-ffmpeg the server is started where there is none: the import must say what to do, and work after the
+ *   node npm/test/first-edit.mjs --work <new folder> --entry <a .claude.json>
+ *
+ * With --entry the server is the one that `tomada setup` put there, started as an agent does, and with a PATH that has no
+ * FFmpeg. With --without-ffmpeg the server is started where there is none: the import must say what to do, and work after the
  * command has run, without a restart.
  */
 import { execFileSync, execSync, spawn } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
 import { find } from "../tomada/lib/ffmpeg.js";
 
-const split = process.argv.indexOf("--");
-const [command, ...args] = process.argv.slice(split + 1);
+const split = process.argv.indexOf("--") + 1 || process.argv.length;
+let [command, ...args] = process.argv.slice(split);
 const flag = (name) => (process.argv.indexOf(name) > 0 && process.argv.indexOf(name) < split ? process.argv[process.argv.indexOf(name) + 1] : null);
 const work = resolve(flag("--work"));
 mkdirSync(work, { recursive: true });
@@ -28,7 +31,14 @@ const check = (what, ok, detail = "") => {
   if (!ok) process.exit(1);
 };
 const began = Date.now();
-const server = spawn(command, args, { cwd: work, stdio: ["pipe", "pipe", "inherit"], shell: process.platform === "win32" });
+const entry = flag("--entry") && JSON.parse(readFileSync(flag("--entry"), "utf8")).mcpServers.tomada;
+const env = { ...process.env, ...entry?.env };
+if (entry) {
+  ({ command, args } = entry);
+  const PATH = Object.keys(env).find((k) => k.toUpperCase() === "PATH");
+  env[PATH] = env[PATH].split(delimiter).filter((dir) => !["ffmpeg", "ffmpeg.exe"].some((name) => existsSync(join(dir, name)))).join(delimiter);
+}
+const server = spawn(command, args, { cwd: work, env, stdio: ["pipe", "pipe", "inherit"], shell: !entry && process.platform === "win32" });
 const waiting = new Map();
 createInterface({ input: server.stdout }).on("line", (line) => {
   let said;
@@ -70,7 +80,7 @@ if (download) {
   check("the import says how to get FFmpeg", said.isError && JSON.stringify(said.structuredContent).includes("npx tomada ffmpeg"), said.structuredContent);
   execSync(download, { stdio: "inherit", cwd: work });
 }
-const { use, from } = await find();
+const { use, from } = entry ? { use: { ffmpeg: env.TOMADA_FFMPEG, ffprobe: env.TOMADA_FFPROBE }, from: "the entry" } : await find();
 check("there is an FFmpeg now", !!use);
 console.log(`     from ${from}`);
 execFileSync(use.ffmpeg, ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=4", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", join(work, "clip.mp4")]);

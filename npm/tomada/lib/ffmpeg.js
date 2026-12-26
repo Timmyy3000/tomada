@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { words } from "./main.js";
-import { ask, download, exe, home, megabytes, onPath, SYSTEM } from "./system.js";
+import { ask, byHand, download, exe, home, megabytes, onPath, remove, SYSTEM } from "./system.js";
 import { unzip } from "./zip.js";
 
 /** What a render is made with. */
@@ -48,8 +48,9 @@ FFmpeg's source: https://github.com/FFmpeg/FFmpeg/tree/946fcce07b6dcd0331c8cc609
 `;
 
 const run = promisify(execFile);
+const PRINTED = " (setup --print, where the entry was printed for another MCP client)";
 export const folder = () => join(home(), "ffmpeg-9.0.2");
-const pair = (dir) => ({ ffmpeg: join(dir, exe("ffmpeg")), ffprobe: join(dir, exe("ffprobe")) });
+export const pair = (dir) => ({ ffmpeg: join(dir, exe("ffmpeg")), ffprobe: join(dir, exe("ffprobe")) });
 
 /** Whether these two programs run and can do what Tomada needs. What they lack, or null. */
 export async function lacks({ ffmpeg, ffprobe }) {
@@ -94,10 +95,10 @@ async function fetchBuild(build) {
     writeFileSync(join(dir, "README.txt"), NOTICE);
     const why = await lacks(pair(dir));
     if (why) throw new Error(`the downloaded FFmpeg can't be used here: ${why}`);
-    rmSync(folder(), { recursive: true, force: true });
+    remove(folder());
     renameSync(dir, folder());
   } finally {
-    rmSync(work, { recursive: true, force: true });
+    remove(work);
   }
 }
 
@@ -111,7 +112,7 @@ export async function ensure({ yes = false } = {}) {
   console.log(`FFmpeg: Tomada reads and writes media with it, and the system's won't do: ${found.why}.`);
   const build = BUILDS[SYSTEM];
   if (!build) {
-    console.log("There is no download for this system. Install FFmpeg with libx264, or name one with TOMADA_FFMPEG and TOMADA_FFPROBE.");
+    console.log(`There is no download for this system. Install FFmpeg with libx264, or name one with TOMADA_FFMPEG and TOMADA_FFPROBE. Then ${byHand("setup")}${PRINTED}`);
     return false;
   }
   console.log(`  Download   FFmpeg 9.0.2 by ${build.by}, ${megabytes(build.files.reduce((sum, f) => sum + f.bytes, 0))}, checked against its hash
@@ -126,5 +127,7 @@ export async function ensure({ yes = false } = {}) {
 
 export async function command(args) {
   const { yes } = words(args, { flags: ["yes"] });
-  return (await ensure({ yes })) ? 0 : 1;
+  if (!(await ensure({ yes }))) return 1;
+  console.log(`An agent that was connected before may still look for another one. If it can't read media, ${byHand("setup")}${PRINTED}`);
+  return 0;
 }

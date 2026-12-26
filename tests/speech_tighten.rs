@@ -644,3 +644,34 @@ fn the_note_says_what_moved() {
     let said = note(&mut t);
     assert!(said.starts_with("Captions and titles moved with their words. 1 with nothing said under them moved with the picture. 1 titles or graphics stayed where they were. Only"), "{said}");
 }
+
+/// A cut in a ramp would be a jump in speed: such a clip is left whole, and the refusal says what to do. Beside
+/// a talk one may lie, and what is said in it is where the ramp has it.
+#[test]
+fn a_talk_with_speed_ramps_is_refused_and_one_beside_it_is_not() {
+    let mut t = talk("ramped", LINE, &[]);
+    let words = |t: &mut Talk| t.ws.transcribe(P, &SpeechOrder { clip: Some("talk".into()), ..Default::default() }).unwrap().said[0].words.iter().map(|w| { let w = serde_json::to_value(w).unwrap(); (w[0].as_str().unwrap().to_string(), w[1].as_f64().unwrap()) }).collect::<Vec<_>>();
+    let before = words(&mut t);
+    t.edit(json!([{ "op": "set_speed", "clip": "talk", "speed": "1/2", "at": 0, "duration": 1 }]));
+    // 3/4 s are covered in the first, and the rest at half the speed.
+    for ((word, was), (same, now)) in before.iter().zip(words(&mut t)) {
+        let want = 1000.0 + (*was - 750.0) * 2.0;
+        assert!(*word == same && (now - want).abs() <= 2.0, "{word} at {was}: {now}, not {want}");
+    }
+    for clip in [None, Some("talk".to_string())] {
+        let e = t.ws.speech_tighten(P, t.head, &TightenOrder { clip, ..Default::default() }).unwrap_err();
+        assert!(e.message.contains("has speed ramps") && e.message.contains("Tighten first"), "{e}");
+    }
+    t.head = t.ws.edit_undo(P, t.head).unwrap().revision;
+    // One that is said later on is in the way only of a stretch that reaches it.
+    let media = t.media.clone();
+    t.edit(json!([{ "op": "add_clip", "id": "later", "media": media, "stream": "video", "track": 0, "start": 60, "duration": 5, "sound": true }, { "op": "set_speed", "clip": "later", "speed": 2, "at": 61 }]));
+    let list = |end: Option<Time>| TightenOrder { list: true, end, ..Default::default() };
+    let e = t.ws.speech_tighten(P, t.head, &list(None)).unwrap_err();
+    assert!(e.message.contains("\"later") && e.message.contains("start and end"), "{e}");
+    assert_eq!(whats(&t.tighten(&list(Some(Time::int(59))))), ["uh,", "pause", "uhm"]);
+    t.head = t.ws.edit_undo(P, t.head).unwrap().revision;
+    let away = t.import("away.mkv");
+    t.edit(json!([{ "op": "add_clip", "id": "over", "media": away, "stream": "video", "track": 1, "start": 0, "duration": 6, "sound": true }, { "op": "set_speed", "clip": "over", "speed": 2, "at": 1 }]));
+    assert_eq!(whats(&t.tighten(&TightenOrder { list: true, ..Default::default() })), ["uh,", "pause", "uhm"]);
+}
