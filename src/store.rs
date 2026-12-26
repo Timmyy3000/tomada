@@ -1088,8 +1088,25 @@ impl AssetCheck for Check<'_> {
     fn media(&self, hash: &str) -> Result<Option<MediaInfo>> {
         // Without its frame index, which is long and no edit asks for.
         let info: Option<String> = self.0.query_row("SELECT info FROM media WHERE hash = ?1", [hash], |r| r.get(0)).optional().map_err(db)?;
-        info.map(|info| media_info(&info)).transpose()
+        match info {
+            Some(info) => media_info(&info).map(Some),
+            None => effects::made(self.0, hash)?.map(|(sound, params)| sound.info(&params)).transpose(),
+        }
     }
+    fn sound(&self, name: &str, hash: Option<&str>, held: &crate::effects::EffectParams, given: &crate::effects::EffectParams) -> Result<crate::sounds::file::Ready> {
+        let sound = effects::sound(self.0, hash.unwrap_or(name))?;
+        if hash.is_some() && name != sound.recipe.name && name != sound.hash {
+            return Err(Error::new(Code::InvalidOp, format!("the sound {} is named {:?}, not {name:?}", sound.hash, sound.recipe.name)));
+        }
+        let params = sound.filled(held, given)?;
+        effects::put_made(self.0, &sound, &params)?;
+        sound.ready(params)
+    }
+}
+
+fn has_table(conn: &Connection, name: &str) -> Result<bool> {
+    let found: Option<i64> = conn.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", [name], |r| r.get(0)).optional().map_err(db)?;
+    Ok(found.is_some())
 }
 
 fn stale(branch: &str, expected: i64, head: i64) -> Error {
@@ -1286,6 +1303,8 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
             Err(e) => return Err(refused(e)),
         };
         let part = (!state.moments.is_empty() && matches!(op, Op::SetSpeed { push: true, .. } | Op::MoveGroup { .. } | Op::TrimGroup { .. })).then(|| (state.clone(), op.clone()));
+        // What set_sound makes or changes has its distance from it already, and so have the two parts of a split.
+        let ties = (!matches!(op, Op::SetSound { .. } | Op::SplitClip { .. })).then(|| crate::moments::ties(&state));
         for step in steps {
             let op = &step.op;
             let before = matches!(op, Op::TrimClip { .. } | Op::SetCaptions { .. }).then(|| state.clone());
@@ -1328,6 +1347,12 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
                 came_of.push(i);
                 inverse.push(inv);
             }
+        }
+        if let Some(op) = ties.map_or(Ok(None), |old| crate::moments::retied(&base.state, &old, &state, &stored, &heard, matches!(op, Op::TakeOut { .. }))).map_err(refused)? {
+            let (s, inv) = state::apply_new(&mut state, &op, revision, i, &Check(&tx), &mut held).map_err(refused)?;
+            stored.push(s);
+            came_of.push(i);
+            inverse.push(inv);
         }
     }
     // Last, when everything is where the edit puts it.

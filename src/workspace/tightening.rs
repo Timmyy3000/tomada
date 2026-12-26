@@ -173,7 +173,8 @@ impl Workspace {
             let info = Self::media_named(&library, &clip.media)?;
             let audio = info.audio.clone().ok_or_else(|| invalid(format!("{:?} has no sound", info.name)))?;
             if !files.contains_key(clip.media.as_str()) {
-                files.insert(&clip.media, Arc::new(tighten::loudness(&self.peaks_of(&info, &audio)?.0)));
+                let until = tl.clips.iter().filter(|c| c.media == clip.media).filter_map(|c| Some(c.source_at(c.duration).ok()?.max(c.source_in).as_f64())).fold(0.0, f64::max);
+                files.insert(&clip.media, Arc::new(tighten::loudness(&self.peaks_of(&info, &audio, Some(until))?.0)));
             }
             let thousand = peaks::BINS_PER_SECOND as f64;
             sounds.push(Sounds {

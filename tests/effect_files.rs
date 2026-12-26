@@ -1501,12 +1501,19 @@ fn an_agent_makes_a_look_over_mcp() {
             ("green_screen", "built_in"),
             ("sparks", "built_in"),
             ("grade", "built_in"),
+            ("impact", "built_in"),
+            ("whoosh", "built_in"),
+            ("rise", "built_in"),
+            ("heartbeat", "built_in"),
+            ("phone", "built_in"),
+            ("filter", "built_in"),
+            ("room", "built_in"),
             ("dusk", "library"),
             ("half_done", "library")
         ]
     );
-    assert!(listed["effects"][9]["problem"].as_str().unwrap().contains("manifest"));
-    let created = s.call("effect_create", json!({ "project": P, "path": listed["effects"][8]["path"] })).unwrap();
+    assert!(listed["effects"][16]["problem"].as_str().unwrap().contains("manifest"));
+    let created = s.call("effect_create", json!({ "project": P, "path": listed["effects"][15]["path"] })).unwrap();
     assert_eq!((&created["name"], created["params"].as_array().unwrap().len()), (&json!("dusk"), 5));
     let sheet = s
         .call("effect_test", json!({ "project": P, "effect": "dusk", "output": "dusk.png", "clip": "v" }))
