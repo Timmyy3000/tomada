@@ -23,6 +23,7 @@ function fake(folder: string) {
     removeRecent: say("removeRecent", async () => {}),
     applyEdit: say("applyEdit", async () => "edited"),
     exportVideo: say("exportVideo", () => new Promise(() => {})),
+    exportFolders: () => ({ video: [folder], project: [folder] }),
     enginePicture: say("enginePicture", (id: string) => `${folder}|${id}`),
     showing: say("showing", () => {}),
     stopAgent: say("stopAgent", () => {}),
@@ -92,6 +93,13 @@ describe("projects anywhere", () => {
     // A refresh of the project shown isn't the user opening it again.
     await client.openProject(id);
     expect(host.openChosenProject).toHaveBeenCalledTimes(1);
+  });
+
+  it("says of each project where its own exports go", async () => {
+    const { client } = setup();
+    await client.openProject("D:\\films\\cut.toma");
+    expect(client.exportFolders!("D:\\films\\cut.toma").video).toEqual(["D:\\films"]);
+    expect(client.exportFolders!("cut.toma").video).toEqual([WORK]);
   });
 
   it("opens nothing the native side refuses", async () => {

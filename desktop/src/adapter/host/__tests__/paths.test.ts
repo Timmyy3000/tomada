@@ -5,6 +5,7 @@ import {
   isWindowsPath,
   joinNative,
   normalizeAbsolute,
+  readableFolder,
   relativeToRoot,
   safeFileName,
   splitExt,
@@ -31,6 +32,29 @@ describe("normalizeAbsolute", () => {
     expect(() => normalizeAbsolute("C:\\..\\a")).toThrow(PathError);
     expect(() => normalizeAbsolute("\\\\server")).toThrow(PathError);
     expect(() => normalizeAbsolute("/a\0b")).toThrow(PathError);
+  });
+});
+
+describe("readableFolder", () => {
+  const ANNA = "C:\\Users\\Anna", MAC = "/Users/anna";
+  it.each([
+    ["their own Documents", "C:\\Users\\Anna\\Documents\\Tomada\\exports", ANNA, "Documents > Tomada > exports"],
+    ["written another way", "\\\\?\\c:\\users\\anna\\Documents\\Tomada\\exports", "C:\\Users\\Anna\\", "Documents > Tomada > exports"],
+    ["Documents in OneDrive", "C:\\Users\\Anna\\OneDrive\\Documents\\Tomada\\exports", ANNA, "OneDrive > Documents > Tomada > exports"],
+    ["another person's, whose name begins the same", "C:\\Users\\Anna2\\Films\\exports", ANNA, "C: > Users > Anna2 > Films > exports"],
+    ["right in their own folder", "C:\\Users\\Anna\\exports", ANNA, "Anna > exports"],
+    ["another drive", "D:\\Films\\Holiday\\exports", ANNA, "D: > Films > Holiday > exports"],
+    ["the drive itself", "D:\\exports", ANNA, "D: > exports"],
+    ["a network folder", "\\\\server\\films\\Holiday\\exports", ANNA, "\\\\server > films > Holiday > exports"],
+    ["a network folder, as the engine writes it", "\\\\?\\UNC\\server\\films\\exports", ANNA, "\\\\server > films > exports"],
+    ["their own folder on the network", "\\\\server\\home\\anna\\Documents\\exports", "\\\\server\\home\\anna", "Documents > exports"],
+    ["their own folder not known", "C:\\Users\\Anna\\Documents\\exports", null, "C: > Users > Anna > Documents > exports"],
+    ["a Mac's Documents", "/Users/anna/Documents/Tomada/exports", MAC, "Documents > Tomada > exports"],
+    ["another person's on a Mac", "/Users/anna2/Films/exports", MAC, "/Users > anna2 > Films > exports"],
+    ["another disk of a Mac", "/Volumes/Big Disk/Films/exports", MAC, "Big Disk > Films > exports"],
+    ["elsewhere on a Mac", "/opt/films/exports", MAC, "/opt > films > exports"],
+  ])("%s", (_, path, home, shown) => {
+    expect(readableFolder(path, home).join(" > ")).toBe(shown);
   });
 });
 

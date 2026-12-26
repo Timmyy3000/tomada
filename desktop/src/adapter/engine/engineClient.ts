@@ -1256,11 +1256,6 @@ export class EngineClient implements TomadaClient {
 
   /* ------------------------------------------------------------ export */
 
-  /** Where an export of this project goes by default, relative to the workspace root. */
-  exportFolders() {
-    return { video: ["Workspace", EXPORTS_DIR], project: ["Workspace", EXPORTS_DIR] };
-  }
-
   exportPath(projectId: Id): string {
     return `${EXPORTS_DIR}/${exportFileName(projectId)}`;
   }

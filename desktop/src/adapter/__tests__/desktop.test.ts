@@ -15,6 +15,7 @@ function fakeHost(over: Partial<Host> = {}): Host {
   return {
     isTauri: () => true,
     defaultWorkspace: async () => ROOT,
+    homeFolder: async () => "/home/ana",
     ensureWorkspace: vi.fn(async () => {}),
     pickWorkspace: async () => null,
     pickMedia: async () => [],
@@ -119,6 +120,21 @@ describe("startDesktopEngine", () => {
     await options.removeExportScraps("exports/Cut.mp4");
     expect(os.removeExportScraps).toHaveBeenCalledWith(ROOT, "exports/Cut.mp4");
     expect(new DesktopEngineClient(engine(), ROOT, os).backgroundExport).toBe(false);
+  });
+
+  it("says where exports go, from the person's own folder on, and the whole of it", async () => {
+    const at = async (folder: string, homeFolder: () => Promise<string>) => {
+      const os = fakeHost({ homeFolder });
+      const client = new DesktopEngineClient(engine(), folder, os);
+      await client.connect();
+      return client.exportFolders();
+    };
+    const parts = ["Documents", "Tomada", "exports"];
+    expect(await at("C:\\Users\\Anna\\Documents\\Tomada", async () => "C:\\Users\\Anna")).toEqual({ video: parts, project: parts, path: "C:\\Users\\Anna\\Documents\\Tomada\\exports" });
+    expect(await at("\\\\?\\UNC\\server\\films", async () => "C:\\Users\\Anna")).toMatchObject({ video: ["\\\\server", "films", "exports"], path: "\\\\server\\films\\exports" });
+    // Their own folder not known: all of it. The place not known: nothing.
+    expect((await at("C:\\Users\\Anna\\Documents", () => Promise.reject(new Error("no")))).video).toEqual(["C:", "Users", "Anna", "Documents", "exports"]);
+    expect(await at("C:\\films\\..\\..", async () => "/home/ana")).toEqual({ video: [], project: [] });
   });
 
   // The host grants file access to the default workspace only, so any other folder would fail at start.

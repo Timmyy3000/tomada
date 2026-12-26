@@ -1,6 +1,6 @@
 import { Channel, convertFileSrc, invoke, isTauri as tauriRuntime } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { documentDir } from "@tauri-apps/api/path";
+import { documentDir, homeDir } from "@tauri-apps/api/path";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { copyFile, exists, mkdir, open as openFile, readDir, stat, type FileHandle } from "@tauri-apps/plugin-fs";
 import { devApp } from "../../devApp";
@@ -39,6 +39,9 @@ export async function defaultWorkspace(): Promise<string> {
   if (devApp) return devApp.workspace;
   return joinNative(await documentDir(), DEFAULT_WORKSPACE_NAME);
 }
+
+/** The person's own folder: C:\\Users\\Anna, /Users/anna. */
+export const homeFolder = (): Promise<string> => homeDir();
 
 /** Create the workspace and its media folder if they're missing. Never removes anything. */
 export async function ensureWorkspace(root: string): Promise<void> {
@@ -400,6 +403,7 @@ export async function onClosing(save: () => Promise<void>): Promise<() => void> 
 export interface Host {
   isTauri(): boolean;
   defaultWorkspace(): Promise<string>;
+  homeFolder(): Promise<string>;
   ensureWorkspace(root: string): Promise<void>;
   pickWorkspace(): Promise<string | null>;
   pickMedia(): Promise<string[]>;
@@ -438,6 +442,7 @@ export interface Host {
 export const host: Host = {
   isTauri,
   defaultWorkspace,
+  homeFolder,
   ensureWorkspace,
   pickWorkspace,
   pickMedia,

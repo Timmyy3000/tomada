@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import type { Capability } from "../../../adapter/client";
+import type { Capability, TomadaClient } from "../../../adapter/client";
 import { EngineError } from "../../../adapter/engine/mcp";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { captionTrack } from "../../../domain/captions";
@@ -46,10 +46,32 @@ describe("Export: a video (20)", () => {
     expect(screen.getByLabelText("Name")).toHaveValue("First walkthrough");
     expect(dialog()).toHaveTextContent(".mp4");
     expect(screen.getByLabelText("Name")).toHaveFocus();
-    expect(dialog()).toHaveTextContent("Tomada / exports");
+    expect(dialog()).toHaveTextContent("Tomada > exports");
     expect(screen.getByRole("radio", { name: "Match project" })).toBeChecked();
     // Each preset says its size: 10 Mbps for 32 s, then 8 and 4.
     for (const size of ["40 MB", "32 MB", "16 MB"]) expect(dialog()).toHaveTextContent(size);
+  });
+
+  it("says the whole place aloud and on hovering, for a video and for a copy, and nothing where it isn't known", async () => {
+    let folders: ReturnType<NonNullable<TomadaClient["exportFolders"]>> = { video: ["Documents", "Tomada", "exports"], project: ["Documents", "Tomada", "exports"], path: "C:\\Users\\Anna\\Documents\\Tomada\\exports" };
+    class Placed extends FixtureClient {
+      override exportFolders = () => folders as { video: string[]; project: string[] };
+    }
+    const { user, store } = await setup(new Placed());
+    const place = (path: string) => screen.getByTitle(path);
+    const video = place("C:\\Users\\Anna\\Documents\\Tomada\\exports");
+    expect(video.querySelector("[aria-hidden]:not(svg)")).toHaveTextContent("Documents > Tomada > exports");
+    expect(video.querySelector(".visually-hidden")).toHaveTextContent("C:\\Users\\Anna\\Documents\\Tomada\\exports");
+    await user.click(screen.getByRole("tab", { name: "Editable project" }));
+    const copy = place("C:\\Users\\Anna\\Documents\\Tomada\\exports\\First walkthrough");
+    expect(copy.querySelector("[aria-hidden]:not(svg)")).toHaveTextContent("Documents > Tomada > exports > First walkthrough");
+
+    folders = { video: [], project: [] };
+    act(() => store.getState().closeExport());
+    act(() => store.getState().openExport());
+    expect(dialog()).not.toHaveTextContent("Save to");
+    await user.click(screen.getByRole("tab", { name: "Editable project" }));
+    expect(dialog()).not.toHaveTextContent("Save to");
   });
 
   it("exports in the quality chosen, Standard unless it is changed, and says the size of each", async () => {
@@ -289,7 +311,7 @@ describe("Export: an editable project (20)", () => {
     const { user } = await setup();
     await user.click(screen.getByRole("tab", { name: "Editable project" }));
     expect(screen.getByLabelText("Folder name")).toHaveValue("First walkthrough");
-    expect(dialog()).toHaveTextContent("Documents / Tomada / First walkthrough");
+    expect(dialog()).toHaveTextContent("Documents > Tomada > First walkthrough");
     expect(dialog()).toHaveTextContent(/Goes with itEvery version, the whole history and the \d+ original media files/);
     expect(dialog()).toHaveTextContent("Stays hereChats and sign-ins");
     expect(await within(dialog()).findByText(/About \d/)).toBeInTheDocument();

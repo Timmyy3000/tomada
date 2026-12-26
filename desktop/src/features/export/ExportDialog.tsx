@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, Film, Folder, Minus, Play, TriangleAlert } from "lucide-react";
 import type { ExportQuality, ExportSettings } from "../../adapter/client";
+import { joinNative } from "../../adapter/host/paths";
 import { Button, IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
 import { OverlayScroll } from "../../components/OverlayScroll";
@@ -71,7 +72,7 @@ export function ExportDialog({ project }: { project: Project }) {
 
   const seq = project.sequence;
   const seconds = sequenceDuration(seq) / seq.fps;
-  const folders = client.exportFolders?.(project.id) ?? { video: ["exports"], project: [] };
+  const folders = client.exportFolders?.(project.id) ?? { video: [], project: [] };
   const settingsBlocked = api.getState().unsupported("exportSettings");
   const projectBlocked = api.getState().unsupported("exportProject") ?? (client.exportProject ? null : "This version of Tomada can’t make an editable copy.");
   // One at a time: the status bar shows, and cancels, a single export or copy.
@@ -508,8 +509,7 @@ export function ExportDialog({ project }: { project: Project }) {
             onChange={(e) => setName(e.target.value)}
             onBlur={() => setName(base)}
           />
-          <span className={styles.label}>Save to</span>
-          <Folders parts={folders.video} reason="Videos go to the workspace’s exports folder for now." />
+          <SaveTo parts={folders.video} path={folders.path} />
           <span className={styles.label}>Quality</span>
           <Select label="Quality" value={quality} options={QUALITIES} onChange={setQuality} className={styles.quality!} />
           <div className={styles.presets} role="radiogroup" aria-label="Preset">
@@ -540,7 +540,7 @@ export function ExportDialog({ project }: { project: Project }) {
       </>
     );
   } else {
-    const path = [...folders.project, safeName(folderName) || "…"];
+    const copyName = safeName(folderName) || "…";
     const blocked = projectBlocked ?? (copying ? "Another project is being copied. Wait until that’s done, or cancel it." : null);
     body = (
       <>
@@ -555,8 +555,7 @@ export function ExportDialog({ project }: { project: Project }) {
           data-first
           onChange={(e) => setFolderName(e.target.value)}
         />
-        <span className={styles.label}>Save to</span>
-        <Folders parts={folders.project.length ? path : ["Not set"]} reason="Copies go to this folder for now." />
+        <SaveTo parts={folders.project.length ? [...folders.project, copyName] : []} path={folders.path && joinNative(folders.path, copyName)} />
         <ul className={styles.goes}>
           <li>
             <Check size={15} aria-hidden />
@@ -659,12 +658,21 @@ function Card({ poster, title, sub, done, onClose, children }: { poster: string 
   );
 }
 
-function Folders({ parts, reason }: { parts: string[]; reason: string }) {
+/** Where it goes. A long place is shortened before its last folder; the hover text and a screen reader have all of it. */
+function SaveTo({ parts, path }: { parts: string[]; path: string | undefined }) {
+  if (parts.length === 0) return null;
   return (
-    <div className={styles.folder} title={reason}>
-      <Folder size={15} aria-hidden />
-      <span>{parts.join(" / ")}</span>
-    </div>
+    <>
+      <span className={styles.label}>Save to</span>
+      <div className={styles.folder} title={path}>
+        <Folder size={15} aria-hidden />
+        <span className={styles.place} aria-hidden>
+          {parts.length > 1 && <span>{parts.slice(0, -1).join(" > ")}</span>}
+          <span>{(parts.length > 1 ? " > " : "") + parts.at(-1)}</span>
+        </span>
+        <span className="visually-hidden">{path ?? parts.join(", ")}</span>
+      </div>
+    </>
   );
 }
 

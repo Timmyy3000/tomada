@@ -321,8 +321,11 @@ export interface TomadaClient {
   ): Promise<ExportResult>;
   /** Whether exportVideo can be cancelled, and edits go on while it renders. */
   readonly backgroundExport?: boolean;
-  /** Where exports go, as the user reads it ("Videos / Exports"), and where an Editable project copy goes. */
-  exportFolders?(projectId: Id): { video: string[]; project: string[] };
+  /**
+   * Where exports go, folder by folder as the user reads it ("Documents", "Tomada", "exports"), and where an Editable
+   * project copy goes. Empty when it isn't known. `path` is that folder's whole path.
+   */
+  exportFolders?(projectId: Id): { video: string[]; project: string[]; path?: string };
   /** Editable project (20): how big a copy would be, from its original media. */
   projectCopySize?(projectId: Id): Promise<number>;
   /**

@@ -5,7 +5,7 @@ import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineCli
 import { EngineError } from "./engine/mcp";
 import { ENGINE_BUILD } from "./host/engineVersion";
 import { chatProgram, host, MEDIA_EXTENSIONS, type Host } from "./host/host";
-import { relativeToRoot, toEngineRelative } from "./host/paths";
+import { joinNative, readableFolder, relativeToRoot, stripVerbatimPrefix, toEngineRelative } from "./host/paths";
 import { spawnAgentHost, spawnEngine, spawnLiveEngine } from "./host/tauriTransport";
 import type { LineTransport } from "./engine/transport";
 import { LiveEngines } from "../live/ahead";
@@ -40,7 +40,7 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileOnDisk" | "outsideMedia" | "answerOutsideMedia"> & Partial<Pick<Host, "previewFolder">> = host,
+    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileOnDisk" | "outsideMedia" | "answerOutsideMedia"> & Partial<Pick<Host, "previewFolder" | "homeFolder">> = host,
     /** Starts another engine on this workspace for an export, so edits go on while it renders. */
     exportEngine?: () => Promise<LineTransport>,
     /** Starts the agent host for a project file, on the first agent request. */
@@ -104,9 +104,14 @@ export class DesktopEngineClient extends EngineClient {
     this.agent.interrupt(chatId);
   }
 
+  /** The person's own folder, once it is known. */
+  private home: string | null = null;
+
   /** The live preview's engine starts once this one is there, so that the first picture of a project doesn't wait for it. */
   override async connect(): ReturnType<EngineClient["connect"]> {
+    const home = this.os.homeFolder?.().then((folder) => void (this.home = folder), () => {});
     const info = await super.connect();
+    await home;
     if (this.startLive && livePreviewOn()) LIVE_ENGINES.ready(this.startLive);
     return info;
   }
@@ -166,6 +171,17 @@ export class DesktopEngineClient extends EngineClient {
     this.removed.delete(recent.id);
     // A card that came from the workspace scan (never opened this session) comes back from the scan.
     if (recent.openedAt !== 0) await super.restoreRecent(recent);
+  }
+
+  /** The folder exportVideo and exportProject write to, whichever project of this workspace it is. */
+  exportFolders(): { video: string[]; project: string[]; path?: string } {
+    const path = joinNative(stripVerbatimPrefix(this.workspace), EXPORTS_DIR);
+    try {
+      const parts = readableFolder(path, this.home);
+      return { video: parts, project: parts, path };
+    } catch {
+      return { video: [], project: [] };
+    }
   }
 
   /**

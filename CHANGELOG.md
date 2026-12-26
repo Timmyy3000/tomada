@@ -5,6 +5,7 @@
 - Let a clip change its speed on the way: ask your agent to slow down at a moment and speed up again after it. Picture and sound follow smoothly, and the timeline, the preview and Properties show the change. See [speed ramps](docs/speed.md#speed-ramps).
 - Stopping an export leaves no hidden file beside your films.
 - The chat's setup says what the last words of the installers mean, and when to close the old window.
+- **Export** says where the file really goes, such as **Documents > Tomada > exports**.
 
 ## 0.8.0 (26 December 2026)
 

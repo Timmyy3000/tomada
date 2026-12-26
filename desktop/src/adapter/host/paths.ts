@@ -127,6 +127,20 @@ export function joinNative(root: string, ...parts: string[]): string {
   return [trimmed, ...rest].join(sep) || sep;
 }
 
+/**
+ * A folder as a person reads it, part by part: from their own folder on ("Documents", "Tomada"), else from the drive,
+ * the computer in the network, or the Mac's disk. `home` is their own folder, null when it isn't known.
+ */
+export function readableFolder(path: string, home: string | null): string[] {
+  const own = home === null ? null : relativeToRoot(home, path)?.split("/");
+  // Right in their own folder: its name says where that is.
+  if (own) return own.length > 1 ? own : [baseName(home!), ...own];
+  const { prefix, segments, windows } = parseAbsolute(path);
+  if (prefix.startsWith("//")) return [`\\\\${prefix.split("/")[2]!}`, prefix.split("/")[3]!, ...segments];
+  if (windows) return [prefix.slice(0, 2), ...segments];
+  return segments[0] === "Volumes" && segments.length > 1 ? segments.slice(1) : [`/${segments[0] ?? ""}`, ...segments.slice(1)];
+}
+
 /** Last segment of a native path. */
 export function baseName(p: string): string {
   const parts = p.split(/[\\/]+/).filter(Boolean);
