@@ -146,6 +146,6 @@ The card does it when all of this holds; otherwise FFmpeg does, as it does for p
 - FFmpeg, asked once for each such kind of samples with a small trial picture, makes of it what the engine's own sums say.
 - The card, tried once in a process on a device of its own with trial pictures of every kind, gives those sums too, takes at most 5 ms for a frame of 1080p, and is not a processor posing as one.
 
-A file can change its form on the way, from limited to full range, say. FFmpeg says of each frame what it is. At the first that is not what the file began with, the clip is read once more from its start by the command that is used without the card, and the file is not tried again.
+A file can change its form on the way, from limited to full range, say. FFmpeg says of each frame what it is. At the first that is not what the file began with, the clip is read once more from its start by the command that is used without the card, and that engine does not try the file again.
 
 The file, the trial frame and the card are asked beside the render, which waits for the answers two seconds at most, and only where a decoder is opened that could use them. `src/yuv.rs` has the sums, `src/yuv_pass.rs` the card's part.

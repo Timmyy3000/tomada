@@ -116,7 +116,8 @@ fn as_it_is(kind: Kind) -> String {
 struct Passed {
     pix_fmt: String,
     size: String,
-    full: bool,
+    /// `None`: in a word that is not known, as when another message ran into it.
+    full: Option<bool>,
 }
 
 /// Read what the program says, and give each frame's word on. Two lines are of
@@ -136,7 +137,12 @@ fn said_of(stderr: impl Read + Send + 'static) -> Receiver<Passed> {
                 first = word("fmt:").zip(word("s:"));
             } else if let Some(range) = said.starts_with("color_range:").then(|| word("color_range:")).flatten() {
                 if let Some((pix_fmt, size)) = first.take() {
-                    let _ = give.send(Passed { pix_fmt, size, full: range == "pc" });
+                    let full = match range.as_str() {
+                        "pc" => Some(true),
+                        "tv" | "unknown" => Some(false),
+                        _ => None,
+                    };
+                    let _ = give.send(Passed { pix_fmt, size, full });
                 }
             }
         }
@@ -167,11 +173,16 @@ fn output_within(mut c: Command, input: Option<Vec<u8>>, longest: Duration, stop
             _ => break None,
         }
     };
-    if out.is_none() {
-        end(&mut child);
-        return None;
+    // It has given all it has: what is left is to end.
+    while out.is_some() && !stop.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+        match child.try_wait() {
+            Ok(None) => std::thread::sleep(Duration::from_millis(2)),
+            Ok(Some(status)) => return out.filter(|_| status.success()),
+            Err(_) => break,
+        }
     }
-    child.wait().is_ok_and(|status| status.success()).then_some(out).flatten()
+    end(&mut child);
+    None
 }
 
 /// The longest one program is waited for that is asked about a file or a form.
@@ -266,15 +277,25 @@ struct Answers {
 pub struct Asking {
     forms: Forms,
     files: Arc<Mutex<Vec<Askable>>>,
+    /// All of them, by media.
+    media: Vec<String>,
     stop: Arc<AtomicBool>,
 }
 
 impl Drop for Asking {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let left = std::mem::take(&mut *held(&self.files));
+        held(&self.files).clear();
+        // Those without an answer are as if never asked, also the one a program is still at:
+        // whoever asks next asks anew.
         let mut known = held(&self.forms.0 .0);
-        left.iter().for_each(|f| _ = known.files.remove(&f.media));
+        for media in &self.media {
+            if matches!(known.files.get(media), Some(None)) {
+                known.files.remove(media);
+            }
+        }
+        drop(known);
+        self.forms.0 .1.notify_all();
     }
 }
 
@@ -287,6 +308,7 @@ impl Forms {
             files.iter().for_each(|f| _ = known.files.insert(f.media.clone(), None));
         }
         let hands = files.len().min(side_by_side());
+        let media = files.iter().map(|f| f.media.clone()).collect();
         // The first is asked first: it is shown first.
         files.reverse();
         let (files, stop) = (Arc::new(Mutex::new(files)), Arc::<AtomicBool>::default());
@@ -300,8 +322,8 @@ impl Forms {
                 crate::timing::add("beside: ask a file for its form", clock);
                 let mut known = held(&own.0 .0);
                 match kind.unwrap_or_default() {
-                    // Ended before it could say: another time.
-                    None if stop.load(Ordering::SeqCst) => _ = known.files.remove(&f.media),
+                    // Ended before it could say. By now another may be asking.
+                    None if stop.load(Ordering::SeqCst) => {}
                     kind => {
                         let shape = kind.map(|(kind, _)| known.shapes.entry((kind, f.width, f.height)).or_insert_with(|| Arc::new(Shape::new(kind, f.width, f.height))).clone());
                         known.files.insert(f.media, Some(shape));
@@ -310,7 +332,7 @@ impl Forms {
                 own.0 .1.notify_all();
             });
         }
-        Asking { forms: self.clone(), files, stop }
+        Asking { forms: self.clone(), files, media, stop }
     }
 
     /// [`scales_alike`], each once.
@@ -331,7 +353,7 @@ impl Forms {
         let alike = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scales_alike(kind, says, stop))).unwrap_or(false);
         let ended = !alike && stop.load(Ordering::SeqCst);
         if !alike && !ended {
-            eprintln!("[tomada] FFmpeg goes on converting {}: it did not make the expected colours of a trial frame", kind.pix_fmt());
+            eprintln!("[tomada] FFmpeg goes on converting {}: a trial frame did not come back in the expected colours", kind.pix_fmt());
         }
         let mut known = held(&self.0 .0);
         match ended {
@@ -1442,7 +1464,7 @@ impl Run {
         let mut c = ffmpeg();
         if self.planes.is_some() {
             // It says what each frame is ([`as_it_is`]).
-            c.args(["-nostats", "-v", "info"]);
+            c.args(["-nostats", "-v", "info"]).env_remove("AV_LOG_FORCE_COLOR");
         }
         if let Some(threads) = self.threads {
             c.args(["-filter_threads", &threads.max(2).to_string(), "-threads", &threads.to_string()]);
@@ -1764,7 +1786,7 @@ impl FrameReader {
     fn as_before(&self) -> bool {
         let (Some(shape), Some(plain)) = (&self.run.planes, &self.plain) else { return false };
         // Said before the frame was given. One that does not say it is taken to have another form.
-        plain.passed.recv_timeout(Duration::from_secs(5)).is_ok_and(|p| Kind::of(&p.pix_fmt, shape.kind.matrix(), p.full) == Some(shape.kind) && p.size == format!("{}x{}", shape.width, shape.height))
+        plain.passed.recv_timeout(Duration::from_secs(5)).is_ok_and(|p| p.full.and_then(|full| Kind::of(&p.pix_fmt, shape.kind.matrix(), full)) == Some(shape.kind) && p.size == format!("{}x{}", shape.width, shape.height))
     }
 
     /// The form of a frame is another, or none came: read the whole run once more
@@ -2217,8 +2239,14 @@ mod probe_tests {
         assert!(begun.elapsed() < Duration::from_secs(5), "a program that hangs is ended");
         assert!(forms.of("199", Duration::ZERO).unwrap().is_none(), "nobody is at it");
         // They can be asked again.
-        let _asking = forms.ask((0..200).map(file).collect());
+        let asking = forms.ask((0..200).map(file).collect());
+        // Nor does what the first left behind take any of them away.
+        while held(&forms.0 .0).files.values().any(Option::is_none) {
+            assert_eq!(held(&forms.0 .0).files.len(), 200);
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(held(&forms.0 .0).files.len(), 200);
+        drop(asking);
     }
 
     use super::*;
