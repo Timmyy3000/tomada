@@ -56,10 +56,14 @@ jobs:
           $D = "$env:USERPROFILE\Documents\Tomada"; $P = "$D\From-060.toma".Replace("\", "/"); $A = "$env:LOCALAPPDATA\Tomada"; $films = $D, "C:\Films", "C:\Films\real"
           $sand = { param($l) C:\in\node.exe C:\in\sand.mjs $l @args; Get-Content "C:\out\$l.txt" }
           powershell -NoProfile -ExecutionPolicy Bypass -File C:/in/s1.ps1 C:/in/old-setup.exe old; Get-Content C:\out\install-old.txt
-          & $sand a-old start "file=$P" trace muted export outside close
+          & $sand a-old start "file=$P" trace muted newer=0.8.0 export outside close
           python in/agent.py save C:\old C:\out\before.json @films
           $i = Start-Process C:\in\new-setup.exe -ArgumentList "/P /UPDATE" -Wait -PassThru; "UPDATE exit $($i.ExitCode)"
           foreach ($f in "tomada-desktop.exe", "tomada-mcp.exe", "tomada-agent.exe", "ffmpeg.exe") { $is = (Get-FileHash "$A\$f").Hash; "HASH $f is the new one: $($is -eq (Get-FileHash C:\new\$f).Hash), was the same before: $((Get-FileHash C:\old\$f).Hash -eq $is)" }
+          "VERSION Windows says of the app: $((Get-Item "$A\tomada-desktop.exe").VersionInfo.ProductVersion); in the list of programs: $((Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\* -ea 0 | ? DisplayName -eq Tomada | % { "$($_.DisplayName) $($_.DisplayVersion) by $($_.Publisher)" }) -join '; ')"
+          python in/agent.py who $A
+          Get-ChildItem "$A\licenses" | % { "LICENCE $($_.Name) $($_.Length) $((Get-Content $_.FullName -TotalCount 1).Trim())" }
+          "INSTALLED $((Get-ChildItem $A -Recurse -File | ? FullName -notmatch 'copies|models|ns.*tmp' | Measure-Object Length -Sum).Sum) bytes"
           & $sand a-held outsidesays; Set-Content C:\out\end ""; Start-Sleep 3; Remove-Item C:\out\end
           python in/agent.py save $A C:\out\after.json @films; python in/agent.py diff C:\out\before.json C:\out\after.json
           & $sand a-look start stored "file=$P" "file=C:/Films/Texts.toma" "file=C:/Films/All.toma" "file=C:/Films/real/Long.toma" "file=C:/Films/real/Before.toma" close
@@ -137,6 +141,8 @@ jobs:
           O=~/old/Tomada.app/Contents/MacOS N=/Applications/Tomada.app/Contents/MacOS F=~/Documents/Tomada/films
           open /Applications/Tomada.app --args; sleep 8; open -a /Applications/Tomada.app "$F/First film.toma"; sleep 12; screencapture -x out/app.png
           pgrep -fl /Applications/Tomada.app | cut -c1-200
+          echo "VERSION $(defaults read /Applications/Tomada.app/Contents/Info CFBundleShortVersionString)"; python3 in/agent.py who "$N"
+          for f in /Applications/Tomada.app/Contents/Resources/licenses/*; do echo "LICENCE $(basename "$f") $(stat -f %z "$f") $(head -1 "$f")"; done; echo "INSTALLED $(du -sk /Applications/Tomada.app | cut -f1) KB"
           say -o "$RUNNER_TEMP/speech.aiff" "Welcome to the workshop. Today we build a small wooden boat, and we begin with the hull."
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/person.png" https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.0/skimage/data/astronaut.png
           python3 in/agent.py work "$N" "$F" "$RUNNER_TEMP/speech.aiff" "$RUNNER_TEMP/person.png"; x=$?

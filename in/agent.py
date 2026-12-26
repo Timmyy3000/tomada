@@ -20,7 +20,8 @@ class Engine:
         # A relative root, from the film's folder, as agents start it.
         self.p = subprocess.Popen([str(programs / ("tomada-mcp" + EXE)), "--no-app", "--root", "."], cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.k = 0
-        self.contract = self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "trial", "version": "1"}})["result"]["serverInfo"]["contract"]
+        self.info = self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "trial", "version": "1"}})["result"]["serverInfo"]
+        self.contract = self.info["contract"]
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
     def send(self, m):
@@ -142,9 +143,15 @@ def work(programs, folder, speech, person):
     print("in the film's folder:", sorted(x.name for x in folder.iterdir()))
 
 
+def who(programs):
+    e = Engine(programs, programs)
+    print("ENGINE says of itself:", json.dumps(e.info), hashlib.sha256((programs / ("tomada-mcp" + EXE)).read_bytes()).hexdigest())
+    e.close()
+
+
 mode, *rest = sys.argv[1:]
 if mode == "diff":
     diff(*rest)
 else:
-    {"save": save, "work": work}[mode](pathlib.Path(rest[0]).resolve(), *rest[1:])
+    {"save": save, "work": work, "who": who}[mode](pathlib.Path(rest[0]).resolve(), *rest[1:])
 sys.exit(1 if bad else 0)
