@@ -29,8 +29,8 @@ export function Privacy() {
     return () => {
       here = false;
     };
-    // Read again with the rest: it fails when the engine has stopped.
-  }, [client, problem]);
+    // Read again with the rest, as it fails when the engine has stopped; and once feedback is turned off, which deletes what waits.
+  }, [client, problem, sharing?.feedback]);
   if (!sharing)
     return problem ? (
       <div role="alert">
@@ -57,6 +57,8 @@ export function Privacy() {
         {sent === "failed" ? (
           <p className={styles.help}>Tomada couldn’t read this just now.</p>
         ) : sent?.reports?.length ? (
+          <>
+          {sent.reports.some((f) => f.not === "waits") && <p className={styles.help}>What isn’t sent yet is deleted when you turn feedback off.</p>}
           <ul className={sharingCss.sent}>
             {sent.reports.map((f, i) => (
               <li key={i}>
@@ -68,6 +70,7 @@ export function Privacy() {
               </li>
             ))}
           </ul>
+          </>
         ) : (
           sent && <p className={`selectable ${styles.help}`}>{sent.count ? `${sent.count} sent.${sent.file ? ` You can read ${sent.count === 1 ? "it" : "them"} in ${sent.file}` : ""}` : "None yet."}</p>
         )}

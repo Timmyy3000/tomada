@@ -21,7 +21,7 @@ function engine(start: Partial<Sharing> = {}) {
 /** A start of the app on that engine. */
 async function start(e = engine(), sent: FeedbackSent = { count: 0 }, dialog = false) {
   const client = new FixtureClient();
-  Object.assign(client, { unsupported: () => null, sharing: () => e.read(), setSharing: (p: Partial<Sharing>) => e.set(p), feedbackSent: async () => sent });
+  Object.assign(client, { unsupported: () => null, sharing: () => e.read(), setSharing: (p: Partial<Sharing>) => e.set(p), feedbackSent: async () => ({ ...sent }) });
   const store = createEditorStore(client);
   const page = render(
     <StoreContext.Provider value={store}>
@@ -175,6 +175,22 @@ it("shows what agents sent, or how many and where to read them", async () => {
   listed.page.unmount();
   await start(engine(), { count: 3, file: "C:/x/telemetry/sent.jsonl" });
   expect(screen.getByText("3 sent. You can read them in C:/x/telemetry/sent.jsonl")).toBeInTheDocument();
+});
+
+it("says that what waits goes with feedback turned off, and shows it gone", async () => {
+  const e = engine({ told: true });
+  const list: FeedbackSent = { count: 0, reports: [{ at: Date.now(), kind: "idea", text: "One fade for all.", not: "waits" }] };
+  const save = e.set.getMockImplementation()!;
+  e.set.mockImplementation(async (p) => {
+    if (p.feedback === false) list.reports = [];
+    return save(p);
+  });
+  await start(e, list);
+  expect(screen.getByText(/deleted when you turn feedback off/)).toBeInTheDocument();
+  fireEvent.click(within(settings()).getByRole("switch", { name: "Feedback from agents" }));
+  await pass(0);
+  expect(screen.queryByText("One fade for all.")).toBeNull();
+  expect(screen.getByText("None yet.")).toBeInTheDocument();
 });
 
 it("has nothing to choose for a client that sends nothing", async () => {
