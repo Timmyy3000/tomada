@@ -5,7 +5,7 @@
 { "op": "set_plot", "group": "wave", "y": "sin(2*x)" }
 ```
 
-The first makes a graph that draws itself, the second changes its formula and nothing else. New in contract 0.73.0.
+The first makes a graph that draws itself, the second changes its formula and nothing else. New in contract 0.999.0.
 
 | Field | | At first |
 | --- | --- | --- |
