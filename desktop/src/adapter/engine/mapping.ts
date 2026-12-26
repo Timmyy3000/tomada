@@ -130,6 +130,7 @@ function madeSound(c: EngineClip, s: NonNullable<EngineClip["sound"]>, fps: numb
   return {
     asset: { id: c.media, name: spoken(s.name) || "Sound", kind: "audio", duration: UNKNOWN_LENGTH, hasAudio: true, url: madeUrl(c.media, Math.max(1, Math.ceil(last / LEVELS_S)) * LEVELS_S), status: "ready", addedAt: 0 },
     fps,
+    ...(s.start_on ? { startsOn: s.start_on.moment } : {}),
     params: Object.entries(s.params ?? {}).flatMap(([name, v]) => (say(v) === null ? [] : [{ name: spoken(name), value: say(v)! }])),
   };
 }
@@ -137,18 +138,21 @@ function madeSound(c: EngineClip, s: NonNullable<EngineClip["sound"]>, fps: numb
 /** The state's moments as the ruler shows them. `fileOf` names what a clip plays. */
 export function momentsOf(moments: readonly EngineMoment[] | undefined, fps: Rational, fileOf: (clip: string) => string | undefined): Moment[] {
   const said = (f: EngineMoment["follows"]): string | undefined => {
-    if (typeof f !== "object" || !f || !Object.values(f)[0]) return undefined;
+    if (f == null) return undefined;
+    // Said all the same: as one that follows nothing it could be moved by hand, and would lose what it follows.
+    const unknown = "something this Tomada doesn’t know";
+    if (typeof f !== "object" || !Object.values(f)[0]) return unknown;
     const of = (clip: string, how: string) => (fileOf(clip) ? ` ${how} ${fileOf(clip)}` : "");
     if ("word" in f) return `${f.word.edge === "end" ? "the end of " : ""}the word “${f.word.text}”${of(f.word.clip, "in")}`;
     if ("source" in f) return `a place${of(f.source.clip, "in") || " in a clip"}`;
     if ("cut" in f) return `the ${f.cut.edge}${of(f.cut.clip, "of") || " of a clip"}`;
-    return undefined;
+    return unknown;
   };
   return (moments ?? [])
     .filter((m) => m.at != null)
     .map((m): Moment => {
       const follows = said(m.follows);
-      const clip = follows && Object.values(m.follows!)[0]!.clip;
+      const clip = follows && Object.values(m.follows!)[0]?.clip;
       return { id: m.id, at: frameAt(parseTime(m.at), fps), ...(follows ? { follows } : {}), ...(clip ? { clip } : {}), ...(m.lost ? { lost: true } : {}), ...(m.waits_for?.length ? { waits: true } : {}) };
     })
     .sort((a, b) => a.at - b.at);
@@ -1323,6 +1327,15 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
     case "removeLayers":
       if (layersOnly(ctx.seq, op.group) !== undefined) return [{ op: "remove_group", group: op.group! }];
       return op.ids.map((id) => ({ op: "remove_layer" as const, id }));
+
+    case "moveMoments":
+      // Looked at again: an agent may have changed it while it was in the hand, and set_moment replaces what it follows, or makes one anew.
+      for (const id of op.ids) {
+        const m = ctx.seq.moments?.find((x) => x.id === id);
+        if (!m) throw invalid(`“${id}” isn’t in the project any more.`);
+        if (m.follows) throw invalid(`“${id}” follows ${m.follows} now, so it stays there.`);
+      }
+      return op.ids.map((id) => ({ op: "set_moment" as const, id, at: at(op.at) }));
 
     case "layerState": {
       if (!ctx.keepsState) throw unsupported(LAYER_STATE);

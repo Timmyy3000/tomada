@@ -113,6 +113,8 @@ export interface Made {
   fps: number;
   /** What it is set to, in words. */
   params: { name: string; value: string }[];
+  /** The moment its start hangs on. */
+  startsOn?: Id;
 }
 
 export interface Clip {

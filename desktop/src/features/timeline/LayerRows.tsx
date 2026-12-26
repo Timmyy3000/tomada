@@ -129,7 +129,7 @@ type Grip = "move" | "start" | "end";
 const sameIds = (bar: LayerBar, ids: readonly Id[]) => ids.length === bar.layers.length && bar.layers.every((l) => ids.includes(l.id));
 
 /** Text and graphics layers as rows of bars: groups that open, in drawing order, looking like title clips. */
-export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, ppf, width, headerWidth, fps, view, by }: { of: PlacedRows; top: number; ppf: number; width: number; headerWidth: number; fps: number; view: Viewport; /** The part in the hand, and how far it is. */ by?: { path: string; by: Frames } | null }) {
+export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, ppf, width, headerWidth, fps, view, by }: { of: PlacedRows; top: number; ppf: number; width: number; headerWidth: number; fps: number; view: Viewport; /** In the hand: the part, or the moments that layers start on, and how far it is. */ by?: { path: string; by: Frames } | { on: readonly Id[]; by: Frames } | null }) {
   const api = useEditorApi();
   const root = useRef<HTMLDivElement>(null);
   const selected = useEditor((s) => s.selectedLayerIds);
@@ -148,7 +148,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
   /** What is in the hand: a bar of these, or the part they are in. */
   const inHand = useMemo(() => {
     if (drag || !by) return drag;
-    const mine = rows.flatMap((r) => r.layers).filter((l) => l.part === by.path);
+    const mine = rows.flatMap((r) => r.layers).filter((l) => ("path" in by ? l.part === by.path : !!l.startsOn && by.on.includes(l.startsOn.moment)));
     return { layers: new Map(mine.map((l) => [l.id, { ...l, start: l.start + by.by, end: l.end + by.by }])), by: by.by };
   }, [drag, by, rows]);
   /** Let go: it stays where it is until the project says so too, and says nothing any more. */
