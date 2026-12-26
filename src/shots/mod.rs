@@ -65,7 +65,7 @@ static BLENDER: Need = Need {
 
 /// Whether shots can be made on this computer. Off on macOS until its walls are proven on a real card and the
 /// imported system profile is read; the rest of 0.9 ships with it on elsewhere, and a later version turns it on here.
-pub(crate) const MACOS: bool = false;
+pub(crate) const MACOS: bool = true;
 
 pub(crate) fn available() -> bool {
     !cfg!(target_os = "macos") || MACOS

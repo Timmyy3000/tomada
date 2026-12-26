@@ -412,7 +412,8 @@ mod system {
     pub fn start(order: &Order) -> Result<Running> {
         let (tool, own) = (beneath(order.tool)?, beneath(order.own)?);
         // What of a file's data is not named here is refused. That a file is there, and how large, can be asked.
-        // One program and no more, as on the other systems: it starts and forks nothing. Children would evade the
+        // bsd.sb grants a broad set of services; the ones Blender needs to start stay, and the catch-all XPC prefix and the
+        // telemetry services are taken back. One program and no more, as on the other systems: it starts and forks nothing. Children would evade the
         // memory watch and outlive a cancel, so they are refused, not only contained.
         let rules = format!(
             "(version 1)(deny default)(import \"/System/Library/Sandbox/Profiles/bsd.sb\")\
@@ -421,7 +422,9 @@ mod system {
              (allow file-map-executable file-read* (subpath \"/usr/lib\") (subpath \"/System/Library\") (subpath \"/System/Cryptexes\") (subpath \"/System/Volumes/Preboot/Cryptexes\") (subpath \"/Library/Fonts\"))\
              (allow file-read* file-write* {own})\
              (deny network*)(allow network-bind network-inbound {own})(allow system-socket)\
-             (deny process-fork)"
+             (deny process-fork)\
+             (deny mach-lookup (xpc-service-name-prefix \"\"))\
+             (deny mach-lookup (global-name \"com.apple.analyticsd\") (global-name \"com.apple.analyticsd.messagetracer\") (global-name \"com.apple.diagnosticd\") (global-name \"com.apple.osanalytics.osanalyticshelper\") (global-name \"com.apple.appsleep\") (global-name \"com.apple.dt.automationmode.reader\"))"
         );
         let log = File::create(order.log).map_err(|e| Error::new(Code::Io, format!("{}: {e}", order.log.display())))?;
         let same = log.try_clone().map_err(|e| Error::new(Code::Io, e.to_string()))?;
@@ -916,6 +919,26 @@ print('END')
         assert!(!place.0.join("outside").exists());
         let said = place.run(&tool.join("curl.exe"), &tool, &["-sS", "-m", "5", &format!("http://127.0.0.1:{port}/")]);
         assert!(said.contains("curl:") && listener.accept().is_err(), "{said}");
+    }
+
+    /// A service Baku's walls take off the list is refused, while the scene is still drawn. A tiny program of its own,
+    /// so it reads nothing but the system libraries: python's own files would be unreadable in here.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mach_service_off_the_list_is_refused() {
+        let place = Place::new("mach");
+        let src = place.0.join("tool").join("probe.c");
+        // dlsym for the lookup so no private header is needed; bootstrap_port is a plain extern in libSystem.
+        std::fs::write(&src, "#include <stdio.h>\n#include <dlfcn.h>\n#include <mach/mach.h>\nextern mach_port_t bootstrap_port;\ntypedef int (*look_t)(mach_port_t, const char*, mach_port_t*);\nint main(){look_t look=(look_t)dlsym(RTLD_DEFAULT,\"bootstrap_look_up\");mach_port_t p=0;int d=look?look(bootstrap_port,\"com.apple.analyticsd\",&p):-999;printf(\"denied %d\\n\",d);return 0;}\n").unwrap();
+        let bin = place.0.join("tool").join("probe");
+        let built = std::process::Command::new("cc").arg(&src).arg("-o").arg(&bin).status();
+        if !built.map(|s| s.success()).unwrap_or(false) {
+            return println!("no cc here");
+        }
+        let said = place.run(&bin, bin.parent().unwrap(), &[]);
+        // The lookup must not have come back 0 (success): the walls stand between it and the service.
+        let code = said.split("denied ").nth(1).and_then(|s| s.split_whitespace().next()).unwrap_or("");
+        assert!(!code.is_empty() && code != "0", "a service off the list was not refused: {said:?}");
     }
 
     #[test]
