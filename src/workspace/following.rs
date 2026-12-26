@@ -119,7 +119,7 @@ impl Workspace {
                     vec![Op::SetGroup { group: group.clone(), hidden: None, locked: None, anchor: None, keyframes: vec![lane], follow: follow.clone() }]
                 }
                 Op::SetLayer { layer, follow, .. } => {
-                    let keys = Op::SetKeyframes { clip: None, layer: Some(layer.clone()), property: Animated::Position, effect: None, param: None, keys };
+                    let keys = Op::SetKeyframes { clip: None, layer: Some(layer.clone()), property: Animated::Position, effect: None, param: None, keys, part: None, repeat: None };
                     // What it follows is in the state already when it is measured anew.
                     let known = state.layers.iter().any(|l| l.id() == layer && l.staging().is_some_and(|s| Some(&s.follow) == follow.as_ref()));
                     if known { vec![keys] } else { vec![op.clone(), keys] }

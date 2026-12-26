@@ -241,7 +241,8 @@ pub(crate) fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValu
         (Animated::Scene, _) => return Err(invalid("a scene key is a number, three of them as [x, y, z], or a colour")),
         // Its range is the effect's to say: see `stored::valid` and `stored::checked`.
         (Animated::Effect, _) => valid_key_value(property, None, value)?,
-        (_, KeyValue::Point { .. } | KeyValue::Color(_) | KeyValue::Space(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
+        (Animated::Trim | Animated::Shape | Animated::Pose, _) => return Err(invalid("trim, shape and pose are of the parts of a vector layer: set them with set_keyframes, which takes part")),
+        (_, KeyValue::Point { .. } | KeyValue::Color(_) | KeyValue::Space(_) | KeyValue::Name(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
     })
 }
 
@@ -296,6 +297,9 @@ pub(crate) fn motion_within(state: &State, op: &Op) -> Result<Option<(Op, String
 pub(crate) fn check(layer: &Layer) -> Result<()> {
     let (id, Some(s)) = (layer.id(), layer.staging()) else { return Ok(()) };
     crate::shutter::valid(s.shutter)?;
+    if let Layer::Vector(crate::contract::Vector { figure: Some(f), .. }) = layer {
+        crate::figure::sound(id, f)?;
+    }
     let limit = Time::int(MAX_SECONDS);
     let fine = |t: Time| t.den() <= 1_000_000;
     if s.start.is_negative() || s.start > limit || !fine(s.start) {
@@ -445,6 +449,8 @@ impl Lane {
             effect: self.effect.clone(),
             param: self.param,
             keys,
+            part: None,
+            repeat: None,
         }
     }
 }
@@ -756,7 +762,12 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             effect,
             param,
             keys,
+            part: _,
+            repeat,
         } => {
+            if repeat.is_some() {
+                return Err(invalid("repeat is for the keys of a part or a pose"));
+            }
             let lane = lane(state, id, *property, effect, param)?;
             if live {
                 keys.iter().try_for_each(|k| valid_key_time(k.at))?;
@@ -890,7 +901,7 @@ pub(crate) fn largest_of(lanes: &[Keyframes]) -> f64 {
     let both = |v: KeyValue| match v {
         KeyValue::Number(v) => (v, v),
         KeyValue::Point { x, y } => (x, y),
-        KeyValue::Color(_) | KeyValue::Space(_) => (1.0, 1.0),
+        KeyValue::Color(_) | KeyValue::Space(_) | KeyValue::Name(_) => (1.0, 1.0),
     };
     let mut most = 1.0f64;
     for lane in lanes.iter().filter(|l| l.property == Animated::Scale) {
