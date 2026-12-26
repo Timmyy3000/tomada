@@ -62,10 +62,10 @@ fn the_numbers_are_those_of_the_scaler() {
     }
 }
 
-/// Twelve frames of a test picture with noise in it. What an FFmpeg cannot make is left out, and said.
+/// Twenty-one frames of a test picture with noise in it. What an FFmpeg cannot make is left out, and said.
 fn film(file: &Path, size: &str, args: &[&str]) -> bool {
     let mut c = ffmpeg();
-    c.args(["-f", "lavfi", "-i", &format!("testsrc2=s={size}:r=30:d=0.4"), "-vf", "noise=alls=12:allf=t"]).args(args).arg(file);
+    c.args(["-f", "lavfi", "-i", &format!("testsrc2=s={size}:r=30:d=0.7"), "-vf", "noise=alls=12:allf=t"]).args(args).arg(file);
     let made = c.stderr(Stdio::null()).status().unwrap().success();
     if !made {
         println!("not made here: {}", file.display());
@@ -124,7 +124,12 @@ fn a_film_is_the_same_whoever_makes_its_colours() {
     let dir = Dir::new("film");
     let files: Vec<_> = files().into_iter().filter(|(name, _, size, args)| film(&dir.0.join(name), size, args)).collect();
     assert!(files.len() >= 10, "too few files could be made");
-    let names: Vec<&str> = files.iter().map(|f| f.0).collect();
+    let mut names: Vec<&str> = files.iter().map(|f| f.0).collect();
+    // Cut without encoding again, as phones do it: its first packets are not shown.
+    let long = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-g", "60", "-bf", "2"];
+    assert!(film(&dir.0.join("whole.mp4"), "640x360", &long));
+    assert!(ffmpeg().args(["-ss", "0.2", "-i"]).arg(dir.0.join("whole.mp4")).args(["-c", "copy"]).arg(dir.0.join("cut.mp4")).status().unwrap().success());
+    names.push("cut.mp4");
     project(&mut Workspace::without_cache(&dir.0).unwrap(), &names);
     let export = |ws: &mut Workspace, planes: &str, out: &str| {
         std::env::set_var("TOMADA_PLANES", planes);
@@ -135,12 +140,12 @@ fn a_film_is_the_same_whoever_makes_its_colours() {
     assert_eq!(clean.planes_decoders_started(), 0);
     let after = export(&mut clean, "1", "after.mkv");
     let frames = |r: &RangeRender| r.frame_hashes.clone().unwrap();
-    for (i, (name, ..)) in files.iter().enumerate() {
+    for (i, name) in names.iter().enumerate() {
         let own = i * LONG as usize..(i + 1) * LONG as usize;
         assert_eq!(frames(&before)[own.clone()], frames(&after)[own], "{name}");
     }
     assert_eq!((&before.frames_sha256, &before.file_sha256), (&after.frames_sha256, &after.file_sha256));
-    let by_card = files.iter().filter(|f| f.1).count() as u64;
+    let by_card = files.iter().filter(|f| f.1).count() as u64 + 1;
     assert_eq!(clean.planes_decoders_started(), 2 * by_card, "two clips of each file the card can do");
 
     for (first, then) in [("1", "0"), ("0", "1")] {

@@ -3893,7 +3893,7 @@ impl Workspace {
             let always = std::env::var("TOMADA_PLANES").is_ok_and(|v| v == "1");
             let long = read.into_iter().filter(|(_, pixels)| *pixels >= PLANES_WORTH || always).map(|(of, _)| of);
             let wait = if always { FORM_WAIT * 60 } else { FORM_WAIT };
-            colours = self.ask_forms(library, long)?.map(|trial| (trial, std::time::Instant::now() + wait));
+            colours = self.ask_forms(library, long)?.map(|(trial, asking)| (trial, std::time::Instant::now() + wait, asking));
         }
         timing::add("prepare: ask files about their colours", clock);
         // What stands still from frame to frame is drawn once; for a clean render, in that render.
@@ -4184,7 +4184,7 @@ impl Workspace {
                 // The form its frames are read in, when the card makes RGB8 of them: only where every
                 // one of the stretch is drawn.
                 let planes = match &colours {
-                    Some((trial, until)) if files[&clip].clear.is_none() && !readers.contains_key(&clip) && !ahead.get(&clip).is_some_and(|a| a.reaches(source)) => {
+                    Some((trial, until, _)) if files[&clip].clear.is_none() && !readers.contains_key(&clip) && !ahead.get(&clip).is_some_and(|a| a.reaches(source)) => {
                         let mut shown = stacks[offset..].iter().enumerate().filter(|(i, _)| !passed[offset + i]).take_while(|(_, s)| s.iter().any(|(c, _)| *c == clip)).map(|(i, _)| offset + i);
                         let drawn = shown.all(|at| (at != offset && expected[at]) || !direct[at]);
                         let left = || until.saturating_duration_since(std::time::Instant::now());
@@ -4459,8 +4459,9 @@ impl Workspace {
     }
 
     /// Ask for the forms of the frames of `sources`, and try the card out, each only
-    /// once and without waiting. `None`: FFmpeg makes the colours of all.
-    fn ask_forms<'a>(&mut self, library: &Library, sources: impl Iterator<Item = &'a Source>) -> Result<Option<yuv_pass::Trial>> {
+    /// once and without waiting. Files are asked until what is returned is let
+    /// go. `None`: FFmpeg makes the colours of all.
+    fn ask_forms<'a>(&mut self, library: &Library, sources: impl Iterator<Item = &'a Source>) -> Result<Option<(yuv_pass::Trial, media::Asking)>> {
         // For tests and for comparing: `0` never, `1` always, however short
         // the film, whatever the card and however long it takes to say.
         let said = std::env::var("TOMADA_PLANES").unwrap_or_default();
@@ -4477,8 +4478,7 @@ impl Workspace {
             return Ok(None);
         }
         let trial = renderer.try_colours();
-        self.forms.ask(files);
-        Ok(Some(trial))
+        Ok(Some((trial, self.forms.ask(files))))
     }
 
     /// A decoder of `of` that gives its frames as they are.

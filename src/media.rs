@@ -125,12 +125,16 @@ struct Says {
 
 /// The form of the frames of `file`, when the engine can make RGB8 of it as
 /// the scaler would. `said` is what the file says of its matrix, and
-/// `width` x `height` the size it is known by. It decodes one frame.
+/// `width` x `height` the size it is known by. It decodes the first frame that shows.
 fn form(file: &Path, width: u32, height: u32, said: Option<&str>) -> Option<(Kind, Says)> {
     let matrix = read_as(height, said)?;
-    let c = ffprobe(&["-select_streams", "v:0", "-read_intervals", "%+#1", "-show_entries", "frame=width,height,pix_fmt,color_range,color_space,color_primaries,color_transfer,chroma_location", "-of", "json"], file);
-    let shown: Value = serde_json::from_slice(&output_of(c, "reading", Some(file)).ok()?).ok()?;
-    let frame = shown["frames"].as_array()?.first()?;
+    // A file cut without encoding it again begins with packets that are not shown, up to a whole
+    // group of frames.
+    let frame = [1, 40, 600].into_iter().find_map(|packets| {
+        let c = ffprobe(&["-select_streams", "v:0", "-read_intervals", &format!("%+#{packets}"), "-show_entries", "frame=width,height,pix_fmt,color_range,color_space,color_primaries,color_transfer,chroma_location", "-of", "json"], file);
+        let mut shown: Value = serde_json::from_slice(&output_of(c, "reading", Some(file)).ok()?).ok()?;
+        shown["frames"].as_array_mut().filter(|frames| !frames.is_empty()).map(|frames| frames.swap_remove(0))
+    })?;
     if (frame["width"].as_u64()?, frame["height"].as_u64()?) != (width as u64, height as u64) {
         return None;
     }
@@ -185,11 +189,26 @@ struct Answers {
     kinds: HashMap<(Kind, Says), Option<bool>>,
 }
 
+/// Files being asked. Those whose turn has not come when it is let go are not
+/// opened any more: whoever wanted to know is done with them.
+pub struct Asking {
+    forms: Forms,
+    files: Arc<Mutex<Vec<Askable>>>,
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        let left = std::mem::take(&mut *held(&self.files));
+        let mut known = held(&self.forms.0 .0);
+        left.iter().for_each(|f| _ = known.files.remove(&f.media));
+    }
+}
+
 impl Forms {
     /// Ask those of `files` that were not asked before, and return at once.
-    pub fn ask(&self, mut files: Vec<Askable>) {
+    pub fn ask(&self, mut files: Vec<Askable>) -> Asking {
         {
-            let mut known = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+            let mut known = held(&self.0 .0);
             files.retain(|f| !known.files.contains_key(&f.media));
             files.iter().for_each(|f| _ = known.files.insert(f.media.clone(), None));
         }
@@ -209,6 +228,7 @@ impl Forms {
                 own.0 .1.notify_all();
             });
         }
+        Asking { forms: self.clone(), files }
     }
 
     /// [`scales_alike`], each once.
@@ -2027,6 +2047,21 @@ pub fn sampled_fingerprint(file: &Path, size: u64) -> std::io::Result<String> {
 
 #[cfg(test)]
 mod probe_tests {
+    #[test]
+    fn files_nobody_waits_for_are_not_asked() {
+        let forms = Forms::default();
+        let file = |n: usize| Askable { media: format!("{n}"), file: "none.mp4".into(), width: 16, height: 16, matrix: Some("bt709".into()) };
+        let asking = forms.ask((0..200).map(file).collect());
+        // Not there, so read as RGB8.
+        assert!(forms.of("0", Duration::from_secs(60)).is_none());
+        drop(asking);
+        let known = held(&forms.0 .0).files.len();
+        assert!((1..200).contains(&known), "{known} were asked");
+        // They can be asked again.
+        let _asking = forms.ask((0..200).map(file).collect());
+        assert_eq!(held(&forms.0 .0).files.len(), 200);
+    }
+
     use super::*;
 
     /// As far as [`reach`] says for its pixels, however many bytes each takes.
