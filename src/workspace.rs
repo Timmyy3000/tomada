@@ -4635,6 +4635,21 @@ impl Workspace {
     /// The sound of a clip with speed ramps in output samples `first .. end`, made from
     /// that of its file as it is, some of it at a time.
     fn ramped_sound(&mut self, info: &MediaInfo, clip: &Clip, rate: u32, first: i64, end: i64, clean: bool) -> Result<(Vec<f32>, bool, bool)> {
+        // Its decoder is held from one part to the next, however long making them takes.
+        let mine = self.mixing.is_none();
+        if mine {
+            self.mixing = Some(Vec::new());
+        }
+        let made = self.ramped_parts(info, clip, rate, first, end, clean);
+        if mine {
+            for (media, reader) in self.mixing.take().into_iter().flatten() {
+                self.warm.keep_sound(media, reader);
+            }
+        }
+        made
+    }
+
+    fn ramped_parts(&mut self, info: &MediaInfo, clip: &Clip, rate: u32, first: i64, end: i64, clean: bool) -> Result<(Vec<f32>, bool, bool)> {
         let audio = info.audio.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no audio index", clip.media)))?;
         let way = clip.way()?;
         let reader = ramp::Reader { way: &way, source_rate: audio.sample_rate, source_start: audio.start, rate };

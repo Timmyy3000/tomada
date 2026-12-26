@@ -45,6 +45,7 @@ With `at` the clip goes over to `speed` from that moment on, and stays at it unt
 - **What it is linked with** goes along, also a sound that begins before or after its picture. All of them have to go at the same speed before.
 - **Keys, fades and level changes** stay on the moment of the source they were on. What moves between two keys goes evenly in time between them, and does not get slower with the clip.
 - **The pitch follows** the speed all through.
+- **All of the clip's sound is resampled,** also where it goes as filmed. That leaves out what is above about 22.8 kHz at 48 kHz, which nobody hears, and those samples are no longer the file's own. Where you need them bit for bit, cut the clip before the ramp and set it on the part behind.
 
 The reply says how long the clip is now, where it ends, and for how many seconds it shows fewer frames than the film has. Frames repeat there: none are made between them, and footage with more frames a second looks better.
 

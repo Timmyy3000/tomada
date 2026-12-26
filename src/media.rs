@@ -688,8 +688,9 @@ pub fn decode_audio(file: &Path, channels: u32, first: i64, end: i64) -> Result<
 
 /// How much just-read sound a [`SoundReader`] keeps, in samples per channel,
 /// so a request that starts a little before where the last one ended (a
-/// resampler's halo, a window that overlaps the last) still reads on.
-const SOUND_TAIL: usize = 16384;
+/// resampler's halo, a window that overlaps the last) still reads on. That of
+/// a hundred times the speed, from 192 kHz to 48, is 51,200 long.
+const SOUND_TAIL: usize = 65536;
 
 /// An FFmpeg process decoding a file's sound from the start, as
 /// [`decode_audio`] does, left waiting part-way through: a request for

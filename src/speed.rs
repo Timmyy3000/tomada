@@ -46,6 +46,16 @@ impl Clip {
         Way::new(self.pace(), &self.ramps)
     }
 
+    /// It changes speed between its own ends, and not only in a part that a cut or a trim took off.
+    pub(crate) fn ramps_inside(&self) -> bool {
+        self.shown_ramps().next().is_some()
+    }
+
+    /// Those of its ramps that lie between its ends, at least in part.
+    pub(crate) fn shown_ramps(&self) -> impl Iterator<Item = &Ramp> {
+        self.ramps.iter().filter(|r| r.at < self.duration && r.at.plus(r.duration).is_ok_and(|e| e.is_positive()))
+    }
+
     /// The slowest and the fastest it goes between its ends.
     pub(crate) fn speeds(&self) -> Result<(Time, Time)> {
         if self.ramped() { self.way()?.speeds(Time::ZERO, self.duration) } else { Ok((self.pace(), self.pace())) }
@@ -229,8 +239,8 @@ pub(crate) fn unasked_pitch(state: &State, op: &Op, steps: &[Step]) -> Option<St
     let Op::SetSpeed { pitch: None, .. } = op else { return None };
     let before = |c: &Clip| state.timeline.as_ref()?.clips.iter().find(|b| b.id == c.id).map(Clip::pacing);
     let made = steps.iter().filter_map(|s| if let Op::ReplaceClips { clips } = &s.op { Some(clips) } else { None }).flatten();
-    let sound = made.into_iter().find(|c| c.stream == Stream::Audio && c.paced() && before(c) != Some(c.pacing()))?;
-    if sound.ramped() {
+    let sound = made.into_iter().find(|c| c.stream == Stream::Audio && if c.ramped() { c.ramps_inside() || c.speed.is_some() } else { c.paced() } && before(c) != Some(c.pacing()))?;
+    if sound.ramps_inside() {
         return Some(format!("the sound of clip {:?} gets lower and higher with its speed (pitch \"follow\"): keeping the pitch is not possible yet", sound.id));
     }
     let pace = sound.pace().as_f64().abs();
@@ -242,12 +252,12 @@ fn change(state: &State, tl: &Timeline, c: &Clip, speed: Option<Time>, lasts: Op
     if c.still || c.holds() {
         return Err(invalid(format!("clip {:?} holds still, and has no speed: make it longer or shorter with trim_clip", c.id)));
     }
-    let new = match (speed, lasts) {
-        (Some(speed), None) => speed,
+    let (new, less) = match (speed, lasts) {
+        (Some(speed), None) => (speed, false),
         // What it plays of its source, in that time.
         (None, Some(lasts)) if lasts.is_positive() => match c.ramped() {
-            true => c.source_at(c.duration)?.minus(c.source_in)?.over(lasts)?,
-            false => c.duration.times(c.pace())?.over(lasts)?,
+            true => speed_for(c.source_at(c.duration)?.minus(c.source_in)?, lasts)?,
+            false => speed_for(c.duration.times(c.pace())?, lasts)?,
         },
         (None, Some(_)) => return Err(invalid("duration must be greater than zero")),
         (Some(_), Some(_)) => return Err(invalid("give speed, or duration for how long the clip is to last, not both; with at as well they make a ramp that begins there and takes that long")),
@@ -276,6 +286,15 @@ fn change(state: &State, tl: &Timeline, c: &Clip, speed: Option<Time>, lasts: Op
             true => scaled(&mirrored(p, c)?, c.start, Time::ZERO.minus(by)?)?,
             false => scaled(p, c.start, by)?,
         });
+    }
+    if let Some(lasts) = lasts.filter(|_| less) {
+        // Exactly as long as it is to last, and those that end with it too.
+        let (was, until) = (end(&made[0])?, c.start.plus(lasts)?);
+        for now in &mut made {
+            if end(now)? == was {
+                shortened(now, until)?;
+            }
+        }
     }
     let (steps, more) = put(state, tl, &c.id, made, pitch, push)?;
     said.extend(more);
@@ -380,14 +399,58 @@ fn laid(p: &Clip, speed: Option<Time>, ramps: &[Ramp], moves: &dyn Fn(Time) -> R
         g.ramp = to(first.plus(was.ramp)?)?.minus(a)?.min(b.minus(to(last.minus(was.ramp)?)?)?);
     }
     for k in now.keyframes.iter_mut().flat_map(|l| l.keys.iter_mut()) {
-        k.at = rounded(to(k.at)?)?;
+        k.at = key_time(to(k.at)?)?;
     }
     Ok(now)
 }
 
-/// No finer than a key's time may be.
+/// Rounded down to a microsecond, when it is finer than that.
 fn rounded(t: Time) -> Result<Time> {
     if t.den() <= TICKS { Ok(t) } else { Time::new(t.times(Time::int(TICKS))?.floor(), TICKS).ok_or_else(|| invalid("that time cannot be worked out")) }
+}
+
+/// To the nearest microsecond, when it is finer than a key's time may be.
+fn key_time(t: Time) -> Result<Time> {
+    if t.den() <= TICKS { Ok(t) } else { rounded(t.plus(Time::new(1, 2 * TICKS).expect("a time"))?) }
+}
+
+/// The speed at which `covers` seconds of a source last `lasts`, and whether it is a little less than that:
+/// a part that was cut inside a ramp begins or ends at a place that no fraction a speed may have fits.
+fn speed_for(covers: Time, lasts: Time) -> Result<(Time, bool)> {
+    let exact = covers.over(lasts)?;
+    let fits = |n: i64, d: i64| n.unsigned_abs() <= PARTS as u64 && d <= PARTS;
+    // A place inside a ramp is told by its fraction, which is finer than that of any time one gives.
+    if fits(exact.num(), exact.den()) || covers.den() <= TICKS {
+        return Ok((exact, false));
+    }
+    // The largest fraction below it: between two that lie around it there is always their sum.
+    let (n, d) = (exact.num().unsigned_abs() as i128, exact.den() as i128);
+    let (mut low, mut high) = ((n / d, 1i128), (n / d + 1, 1i128));
+    let most = PARTS as i128;
+    // A million steps at most, which is a few milliseconds.
+    while low.0 + high.0 <= most && low.1 + high.1 <= most {
+        let middle = (low.0 + high.0, low.1 + high.1);
+        if middle.0 * d <= n * middle.1 { low = middle } else { high = middle }
+    }
+    let sign = if exact.is_negative() { -1 } else { 1 };
+    Time::new(sign * low.0 as i64, low.1 as i64).map(|s| (s, true)).ok_or_else(|| invalid("that speed cannot be worked out"))
+}
+
+/// Ends at `until`, a next to nothing sooner than it did.
+fn shortened(now: &mut Clip, until: Time) -> Result<()> {
+    now.duration = until.minus(now.start)?;
+    for g in &mut now.gains {
+        let over = g.offset.plus(g.duration)?.minus(now.duration)?;
+        if over.is_positive() {
+            g.duration = g.duration.minus(over)?;
+            g.cut_after = if g.ramp.is_zero() { g.cut_after } else { g.cut_after.plus(over)? };
+        }
+    }
+    let over = now.fade_in.plus(now.fade_out)?.minus(now.duration)?;
+    if over.is_positive() {
+        now.fade_out = now.fade_out.minus(over)?.max(Time::ZERO);
+    }
+    Ok(())
 }
 
 /// From `at` on to another speed, within `lasts` seconds: the clip and those it is linked with.
@@ -417,23 +480,33 @@ fn ramp(state: &State, tl: &Timeline, c: &Clip, speed: Time, at: Time, lasts: Op
     let later = &rest[usize::from(replaces)..];
     if let Some(r) = earlier.last().filter(|r| r.at.plus(r.duration).is_ok_and(|e| into < e)) {
         let (a, b) = (c.start.plus(r.at)?, c.start.plus(r.at.plus(r.duration)?)?);
-        return Err(invalid(format!("clip {:?} is on its way to speed {} from {a} to {b} s: begin at {b} s or later, or at {a} s to put this in the place of that", c.id, r.to)));
+        let mut ways = Vec::new();
+        if b < until {
+            ways.push(format!("begin at {b} s or later"));
+        }
+        if a >= c.start {
+            ways.push(format!("begin at {a} s to put this in the place of that"));
+        }
+        if ways.is_empty() {
+            ways.push("give the clip one speed first, with speed and no at".into());
+        }
+        return Err(invalid(format!("clip {:?} is on its way to speed {} from {a} to {b} s: {}", c.id, r.to, ways.join(", or "))));
     }
     let before = earlier.last().map_or(c.pace(), |r| r.to);
     let from = c.source_at(into)?;
     // What is left of the source for it: to the next ramp, or the clip's end.
     let mut speeds = speed;
     let kept: Vec<&Ramp> = later.iter().filter(|r| std::mem::replace(&mut speeds, r.to) != r.to).collect();
-    let left = match kept.first() {
-        Some(r) => r.from,
-        None => c.source_at(c.duration)?,
-    };
+    // One that a trim or a cut left behind the end is no limit, the end is.
+    let ends = c.source_at(c.duration)?;
+    let next = kept.first().filter(|r| r.from < ends);
+    let left = next.map_or(ends, |r| r.from);
     let mut ramps = earlier.to_vec();
     let mut goes = None;
     if speed != before {
         let both = before.plus(speed)?;
         let longest = rounded(left.minus(from)?.times(Time::int(2))?.over(both)?)?;
-        let what = || kept.first().map_or("the clip ends".to_string(), |r| format!("the next ramp, to speed {}, begins", r.to));
+        let what = || next.map_or("the clip ends".to_string(), |r| format!("the next ramp, to speed {}, begins", r.to));
         if !longest.is_positive() {
             return Err(invalid(format!("at {at} s there is no room for a ramp in clip {:?} before {}: begin sooner", c.id, what())));
         }
@@ -453,6 +526,10 @@ fn ramp(state: &State, tl: &Timeline, c: &Clip, speed: Time, at: Time, lasts: Op
         let next = Ramp { at: now.shows_at(r.from)?.minus(c.start)?, ..*r };
         if let Some(last) = ramps.last() {
             let ends = last.at.plus(last.duration)?;
+            if next.at < ends && r.from >= c.source_at(c.duration)? {
+                // Out of sight behind the clip's end, and no longer where it could be.
+                break;
+            }
             if next.at < ends {
                 return Err(invalid(format!("the ramp to speed {} at {} s would then go on beyond where the one to speed {} begins: make that one shorter first", last.to, c.start.plus(last.at)?, r.to)));
             }
@@ -475,7 +552,7 @@ fn ramp(state: &State, tl: &Timeline, c: &Clip, speed: Time, at: Time, lasts: Op
         Some(lasts) => format!("clip {:?} goes from speed {before} to {speed} from {} to {} s, and stays at it until ", c.id, short(at), short(at.plus(lasts)?)),
         None => format!("clip {:?} has no ramp at {} s any more, and stays at speed {speed} until ", c.id, short(at)),
     };
-    let mut behind = now.ramps.iter().filter(|r| r.at > into);
+    let mut behind = now.ramps.iter().filter(|r| r.at > into && r.at < long);
     text += &match behind.next() {
         Some(r) => format!("its ramp to {} at {} s", r.to, short(c.start.plus(r.at)?)),
         None => "its end".to_string(),
@@ -559,7 +636,7 @@ fn mirrored(p: &Clip, c: &Clip) -> Result<Clip> {
     now.gains.reverse();
     for lane in &mut now.keyframes {
         for k in &mut lane.keys {
-            k.at = p.duration.minus(k.at)?;
+            k.at = key_time(p.duration.minus(k.at)?)?;
         }
         // The way into a key is now the way out of it, into the one that was before.
         lane.keys.reverse();
@@ -605,7 +682,7 @@ fn scaled(p: &Clip, about: Time, by: Time) -> Result<Clip> {
         }
     }
     for k in now.keyframes.iter_mut().flat_map(|l| l.keys.iter_mut()) {
-        k.at = k.at.over(by)?;
+        k.at = key_time(k.at.over(by)?)?;
     }
     Ok(now)
 }

@@ -110,7 +110,7 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
 
             // How it goes through its source, which is said of every such clip.
             let (goes, written) = match even {
-                Some(speed) if c.ramped() => (format!(", with {} speed ramps", c.ramps.len()), format!("; its speed ramps are not in the file, which has the average speed instead, {:.3}, as a time warp, and not every editor reads that", speed.as_f64())),
+                Some(speed) if c.ramps_inside() => (format!(", with {} speed ramps", c.shown_ramps().count()), format!("; its speed ramps are not in the file, which has the average speed instead, {:.3}, as a time warp, and not every editor reads that", speed.as_f64())),
                 Some(_) if c.holds() => (", held".into(), "; it is written as a freeze frame, which not every editor reads".into()),
                 Some(speed) => (format!(", at speed {speed}"), "; the speed is written as a time warp, which not every editor reads".into()),
                 None => (String::new(), String::new()),

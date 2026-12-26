@@ -663,6 +663,14 @@ fn a_talk_with_speed_ramps_is_refused_and_one_beside_it_is_not() {
         assert!(e.message.contains("has speed ramps") && e.message.contains("Tighten first"), "{e}");
     }
     t.head = t.ws.edit_undo(P, t.head).unwrap().revision;
+    // One that is said later on is in the way only of a stretch that reaches it.
+    let media = t.media.clone();
+    t.edit(json!([{ "op": "add_clip", "id": "later", "media": media, "stream": "video", "track": 0, "start": 60, "duration": 5, "sound": true }, { "op": "set_speed", "clip": "later", "speed": 2, "at": 61 }]));
+    let list = |end: Option<Time>| TightenOrder { list: true, end, ..Default::default() };
+    let e = t.ws.speech_tighten(P, t.head, &list(None)).unwrap_err();
+    assert!(e.message.contains("\"later") && e.message.contains("start and end"), "{e}");
+    assert_eq!(whats(&t.tighten(&list(Some(Time::int(59))))), ["uh,", "pause", "uhm"]);
+    t.head = t.ws.edit_undo(P, t.head).unwrap().revision;
     let away = t.import("away.mkv");
     t.edit(json!([{ "op": "add_clip", "id": "over", "media": away, "stream": "video", "track": 1, "start": 0, "duration": 6, "sound": true }, { "op": "set_speed", "clip": "over", "speed": 2, "at": 1 }]));
     assert_eq!(whats(&t.tighten(&TightenOrder { list: true, ..Default::default() })), ["uh,", "pause", "uhm"]);

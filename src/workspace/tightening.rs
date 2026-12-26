@@ -111,10 +111,15 @@ impl Workspace {
         let moving = shorten::moving(&state, &store::asset_check(&conn))?;
         drop(conn);
         let music = |c: &Clip| tl.audio_tracks.iter().any(|t| t.track == c.track && t.role == Role::Music);
+        let (from, until) = (order.start.map_or(Ok(0), ms)?, order.end.map_or(Ok(i64::MAX), ms)?);
+        if until <= from {
+            return Err(invalid("end must be after start".into()));
+        }
         // A part taken out of a ramp would be a jump in speed.
         let speaks = |c: &Clip| spoken.words.iter().any(|w| spoken.clips[w.of].id == c.id);
-        if let Some(c) = spoken.clips.iter().find(|c| c.ramped() && !music(c) && only.map_or_else(|| speaks(c), |o| o.id == c.id)) {
-            return Err(invalid(format!("clip {:?} has speed ramps, and speech_tighten cannot take pauses out of such a clip yet: it would cut into the ramps. Tighten first and set the ramps after, give it one speed with set_speed and no at, or name another clip with clip", c.id)));
+        let asked = |c: &Clip| c.start.plus(c.duration).and_then(ms).is_ok_and(|e| e > from) && ms(c.start).is_ok_and(|s| s < until);
+        if let Some(c) = spoken.clips.iter().find(|c| c.ramps_inside() && !music(c) && asked(c) && only.map_or_else(|| speaks(c), |o| o.id == c.id)) {
+            return Err(invalid(format!("clip {:?} has speed ramps, and speech_tighten cannot take pauses out of such a clip yet: it would cut into the ramps. Tighten first and set the ramps after, give it one speed with set_speed and no at, or name another clip with clip, or a stretch beside it with start and end", c.id)));
         }
         let about: Vec<bool> = spoken.clips.iter().map(|c| only.is_none_or(|o| o.id == c.id) && !music(c) && !c.backwards()).collect();
         if !about.contains(&true) {
@@ -127,10 +132,6 @@ impl Workspace {
             }));
         }
 
-        let (from, until) = (order.start.map_or(Ok(0), ms)?, order.end.map_or(Ok(i64::MAX), ms)?);
-        if until <= from {
-            return Err(invalid("end must be after start".into()));
-        }
         let said: Vec<&Placed> = spoken.words.iter().filter(|w| !music(spoken.clips[w.of])).collect();
         let (mut words, mut fillers_go) = (Vec::new(), Vec::new());
         for w in &said {

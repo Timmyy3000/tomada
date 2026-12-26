@@ -193,7 +193,7 @@ fn a_ramp_is_replaced_taken_away_and_put_between_others() {
     assert_eq!((c.get("ramps"), &c["duration"]), (None, &json!("6")));
     s.undo();
     // Inside one there is no other.
-    s.refused(ramp(json!(3), json!("7/2"), json!("1/4")), "is on its way to speed 1/4 from 3 to 4 s: begin at 4 s or later, or at 3 s");
+    s.refused(ramp(json!(3), json!("7/2"), json!("1/4")), "is on its way to speed 1/4 from 3 to 4 s: begin at 4 s or later, or begin at 3 s");
     // And none that leaves too little for the next.
     s.refused(ramp(json!(4), json!(4), json!(1)), "before the next ramp, to speed 1, begins");
 }
@@ -458,4 +458,117 @@ fn a_live_preview_plays_through_ramps() {
     }
     assert_eq!(s.ws.frame_decoders_started(), started, "one decoder all through");
     s.ws.live_rest();
+}
+
+fn time(v: &Value) -> f64 {
+    let t: Vec<f64> = v.as_str().unwrap().split('/').map(|n| n.parse().unwrap()).collect();
+    t[0] / t.get(1).unwrap_or(&1.0)
+}
+
+#[test]
+fn a_ramp_that_was_trimmed_off_is_as_if_it_were_not_there() {
+    let mut s = six("hidden");
+    s.edit(there_and_back());
+    s.edit(json!([{ "op": "trim_clip", "id": "a", "edge": "end", "to": 5 }]));
+    // An eighth of a second of the file is left at 9/2 s.
+    s.refused(ramp(json!("1/2"), json!("9/2"), json!(1)), "before the clip ends: give duration 1/3 or less");
+    let done = s.edit(json!([ramp(json!("1/2"), json!("9/2"), json!("1/6"))]));
+    let notes = done["notes"].to_string();
+    assert!(notes.contains("from 4.5 to 4.667 s, and stays at it until its end") && !notes.contains("its ramp to"), "{notes}");
+    s.undo();
+    // Without a duration it ends with the clip.
+    s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": 2, "at": "49/10" }]));
+    let c = of(&mut s, "a");
+    let ends = time(&c["ramps"][1]["at"]) + time(&c["ramps"][1]["duration"]);
+    assert!((ends - time(&c["duration"])).abs() < 1e-5, "{c}");
+    s.undo();
+    // The other side of a cut: a part before all ramps, and one that only had them.
+    s.edit(json!([{ "op": "split_clip", "id": "a", "at": 2, "new_id": "b" }]));
+    let done = s.edit(json!([ramp(json!(2), json!(1), json!("1/3"))]));
+    assert!(done["notes"].to_string().contains("stays at it until its end. It is 1.583 s long now"), "{}", done["notes"]);
+    let status = s.call("project_status", json!({ "detail": "start" })).unwrap();
+    let ramps = |id: &str| status["clips"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap()["ramps"].as_array().map_or(0, Vec::len);
+    assert_eq!((ramps("a"), ramps("b")), (1, 1), "{status}");
+    s.ws.project_replay(P).unwrap();
+}
+
+#[test]
+fn a_part_cut_inside_a_ramp_lasts_exactly_as_long_as_it_is_to() {
+    let mut s = six("lasts");
+    s.edit(json!([{ "op": "set_gain", "clip": "a-sound", "id": "g", "start": 1, "end": 6, "gain_db": -6, "ramp": "1/4" }, { "op": "set_fade", "clip": "a-sound", "fade_out": 2 }]));
+    s.edit(there_and_back());
+    s.edit(json!([{ "op": "split_clip", "id": "a", "at": "101/30", "new_id": "b" }]));
+    let whole = s.hash();
+    for lasts in ["1", "2", "5/2", "3"] {
+        let cut = expected(0.0, 1.0, &THERE_AND_BACK, 101.0 / 30.0);
+        for (id, sound, from, until) in [("a", "a-sound", 0.0, cut), ("b", "b-sound", cut, 6.0)] {
+            let done = s.edit(json!([{ "op": "set_speed", "clip": id, "duration": lasts }]));
+            let (c, heard) = (of(&mut s, id), of(&mut s, sound));
+            assert_eq!((&c["duration"], &heard["duration"]), (&json!(lasts), &json!(lasts)), "{done}");
+            assert!((time(&c["speed"]) * time(&json!(lasts)) - (until - from)).abs() < 2e-6, "{c}");
+            s.undo();
+        }
+    }
+    // At one speed first, it is the same.
+    s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": 1 }, { "op": "set_speed", "clip": "a", "duration": 2 }]));
+    assert_eq!(of(&mut s, "a")["duration"], "2");
+    s.undo();
+    assert_eq!(s.hash(), whole);
+    s.ws.project_replay(P).unwrap();
+}
+
+#[test]
+fn keys_that_went_through_a_ramp_do_not_block_a_speed() {
+    let mut s = six("keys");
+    s.edit(json!([{ "op": "set_keyframes", "clip": "a", "property": "opacity", "keys": [{ "at": 1, "value": 0.2 }, { "at": "7/2", "value": 1 }, { "at": 5, "value": 0.5 }] }]));
+    s.edit(there_and_back());
+    for first in [json!(1), json!(null)] {
+        if !first.is_null() {
+            s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": first }]));
+        }
+        for speed in ["3", "7", "3/2", "-1", "-7/3"] {
+            s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": speed }]));
+            let pace = time(&json!(speed)).abs();
+            let c = of(&mut s, "a");
+            let keys: Vec<f64> = c["keyframes"][0]["keys"].as_array().unwrap().iter().map(|k| time(&k["at"])).collect();
+            let at = |was: f64| if speed.starts_with('-') { (6.0 - was) / pace } else { was / pace };
+            for was in [1.0, 3.5, 5.0] {
+                assert!(keys.iter().any(|k| (k - at(was)).abs() < 3e-6), "{was} at {speed}: {keys:?}");
+            }
+            s.undo();
+        }
+        if !first.is_null() {
+            s.undo();
+        }
+    }
+}
+
+#[test]
+fn a_refusal_inside_a_ramp_names_only_what_works() {
+    let mut s = six("advice");
+    s.edit(there_and_back());
+    s.edit(json!([{ "op": "trim_clip", "id": "a", "edge": "start", "to": "7/2" }]));
+    s.refused(ramp(json!(1), json!("7/2"), json!("1/4")), "from 3 to 4 s: begin at 4 s or later");
+    let e = s.try_edit(json!([ramp(json!(1), json!("7/2"), json!("1/4"))])).unwrap_err();
+    assert!(!e.message.contains("in the place of that"), "{e}");
+}
+
+#[test]
+fn sound_that_is_over_before_the_ramp_has_no_pitch_to_tell_of() {
+    let mut s = six("over");
+    s.edit(json!([{ "op": "trim_clip", "id": "a-sound", "edge": "end", "to": 2, "alone": true }]));
+    let done = s.edit(json!([ramp(json!("1/4"), json!(3), json!(1))]));
+    assert!(!done["notes"].to_string().contains("pitch"), "{}", done["notes"]);
+}
+
+/// At a hundred times the speed each part of the sound reaches far back into the one before it.
+#[test]
+fn a_very_fast_ramp_reads_its_file_once() {
+    let mut s = Studio::new("once");
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "sine=f=300:r=96000:d=500", "-c:a", "flac", "long.flac"]);
+    let long = s.call("media_import", json!({ "path": "long.flac" })).unwrap()["hash"].clone();
+    s.edit(json!([{ "op": "remove_clip", "id": "a" }, { "op": "add_clip", "id": "a", "media": long, "stream": "audio", "track": 0, "start": 0, "duration": 500 }, ramp(json!(100), json!("1/2"), json!("1/2"))]));
+    let before = s.ws.sound_decoders_started();
+    s.ws.render_range_clean(P, "c.mkv", None, None, None, false, true).unwrap();
+    assert!(s.ws.sound_decoders_started() - before <= 2, "{}", s.ws.sound_decoders_started() - before);
 }
