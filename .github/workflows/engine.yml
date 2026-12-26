@@ -34,8 +34,10 @@ jobs:
         run: |
           $L = $env:LOCALAPPDATA; $D = "$env:USERPROFILE\Documents"; $P = "$D\Tomada\From-060.toma".Replace("\", "/"); $script:bad = 0
           function check($w, $ok, $m = "") { if (-not $ok) { $script:bad++ }; "{0} {1} {2}" -f $(if ($ok) { "good " } else { "WRONG" }), $w, $m }
+          # Read beside a program that has the file open; one that lets nobody read it is told by its size alone.
+          function shared($f) { try { $h = [IO.File]::Open($f, "Open", "Read", "ReadWrite,Delete"); try { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($h)) } finally { $h.Close() } } catch { "held" } }
           function state { $o = @(); $o += (Get-ItemProperty HKCU:\Software\Classes\.toma -ea 0).'(default)'; $o += (Get-ItemProperty HKCU:\Software\Classes\Tomada.Project\DefaultIcon -ea 0).'(default)'; $o += (Get-ItemProperty HKCU:\Software\Classes\Tomada.Project\shell\open\command -ea 0).'(default)'
-            foreach ($d in "$L\Tomada", "$D\Tomada", "$env:APPDATA\Tomada") { $o += Get-ChildItem $d -Recurse -File -ea 0 | ? { $_.FullName -notmatch "\\.tomada-cache|sessions|\\apps?\\|\.lock|heartbeat" } | % { "$($_.FullName) $($_.Length) $((Get-FileHash $_.FullName).Hash)" } }; $o }
+            foreach ($d in "$L\Tomada", "$D\Tomada", "$env:APPDATA\Tomada") { $o += Get-ChildItem $d -Recurse -File -ea 0 | ? { $_.FullName -notmatch "\\.tomada-cache|sessions|\\apps?\\|\.lock|heartbeat" } | % { "$($_.FullName) $($_.Length) $(shared $_.FullName)" } }; $o }
           function sand($l, $steps, $dev) { if ($dev) { $env:SAND_APP = "Tomada Dev 0.8"; $env:SAND_EXE = "tomada-dev-08.exe"; $env:SAND_PORT = "9449"; $env:SAND_ID = "dev.tomada.dev08" } else { Remove-Item Env:SAND_* -ea 0 }; C:\in\node.exe C:\in\sand.mjs $l @steps; Get-Content "C:\out\$l.txt" }
           [void](Start-Process C:\in\old-setup.exe -ArgumentList "/S" -Wait -PassThru)
           New-Item -ItemType Directory -Force "$L\Tomada\copies" | Out-Null; Set-Content "$L\Tomada\copies\a.copies" "the public one's"
