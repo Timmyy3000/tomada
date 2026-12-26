@@ -1,0 +1,30 @@
+name: Shot steady
+
+# A trial, not part of Tomada: one script and one scene through the versions of Baku.
+on:
+  push:
+    branches: [ci/shot-trial]
+    paths: [trials/shot/steady.py]
+
+permissions:
+  contents: read
+
+jobs:
+  steady:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/media-tools
+      - run: python3 trials/shot/steady.py "$RUNNER_TEMP/steady"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: steady
+          path: |
+            ${{ runner.temp }}/steady/said.json
+            ${{ runner.temp }}/steady/*/frame_0012.png
+            ${{ runner.temp }}/steady/plain-0012.png
+          retention-days: 7
