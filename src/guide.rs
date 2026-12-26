@@ -43,7 +43,7 @@ mod tests {
     #[test]
     fn every_topic_is_short_and_found_by_its_name() {
         let names: Vec<&str> = topics().map(|t| t.name).collect();
-        assert_eq!(names, ["first film", "cutting", "zoom", "speed", "moments", "parts", "titles", "effects", "captions", "cutouts", "sound", "checking", "going back", "trouble"]);
+        assert_eq!(names, ["first film", "cutting", "zoom", "speed", "moments", "parts", "titles", "effects", "captions", "cutouts", "shots", "sound", "checking", "going back", "trouble"]);
         let index = read(None).unwrap();
         for t in topics() {
             assert!(t.text.chars().count() <= 3_000, "{}: {} characters", t.name, t.text.chars().count());
@@ -63,7 +63,7 @@ mod tests {
     fn it_speaks_only_of_what_there_is() {
         let listed = serde_json::to_string(&crate::mcp::tools()).unwrap();
         // What replies and refusals say, and values of fields.
-        let known = "hash audio length notes note revision source_start layers leaves bounds sheet mask did author shows cell_width normalization nothing_to_redo stale_revision newer_format effect_not_allowed not_found gpu_lost gpu_memory out_of_memory unsafe_path talk next title music voiceover dialogue all cuts keys spring back fit fill true false start position green_screen sparks grade view matte key tolerance softness template screen multiply npx bunx npm";
+        let known = "hash audio length notes note revision source_start layers leaves bounds sheet mask did author shows cell_width normalization nothing_to_redo stale_revision newer_format effect_not_allowed not_found gpu_lost gpu_memory out_of_memory unsafe_path talk next title music voiceover dialogue all cuts keys spring back fit fill true false start position green_screen sparks grade view matte key tolerance softness template screen multiply npx bunx npm params require shots frames seconds fps width height";
         for t in topics() {
             for (i, code) in t.text.replace("```", "").split('`').enumerate().filter(|(i, _)| i % 2 == 1) {
                 let word = code.split([' ', ':']).next().unwrap_or(code).trim_matches('"');

@@ -72,6 +72,10 @@ pub struct Setup {
     pub url: String,
     /// The environment turns it off.
     pub off: bool,
+    /// When the app that started this engine was started, in seconds since
+    /// 1970: its `TOMADA_APP_SINCE`. The app says that nothing is sent before
+    /// its next start, and it starts engines all the while it runs.
+    pub app_since: Option<String>,
     /// Milliseconds since 1970.
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// How long a server is waited for.
@@ -89,6 +93,7 @@ impl Setup {
             installed,
             url: URL.into(),
             off: off(|name| std::env::var(name).ok()),
+            app_since: std::env::var_os("TOMADA_APP_SINCE").map(|v| v.to_string_lossy().into_owned()),
             now: Arc::new(|| crate::history::now().unwrap_or(0)),
             patience: Duration::from_secs(10),
         }
@@ -433,8 +438,8 @@ pub struct Telemetry {
     setup: Setup,
     /// Who calls, by the names that are sent.
     program: &'static str,
-    /// The notice was said, and long enough before this engine began.
-    told: bool,
+    /// When the notice was said, if that was long enough before this engine began.
+    noticed: Option<i64>,
     /// The day and the program that were last seen to.
     seen: Option<(i64, &'static str)>,
     /// Nothing more to say or find out about the notice.
@@ -456,7 +461,7 @@ struct Sending {
 impl Telemetry {
     /// To be made when the engine starts: what the person could not know by then is not sent.
     pub fn new(setup: Setup) -> Telemetry {
-        let mut out = Telemetry { program: "other", told: false, seen: None, said: false, errors: VecDeque::new(), names: Names::default(), sending: Arc::default(), setup };
+        let mut out = Telemetry { program: "other", noticed: None, seen: None, said: false, errors: VecDeque::new(), names: Names::default(), sending: Arc::default(), setup };
         if let Some(waiting) = out.setup.folder().map(|d| d.join("waiting")).filter(|w| out.setup.off && out.setup.version.is_some() && w.is_dir()) {
             // A no by a variable is as good as one by a switch.
             let _ = std::fs::remove_dir_all(waiting);
@@ -464,9 +469,21 @@ impl Telemetry {
         if let Some(dir) = out.open() {
             let kept = kept(&dir);
             out.said = kept.notice >= NOTICE;
-            out.told = out.said && (0..).contains(&((out.setup.now)() - kept.notice_at - TIME_TO_CHOOSE));
+            let told = out.said && (0..).contains(&((out.setup.now)().saturating_sub(kept.notice_at).saturating_sub(TIME_TO_CHOOSE)));
+            out.noticed = told.then_some(kept.notice_at);
         }
         out
+    }
+
+    /// Whether the person was told, and could choose, before this session. One
+    /// of the app is a session from its start to its end: an engine of it that
+    /// doesn't know when that was sends nothing. Another of the app does, later.
+    fn told(&self) -> bool {
+        let Some(noticed) = self.noticed else { return false };
+        match &self.setup.app_since {
+            Some(since) => since.trim().parse::<i64>().is_ok_and(|s| noticed < s.saturating_mul(1000)),
+            None => !self.program.starts_with("app"),
+        }
     }
 
     /// The folder, when anything may be done at all.
@@ -563,7 +580,7 @@ impl Telemetry {
         if done.is_err() {
             return unsent("it could not be kept. Go on with your work");
         }
-        let status = if self.told { "sending" } else { "waits" };
+        let status = if self.told() { "sending" } else { "waits" };
         self.send(&dir, None);
         let mut out = json!({ "status": status, "message": message, "note": "This is all that is sent. Paths, names, addresses and keys were taken out as far as Tomada recognised them" });
         if status == "waits" {
@@ -590,7 +607,7 @@ impl Telemetry {
     /// Send what is to be sent, if anything, from a thread of its own.
     /// `by`: a program that is used now.
     fn send(&self, dir: &Path, by: Option<&'static str>) {
-        if by.is_none() && !self.told {
+        if by.is_none() && !self.told() {
             return;
         }
         {
@@ -600,7 +617,7 @@ impl Telemetry {
                 return;
             }
         }
-        let (dir, setup, sending, told) = (dir.to_path_buf(), self.setup.clone(), self.sending.clone(), self.told);
+        let (dir, setup, sending, told) = (dir.to_path_buf(), self.setup.clone(), self.sending.clone(), self.told());
         let run = move || {
             // Whatever happens here, the next one can begin.
             struct Over(Arc<Mutex<Sending>>);

@@ -112,7 +112,7 @@ impl Computer {
         std::fs::create_dir_all(dir.join("films")).unwrap();
         let clock = Arc::new(AtomicI64::new(MONDAY));
         let now = clock.clone();
-        let setup = Setup { home: Some(dir.join("home")), also: Vec::new(), version: Some("0.9.0".into()), installed: "app".into(), url: server.url.clone(), off: false, now: Arc::new(move || now.load(Ordering::SeqCst)), patience: Duration::from_millis(700) };
+        let setup = Setup { home: Some(dir.join("home")), also: Vec::new(), version: Some("0.9.0".into()), installed: "app".into(), url: server.url.clone(), off: false, app_since: None, now: Arc::new(move || now.load(Ordering::SeqCst)), patience: Duration::from_millis(700) };
         Computer { dir, clock, setup }
     }
 
@@ -123,7 +123,12 @@ impl Computer {
     /// An engine that a program starts.
     fn session(&self, client: &str) -> Session {
         let mut ws = Workspace::without_cache(self.dir.join("films")).unwrap();
-        ws.telemetry = Some(Telemetry::new(self.setup.clone()));
+        let mut setup = self.setup.clone();
+        if client.starts_with("tomada-desktop") && setup.app_since.is_none() {
+            // An app that was started just now.
+            setup.app_since = Some((self.clock.load(Ordering::SeqCst) / 1000).to_string());
+        }
+        ws.telemetry = Some(Telemetry::new(setup));
         let mut out = Session { ws };
         out.ask("initialize", json!({ "protocolVersion": "2025-06-18", "clientInfo": { "name": client, "version": "1" } }));
         out
@@ -561,4 +566,42 @@ fn the_app_shows_what_was_sent_as_it_was() {
     assert!(app.says("telemetry", json!({})).get("recent").is_none());
     let printed = c.run(&["sent"]);
     assert!(printed.lines().count() == 3 && !printed.contains('\u{1b}'), "{printed:?}");
+}
+
+#[test]
+fn nothing_goes_within_the_start_of_the_app_that_said_it() {
+    let server = Server::new();
+    let minute = 60_000;
+    let mut c = Computer::new("app-since", &server);
+    let began = MONDAY / 1000 - 60;
+    c.setup.app_since = Some(began.to_string());
+    c.session("tomada-desktop").says("telemetry", json!({ "notice_shown": true }));
+    // Eleven minutes and a day later: engines that the same app starts, of whatever kind.
+    for later in [11 * minute, DAY] {
+        c.clock.store(MONDAY + later, Ordering::SeqCst);
+        for client in ["tomada-desktop", "tomada-desktop-export", "tomada-desktop-agent-claude", "tomada-desktop-agent-codex"] {
+            let mut s = c.session(client);
+            s.call("cache_status", json!({}));
+            assert_eq!(s.says("feedback", json!({ "kind": "bug", "text": "It failed" }))["status"], "waits", "{client}");
+        }
+    }
+    // What is no time, and an engine in the app's chat that was told none, as agents hand on few variables.
+    for since in [Some(""), Some("soon"), Some("-1"), Some("99999999999999999999999"), None] {
+        c.setup.app_since = since.map(str::to_string);
+        let mut ws = Workspace::without_cache(c.dir.join("films")).unwrap();
+        ws.telemetry = Some(Telemetry::new(c.setup.clone()));
+        let mut s = Session { ws };
+        s.ask("initialize", json!({ "protocolVersion": "2025-06-18", "clientInfo": { "name": "tomada-desktop-agent-claude", "version": "1" } }));
+        s.call("cache_status", json!({}));
+    }
+    assert_eq!(server.opened(), 0);
+    // The next start of the app, and with it all that waited.
+    c.setup.app_since = Some((MONDAY / 1000 + 86_400).to_string());
+    c.session("tomada-desktop").call("cache_status", json!({}));
+    assert_eq!((server.got("/t/usage").len(), server.got("/t/feedback").len()), (1, 8));
+    // An agent outside of the app has no such time, and the notice counts for it as before.
+    let c = Computer::new("app-since-outside", &server);
+    c.knows();
+    c.session("claude-code").call("cache_status", json!({}));
+    assert_eq!(server.got("/t/usage").len(), 2);
 }

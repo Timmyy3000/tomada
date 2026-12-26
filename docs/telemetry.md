@@ -86,7 +86,7 @@ The messages that arrived, and feedback the server refused, are in `telemetry/se
 
 ## When it starts
 
-The app says it when it first starts, with the switches beside it. `npx tomada setup` says it in your terminal. If you use neither, the first reply to your agent says it once and asks the agent to tell you: whether it does is up to the agent. Updating from a version before 0.9.0 counts as a first start. An engine that was already running sends nothing until it is started again, and nobody sends anything in the first ten minutes.
+The app says it when it first starts, with the switches beside it. `npx tomada setup` says it in your terminal. If you use neither, the first reply to your agent says it once and asks the agent to tell you: whether it does is up to the agent. Updating from a version before 0.9.0 counts as a first start. Nothing is sent before Tomada is next started, or your agent if you use Tomada without the app, and nothing in the first ten minutes.
 
 ## What happens to it
 
