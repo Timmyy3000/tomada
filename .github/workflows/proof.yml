@@ -1,0 +1,135 @@
+name: Updating from one version to the next
+# Throwaway: test builds with a key made here and gone with this machine. Never to ship.
+on:
+  push:
+    branches: [ci/update-proof]
+permissions:
+  actions: read
+  contents: read
+env:
+  GH_TOKEN: ${{ github.token }}
+  R: ${{ github.repository }}
+  CARGO_INCREMENTAL: 0
+jobs:
+  windows:
+    if: ${{ !contains(github.event.head_commit.message, '[mac]') }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TRIPLE: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - name: The programs beside the app, as the branch's own installer has them
+        run: |
+          gh release download v0.8.0 -R $env:R -p "*setup.exe" -D setup
+          7z x -y -bso0 -bsp0 -oC:\side (Get-Item setup\*setup.exe).FullName
+          New-Item -ItemType Directory -Force desktop/src-tauri/binaries | Out-Null
+          foreach ($f in "tomada-mcp", "tomada-agent", "ffmpeg", "ffprobe") { Copy-Item "C:\side\$f.exe" "desktop/src-tauri/binaries/$f-$env:TRIPLE.exe" }
+          Copy-Item C:\side\licenses\ffmpeg-LICENSE.txt, C:\side\licenses\ffmpeg-README.txt desktop/src-tauri/binaries
+          rustup toolchain install 1.100.1 --profile minimal; echo "RUSTUP_TOOLCHAIN=1.100.1" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri -> target
+      - run: bun install --frozen-lockfile
+        working-directory: desktop
+      - name: Three builds, 0.7.9 and 0.8.0 with a test key and 0.7.9 without one
+        working-directory: desktop
+        run: |
+          New-Item -ItemType Directory -Force C:\upd, C:\key | Out-Null
+          bunx tauri signer generate -p throwaway -w C:\key\test.key --ci | Out-Null; bunx tauri signer generate -p throwaway -w C:\key\stranger.key --ci | Out-Null
+          python ../trial/build.py windows C:/key/test.key.pub C:/upd
+          if ($LASTEXITCODE) { throw "a build failed" }
+          foreach ($s in @("stranger", "new", "0.8.2", "stranger.sig"), @("test", "new", "0.8.2", "new.sig"), @("test", "old", "0.8.1", "old.sig")) {
+            bunx tauri signer sign -f "C:\key\$($s[0]).key" -p throwaway --app-version $s[2] "C:\upd\$($s[1])" | Out-Null; Move-Item -Force "C:\upd\$($s[1]).sig" "C:\upd\$($s[3])" }
+          '{"version": "0.8.2", "platform": "windows-x86_64"}' | Set-Content C:\upd\server.json; cmd /c "gh api repos/%R%/releases?per_page=20 > C:\upd\releases.json"; python ../trial/list.py C:/upd/releases.json; "good" | Set-Content C:\upd\mode.txt
+          Get-ChildItem C:\upd | % { "MADE $($_.Name) $($_.Length)" }
+      - name: What the trial needs
+        run: |
+          New-Item -ItemType Directory -Force C:\in, C:\out, C:\Films | Out-Null; Copy-Item trial\* C:\in -Recurse
+          Copy-Item C:\upd\old C:\in\old-setup.exe; Copy-Item C:\upd\nokey C:\in\nokey-setup.exe; Copy-Item (Get-Command node).Source C:\in\node.exe
+          cd C:\in; npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge" /v HideFirstRunExperience /t REG_DWORD /d 1 /f
+          python C:\in\installfilms.py C:\side C:\side "$env:USERPROFILE\Documents\Tomada" C:\Films
+          Start-Process C:\in\node.exe -ArgumentList "C:\in\server.mjs", "C:\upd" -WindowStyle Hidden
+      - name: One press, and all that can go wrong
+        run: |
+          $P = "$env:USERPROFILE\Documents\Tomada\From-060.toma".Replace("\", "/")
+          function sand($l, $steps) { C:\in\node.exe C:\in\sand.mjs $l @steps; Get-Content "C:\out\$l.txt" }
+          function put($s) { [void](Start-Process $s -ArgumentList "/S" -Wait -PassThru) }
+          put C:\in\old-setup.exe
+          sand "a" @("start", "offer", "file=$P", "offer", "press=none", "press=changed", "press=stranger", "press=older", "press=cut", "press=slow,Stop")
+          # Windows lets nobody start a program out of the temp folder, where the installer is started from: the answer a rule gives too.
+          $T = "$env:USERPROFILE\AppData\Local\Temp"; icacls $T /deny "*S-1-1-0:(OI)(IO)(X)" | Select-Object -Last 1
+          sand "forbidden" @("attach", "press=good"); icacls $T /remove:d "*S-1-1-0" | Select-Object -Last 1
+          "VERSION after all that: $((Get-Item "$env:LOCALAPPDATA\Tomada\tomada-desktop.exe").VersionInfo.ProductVersion)"
+          put C:\in\old-setup.exe
+          "== an export runs"; sand "export" @("start", "file=C:/Films/real/Long.toma", "offer", "small=offer", "press=slow,leave", "exportmeanwhile", "comesback=Long,0.8.2,Restart now", "about", "keeplog", "close")
+          put C:\in\old-setup.exe
+          "== only one press, nothing else"; sand "one" @("start", "file=$P", "offer", "press=good", "comesback=From 060,0.8.2", "close")
+          put C:\in\old-setup.exe
+          "== someone goes on working"; sand "work" @("start", "file=$P", "offer", "press=slow,leave", "workon", "small=restart", "comesback=From 060,0.8.2,Restart now", "close")
+          put C:\in\old-setup.exe
+          "== from Home"; sand "home" @("start", "offer", "press=good", "comesback=From-060,0.8.2", "look", "close")
+          "SERVER"; Get-Content C:\upd\server.txt | Select-Object -Last 40
+      - name: Without a key, by the browser
+        if: ${{ !cancelled() }}
+        run: |
+          Remove-Item "$env:LOCALAPPDATA\dev.tomada.desktop" -Recurse -Force -ea 0
+          [void](Start-Process C:\in\nokey-setup.exe -ArgumentList "/S" -Wait -PassThru)
+          C:\in\node.exe C:\in\sand.mjs nokey start "file=C:/Films/Texts.toma" offer putoff browser=Tomada_0.8.0_x64-setup.exe close; Get-Content C:\out\nokey.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: out-windows
+          path: |
+            C:/out/*.png
+            C:/out/*.txt
+            C:/out/*.log
+          retention-days: 5
+  mac:
+    if: ${{ !contains(github.event.head_commit.message, '[windows]') }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      TRIPLE: aarch64-apple-darwin
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - name: The programs beside the app, as 0.8.0 has them
+        run: |
+          gh release download v0.8.0 -R "$R" -p "*.dmg" -D dmg; hdiutil attach -nobrowse -mountpoint /tmp/pub dmg/*.dmg > /dev/null; mkdir -p desktop/src-tauri/binaries
+          for f in tomada-mcp tomada-agent ffmpeg ffprobe; do cp "/tmp/pub/Tomada.app/Contents/MacOS/$f" "desktop/src-tauri/binaries/$f-$TRIPLE"; done
+          cp /tmp/pub/Tomada.app/Contents/Resources/licenses/ffmpeg-* desktop/src-tauri/binaries/
+          rustup toolchain install 1.100.1 --profile minimal; echo "RUSTUP_TOOLCHAIN=1.100.1" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri -> target
+      - run: cd desktop && bun install --frozen-lockfile
+      - name: 0.7.9 and 0.8.0 with a test key, and the updater let loose on a Mac
+        run: |
+          mkdir -p ~/upd ~/key; cd desktop; bunx tauri signer generate -p throwaway -w ~/key/test.key --ci > /dev/null
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=throwaway; TAURI_SIGNING_PRIVATE_KEY="$(cat ~/key/test.key)" python3 ../trial/build.py mac ~/key/test.key.pub ~/upd
+          bunx tauri signer sign -f ~/key/test.key -p throwaway --app-version 0.8.0 ~/upd/new > /dev/null; mv ~/upd/new.sig ~/upd/new.sig.tmp; mv ~/upd/new.sig.tmp ~/upd/new.sig
+          echo '{"version": "0.8.0", "platform": "darwin-aarch64"}' > ~/upd/server.json; gh api "repos/$R/releases?per_page=20" > ~/upd/releases.json; echo good > ~/upd/mode.txt; ls -l ~/upd
+      - name: What macOS asks when it replaces itself
+        run: bash trial/mac.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: out-mac
+          path: out/
+          retention-days: 5
