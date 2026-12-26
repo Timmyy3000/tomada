@@ -576,3 +576,34 @@ fn a_place_stays_with_its_clip_when_another_plays_it_too_and_a_later_clip_needs_
     assert!(f.moment("boom").lost);
     assert_eq!(f.layer("title").0, t(WORD.0, WORD.1));
 }
+
+/// `replace_media` is a take in the place of another: what hangs on the word finds it there.
+#[test]
+fn another_take_in_the_same_clip_takes_everything_along() {
+    let mut f = Film::explosion("retake");
+    f.lands(t(WORD.0, WORD.1));
+    let hash = f.hash();
+    let slower = f.take("slower.wav", SLOWER, true);
+    let notes = f.edit(json!([{ "op": "replace_media", "clip": "voice", "media": slower }]));
+    f.lands(t(LATER.0, LATER.1));
+    assert!(notes.iter().any(|n| n.contains("moment \"boom\" went from 57/25 s to 77/25 s")), "{notes:?}");
+    f.replays();
+    f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
+    assert_eq!(f.hash(), hash, "one undo, and it is the film before");
+    f.lands(t(WORD.0, WORD.1));
+
+    // One nobody listened to: said, and found once somebody has.
+    let unheard = f.take("unheard.wav", &[("the", 160), ("big", 880), ("Explosion!", 800), ("ends", 1200)], false);
+    let notes = f.edit(json!([{ "op": "replace_media", "clip": "voice", "media": unheard }]));
+    assert!(f.moment("boom").lost && notes.iter().any(|n| n.contains("\"boom\" is lost") && n.contains("call transcribe") && n.contains(&unheard)), "{notes:?}");
+    assert_eq!(f.layer("title").0, t(WORD.0, WORD.1), "it stays where it was");
+    f.listen(&unheard, &[("the", 160), ("big", 880), ("Explosion!", 800), ("ends", 1200)]);
+    f.edit(json!([{ "op": "set_master_gain", "gain_db": -1 }]));
+    f.lands(t(67, 25));
+
+    // And one where it is not said at all.
+    let other = f.take("other.wav", &[("quite", 160), ("another", 480), ("line", 1600)], true);
+    let notes = f.edit(json!([{ "op": "replace_media", "clip": "voice", "media": other }]));
+    assert!(f.moment("boom").lost && notes.iter().any(|n| n.contains("\"boom\" is lost")), "{notes:?}");
+    f.replays();
+}

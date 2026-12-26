@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.62.0";
+pub const CONTRACT_VERSION: &str = "0.64.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -2350,8 +2350,19 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         push: bool,
     },
+    /// Show another file in a clip: a new take, a film made again in
+    /// another program. All else of the clip stays, and what is linked with it
+    /// and plays the same file, as its sound does, goes along. A file that is
+    /// shorter than what they showed ends them earlier.
+    ///
+    /// Never stored: it comes to [`Op::ReplaceClips`].
+    ReplaceMedia {
+        clip: String,
+        /// SHA-256 of an imported media file.
+        media: String,
+    },
     /// Put these in the place of the clips with the same ids, all at once.
-    /// What [`Op::SetSpeed`] stores.
+    /// What [`Op::SetSpeed`] and [`Op::ReplaceMedia`] store.
     ReplaceClips {
         clips: Vec<Clip>,
     },

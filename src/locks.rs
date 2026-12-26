@@ -156,7 +156,7 @@ fn reach(op: &Op) -> Reach<'_> {
         | Op::ClearKeyframes { layer, .. }
         | Op::SetKeyframes { layer, .. } => layer.as_deref().map_or(Reach::Timeline, Reach::Layer),
         Op::AddTitle { .. } | Op::AddText { .. } | Op::AddVector { .. } => Reach::Timeline,
-        Op::AddClip { .. } | Op::MoveClip { .. } | Op::TrimClip { .. } | Op::SplitClip { .. } | Op::JoinClips { .. } | Op::RemoveClip { .. } | Op::LinkClips { .. } | Op::ShiftClips { .. } | Op::ReplaceClips { .. } | Op::TakeOut { .. } | Op::SetSpeed { .. } => Reach::Timeline,
+        Op::AddClip { .. } | Op::MoveClip { .. } | Op::TrimClip { .. } | Op::SplitClip { .. } | Op::JoinClips { .. } | Op::RemoveClip { .. } | Op::LinkClips { .. } | Op::ShiftClips { .. } | Op::ReplaceClips { .. } | Op::ReplaceMedia { .. } | Op::TakeOut { .. } | Op::SetSpeed { .. } => Reach::Timeline,
         Op::SetGain { .. } | Op::RemoveGain { .. } | Op::SetClipGain { .. } | Op::SetFade { .. } | Op::SetTransform { .. } | Op::SetMask { .. } => {
             Reach::Timeline
         }

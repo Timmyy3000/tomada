@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Put a new take in a clip: ask your agent to replace the file, also with one you made in another program. Trims, effects, movements, level, group and transitions stay, and what hangs on a word finds it in the new take.
 - Tie titles, movements and level changes to a word: ask your agent to let them land on it. They stay on it when you cut, or replace the take. See [moments](docs/moments.md).
 - Let a clip change its speed on the way: ask your agent to slow down at a moment and speed up again after it. Picture and sound follow smoothly, and the timeline, the preview and Properties show the change. See [speed ramps](docs/speed.md#speed-ramps).
 - Stopping an export leaves no hidden file beside your films.

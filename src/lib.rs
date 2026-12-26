@@ -57,6 +57,7 @@ pub mod picture;
 pub mod pictures;
 mod ramp;
 pub mod render;
+mod replace;
 pub mod resample;
 pub mod session;
 pub mod speech;

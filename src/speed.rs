@@ -445,7 +445,7 @@ fn speed_for(covers: Time, lasts: Time) -> Result<(Time, bool)> {
 }
 
 /// Ends at `until`, a next to nothing sooner than it did.
-fn shortened(now: &mut Clip, until: Time) -> Result<()> {
+pub(crate) fn shortened(now: &mut Clip, until: Time) -> Result<()> {
     now.duration = until.minus(now.start)?;
     for g in &mut now.gains {
         let over = g.offset.plus(g.duration)?.minus(now.duration)?;

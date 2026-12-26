@@ -141,6 +141,11 @@ impl<'a> Links<'a> {
             Op::SplitClip { links: Some(_), .. } => set("links"),
             Op::JoinClips { link: Some(_), .. } => set("link"),
             Op::LinkClips { links: Some(_), .. } => set("links"),
+            Op::ReplaceMedia { .. } => {
+                let (steps, said) = crate::replace::spread(state, op, check)?;
+                self.said.extend(said);
+                Ok(steps)
+            }
             Op::SetSpeed { .. } => {
                 let (steps, said) = crate::speed::spread(state, op, rev, nth, check)?;
                 self.said.extend(said);

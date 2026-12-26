@@ -13,7 +13,7 @@ use crate::time::Time;
 pub(crate) fn names(op: &str) -> &'static [&'static str] {
     match op {
         "set_layer" | "set_range" | "remove_range" | "update_path" | "set_motion" => &["layer"],
-        "set_clip_gain" | "set_fade" | "set_transform" | "set_mask" | "set_speed" => &["clip"],
+        "set_clip_gain" | "set_fade" | "set_transform" | "set_mask" | "set_speed" | "replace_media" => &["clip"],
         "set_keyframe" | "set_keyframes" | "move_keyframe" | "remove_keyframe" | "clear_keyframes" | "set_shutter" => &["clip", "layer"],
         _ => &[],
     }
