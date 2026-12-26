@@ -409,13 +409,16 @@ mod system {
     pub fn start(order: &Order) -> Result<Running> {
         let (tool, own) = (beneath(order.tool)?, beneath(order.own)?);
         // What of a file's data is not named here is refused. That a file is there, and how large, can be asked.
+        // One program and no more, as on the other systems: it starts and forks nothing. Children would evade the
+        // memory watch and outlive a cancel, so they are refused, not only contained.
         let rules = format!(
             "(version 1)(deny default)(import \"/System/Library/Sandbox/Profiles/bsd.sb\")\
              (allow sysctl-read)(deny sysctl-read (sysctl-name-prefix \"kern.proc\"))(allow file-read-metadata)(allow signal (target self))\
              (allow process-exec file-map-executable file-read* {tool})\
              (allow file-map-executable file-read* (subpath \"/usr/lib\") (subpath \"/System/Library\") (subpath \"/System/Cryptexes\") (subpath \"/System/Volumes/Preboot/Cryptexes\") (subpath \"/Library/Fonts\"))\
              (allow file-read* file-write* {own})\
-             (deny network*)(allow network-bind network-inbound {own})(allow system-socket)"
+             (deny network*)(allow network-bind network-inbound {own})(allow system-socket)\
+             (deny process-fork)"
         );
         let log = File::create(order.log).map_err(|e| Error::new(Code::Io, format!("{}: {e}", order.log.display())))?;
         let same = log.try_clone().map_err(|e| Error::new(Code::Io, e.to_string()))?;
