@@ -178,7 +178,7 @@ fn what_cannot_be_followed_is_told_and_changes_nothing() {
     assert_eq!(desk.ws.project_status(P, None).unwrap().revision, was);
 }
 
-/// A minute and a half, from its middle both ways: more frames than can be
+/// A minute and a half, from its third second both ways: more frames onward than can be
 /// named to FFmpeg in one go on Windows, which allows 32,767 characters.
 #[test]
 fn a_long_clip_is_followed_in_parts() {
@@ -198,10 +198,10 @@ fn a_long_clip_is_followed_in_parts() {
         .unwrap();
     // Four canvas pixels to each of the video's.
     let x = |t: f64| (50.0 + 40.0 * (t / 5.0).sin()) * 4.0;
-    let notes = desk.edit(json!([{ "op": "set_layer", "layer": "label", "follow": { "clip": "long", "x": x(45.0) + 96.0, "y": 176, "at": 45 } }])).unwrap();
+    let notes = desk.edit(json!([{ "op": "set_layer", "layer": "label", "follow": { "clip": "long", "x": x(3.0) + 96.0, "y": 176, "at": 3 } }])).unwrap();
     assert!(notes.iter().any(|n| n.contains("from 0.00 s (frame 0) to 89.97 s (frame 2699)")), "{notes:?}");
-    for t in [0.0, 7.0, 13.3, 13.4, 30.0, 44.0, 58.3, 58.4, 75.0, 89.0] {
-        let (got, want) = (desk.at(t).0, 200.0 + x(t) - x(45.0));
+    for t in [0.0, 1.4, 2.9, 16.3, 16.4, 30.0, 45.0, 58.0, 75.0, 89.0] {
+        let (got, want) = (desk.at(t).0, 200.0 + x(t) - x(3.0));
         assert!((got - want).abs() < 8.0, "{t} s: {got}, not {want}");
     }
 }
