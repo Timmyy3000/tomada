@@ -80,10 +80,25 @@ describe.skipIf(!BIN)("moments in the engine (TOMADA_MCP)", { timeout: 60_000 },
     expect(seq.moments).toEqual([{ id: "boom", at: 3 * fps }]);
     expect(layer()).toMatchObject({ start: 5.5 * fps, tied: [{ at: 6 * fps, moment: "boom" }] });
 
+    // The group's own fade hangs on it too, and something elsewhere: its start is trimmed, then all of it moves.
+    await change([
+      { op: "add_text", id: "other", text: "There", font, size_px: 60, color: "#ffffff", x: 0, y: 0, duration: "1", start: { moment: "boom" } },
+      { op: "set_group", group: "Title", keyframes: [{ property: "opacity", keys: [{ at: { moment: "boom", offset: "4" }, value: 1 }, { at: { moment: "boom", offset: "5" }, value: 0 }] }] },
+    ]);
+    const group = () => seq.layerGroups!.find((g) => g.path === "Title")!;
+    expect(group().tied).toEqual([{ at: 7 * fps, moment: "boom" }, { at: 8 * fps, moment: "boom" }]);
+    const all = async (act: LayerAct) => void (seq = (await client.applyEdit(id, { type: "layers", ids: ["headline"], group: "Title", act })).sequence);
+    await all({ do: "trim", edge: "start", by: fps / 2 });
+    expect(layer()).toMatchObject({ start: 6 * fps, tied: [{ at: 6.5 * fps, moment: "boom" }] });
+    await all({ do: "shift", by: fps });
+    expect(layer()).toMatchObject({ start: 7 * fps, tied: [{ at: 7.5 * fps, moment: "boom" }] });
+    expect(group().tied).toEqual([{ at: 8 * fps, moment: "boom" }, { at: 9 * fps, moment: "boom" }]);
+    expect(seq.moments).toEqual([{ id: "boom", at: 3 * fps }]);
+
     await change([{ op: "remove_moment", id: "boom" }]);
     expect(seq.moments).toBeUndefined();
     expect(layer().startsOn).toBeUndefined();
-    expect(layer().start).toBe(5.5 * fps);
+    expect(layer().start).toBe(7 * fps);
     mcp.close();
   });
 });

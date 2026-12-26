@@ -8,6 +8,8 @@ export interface Moment {
   at: Frames;
   /** What it goes along with, as "the word “go” in voice.wav"; absent when it follows nothing. */
   follows?: string;
+  /** The clip it goes along with. */
+  clip?: Id;
   /** What it followed isn't found any more: it stays where it was. */
   lost?: true;
   /** It is looked for again once a new file has been listened to. */

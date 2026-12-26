@@ -67,7 +67,7 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
   if (!own_ && p.opacity !== undefined && faded.length < 2) {
     const value = factor(p.opacity / 100);
     if (near(value, 1)) faded.length && ops.push({ op: "clear_keyframes", layer: id, property: "opacity" });
-    else if (value !== faded[0]?.value) lanes.set("opacity", [{ at: "0", ease: "linear", ...faded[0], value }]);
+    else if (value !== faded[0]?.value) lanes.set("opacity", [{ at: "0", ...faded[0], value, ease: "linear" }]);
   }
   if (own_ && p.opacity !== undefined && !near(p.opacity / 100, raw.opacity ?? 1)) put("opacity", raw.opacity ?? 1, factor(p.opacity / 100));
   if (text) {
@@ -114,13 +114,13 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
     const [kx, ky] = [factor(w * by), factor(h * by)];
     const value = near(kx, ky) ? kx : { x: kx, y: ky };
     if (typeof value === "number" && near(value, 1)) fixed.length && ops.push({ op: "clear_keyframes", layer: id, property: "scale" });
-    else if (!near(kx, w) || !near(ky, h)) lanes.set("scale", [{ at: "0", ease: "linear", ...fixed[0], value }]);
+    else if (!near(kx, w) || !near(ky, h)) lanes.set("scale", [{ at: "0", ...fixed[0], value, ease: "linear" }]);
   }
   const turned = lane("rotation");
   if (p.turn !== undefined && turned.length < 2) {
     const value = round(p.turn);
     if (value === 0) turned.length && ops.push({ op: "clear_keyframes", layer: id, property: "rotation" });
-    else if (value !== turned[0]?.value) lanes.set("rotation", [{ at: "0", ease: "linear", ...turned[0], value }]);
+    else if (value !== turned[0]?.value) lanes.set("rotation", [{ at: "0", ...turned[0], value, ease: "linear" }]);
   }
 
   // The layer's own time, or its motion's, which set_layer makes its own. Exact, so a move leaves its length alone.
@@ -139,7 +139,8 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
   }
   if (p.retime) ops.push(...retime(id, raw, p.retime, { began, lasted, start: p.start, length: p.end === undefined && p.start === undefined ? null : true }, lanes, fps));
   if (p.blend && p.blend !== (raw.blend ?? "normal")) ops.push({ op: "set_layer", layer: id, blend: p.blend });
-  const begins = p.start !== undefined ? frameTime(p.start, fps) : add(began, frameTime(p.shift ?? 0, fps));
+  const wish = p.start !== undefined ? frameTime(p.start, fps) : add(began, frameTime(p.shift ?? 0, fps));
+  const begins = wish.n < 0n ? rational(0n) : wish;
   // Left as they are, keys that hang on a moment would stay at it when the layer goes.
   if (!eq(began, begins)) for (const l of raw.keyframes ?? []) if (!lanes.has(laneKey(l)) && l.keys.some((k) => k.on && !along(k.on.moment))) lanes.set(laneKey(l), l.keys);
   for (const [key, k] of lanes) {

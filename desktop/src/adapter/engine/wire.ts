@@ -312,7 +312,7 @@ export type EngineOp =
   | { op: "update_text"; id: string; text?: string; number?: EngineNumber; word_times?: Time[]; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number }
   | { op: "update_vector"; id: string; x?: number; y?: number; scale?: number; opacity?: number }
   | { op: "set_layer"; layer: string; start?: Time; duration?: Time | null; hidden?: boolean; locked?: boolean; blend?: "normal" | "add" | "screen" | "multiply" }
-  | { op: "set_group"; group: string; hidden?: boolean; locked?: boolean }
+  | { op: "set_group"; group: string; hidden?: boolean; locked?: boolean; keyframes?: { property: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }[] }
   | { op: "move_group"; group: string; dx?: number; dy?: number; delta_frames?: number }
   | { op: "trim_group"; group: string; edge: "start" | "end"; to: Time }
   | { op: "remove_group"; group: string }

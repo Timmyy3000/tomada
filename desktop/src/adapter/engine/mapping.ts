@@ -117,7 +117,7 @@ function tiedKeys(lanes: readonly { keys?: readonly { at: Time; on?: EngineTie }
 /** The state's moments as the ruler shows them. `fileOf` names what a clip plays. */
 export function momentsOf(moments: readonly EngineMoment[] | undefined, fps: Rational, fileOf: (clip: string) => string | undefined): Moment[] {
   const said = (f: EngineMoment["follows"]): string | undefined => {
-    if (typeof f !== "object" || !f) return undefined;
+    if (typeof f !== "object" || !f || !Object.values(f)[0]) return undefined;
     const of = (clip: string, how: string) => (fileOf(clip) ? ` ${how} ${fileOf(clip)}` : "");
     if ("word" in f) return `${f.word.edge === "end" ? "the end of " : ""}the word “${f.word.text}”${of(f.word.clip, "in")}`;
     if ("source" in f) return `a place${of(f.source.clip, "in") || " in a clip"}`;
@@ -125,10 +125,11 @@ export function momentsOf(moments: readonly EngineMoment[] | undefined, fps: Rat
     return undefined;
   };
   return (moments ?? [])
-    .filter((m) => m.at !== undefined)
+    .filter((m) => m.at != null)
     .map((m): Moment => {
       const follows = said(m.follows);
-      return { id: m.id, at: frameAt(parseTime(m.at), fps), ...(follows ? { follows } : {}), ...(m.lost ? { lost: true } : {}), ...(m.waits_for?.length ? { waits: true } : {}) };
+      const clip = follows && Object.values(m.follows!)[0]!.clip;
+      return { id: m.id, at: frameAt(parseTime(m.at), fps), ...(follows ? { follows } : {}), ...(clip ? { clip } : {}), ...(m.lost ? { lost: true } : {}), ...(m.waits_for?.length ? { waits: true } : {}) };
     })
     .sort((a, b) => a.at - b.at);
 }
@@ -194,7 +195,9 @@ type RawKeys = Parameters<typeof tiedKeys>[0];
 export function layersOf(layers: unknown, fps: Rational, end: number, groups: readonly LayerGroup[] = []): Layer[] {
   if (!Array.isArray(layers)) return [];
   type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[]; number?: EngineNumber | null; word_times?: Time[]; start_on?: EngineTie } & Parameters<typeof madeOf>[0];
-  const read = (layers as Raw[]).map((l): Layer => {
+  const read = (layers as Raw[]).map((whole): Layer => {
+    // From a newer engine: what isn't of a shape known here is left out.
+    const l: Raw = { ...whole, ...(whole.effects ? { effects: whole.effects.filter((e) => e && typeof e === "object") } : {}), ...(whole.keyframes ? { keyframes: whole.keyframes.filter((k) => typeof k?.property === "string" && Array.isArray(k.keys)) } : {}) };
     const timed = l.start != null || l.duration != null ? l : (l.motion ?? {});
     const start = parseTime(timed.start ?? 0);
     const from = frameAt(start, fps);
@@ -752,6 +755,8 @@ export interface EditPlan {
   pictureFor: Map<Id, string>;
   /** Rows added earlier in this edit: the client's track id -> its engine track id ("V3"). */
   rows: Map<Id, string>;
+  /** In an edit of several: how far each clip goes in all. */
+  moved?: ReadonlyMap<Id, number>;
 }
 
 export const newPlan = (ctx: EditContext): EditPlan => ({ taken: new Set(ctx.clips.keys()), local: new Map(), pictureFor: new Map(), rows: new Map() });
@@ -898,7 +903,12 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
         if (parseTrackId(plan.rows.get(o.clip.trackId) ?? row?.track.ref ?? o.clip.trackId)?.stream === "video") plan.pictureFor.set(o.clip.linkId, o.id);
       }
       {
-        const ops = op.ops.flatMap((o) => opsFor(o, ctx, plan));
+        const all: EditPlan = { ...plan, moved: clipsMoved(op.ops, ctx) };
+        const ops = op.ops.flatMap((o) => opsFor(o, ctx, all));
+        // A group can go past the end first and come back: what hangs is said once, for all of the way.
+        const groups = new Map<string, number>();
+        for (const o of op.ops) if (o.type === "moveGroup") groups.set(o.path, (groups.get(o.path) ?? 0) + o.delta);
+        ops.push(...[...groups].flatMap(([path, by]) => (by ? rehung(ctx, path, by, all.moved) : [])));
         // A picture put in with its sound: they belong together from the start.
         const added = new Set(ops.flatMap((o) => (o.op === "add_clip" ? [o.id] : [])));
         const pairs = !ctx.keepsLinks ? [] : op.ops.flatMap((o) => (o.type === "insert" && added.has(soundIdFor(o.id)) ? [{ op: "link_clips" as const, clips: [o.id, soundIdFor(o.id)] }] : []));
@@ -924,7 +934,7 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       ];
     case "moveGroup":
       if (!ctx.groupsClips) throw unsupported(CLIP_GROUPS);
-      return op.delta === 0 ? [] : [{ op: "move_group", group: op.path, delta_frames: op.delta }];
+      return op.delta === 0 ? [] : [{ op: "move_group", group: op.path, delta_frames: op.delta }, ...(plan.moved ? [] : rehung(ctx, op.path, op.delta))];
     case "groupState":
       return [{ op: "set_group", group: op.path, ...op.patch }];
     case "removeGroup":
@@ -1239,12 +1249,14 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       if (change === "nothing") return [];
       if (change) {
         const group = whole!;
-        if ("by" in change) return [{ op: "move_group", group, delta_frames: change.by }, ...rehung(ctx, group, change.by)];
-        if ("edge" in change) return [{ op: "trim_group", group, edge: change.edge, to: framesToTime(change.to, ctx.fps) }];
+        if ("by" in change) return [{ op: "move_group", group, delta_frames: change.by }, ...rehung(ctx, group, change.by, plan.moved)];
+        if ("edge" in change) return [{ op: "trim_group", group, edge: change.edge, to: framesToTime(change.to, ctx.fps) }, ...(change.edge === "start" ? rehungTrim(ctx, group, change.to) : [])];
         return [{ op: "move_group", group, dx: change.dx, dy: change.dy }];
       }
-      const raw = new Map((Array.isArray(ctx.state?.layers) ? (ctx.state.layers as RawLayer[]) : []).map((l) => [l.id, l]));
-      return changesIn(ctx.seq, op.ids, op.act, whole).flatMap((c) => layerOps(c, raw.get(c.id), ctx.fps));
+      const raw = rawLayers(ctx);
+      // Moved in one edit with the clip that says its word: the moment comes along by itself.
+      const along = op.act.do === "shift" && plan.moved ? goesAlong(ctx, op.act.by, plan.moved) : undefined;
+      return changesIn(ctx.seq, op.ids, op.act, whole).flatMap((c) => layerOps(c, raw.get(c.id), ctx.fps, along));
     }
     case "removeLayers":
       if (layersOnly(ctx.seq, op.group) !== undefined) return [{ op: "remove_group", group: op.group! }];
@@ -1271,22 +1283,64 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
   }
 }
 
-/** A group moved in time, but not the moments its layers hang on: these stay at the new distance, else the engine puts them back. */
-function rehung(ctx: EditContext, group: string, by: number): EngineOp[] {
+/** How far this edit moves each clip in all, by its id. */
+function clipsMoved(ops: readonly EditOp[], ctx: EditContext): Map<Id, number> {
+  const net = new Map<Id, number>();
+  const add = (id: Id, by: number) => net.set(id, (net.get(id) ?? 0) + by);
+  for (const o of ops) {
+    if (o.type === "move") o.clipIds.forEach((id) => add(id, o.delta));
+    if (o.type === "moveGroup") for (const c of ctx.seq.clips) if (within(c.group, o.path)) add(c.id, o.delta);
+  }
+  return net;
+}
+
+/** Whether a moment moves by as much as what hangs on it, `by` frames: with its clip, or taken along by the engine with a whole group. */
+function goesAlong(ctx: EditContext, by: number, moved: ReadonlyMap<Id, number> | undefined, group?: string): (moment: string) => boolean {
   const { layers = [], layerGroups = [], clips, moments = [] } = ctx.seq;
-  const inside = (path: string | undefined) => within(path, group);
+  const inside = (path: string | undefined) => group !== undefined && within(path, group);
+  // The engine takes one that follows nothing along when all that hangs on it moves with one group.
   const elsewhere = new Set([
     ...layers.filter((l) => !inside(l.group)).flatMap(momentsOn),
-    ...[...clips, ...layerGroups.filter((g) => !inside(g.path))].flatMap((x) => (x.tied ?? []).map((t) => t.moment)),
+    ...[...clips.filter((c) => !inside(c.group)), ...layerGroups.filter((g) => !inside(g.path))].flatMap((x) => (x.tied ?? []).map((t) => t.moment)),
   ]);
-  // The engine takes one that follows nothing along when all that hangs on it moves.
-  const along = (id: string) => !elsewhere.has(id) && moments.some((m) => m.id === id && (m.lost || !m.follows));
-  const raw = new Map((Array.isArray(ctx.state?.layers) ? (ctx.state.layers as RawLayer[]) : []).map((l) => [l.id, l]));
-  return layers.filter((l) => inside(l.group) && momentsOn(l).some((m) => !along(m))).flatMap((l) => {
+  return (id) => {
+    const m = moments.find((m) => m.id === id);
+    if (!m) return false;
+    if (m.lost || !m.follows) return group !== undefined && !elsewhere.has(id);
+    return m.clip !== undefined && (moved?.get(m.clip) === by || (!moved && inside(clips.find((c) => c.id === m.clip)?.group)));
+  };
+}
+
+const rawLayers = (ctx: EditContext) => new Map((Array.isArray(ctx.state?.layers) ? (ctx.state.layers as RawLayer[]) : []).map((l) => [l.id, l]));
+
+/** After a group has moved in time: what hangs on a moment that stays is said again at its new distance, else the engine puts it back. */
+function rehung(ctx: EditContext, group: string, by: number, moved?: ReadonlyMap<Id, number>): EngineOp[] {
+  const along = goesAlong(ctx, by, moved, group);
+  const raw = rawLayers(ctx);
+  const layers = (ctx.seq.layers ?? []).filter((l) => within(l.group, group) && momentsOn(l).some((m) => !along(m))).flatMap((l) => {
     const own = raw.get(l.id);
     // Its start has moved with the group already: said again only where that sets the distance.
     return layerOps({ id: l.id, patch: { shift: by } }, own, ctx.fps, along).filter((op) => op.op !== "set_layer" || (own?.start_on && !along(own.start_on.moment)));
   });
+  const step = frameTime(by, ctx.fps);
+  const later = (t: Time) => formatTime(add(parseTime(t), step));
+  const groups = ((ctx.state?.layer_groups as EngineLayerGroup[] | undefined) ?? []).filter((g) => within(g.group, group)).flatMap((g): EngineOp[] => {
+    const lanes = (g.keyframes ?? []).filter((l) => l.keys.some((k) => k.on && !along(k.on.moment)));
+    if (!lanes.length) return [];
+    const keys = (l: (typeof lanes)[number]) => l.keys.map((k) => ({ ...k, at: later(k.at), ...(k.on && !along(k.on.moment) ? { on: { moment: k.on.moment, offset: later(k.on.offset ?? "0") } } : {}) }));
+    return [{ op: "set_group", group: g.group, keyframes: lanes.map((l) => ({ property: l.property, keys: keys(l) })) }];
+  });
+  return [...layers, ...groups];
+}
+
+/** After a group's start was trimmed: the engine keeps each layer's start where it was put, but not its keys. */
+function rehungTrim(ctx: EditContext, group: string, to: number): EngineOp[] {
+  const inside = (ctx.seq.layers ?? []).filter((l) => within(l.group, group));
+  const from = Math.min(...inside.map((l) => l.start));
+  const raw = rawLayers(ctx);
+  return inside
+    .filter((l) => l.tied && (l.start < to || (to < from && l.start === from)))
+    .flatMap((l) => layerOps({ id: l.id, patch: { start: to } }, raw.get(l.id), ctx.fps).filter((op) => op.op === "set_keyframes"));
 }
 
 /** An unused engine id from `base`; for a picture, its `-sound` partner id must be free too. */

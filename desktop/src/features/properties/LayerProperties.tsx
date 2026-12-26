@@ -189,7 +189,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   const kind = line ? `${bar.items!.length} words` : bar.items ? `${bar.layers.length} layers` : count ? "Number" : whatMainly(bar.layers);
   /** A 3D scene and the like: no place or size of its own. */
   const full = one && filledReason(bar);
-  const lost = lostSays(seq.moments, bar.layers.flatMap(momentsOn));
+  const lost = lostSays(seq.moments, [...bar.layers.flatMap(momentsOn), ...(seq.layerGroups?.find((g) => g.path === bar.group)?.tied ?? []).map((t) => t.moment)]);
   const begins = one ? bar.layers.find((l) => l.start === bar.start)?.startsOn : undefined;
   /** In a line, the word that came on last. */
   const on = useEditor((s) => (line ? bar.items!.filter((b) => b.start <= s.frame && s.frame < b.end).sort((a, b) => b.start - a.start)[0]?.key : undefined));
