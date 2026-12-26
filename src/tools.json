@@ -23,7 +23,7 @@
         "path": {"type": "string"},
         "project": {"type": "string"} } } },
   { "name": "edit_apply",
-    "description": "Commit ops as one revision, all or none. Returns revision, ops with ids, notes (side effects), layers' boxes. New wording: update_text; edit_text: part of it. Times: seconds, 2 or \"1/5\", no decimal.",
+    "description": "Commit ops as one revision, all or none. Returns revision, ops with ids, notes, layers' boxes. New wording: update_text. Times: seconds, 2 or \"1/5\", no decimal.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project", "expected_revision", "ops"],
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Seconds: 2 or \"1/5\", no decimals"},

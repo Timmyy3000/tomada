@@ -361,3 +361,144 @@ fn what_is_locked_does_not_go_along_and_keys_that_cross_are_told() {
     assert_eq!(f.keys("shot", Animated::Position)[0], t(WORD.0, WORD.1), "and back at its place");
     f.replays();
 }
+
+#[test]
+fn a_pause_taken_out_before_the_word_leaves_every_key_tied() {
+    let mut f = Film::explosion("pause");
+    // The stretch ends between the first key of the dip and the word, or on the word itself.
+    for stretch in [["221/100", "9/4"], ["11/5", "224/100"]] {
+        f.edit(json!([{ "op": "take_out", "stretches": [stretch], "clips": ["voice"] }]));
+        let state = f.state();
+        let music = state.timeline.unwrap().clips.into_iter().find(|c| c.id == "music").unwrap();
+        let tied = music.keyframes[0].keys.iter().filter(|k| k.on.is_some()).count();
+        assert_eq!(tied, 4, "{:?}", music.keyframes[0].keys);
+        f.replays();
+        f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
+        f.lands(t(WORD.0, WORD.1));
+    }
+}
+
+#[test]
+fn the_end_of_a_clip_stays_its_end_when_it_is_cut_and_joined() {
+    let mut f = Film::explosion("end");
+    f.edit(json!([{ "op": "set_moment", "id": "out", "clip": "shot", "edge": "end" }, { "op": "set_moment", "id": "flash", "clip": "shot", "source": 6 }]));
+    f.edit(json!([{ "op": "split_clip", "id": "shot", "at": 3, "new_id": "b" }]));
+    assert_eq!(f.moment("out").at, Time::int(8));
+    // On the very cut it is what the second half begins with.
+    f.edit(json!([{ "op": "split_clip", "id": "b", "at": 6, "new_id": "c" }, { "op": "move_clip", "id": "c", "start": 10 }]));
+    assert_eq!((f.moment("out").at, f.moment("flash").at), (Time::int(12), Time::int(10)));
+    f.edit(json!([{ "op": "move_clip", "id": "c", "start": 6 }]));
+    f.edit(json!([{ "op": "join_clips", "id": "b", "next": "c" }]));
+    f.edit(json!([{ "op": "trim_clip", "id": "b", "edge": "end", "to": 7 }]));
+    assert_eq!((f.moment("out").at, f.moment("out").lost), (Time::int(7), false));
+    f.replays();
+}
+
+#[test]
+fn a_time_set_by_hand_holds_in_the_edit_that_moves_the_word() {
+    let mut f = Film::explosion("batch");
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 2 }, { "op": "set_layer", "layer": "title", "start": 4 }]));
+    assert_eq!(f.layer("title").0, Time::int(4));
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 1 }]));
+    assert_eq!(f.layer("title").0, Time::int(3));
+    // Trimmed with its group it begins later and ends where it did.
+    f.edit(json!([{ "op": "set_layer", "layer": "title", "group": "card" }]));
+    f.edit(json!([{ "op": "trim_group", "group": "card", "edge": "start", "to": "13/4" }]));
+    let state = f.state();
+    assert_eq!(state.layers[0].time(), Some((t(13, 4), Some(t(3, 4)))));
+    f.replays();
+}
+
+#[test]
+fn a_word_in_another_sentence_is_not_the_word() {
+    let mut f = Film::explosion("other");
+    let loud: &Line = &[("the", 160), ("loud", 160), ("Explosion!", 800)];
+    let old = f.take("loud.wav", loud, true);
+    f.edit(json!([{ "op": "add_clip", "id": "old", "media": old, "stream": "audio", "track": 0, "start": 5, "duration": 2 }]));
+    let notes = f.edit(json!([{ "op": "remove_clip", "id": "voice" }]));
+    assert!(notes.iter().any(|n| n.contains("\"boom\" is lost")), "{notes:?}");
+    assert_eq!(f.layer("title").0, t(WORD.0, WORD.1));
+    // What comes later is known by the words beside it.
+    let slower = f.take("slower.wav", SLOWER, true);
+    f.edit(json!([{ "op": "add_clip", "id": "late", "media": slower, "stream": "audio", "track": 0, "start": 1, "duration": "19/5" }]));
+    f.lands(t(LATER.0, LATER.1));
+    f.replays();
+}
+
+#[test]
+fn a_take_heard_later_is_found_by_its_word_alone_and_a_jingle_is_not_in_the_way() {
+    let mut f = Film::explosion("jingle");
+    let jingle = f.import("music.wav");
+    f.edit(json!([{ "op": "add_clip", "id": "jingle", "media": jingle, "stream": "audio", "track": 0, "start": 6, "source_in": 1, "duration": 1 }]));
+    let other: &Line = &[("an", 160), ("Explosion!", 160), ("happened", 800)];
+    let media = f.take("other.wav", other, false);
+    let notes = f.edit(json!([{ "op": "remove_clip", "id": "voice" }, { "op": "add_clip", "id": "voice-2", "media": media, "stream": "audio", "track": 0, "start": 1, "duration": 2 }]));
+    assert!(notes.iter().any(|n| n.contains("is lost") && n.contains(&media)), "{notes:?}");
+    f.listen(&media, other);
+    f.edit(json!([{ "op": "set_master_gain", "gain_db": -1 }]));
+    f.lands(t(37, 25));
+    f.replays();
+}
+
+#[test]
+fn a_reversed_picture_keeps_its_shake_and_room_made_takes_free_moments_along() {
+    let mut f = Film::explosion("reverse");
+    f.edit(json!([{ "op": "set_keyframes", "clip": "shot", "property": "scale", "on": { "moment": "boom" }, "keys": [{ "at": 0, "value": 1 }, { "at": "1/5", "value": 2, "ease": "hold" }, { "at": 1, "value": 1, "ease": "ease_in" }] }]));
+    let eases = |f: &mut Film| f.state().timeline.unwrap().clips.into_iter().find(|c| c.id == "shot").unwrap().keyframes.into_iter().flat_map(|l| l.keys).map(|k| (k.value, k.ease)).collect::<Vec<_>>();
+    let was = eases(&mut f);
+    f.edit(json!([{ "op": "set_speed", "clip": "shot", "speed": -1 }]));
+    f.lands(t(WORD.0, WORD.1));
+    assert_eq!(eases(&mut f), was);
+
+    // A later part with a title on a free moment makes room as a whole.
+    let shot = f.import("shot.mkv");
+    f.edit(json!([
+        { "op": "add_clip", "id": "part", "media": shot, "stream": "video", "track": 0, "start": 8, "duration": 2 },
+        { "op": "set_moment", "id": "mark", "at": 9 },
+        { "op": "add_text", "id": "end", "text": "END", "font": "DM Sans", "size_px": 20, "x": 4, "y": 30, "start": { "moment": "mark" }, "duration": "1/2" },
+        { "op": "group_range", "group": "last", "start": 8, "end": 10 },
+    ]));
+    f.edit(json!([{ "op": "set_speed", "clip": "shot", "duration": 10, "push": true }]));
+    assert_eq!((f.moment("mark").at, f.layer("end").0), (Time::int(11), Time::int(11)));
+    f.edit(json!([{ "op": "move_group", "group": "last", "by": 1 }]));
+    assert_eq!((f.moment("mark").at, f.layer("end").0), (Time::int(12), Time::int(12)));
+    f.replays();
+}
+
+#[test]
+fn a_group_hangs_too_and_locked_it_refuses() {
+    let mut f = Film::explosion("group");
+    let key = |at: &str, value: f64| json!({ "at": { "moment": "boom", "offset": at }, "value": value });
+    f.edit(json!([
+        { "op": "set_layer", "layer": "title", "group": "card" },
+        { "op": "set_group", "group": "card", "keyframes": [{ "property": "scale", "keys": [key("0", 1.0), key("1/2", 1.5)] }] },
+    ]));
+    let at = |f: &mut Film| f.state().layer_groups[0].keyframes[0].keys.iter().map(|k| k.at).collect::<Vec<_>>();
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 2 }]));
+    assert_eq!(at(&mut f), [t(82, 25), t(189, 50)]);
+    // Moved without the voice its layer stays on the word, and that is told.
+    let notes = f.edit(json!([{ "op": "move_group", "group": "card", "by": 1 }]));
+    assert!(notes.iter().any(|n| n.contains("stay on it")), "{notes:?}");
+    assert_eq!((f.layer("title").0, at(&mut f)), (t(82, 25), vec![t(82, 25), t(189, 50)]));
+    f.edit(json!([{ "op": "set_layer", "layer": "title", "group": null }, { "op": "set_layer", "layer": "title", "start_on": null }]));
+    f.edit(json!([{ "op": "add_text", "id": "in", "text": "IN", "font": "DM Sans", "size_px": 20, "x": 4, "y": 30, "group": "card" }]));
+    f.edit(json!([{ "op": "set_group", "group": "card", "locked": true }]));
+    f.refused(json!([{ "op": "move_clip", "id": "voice", "start": 1 }]), "is locked");
+}
+
+#[test]
+fn restored_retried_and_on_a_branch_it_is_the_same() {
+    let mut f = Film::explosion("history");
+    let (first, hash) = (f.head, f.hash());
+    let ops = asked(json!([{ "op": "move_clip", "id": "voice", "start": 2 }]));
+    let made = f.ws.edit_apply(P, f.head, &ops, Some("once"), None).unwrap();
+    let again = f.ws.edit_apply(P, f.head, &ops, Some("once"), None).unwrap();
+    assert_eq!((again.revision, &again.state_hash, &again.notes), (made.revision, &made.state_hash, &made.notes));
+    f.head = f.ws.edit_restore(P, made.revision, first, None).unwrap().revision;
+    assert_eq!(f.hash(), hash);
+    f.lands(t(WORD.0, WORD.1));
+    f.ws.branch_create(P, "other", first).unwrap();
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 3 }]));
+    f.lands(t(107, 25));
+    f.replays();
+}

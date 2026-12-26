@@ -1002,17 +1002,31 @@ fn kind_of(stored: &str) -> AssetKind {
 struct Check<'a>(&'a Connection);
 
 /// What was heard in a project's files.
-struct Listened<'a>(&'a Connection);
+struct Listened<'a>(&'a Connection, std::cell::RefCell<HashMap<String, Words>>);
+
+/// Those of one file, once read. `None`: it was not listened to yet.
+type Words = Option<std::rc::Rc<[crate::moments::Said]>>;
 
 impl crate::moments::Heard for Listened<'_> {
-    fn words(&self, media: &str) -> Result<Option<Vec<crate::moments::Said>>> {
+    fn words(&self, media: &str) -> Result<Words> {
+        if let Some(words) = self.1.borrow().get(media) {
+            return Ok(words.clone());
+        }
+        let words = self.read(media)?;
+        self.1.borrow_mut().insert(media.to_string(), words.clone());
+        Ok(words)
+    }
+    fn name(&self, media: &str) -> String {
+        Check(self.0).media(media).ok().flatten().map_or_else(|| media.to_string(), |m| m.name)
+    }
+}
+
+impl Listened<'_> {
+    fn read(&self, media: &str) -> Result<Words> {
         let kept = transcripts::of(self.0, media, crate::speech::RECIPE);
         let Some(audio) = Check(self.0).media(media)?.and_then(|m| m.audio).filter(|_| kept.done) else { return Ok(None) };
         let at = |n: usize| audio.start.plus(Time::int(n as i64).over(Time::int(crate::speech::RATE as i64))?);
         kept.words.into_iter().map(|w| Ok(crate::moments::Said { from: at(w.start)?, until: at(w.end)?, text: w.text })).collect::<Result<_>>().map(Some)
-    }
-    fn name(&self, media: &str) -> String {
-        Check(self.0).media(media).ok().flatten().map_or_else(|| media.to_string(), |m| m.name)
     }
 }
 
@@ -1177,6 +1191,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], bat
     // Something was said of an op that its stored form does not show.
     let mut told = false;
     let mut held = crate::locks::Held::default();
+    let heard = Listened(&tx, Default::default());
     let mut links = crate::links::Links::new(ops);
     // The clips that came along with the one that was named.
     let mut along = Vec::new();
@@ -1213,7 +1228,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], bat
             return Err(refused(Error::new(Code::InvalidOp, "follow_moments is what the engine stores; times that hang on a moment follow by themselves")));
         }
         let hung;
-        let op = match crate::moments::set(&state, op, &Listened(&tx)).and_then(|set| if set.is_some() { Ok(set) } else { crate::moments::timed(&state, op) }).map_err(refused)? {
+        let op = match crate::moments::set(&state, op, &heard).and_then(|set| if set.is_some() { Ok(set) } else { crate::moments::timed(&base.state, &state, &stored, op, &heard) }).map_err(refused)? {
             Some(made) => {
                 hung = made;
                 &hung
@@ -1242,6 +1257,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], bat
             }
             Err(e) => return Err(refused(e)),
         };
+        let part = (!state.moments.is_empty() && matches!(op, Op::SetSpeed { push: true, .. } | Op::MoveGroup { .. } | Op::TrimGroup { .. })).then(|| (state.clone(), op.clone()));
         for step in steps {
             let op = &step.op;
             let before = matches!(op, Op::TrimClip { .. } | Op::SetCaptions { .. }).then(|| state.clone());
@@ -1277,11 +1293,19 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], bat
             came_of.push(i);
             inverse.push(inv);
         }
+        if let Some((before, op)) = part {
+            for op in crate::moments::along(&base.state, &before, &state, &stored, &op, &heard).map_err(refused)? {
+                let (s, inv) = state::apply_new(&mut state, &op, revision, i, &Check(&tx), &mut held).map_err(refused)?;
+                stored.push(s);
+                came_of.push(i);
+                inverse.push(inv);
+            }
+        }
     }
     // Last, when everything is where the edit puts it.
     if !stored.is_empty() && (!state.moments.is_empty() || !base.state.moments.is_empty()) {
-        let refused = |e: Error| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message));
-        let (op, said) = crate::moments::follow(&base.state, &state, &Listened(&tx)).map_err(refused)?;
+        let refused = |e: Error| Error::new(e.code, format!("what hangs on a moment would go along with it, and {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message));
+        let (op, said) = crate::moments::follow(&base.state, &state, &stored, &heard).map_err(refused)?;
         told |= !said.is_empty();
         notes.extend(said);
         if let Some(op) = op {

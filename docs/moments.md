@@ -40,12 +40,14 @@ The state has both: the exact time where it always was, and beside it what it ha
 At the end of every edit each moment is looked for once, and what hangs on it is put where it says, in the same revision. What came of it is stored. Nothing is looked for while a frame is drawn, so a frame is the same in any order and after a restart, and undo brings back exactly what was.
 
 - **Moved, trimmed, split, slower, ramped:** the moment stays on its word or place, wherever that is played now.
-- **Another take:** when the file is no longer on the timeline, the word is looked for in the clip with the same id, or else on the same track. Of several, it is the one with the same words beside it.
-- **Lost:** when the word was cut out, was not found, or fits at several places, the moment stays where it was, with `lost` in the state, and the edit's notes say why. It never guesses. It is found again when an edit brings the word back, or after the new file was transcribed, with the next edit.
-- **Time taken out** with `take_out` or `speech_tighten`: a moment that follows nothing moves up like the layers.
-- **Locked:** an edit that would move a locked layer or clip key is refused.
+- **Cut in two:** the end of a clip goes on being the end of its last part.
+- **Another take:** when no sound of the old file is on the timeline any more, the word is looked for in the clip with the same id, or else in what came to the same track. Of several places it is the one with the same words beside it. A clip that was there before is never taken for the new take, and one that comes in a later edit only when a word right beside it is the same too.
+- **Lost:** when the word was cut out, was not found, or fits at several places, the moment stays where it was, with `lost` in the state, and the edit's notes say why. It never guesses. It is found again when an edit brings the word back. A new file that was not transcribed yet is remembered: transcribe it, and the next edit finds the word.
+- **Time taken out** with `take_out` or `speech_tighten`: a moment that follows nothing moves up like the layers. When `push` or `move_group` moves everything that hangs on it, it goes along too.
+- **Locked:** an edit that would move something in a locked layer, track or group is refused.
+- **Played backwards:** keys of a property that all hang on moments stay where they are in the film, with their eases.
 - **Keys that go past others** of the same property are put in order, and the notes say so. Two never share one time: the one that hangs steps aside by a millionth of a second.
-- **Groups:** a group moved without the voice in it doesn't take its hanging times along; they stay on the moment.
+- **Groups:** a group moved without the voice in it doesn't take its hanging times along; they stay on the moment, and the notes say so.
 
 A key's time is a fraction with a denominator of at most 1,000,000. A finer one is rounded to the nearest.
 

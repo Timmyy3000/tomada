@@ -180,6 +180,7 @@ fn keys(lane: &Keyframes, from: Time, gone: &Gone, rate: Time, held: &dyn Fn(Key
     let cuts = gone.over(from.plus(first.at)?, from.plus(last.at)?);
     let mut out: Vec<Keyframe> = Vec::with_capacity(lane.keys.len());
     let moved = |k: &Keyframe| Ok::<_, Error>(Keyframe { at: local(k.at)?, ..k.clone() });
+    let tie = |at: Time| lane.keys.iter().find(|k| k.at == at).and_then(|k| k.on.clone());
     let mut left = lane.keys.iter().peekable();
     // What is after the cut before, until the next one.
     let mut piece: Option<Time> = None;
@@ -192,7 +193,7 @@ fn keys(lane: &Keyframes, from: Time, gone: &Gone, rate: Time, held: &dyn Fn(Key
             let value = held(value_at(&lane.keys, p)?)?;
             let same = out.last().map_or(p < first.at, |l| l.value == value);
             if !(same && stands(&lane.keys, p)) {
-                out.push(Keyframe { at: local(p)?, value, ease: KeyEase::Hold, on: None });
+                out.push(Keyframe { at: local(p)?, value, ease: KeyEase::Hold, on: tie(p) });
             }
         }
         while let Some(k) = left.next_if(|k| until.is_none_or(|u| k.at < u)) {
@@ -219,7 +220,7 @@ fn keys(lane: &Keyframes, from: Time, gone: &Gone, rate: Time, held: &dyn Fn(Key
         while left.next_if(|k| piece.is_some_and(|p| k.at <= p)).is_some() {}
     }
     out.dedup_by(|b, a| a.at == b.at && {
-        *a = b.clone();
+        *a = Keyframe { on: b.on.clone().or(a.on.take()), ..b.clone() };
         true
     });
     Ok(Keyframes { keys: out, ..lane.clone() })
@@ -244,8 +245,10 @@ fn part(lane: &Keyframes, p: Time, q: Time, gone: &Gone, from: Time, rate: Time,
     let j = lane.keys.partition_point(|k| k.at < q);
     let raw = lane.keys.get(j).filter(|k| k.at == q).map_or_else(|| value_at(&lane.keys, q), |k| Ok(k.value))?;
     let value = held(raw)?;
+    // A key that was there hangs on what it hung on.
+    let on = lane.keys.get(j).filter(|k| k.at == q).and_then(|k| k.on.clone());
     let (Some(a), Some(b)) = (j.checked_sub(1).map(|i| &lane.keys[i]), lane.keys.get(j)) else {
-        out.push(Keyframe { at: local(q)?, value, ease: KeyEase::Linear, on: None });
+        out.push(Keyframe { at: local(q)?, value, ease: KeyEase::Linear, on });
         return Ok(());
     };
     let span = b.at.minus(a.at)?.as_f64();
@@ -253,8 +256,8 @@ fn part(lane: &Keyframes, p: Time, q: Time, gone: &Gone, from: Time, rate: Time,
     let begins = value_at(&lane.keys, p)?;
     let kept = raw == value && begins == held(begins)?;
     match easing::part(b.ease, place(p)?, place(q)?).filter(|_| kept) {
-        Some(ease) => out.push(Keyframe { at: local(q)?, value, ease, on: None }),
-        None if begins == raw && a.value == b.value => out.push(Keyframe { at: local(q)?, value, ease: KeyEase::Linear, on: None }),
+        Some(ease) => out.push(Keyframe { at: local(q)?, value, ease, on }),
+        None if begins == raw && a.value == b.value => out.push(Keyframe { at: local(q)?, value, ease: KeyEase::Linear, on }),
         None => {
             let (first, last) = (from.plus(p)?, from.plus(q)?);
             let shift = first.minus(gone.now(first)?)?;
@@ -269,7 +272,7 @@ fn part(lane: &Keyframes, p: Time, q: Time, gone: &Gone, from: Time, rate: Time,
                 out.push(Keyframe { at: local(t)?, value: held(value_at(&lane.keys, t)?)?, ease: KeyEase::Linear, on: None });
                 n += 1;
             }
-            out.push(Keyframe { at: local(q)?, value, ease: KeyEase::Linear, on: None });
+            out.push(Keyframe { at: local(q)?, value, ease: KeyEase::Linear, on });
         }
     }
     Ok(())

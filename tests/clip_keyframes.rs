@@ -49,7 +49,7 @@ fn add(id: &str, media: &str, track: u32) -> Op {
 }
 
 fn key(clip: &str, property: Animated, at: Time, value: Option<f64>, ease: Option<KeyEase>) -> Op {
-    Op::SetKeyframe { clip: Some(clip.into()), layer: None, property, effect: None, param: None, at, value: value.map(KeyValue::Number), ease }
+    Op::SetKeyframe { on: None, clip: Some(clip.into()), layer: None, property, effect: None, param: None, at, value: value.map(KeyValue::Number), ease }
 }
 
 fn lanes(ws: &mut Workspace, clip: &str) -> Vec<Keyframes> {
@@ -119,11 +119,11 @@ fn every_property_animates_and_the_lanes_follow_their_clip() {
     let still = frame(&mut ws, made.revision, 20);
 
     let point = |x: f64, y: f64| KeyValue::Point { x, y };
-    let radius = |at: Time, v: f64| Op::SetKeyframe { clip: Some("v".into()), layer: None, property: Animated::Effect, effect: Some("fx".into()), param: Some(EffectParam::Radius), at, value: Some(KeyValue::Number(v)), ease: None };
+    let radius = |at: Time, v: f64| Op::SetKeyframe { on: None, clip: Some("v".into()), layer: None, property: Animated::Effect, effect: Some("fx".into()), param: Some(EffectParam::Radius), at, value: Some(KeyValue::Number(v)), ease: None };
     let keyed = ws
         .edit_apply(P, made.revision, &[
-            Op::SetKeyframe { clip: Some("v".into()), layer: None, property: Animated::Position, effect: None, param: None, at: Time::ZERO, value: Some(point(0.0, 0.0)), ease: None },
-            Op::SetKeyframe { clip: Some("v".into()), layer: None, property: Animated::Position, effect: None, param: None, at: Time::int(1), value: Some(point(40.0, -10.0)), ease: Some(KeyEase::Smooth) },
+            Op::SetKeyframe { on: None, clip: Some("v".into()), layer: None, property: Animated::Position, effect: None, param: None, at: Time::ZERO, value: Some(point(0.0, 0.0)), ease: None },
+            Op::SetKeyframe { on: None, clip: Some("v".into()), layer: None, property: Animated::Position, effect: None, param: None, at: Time::int(1), value: Some(point(40.0, -10.0)), ease: Some(KeyEase::Smooth) },
             key("v", Animated::Scale, Time::ZERO, Some(0.5), None),
             key("v", Animated::Rotation, Time::ZERO, Some(0.0), None),
             key("v", Animated::Rotation, Time::int(1), Some(90.0), None),
@@ -225,7 +225,7 @@ fn keyframe_ops_change_one_key_and_refuse_what_they_cannot_do() {
     let head = ws.project_status(P, None).unwrap().revision;
     assert!(head > r.revision);
 
-    let op = |property: Animated, at: Time, value: Option<KeyValue>| Op::SetKeyframe { clip: Some("w".into()), layer: None, property, effect: None, param: None, at, value, ease: None };
+    let op = |property: Animated, at: Time, value: Option<KeyValue>| Op::SetKeyframe { on: None, clip: Some("w".into()), layer: None, property, effect: None, param: None, at, value, ease: None };
     let n = |v: f64| Some(KeyValue::Number(v));
     for (op, why) in [
         (op(Animated::Scale, Time::ZERO, None), "a new key needs a value"),
@@ -239,8 +239,8 @@ fn keyframe_ops_change_one_key_and_refuse_what_they_cannot_do() {
         (op(Animated::Position, Time::ZERO, Some(KeyValue::Point { x: 1e9, y: 0.0 })), "a position out of range"),
         (op(Animated::Opacity, Time::int(1), n(0.5)), "changes nothing"),
         (op(Animated::Effect, Time::ZERO, n(4.0)), "an effect lane needs an effect and a parameter"),
-        (Op::SetKeyframe { clip: Some("w".into()), layer: None, property: Animated::Effect, effect: Some("none".into()), param: Some(EffectParam::Radius), at: Time::ZERO, value: n(4.0), ease: None }, "no such effect"),
-        (Op::SetKeyframe { clip: Some("w".into()), layer: None, property: Animated::Scale, effect: Some("none".into()), param: None, at: Time::ZERO, value: n(1.0), ease: None }, "an effect named on a transform lane"),
+        (Op::SetKeyframe { on: None, clip: Some("w".into()), layer: None, property: Animated::Effect, effect: Some("none".into()), param: Some(EffectParam::Radius), at: Time::ZERO, value: n(4.0), ease: None }, "no such effect"),
+        (Op::SetKeyframe { on: None, clip: Some("w".into()), layer: None, property: Animated::Scale, effect: Some("none".into()), param: None, at: Time::ZERO, value: n(1.0), ease: None }, "an effect named on a transform lane"),
         (Op::MoveKeyframe { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, from: Time::ZERO, to: Time::int(1) }, "onto another key"),
         (Op::MoveKeyframe { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, from: t(1, 2), to: Time::int(1) }, "no key to move"),
         (Op::MoveKeyframe { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, from: Time::ZERO, to: Time::int(3) }, "moved off the clip"),
@@ -316,7 +316,7 @@ fn keyed_blur_radii_count_toward_the_stacked_blur_limit() {
     let white = ws.media_import(P, "white.mkv").unwrap().hash;
     let made = ws.edit_apply(P, 0, &[add("w", &white, 0)], None, None).unwrap();
     let blur = |id: &str| Op::AddEffect { clip: Some("w".into()), layer: None, group: None, effect: EffectKind::Blur, hash: None, radius: Some(10.0), params: None, id: Some(id.into()), index: None, bypass: false, keyframes: vec![] };
-    let radius = |id: &str, v: f64| Op::SetKeyframe { clip: Some("w".into()), layer: None, property: Animated::Effect, effect: Some(id.into()), param: Some(EffectParam::Radius), at: Time::int(1), value: Some(KeyValue::Number(v)), ease: None };
+    let radius = |id: &str, v: f64| Op::SetKeyframe { on: None, clip: Some("w".into()), layer: None, property: Animated::Effect, effect: Some(id.into()), param: Some(EffectParam::Radius), at: Time::int(1), value: Some(KeyValue::Number(v)), ease: None };
     // Four blurs keyed to 100 stack to 200, past 192: the batch is refused whole.
     let mut ops = Vec::new();
     for id in ["a", "b", "c", "d"] {

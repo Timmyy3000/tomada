@@ -4,7 +4,8 @@
 //! is put where that says. What came of it is stored with the edit: nothing is
 //! looked for while a frame is drawn, or when a history is played again.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +32,10 @@ pub struct Moment {
     /// What it follows is no longer in the film: `at` is where it was last.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lost: bool,
+    /// Files that came in its place and were not listened to yet: once they
+    /// are, it is looked for in them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits_for: Vec<String>,
 }
 
 /// What a moment follows.
@@ -92,7 +97,7 @@ pub(crate) struct Said {
 /// What was heard in the files of a project.
 pub(crate) trait Heard {
     /// The words of a file. `None`: it was not listened to yet.
-    fn words(&self, media: &str) -> Result<Option<Vec<Said>>>;
+    fn words(&self, media: &str) -> Result<Option<Rc<[Said]>>>;
     fn name(&self, media: &str) -> String;
 }
 
@@ -119,17 +124,17 @@ fn edge_of(span: (Time, Time), edge: Edge) -> Time {
     if edge == Edge::Start { span.0 } else { span.1 }
 }
 
-/// Of what plays a place: the clip that was meant, else the nearest to where it was.
-fn nearest<'t>(found: Vec<(&'t Clip, Time)>, clip: &str, last: Time) -> Result<Option<(&'t Clip, Time)>> {
-    let mut best: Option<(bool, Time, Time, &Clip)> = None;
-    for (c, at) in found {
-        let away = at.max(last).minus(at.min(last))?;
-        let one = (c.id != clip, away, at, c);
-        if best.as_ref().is_none_or(|b| (one.0, one.1, one.2) < (b.0, b.1, b.2)) {
-            best = Some(one);
+/// Of what plays a place: a clip that shows it before one that ends on it, then
+/// the clip that was meant, then the nearest to where it was.
+fn nearest<'t>(found: Vec<(bool, &'t Clip, Time)>, clip: &str, last: Time) -> Result<Option<(&'t Clip, Time)>> {
+    let mut best: Option<((bool, bool, Time, Time), &Clip)> = None;
+    for (ends, c, at) in found {
+        let rank = (ends, c.id != clip, at.max(last).minus(at.min(last))?, at);
+        if best.as_ref().is_none_or(|b| rank < b.0) {
+            best = Some((rank, c));
         }
     }
-    Ok(best.map(|(_, _, at, c)| (c, at)))
+    Ok(best.map(|(rank, c)| (c, rank.3)))
 }
 
 /// A place where a word is said, with all that tells it from others.
@@ -175,35 +180,48 @@ fn places<'t>(tl: &Timeline, clip: &'t Clip, words: &[Said], text: &str) -> Resu
     Ok(here.iter().enumerate().map(place).collect())
 }
 
+/// Why a moment is not found.
+struct Lost {
+    why: String,
+    /// Files to listen to first.
+    unheard: Vec<String>,
+}
+
 /// A moment as it is found now, or why it is not.
-type Found = std::result::Result<(Time, Follows), String>;
+type Found = std::result::Result<(Time, Follows), Lost>;
+
+fn lost(why: String) -> Result<Found> {
+    Ok(Err(Lost { why, unheard: Vec::new() }))
+}
 
 /// Look for what a moment follows. `was`: the clips before the edit.
 fn find(tl: &Timeline, was: &[Clip], m: &Moment, follows: &Follows, heard: &dyn Heard) -> Result<Found> {
     match follows {
         Follows::Cut { clip, edge } => match tl.clips.iter().find(|c| c.id == *clip) {
             Some(c) => Ok(Ok((if *edge == Edge::Start { c.start } else { end(c)? }, follows.clone()))),
-            None => Ok(Err(format!("clip {clip:?} is gone"))),
+            None => lost(format!("clip {clip:?} is gone")),
         },
         Follows::Source { clip, media, source } => {
             let mut found = Vec::new();
             for c in tl.clips.iter().filter(|c| c.media == *media && !c.holds() && !c.still) {
                 let (first, last) = timeline::source_range(tl, c)?;
                 if first <= *source && *source <= last {
-                    found.push((c, c.shows_at(*source)?));
+                    // The end of what it plays is shown by what goes on from there, when something does.
+                    let ends = *source == if c.backwards() { first } else { last };
+                    found.push((ends, c, c.shows_at(*source)?));
                 }
             }
-            Ok(match nearest(found, clip, m.at)? {
-                Some((c, at)) => Ok((at, Follows::Source { clip: c.id.clone(), media: media.clone(), source: *source })),
-                None => Err(format!("no clip plays {source} s of {:?}", heard.name(media))),
-            })
+            match nearest(found, clip, m.at)? {
+                Some((c, at)) => Ok(Ok((at, Follows::Source { clip: c.id.clone(), media: media.clone(), source: *source }))),
+                None => lost(format!("no clip plays {source} s of {:?}", heard.name(media))),
+            }
         }
         Follows::Word { text, clip, track, media, from, until, edge, before, after, nth, of } => {
             let sounds = || tl.clips.iter().filter(|c| c.stream == Stream::Audio);
             let mut found = Vec::new();
             for c in sounds().filter(|c| c.media == *media) {
                 if let Some(span) = plays_word(tl, c, *from, *until)? {
-                    found.push((c, edge_of(span, *edge)));
+                    found.push((false, c, edge_of(span, *edge)));
                 }
             }
             if let Some((c, at)) = nearest(found, clip, m.at)? {
@@ -214,49 +232,110 @@ fn find(tl: &Timeline, was: &[Clip], m: &Moment, follows: &Follows, heard: &dyn 
                 return Ok(Ok((at, now)));
             }
             if sounds().any(|c| c.media == *media) {
-                return Ok(Err(format!("the word {text:?} was cut out")));
+                return lost(format!("the word {text:?} was cut out"));
             }
-            // Another take: the clip of that name, else what is on its track.
-            let same: Vec<&Clip> = sounds().filter(|c| c.id == *clip).collect();
-            let named = !same.is_empty();
-            let takes = if named { same } else { sounds().filter(|c| c.track == *track).collect() };
-            let mut all: Vec<(usize, Place)> = Vec::new();
-            for c in &takes {
+            // Another take: the clip of that name, or what came to its track. What was there
+            // all along says the word in a sentence of its own.
+            let named = sounds().any(|c| c.id == *clip);
+            let came = |c: &&Clip| if named { c.id == *clip } else { c.track == *track && (m.waits_for.contains(&c.media) || !was.iter().any(|b| b.media == c.media)) };
+            let (mut all, mut unheard): (Vec<(usize, Place)>, Vec<&Clip>) = (Vec::new(), Vec::new());
+            for c in sounds().filter(came) {
                 let Some(words) = heard.words(&c.media)? else {
-                    return Ok(Err(format!("{:?} was not listened to yet: call transcribe with media {}, and then any edit, or set_moment, finds the word {text:?}", heard.name(&c.media), c.media)));
+                    unheard.push(c);
+                    continue;
                 };
-                let new = !was.iter().any(|b| b.media == c.media);
+                // Put there by the edit that took the old one away, it is the take. What comes
+                // later may be anything, and is known by the words beside it.
+                let take = named || !m.lost || m.waits_for.contains(&c.media);
                 for p in places(tl, c, &words, &plain(text))? {
                     // The word right beside it says twice as much as the one after that.
                     let like = |a: &[String], b: &[String]| a.iter().zip(b).enumerate().filter(|(_, (a, b))| a == b).map(|(i, _)| NEAR - i).sum::<usize>();
                     let alike = like(&p.before, before) + like(&p.after, after);
-                    // What was there all along says the word in a sentence of its own.
-                    if named || new || alike > 0 {
+                    if take || alike >= NEAR {
                         all.push((alike, p));
                     }
                 }
             }
-            let best = all.iter().map(|(n, _)| *n).max();
-            // Of several, one that has no more than a word farther off in common is not known by it.
-            all.retain(|(n, _)| Some(*n) == best || best < Some(NEAR));
-            if all.len() > 1 {
-                // It is said as often as before in the same clip: the same one of them.
+            let best = all.iter().map(|(n, _)| *n).max().unwrap_or(0);
+            if let Some(c) = unheard.first().filter(|_| best < NEAR) {
+                let why = format!("{:?} was not listened to yet: call transcribe with media {}, and then any edit, or set_moment, finds the word {text:?}", heard.name(&c.media), c.media);
+                return Ok(Err(Lost { why, unheard: unheard.iter().map(|c| c.media.clone()).collect::<BTreeSet<_>>().into_iter().collect() }));
+            }
+            if best >= NEAR {
+                // Of several, one that has no more than a word farther off in common is not known by it.
+                all.retain(|(n, _)| *n == best);
                 let one = &all[0].1.clip.id;
-                if all.iter().all(|(_, p)| p.clip.id == *one && p.of == *of as usize) {
+                // All are alike, and it is said as often as before: the same one of them.
+                if all.len() > 1 && all.iter().all(|(_, p)| p.clip.id == *one && p.of == *of as usize) && all.iter().any(|(_, p)| p.nth == *nth as usize) {
                     all.retain(|(_, p)| p.nth == *nth as usize);
                 }
             }
-            match (all.pop(), all.is_empty()) {
-                (None, _) => Ok(Err(format!("the word {text:?} is not said in the clips there are now"))),
-                (Some((_, p)), true) => Ok(Ok(p.follows(text.clone(), *edge))),
-                (Some((_, p)), false) => {
-                    all.push((0, p));
+            match all.len() {
+                0 => lost(format!("the word {text:?} is not said in what came in its place")),
+                1 => Ok(Ok(all.remove(0).1.follows(text.clone(), *edge))),
+                n => {
                     all.sort_by_key(|(_, p)| p.span);
                     let at: Vec<String> = all.iter().take(4).map(|(_, p)| format!("{:.3} s", p.span.0.as_f64())).collect();
-                    Ok(Err(format!("the word {text:?} fits at {} places ({}); say which with set_moment and nth", all.len(), at.join(", "))))
+                    lost(format!("the word {text:?} fits at {n} places ({}); say which with set_moment and nth", at.join(", ")))
                 }
             }
         }
+    }
+}
+
+/// The moments where they are now, in the middle of an edit or at its end.
+/// `was`: the state before the edit, `done`: what it did so far, as stored.
+/// With each that is not found, why.
+fn now(was: &State, state: &State, done: &[Op], heard: &dyn Heard) -> Result<Vec<(Moment, Option<String>)>> {
+    let mut all = state.moments.clone();
+    // A clip keeps its name in its first part: its end goes to the part behind.
+    let mut cuts: Vec<(String, String, Edge)> = was.moments.iter().filter_map(cut).collect();
+    let end_of = |cuts: &mut Vec<(String, String, Edge)>, from: &str, to: &str| cuts.iter_mut().filter(|(_, clip, edge)| *edge == Edge::End && clip == from).for_each(|c| c.1 = to.into());
+    for op in done {
+        match op {
+            Op::SetMoment { id, found: Some(m), .. } => {
+                cuts.retain(|c| c.0 != *id);
+                cuts.extend(cut(m));
+            }
+            Op::SplitClip { id, new_id: Some(new), .. } => end_of(&mut cuts, id, new),
+            Op::JoinClips { id, next, .. } => end_of(&mut cuts, next, id),
+            _ => {}
+        }
+    }
+    for m in &mut all {
+        if let (Some(Follows::Cut { clip, .. }), Some(c)) = (&mut m.follows, cuts.iter().find(|c| c.0 == m.id)) {
+            clip.clone_from(&c.1);
+        }
+    }
+    let Some(tl) = &state.timeline else { return Ok(all.into_iter().map(|m| (m, None)).collect()) };
+    let clips = was.timeline.as_ref().map_or(&[][..], |t| &t.clips);
+    let mut out = Vec::with_capacity(all.len());
+    for mut m in all {
+        let mut why = None;
+        if let Some(follows) = &m.follows {
+            // A time that cannot be worked out is no reason to refuse every edit from then on.
+            let found = find(tl, clips, &m, follows, heard).and_then(|f| f.map(|(at, f)| Ok((key_time(at)?, f))).map_or_else(|e| Ok(Err(e)), |ok: Result<_>| ok.map(Ok)));
+            match found {
+                Ok(Ok((at, follows))) => m = Moment { at, follows: Some(follows), lost: false, waits_for: Vec::new(), id: m.id },
+                Ok(Err(l)) => {
+                    (m.lost, m.waits_for) = (true, l.unheard);
+                    why = Some(l.why);
+                }
+                Err(e) => {
+                    m.lost = true;
+                    why = Some(e.message);
+                }
+            }
+        }
+        out.push((m, why));
+    }
+    Ok(out)
+}
+
+fn cut(m: &Moment) -> Option<(String, String, Edge)> {
+    match &m.follows {
+        Some(Follows::Cut { clip, edge }) => Some((m.id.clone(), clip.clone(), *edge)),
+        _ => None,
     }
 }
 
@@ -291,7 +370,7 @@ pub(crate) fn set(state: &State, op: &Op, heard: &dyn Heard) -> Result<Option<Op
         (None, None, None, Some(at)) if edge.is_none() && nth.is_none() => (*at, None),
         _ => return Err(invalid("set_moment follows one thing: a word (with clip, nth and edge if you like), clip and source, clip and edge, or at alone for a time of the film")),
     };
-    let moment = Moment { id: id.clone(), at: key_time(at)?, follows, lost: false };
+    let moment = Moment { id: id.clone(), at: key_time(at)?, follows, lost: false, waits_for: Vec::new() };
     Ok(Some(put(moment)))
 }
 
@@ -315,13 +394,9 @@ fn word_at(tl: &Timeline, word: &str, nth: Option<u32>, clip: Option<&Clip>, edg
         return Err(invalid(format!("clip {:?} is picture alone: give the clip of its sound", c.id)));
     }
     let (mut all, mut unheard) = (Vec::new(), BTreeSet::new());
-    let mut files: HashMap<&str, Option<Vec<Said>>> = HashMap::new();
     for c in clips {
-        if !files.contains_key(c.media.as_str()) {
-            files.insert(&c.media, heard.words(&c.media)?);
-        }
-        match &files[c.media.as_str()] {
-            Some(words) => all.extend(places(tl, c, words, &text)?),
+        match heard.words(&c.media)? {
+            Some(words) => all.extend(places(tl, c, &words, &text)?),
             None => drop(unheard.insert(format!("{:?} ({})", heard.name(&c.media), c.media))),
         }
     }
@@ -383,12 +458,57 @@ pub(crate) fn apply(state: &mut State, op: &Op) -> Result<(Op, Op)> {
             Ok((op.clone(), patch(state, &was).expect("a moment is gone")))
         }
         Op::FollowMoments { patch: to } => {
-            let was = std::mem::replace(state, crate::history::patched(state, to)?);
+            let next = crate::history::patched(state, to)?;
+            only_times(state, &next)?;
+            let was = std::mem::replace(state, next);
             let back = patch(state, &was).ok_or_else(|| invalid("follow_moments changes nothing"))?;
             Ok((op.clone(), back))
         }
         _ => unreachable!("an op of moments"),
     }
+}
+
+/// A file from somebody else is played again too: nothing but moments, ties and
+/// the times that hang on them may differ, and those are held to the rules.
+fn only_times(a: &State, b: &State) -> Result<()> {
+    let unfit = || invalid("follow_moments changes what no moment moves");
+    let bare = |s: &State| -> Result<State> {
+        let mut s = s.clone();
+        s.moments.clear();
+        for l in s.layers.iter_mut().filter_map(Layer::staging_mut) {
+            (l.start, l.start_on) = (Time::ZERO, None);
+        }
+        lanes(&mut s, |lane, _| {
+            lane.keys.clear();
+            Ok(())
+        })?;
+        Ok(s)
+    };
+    if bare(a)? != bare(b)? {
+        return Err(unfit());
+    }
+    let all = |s: &State| {
+        let mut out: Vec<Vec<Keyframe>> = Vec::new();
+        lanes(&mut s.clone(), |lane, _| {
+            out.push(std::mem::take(&mut lane.keys));
+            Ok(())
+        })?;
+        Ok::<_, Error>(out)
+    };
+    for (a, b) in all(a)?.iter().zip(&all(b)?) {
+        let what = |k: &Keyframe| (k.value, k.ease);
+        let mut left: Vec<_> = a.iter().map(what).collect();
+        let kept = a.len() == b.len() && (a.iter().map(what).eq(b.iter().map(what)) || b.iter().all(|k| left.iter().position(|l| *l == what(k)).map(|i| left.swap_remove(i)).is_some()));
+        if !kept || !b.is_sorted_by(|x, y| x.at < y.at) {
+            return Err(unfit());
+        }
+        b.iter().filter(|k| k.on.is_some()).try_for_each(|k| crate::state::valid_key_time(k.at))?;
+    }
+    b.layers.iter().try_for_each(crate::staging::check)?;
+    if b.moments.len() > MOST || !b.moments.is_sorted_by(|x, y| x.id < y.id) || b.moments.iter().any(|m| m.at.is_negative()) {
+        return Err(unfit());
+    }
+    Ok(())
 }
 
 fn patch(from: &State, to: &State) -> Option<Op> {
@@ -434,7 +554,31 @@ fn key(state: &State, tie: &Tie, from: Time) -> Result<Time> {
 
 /// The op with the times its ties say, and with a tie for a time that was
 /// changed by hand and hangs on one. `None`: neither is in it.
-pub(crate) fn timed(state: &State, op: &Op) -> Result<Option<Op>> {
+///
+/// The times are those of this place in the batch: what came before may have
+/// moved a moment.
+pub(crate) fn timed(was: &State, state: &State, done: &[Op], op: &Op, heard: &dyn Heard) -> Result<Option<Op>> {
+    let keys = |l: &Keyframes| l.keys.iter().any(|k| k.on.is_some());
+    let has = match op {
+        Op::SetLayer { start, start_on, .. } => start.is_some() || start_on.is_some(),
+        Op::AddText { start_on, .. } | Op::AddVector { start_on, .. } => start_on.is_some(),
+        Op::SetKeyframe { on, .. } => on.is_some(),
+        Op::SetKeyframes { keys, .. } => keys.iter().any(|k| k.on.is_some()),
+        Op::SetGroup { keyframes, .. } | Op::AddEffect { keyframes, .. } => keyframes.iter().any(keys),
+        Op::MoveKeyframe { .. } => !state.moments.is_empty(),
+        _ => false,
+    };
+    if !has {
+        return Ok(None);
+    }
+    let known;
+    let state = if state.moments.is_empty() || done.is_empty() {
+        state
+    } else {
+        let moments = now(was, state, done, heard)?.into_iter().map(|m| m.0).collect();
+        known = State { moments, ..state.clone() };
+        &known
+    };
     let layer = |id: &str| state.layers.iter().find(|l| l.id() == id);
     let from = |clip: &Option<String>, of: &Option<String>| match (clip, of) {
         (Some(id), _) => state.timeline.iter().flat_map(|t| &t.clips).find(|c| c.id == *id).map_or(Time::ZERO, |c| c.start),
@@ -512,38 +656,122 @@ pub(crate) fn count(state: &State, id: &str) -> usize {
     starts + all.flat_map(|l| &l.keys).filter(|k| this(&k.on)).count()
 }
 
-/// Everything where its moment says, at the end of an edit that made `after`
-/// of `before`: the op that does it, if anything is to be done, and what to
-/// tell of it.
-pub(crate) fn follow(before: &State, after: &State, heard: &dyn Heard) -> Result<(Option<Op>, Vec<String>)> {
-    let mut now = after.clone();
-    let mut notes = Vec::new();
-    if let Some(tl) = &after.timeline {
-        let was = before.timeline.as_ref().map_or(&[][..], |t| &t.clips);
-        for m in &mut now.moments {
-            let Some(follows) = &m.follows else { continue };
-            match find(tl, was, m, follows, heard)? {
-                Ok((at, follows)) => (m.at, m.follows, m.lost) = (key_time(at)?, Some(follows), false),
-                Err(why) => {
-                    if !m.lost {
-                        notes.push(format!("moment {:?} is lost: {why}. It stays at {} s, with what hangs on it", m.id, m.at));
-                    }
-                    m.lost = true;
+/// Where everything that hangs on each moment is in the film.
+fn hanging(state: &State) -> BTreeMap<&str, Vec<(String, Time)>> {
+    let mut out: BTreeMap<&str, Vec<(String, Time)>> = BTreeMap::new();
+    let lane = |of: &str, id: &str, from: Time, lanes: &[Keyframes]| -> Vec<(String, String, Time)> {
+        let mut found = Vec::new();
+        for l in lanes {
+            for (i, k) in l.keys.iter().enumerate() {
+                if let (Some(tie), Ok(at)) = (&k.on, from.plus(k.at)) {
+                    found.push((tie.moment.clone(), format!("{of} {id} {:?} {:?} {:?} {i}", l.property, l.effect, l.param), at));
                 }
             }
         }
+        found
+    };
+    let mut all = Vec::new();
+    for l in &state.layers {
+        let Some(s) = l.staging() else { continue };
+        if let Some(tie) = &s.start_on {
+            all.push((tie.moment.clone(), format!("layer {}", l.id()), s.start));
+        }
+        all.extend(lane("layer", l.id(), l.time().map_or(Time::ZERO, |t| t.0), &s.keyframes));
     }
-    hang(&mut now, &mut notes)?;
-    for m in &now.moments {
+    for c in state.timeline.iter().flat_map(|t| &t.clips) {
+        all.extend(lane("clip", &c.id, c.start, &c.keyframes));
+    }
+    for g in &state.layer_groups {
+        all.extend(lane("group", &g.group, Time::ZERO, &g.keyframes));
+    }
+    for m in &state.moments {
+        out.insert(&m.id, Vec::new());
+    }
+    for (moment, name, at) in all {
+        if let Some((id, _)) = out.get_key_value(moment.as_str()).map(|(k, v)| (*k, v.len())) {
+            out.entry(id).or_default().push((name, at));
+        }
+    }
+    out
+}
+
+/// What follows from an op that moves whole parts of the film, `before` it and
+/// `after`: a moment that follows nothing goes along when all that hangs on it
+/// did, and a layer whose start was trimmed stays where it was trimmed to.
+pub(crate) fn along(was: &State, before: &State, after: &State, done: &[Op], op: &Op, heard: &dyn Heard) -> Result<Vec<Op>> {
+    let mut out = Vec::new();
+    match op {
+        Op::SetSpeed { push: true, .. } | Op::MoveGroup { .. } => {
+            let (then, there) = (hanging(before), hanging(after));
+            for m in after.moments.iter().filter(|m| m.follows.is_none() || m.lost) {
+                let (Some(a), Some(b)) = (then.get(m.id.as_str()), there.get(m.id.as_str())) else { continue };
+                let by: BTreeSet<Time> = a.iter().zip(b).filter_map(|(a, b)| b.1.minus(a.1).ok()).collect();
+                let same = !a.is_empty() && a.iter().map(|x| &x.0).eq(b.iter().map(|x| &x.0));
+                if let (true, 1, Some(by)) = (same, by.len(), by.first().filter(|by| !by.is_zero())) {
+                    out.push(put(Moment { at: key_time(m.at.plus(*by)?)?.max(Time::ZERO), ..m.clone() }));
+                }
+            }
+        }
+        Op::TrimGroup { edge: Edge::Start, .. } => {
+            let moments = now(was, after, done, heard)?;
+            for l in &after.layers {
+                let Some((s, tie)) = l.staging().and_then(|s| Some((s, s.start_on.as_ref()?))) else { continue };
+                let old = before.layers.iter().find(|b| b.id() == l.id()).and_then(Layer::staging);
+                let Some((m, _)) = moments.iter().find(|(m, _)| m.id == tie.moment).filter(|_| old.is_some_and(|o| o.start != s.start)) else { continue };
+                let tie = Tie { offset: s.start.minus(m.at)?, ..tie.clone() };
+                out.push(Op::SetLayer { layer: l.id().into(), start: None, start_on: Some(Some(tie)), duration: None, anchor: None, below_track: None, hidden: None, locked: None, group: None });
+            }
+        }
+        _ => {}
+    }
+    Ok(out)
+}
+
+/// Everything where its moment says, at the end of an edit that made `after`
+/// of `before` with `done`: the op that does it, if anything is to be done,
+/// and what to tell of it.
+pub(crate) fn follow(before: &State, after: &State, done: &[Op], heard: &dyn Heard) -> Result<(Option<Op>, Vec<String>)> {
+    let mut there = after.clone();
+    let mut notes = Vec::new();
+    there.moments.clear();
+    for (m, why) in now(before, after, done, heard)? {
+        let old = after.moments.iter().find(|o| o.id == m.id);
+        if let Some(why) = why.filter(|_| old.is_none_or(|o| !o.lost || o.waits_for != m.waits_for)) {
+            notes.push(format!("moment {:?} is lost: {why}. It stays at {} s, with what hangs on it", m.id, m.at));
+        }
+        there.moments.push(m);
+    }
+    hang(&mut there, &mut notes)?;
+    for m in &there.moments {
         let Some(old) = before.moments.iter().find(|o| o.id == m.id && o.at != m.at) else { continue };
-        let n = count(&now, &m.id);
+        let n = count(&there, &m.id);
         notes.push(format!("moment {:?} went from {} s to {} s, and {n} {} on it", m.id, old.at, m.at, if n == 1 { "time that hangs" } else { "times that hang" }));
     }
+    for g in after.layer_groups.iter().filter(|g| crate::groups::around(after, Some(&g.group)).any(|g| g.locked)) {
+        if there.layer_groups.iter().any(|n| n.group == g.group && n.keyframes != g.keyframes) {
+            return Err(invalid(format!("group {:?} is locked; unlock it first with set_group", g.group)));
+        }
+    }
+    let held: Vec<String> = done.iter().filter_map(|op| if let Op::MoveGroup { group, .. } = op { Some(group) } else { None }).filter(|group| {
+        let mine = |l: &&Layer| crate::groups::of(l).is_some_and(|p| crate::groups::within(p, group)) && l.staging().is_some_and(|s| s.start_on.is_some());
+        after.layers.iter().filter(mine).any(|l| there.layers.iter().any(|n| n.id() == l.id() && n.time() != l.time()))
+    }).map(|g| format!("{g:?}")).collect();
+    if !held.is_empty() {
+        notes.push(format!("group {} was moved, and layers in it that hang on a moment stay on it: move those with set_layer start", held.join(", ")));
+    }
     // Most edits move nothing: then there is nothing to compare in full.
-    Ok((if now == *after { None } else { patch(after, &now) }, notes))
+    Ok((if there == *after { None } else { patch(after, &there) }, notes))
 }
 
 fn hang(state: &mut State, notes: &mut Vec<String>) -> Result<()> {
+    // A tie to what there is not, as in a clip put back from elsewhere, is none.
+    let names: BTreeSet<String> = state.moments.iter().map(|m| m.id.clone()).collect();
+    let none = |t: &Option<Tie>| t.as_ref().is_some_and(|t| !names.contains(&t.moment));
+    state.layers.iter_mut().filter_map(Layer::staging_mut).filter(|s| none(&s.start_on)).for_each(|s| s.start_on = None);
+    lanes(state, |lane, _| {
+        lane.keys.iter_mut().filter(|k| none(&k.on)).for_each(|k| k.on = None);
+        Ok(())
+    })?;
     let moments = State { layers: Vec::new(), layer_groups: Vec::new(), timeline: None, ..state.clone() };
     for l in &mut state.layers {
         let id = l.id().to_string();

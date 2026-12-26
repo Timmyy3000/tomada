@@ -644,7 +644,8 @@ fn mirrored(p: &Clip, c: &Clip) -> Result<Clip> {
         std::mem::swap(&mut g.cut_before, &mut g.cut_after);
     }
     now.gains.reverse();
-    for lane in &mut now.keyframes {
+    // What hangs on moments stays where it is in the film, and keeps its order and its eases.
+    for lane in now.keyframes.iter_mut().filter(|l| l.keys.iter().any(|k| k.on.is_none())) {
         for k in &mut lane.keys {
             k.at = p.duration.minus(k.at)?;
         }
@@ -747,7 +748,7 @@ impl Making<'_> {
             // Inside what the property takes, as it is drawn: an easing can run past its key.
             let value = crate::state::held_key_value(c, lane, value_at(&lane.keys, into)?, check)?;
             lane.keys.truncate(1);
-            (lane.keys[0].at, lane.keys[0].value) = (Time::ZERO, value);
+            (lane.keys[0].at, lane.keys[0].value, lane.keys[0].on) = (Time::ZERO, value, None);
         }
         Ok(hold)
     }

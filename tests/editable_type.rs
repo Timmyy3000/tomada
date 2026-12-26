@@ -169,7 +169,7 @@ fn ink_matches(seen: &Inspection) {
 }
 
 fn text(id: &str, text: &str, font: &str, fallback: &[&str], size_px: f64, x: f64, y: f64) -> Op {
-    Op::AddText { number: None, word_times: Vec::new(), 
+    Op::AddText { start_on: None, number: None, word_times: Vec::new(), 
         id: Some(id.into()),
         index: None,
         text: text.into(),
@@ -641,7 +641,7 @@ fn svg_paths_are_placed_selected_and_edited_one_at_a_time() {
     let (mut ws, latin, _, _) = studio(&root, p);
     let svg = ws.asset_import(p, "mark.svg", AssetKind::Svg).unwrap();
     assert_eq!((svg.kind, svg.width, svg.height), (AssetKind::Svg, Some(120), Some(120)));
-    let add = |id: &str, x: f64, y: f64, scale: f64| Op::AddVector { id: Some(id.into()), index: None, svg: svg.hash.clone(), path: None, fill: None, x, y, scale, opacity: 1.0, paths: Vec::new(), motion: None, start: Time::ZERO, duration: None, below_track: None, group: None };
+    let add = |id: &str, x: f64, y: f64, scale: f64| Op::AddVector { start_on: None, id: Some(id.into()), index: None, svg: svg.hash.clone(), path: None, fill: None, x, y, scale, opacity: 1.0, paths: Vec::new(), motion: None, start: Time::ZERO, duration: None, below_track: None, group: None };
     let placed = commit(&mut ws, p, &[add("mark", 100.0, 40.0, 2.0)]);
     let placed_hash = ws.project_status(p, None).unwrap().state_hash;
     let seen = ws.layer_inspect(p, "mark", None).unwrap();
@@ -731,7 +731,7 @@ fn svg_paths_are_placed_selected_and_edited_one_at_a_time() {
         (Op::UpdatePath { layer: "nope".into(), path: "dot".into(), d: None, fill: Some(None), opacity: None }, "no layer"),
         (add("mark", 0.0, 0.0, 1.0), "already exists"),
         (add("m2", 0.0, 0.0, 0.0), "scale must be greater than 0"),
-        (Op::AddVector { id: None, index: None, svg: latin.clone(), path: None, fill: None, x: 0.0, y: 0.0, scale: 1.0, opacity: 1.0, paths: Vec::new(), motion: None, start: Time::ZERO, duration: None, below_track: None, group: None }, "not an imported SVG"),
+        (Op::AddVector { start_on: None, id: None, index: None, svg: latin.clone(), path: None, fill: None, x: 0.0, y: 0.0, scale: 1.0, opacity: 1.0, paths: Vec::new(), motion: None, start: Time::ZERO, duration: None, below_track: None, group: None }, "not an imported SVG"),
         (retext("mark", "x", None), "not a text layer"),
     ] {
         let e = refuse(&mut ws, p, &[op.clone()]);

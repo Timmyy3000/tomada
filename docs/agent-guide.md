@@ -164,7 +164,7 @@ edit_apply {"project":"film.toma","expected_revision":1,"label":"All on the word
     {"at":{"moment":"boom","offset":1},"value":-12},{"at":{"moment":"boom","offset":"3/2"},"value":0}]}]}
 ```
 
-**A new take:** import it, `transcribe` it, then `remove_clip` and `add_clip` with the same id in one batch. Everything lands on the word again, and one undo takes it all back.
+**A new take:** import it, `transcribe` it, then `remove_clip` and `add_clip` with the same id in one batch. Take out every piece of the old take's sound. Everything lands on the word again, and one undo takes it all back.
 
 **Check:** the notes say where each moment went. If one is lost, they say why, and everything stays where it was: name the word again with `set_moment`, or `transcribe` the new file and make the next edit. `project_status` with `detail` `start` lists the moments.
 
