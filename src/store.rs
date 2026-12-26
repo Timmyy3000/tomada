@@ -1356,7 +1356,8 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
         }
     }
     // Last, when everything is where the edit puts it.
-    if !stored.is_empty() && (!state.moments.is_empty() || !base.state.moments.is_empty()) {
+    // A clip put in whole can name a moment in a film that has none.
+    if !stored.is_empty() && (!state.moments.is_empty() || !base.state.moments.is_empty() || !crate::moments::ties(&state).is_empty()) {
         let refused = |e: Error| Error::new(e.code, format!("what hangs on a moment would go along with it, and {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message));
         let (op, said) = crate::moments::follow(&base.state, &state, &stored, &heard).map_err(refused)?;
         told |= !said.is_empty();
