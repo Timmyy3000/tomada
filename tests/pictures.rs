@@ -573,13 +573,19 @@ fn a_live_preview_reads_a_picture_once() {
     let film = s.ws.live_film(P, None).unwrap();
     s.ws.live_copies(&film, 0).unwrap();
     let begun = std::time::Instant::now();
-    while s.ws.pictures_held().1 < 2 || s.ws.live_copied().0 < 100 {
-        assert!(begun.elapsed() < std::time::Duration::from_secs(60), "{:?} {:?}", s.ws.pictures_held(), s.ws.live_copied());
+    let wait = |s: &Studio, what: &str| {
+        assert!(begun.elapsed() < std::time::Duration::from_secs(60), "{what}: {:?} {:?}", s.ws.pictures_held(), s.ws.live_copied());
         std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    while s.ws.pictures_held().1 < 2 {
+        wait(&s, "the pictures");
     }
-    // Scrubbing: a soft frame at once, over a photo as elsewhere.
+    // Scrubbing: a soft frame, over a photo as elsewhere, as soon as there is a copy of it. How many
+    // copies there are doesn't say of which frames.
     for frame in [100, 40, 80, 10, 60] {
-        assert!(s.ws.live_soft(&film, frame, (W as u32, H as u32)).unwrap().is_some(), "frame {frame}");
+        while s.ws.live_soft(&film, frame, (W as u32, H as u32)).unwrap().is_none() {
+            wait(&s, &format!("frame {frame}"));
+        }
     }
     for frame in 35..60 {
         s.ws.live_frame(&film, frame, (W as u32, H as u32)).unwrap();
