@@ -3,7 +3,7 @@
 
 use super::{Source, Workspace};
 use crate::contract::*;
-use crate::follow::{needed, Follower, Grey, Seen};
+use crate::follow::{instead, needed, Follower, Grey, Seen};
 use crate::{groups, media, pose, shutter, store, timeline, zoom};
 
 /// Most source frames looked at for one layer.
@@ -147,6 +147,17 @@ impl Workspace {
             _ => return Err(invalid("follow goes alone: give the other fields in an edit before it")),
         };
         let tl = timeline::of(state)?;
+        // Called by its own id, as a layer or a group would be.
+        let as_clip = |id: &str| {
+            let clip = tl.clips.iter().find(|c| c.id == id && c.stream == Stream::Video)?;
+            Some(invalid(instead(id, clip.group.as_deref(), &serde_json::json!(asked))))
+        };
+        if let Some(e) = layer.filter(|id| !state.layers.iter().any(|l| l.id() == id.as_str())).and_then(|id| as_clip(id)) {
+            return Err(e);
+        }
+        if let Some(e) = group.filter(|g| matches!(groups::span(state, g), Ok(None))).and_then(|g| as_clip(g)) {
+            return Err(e);
+        }
         let who = match (layer, group) {
             (Some(id), _) => {
                 let layer = state.layers.iter().find(|l| l.id() == id).ok_or_else(|| invalid(format!("no layer with id {id:?}")))?;
