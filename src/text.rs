@@ -58,6 +58,9 @@ pub struct Shape {
     pub bounds: Rect,
 }
 
+/// Pieces after which no curve of a shape is split any more. Level ones are among them, which are not kept.
+const FINEST: usize = 4 * crate::svg::MAX_SEGMENTS;
+
 impl Default for Shape {
     fn default() -> Shape {
         Shape::new()
@@ -99,16 +102,18 @@ impl Shape {
             self.segs.push([a.0, a.1, b.0, b.1]);
         }
     }
-    fn curve(&mut self, cur: &mut (f64, f64), end: (f64, f64), n: usize, at: impl Fn(f64) -> (f64, f64)) {
+    fn curve(&mut self, cur: &mut (f64, f64), end: (f64, f64), n: usize, at: impl Fn(f64) -> (f64, f64)) -> usize {
         let n = if self.segs.len() + n > crate::svg::MAX_SEGMENTS { 1 } else { n };
         for i in 1..=n {
             let q = if i == n { end } else { at(i as f64 / n as f64) };
             self.seg(*cur, q);
             *cur = q;
         }
+        n
     }
-    pub fn add_outline(&mut self, cmds: &[Cmd], xf: Xf) {
-        self.add_outline_in(cmds, xf, None);
+    /// Returns how many straight pieces it was split into, also those that are level and cover nothing.
+    pub fn add_outline(&mut self, cmds: &[Cmd], xf: Xf) -> usize {
+        self.add_outline_in(cmds, xf, None)
     }
 
     /// [`Shape::add_outline`] for a picture that shows only `view`. A curve
@@ -116,7 +121,8 @@ impl Shape {
     /// and to the right it covers nothing there, and to the left it covers by
     /// its height alone. A shape stops being split finely at
     /// [`MAX_SEGMENTS`](crate::svg::MAX_SEGMENTS), whatever a file asks for.
-    pub(crate) fn add_outline_in(&mut self, cmds: &[Cmd], xf: Xf, view: Option<Rect>) {
+    pub(crate) fn add_outline_in(&mut self, cmds: &[Cmd], xf: Xf, view: Option<Rect>) -> usize {
+        let mut split = 0;
         let aside = |points: &[(f64, f64)]| {
             view.is_some_and(|v| {
                 let all = |f: &dyn Fn(&(f64, f64)) -> bool| points.iter().all(f);
@@ -138,13 +144,14 @@ impl Shape {
                 Cmd::Line(x, y) => {
                     let p = xf.apply(x, y);
                     self.seg(cur, p);
+                    split += 1;
                     cur = p;
                 }
                 Cmd::Quad(x1, y1, x, y) => {
                     let (p0, c1, p) = (cur, xf.apply(x1, y1), xf.apply(x, y));
                     let m = (p0.0 - 2.0 * c1.0 + p.0).hypot(p0.1 - 2.0 * c1.1 + p.1);
-                    let n = if aside(&[p0, c1, p]) { 1 } else { steps(2.0 * m) };
-                    self.curve(&mut cur, p, n, |t| {
+                    let n = if split > FINEST || aside(&[p0, c1, p]) { 1 } else { steps(2.0 * m) };
+                    split += self.curve(&mut cur, p, n, |t| {
                         let u = 1.0 - t;
                         (u * u * p0.0 + 2.0 * u * t * c1.0 + t * t * p.0, u * u * p0.1 + 2.0 * u * t * c1.1 + t * t * p.1)
                     });
@@ -153,8 +160,8 @@ impl Shape {
                     let (p0, c1, c2, p) = (cur, xf.apply(x1, y1), xf.apply(x2, y2), xf.apply(x, y));
                     let m1 = (p0.0 - 2.0 * c1.0 + c2.0).hypot(p0.1 - 2.0 * c1.1 + c2.1);
                     let m2 = (c1.0 - 2.0 * c2.0 + p.0).hypot(c1.1 - 2.0 * c2.1 + p.1);
-                    let n = if aside(&[p0, c1, c2, p]) { 1 } else { steps(6.0 * m1.max(m2)) };
-                    self.curve(&mut cur, p, n, |t| {
+                    let n = if split > FINEST || aside(&[p0, c1, c2, p]) { 1 } else { steps(6.0 * m1.max(m2)) };
+                    split += self.curve(&mut cur, p, n, |t| {
                         let u = 1.0 - t;
                         let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
                         (a * p0.0 + b * c1.0 + c * c2.0 + d * p.0, a * p0.1 + b * c1.1 + c * c2.1 + d * p.1)
@@ -172,11 +179,16 @@ impl Shape {
         if open && cur != start {
             self.seg(cur, start);
         }
+        split
     }
 }
 
 pub(crate) fn face(bytes: &[u8]) -> Result<ttf_parser::Face<'_>> {
-    ttf_parser::Face::parse(bytes, 0).map_err(|e| Error::new(Code::InvalidRequest, format!("not a usable OpenType font: {e}")))
+    let face = ttf_parser::Face::parse(bytes, 0).map_err(|e| Error::new(Code::InvalidRequest, format!("not a usable OpenType font: {e}")))?;
+    if !crate::letters::finds_quickly(&face) {
+        return Err(Error::new(Code::InvalidRequest, "not a usable OpenType font: its character maps are far larger than any font needs"));
+    }
+    Ok(face)
 }
 
 pub fn validate_font(bytes: &[u8]) -> Result<()> {
@@ -191,9 +203,9 @@ pub fn validate_font(bytes: &[u8]) -> Result<()> {
 
 pub fn missing_glyphs(font: &[u8], text: &str) -> Result<Vec<char>> {
     let f = face(font)?;
-    let mut missing: Vec<char> = text.chars().filter(|&c| f.glyph_index(c).is_none()).collect();
-    missing.dedup();
-    Ok(missing)
+    // Each character once: a film's captions have millions, of a few hundred.
+    let mut asked = std::collections::HashSet::new();
+    Ok(text.chars().filter(|c| asked.insert(*c) && f.glyph_index(*c).is_none()).collect())
 }
 
 pub struct Layout {
@@ -219,13 +231,14 @@ pub fn layout(font: &[u8], title: &Title) -> Result<Layout> {
         Align::Right => title.x - width,
     };
     let mut pen = left;
+    let mut letters = crate::letters::Letters::new();
     let mut shapes = Vec::new();
     let mut union: Option<Rect> = None;
     for (id, advance) in glyphs {
         let mut outline = Outline(Vec::new());
-        f.outline_glyph(id, &mut outline);
+        letters.draw(&f, id, &mut outline)?;
         let mut shape = Shape::new();
-        shape.add_outline(&outline.0, Xf { sx: s, sy: -s, tx: pen, ty: title.y });
+        letters.split(shape.add_outline(&outline.0, Xf { sx: s, sy: -s, tx: pen, ty: title.y }))?;
         pen += advance + title.tracking_px;
         if shape.is_empty() {
             continue;

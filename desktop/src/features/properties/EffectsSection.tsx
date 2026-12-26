@@ -22,7 +22,7 @@ import styles from "./parts.module.css";
  * A clip's filters in Properties (17B), in the order they apply. Each change is one undoable edit; a radius
  * drag shows in the viewer as it moves and is saved once, when it ends.
  */
-export function EffectsSection({ clip, name, locked }: { clip: Clip; name: string; locked: boolean }) {
+export function EffectsSection({ clip, name, locked, picture }: { clip: Clip; name: string; locked: boolean; /** Those there are to add are for pictures. */ picture: boolean }) {
   const api = useEditorApi();
   const frame = useEditor((s) => s.frame);
   const fps = useEditor((s) => s.project?.sequence.fps ?? 30);
@@ -106,7 +106,7 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
         );
       })}
       {!locked && <Why>{blocked}</Why>}
-      <Button
+      {picture ? <Button
         variant="quiet"
         className={styles.add}
         onClick={() => {
@@ -116,7 +116,7 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
       >
         <Plus size={15} aria-hidden />
         Add effect
-      </Button>
+      </Button> : <Why>Ask the chat to add or change effects on sound.</Why>}
     </>
   );
 }

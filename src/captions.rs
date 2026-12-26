@@ -1,9 +1,10 @@
 //! The caption track: its rules, the bundled font, how a cue is laid out on
 //! the canvas, and sidecar files.
 
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 
 use crate::contract::{Align, AssetKind, CaptionBackground, CaptionPosition, CaptionStyle, Captions, Canvas, Code, Cue, CueStyle, Direction, Error, Result, Text, TextKind, Time, CAPTION_OUTLINE, CAPTION_SIZE, MAX_CUES, MAX_CUE_TEXT, MAX_CUE_TIME, State};
+use crate::letters::Letters;
 use crate::state::{parse_color, AssetCheck};
 use crate::text::{Cmd, Shape, Xf};
 
@@ -308,13 +309,13 @@ pub(crate) fn text_at(text: &str, size: f64, x: f64, y: f64) -> Text {
 }
 
 /// Lines of a cue's text: its own breaks, then words wrapped to `width`.
-fn wrap(fonts: &[&[u8]], text: &str, size: f64, width: f64) -> Result<Vec<String>> {
+fn wrap(fonts: &[crate::shape::Font], text: &str, size: f64, width: f64, letters: &mut Letters) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for para in text.split('\n') {
         let mut line = String::new();
         for word in para.split(' ').filter(|w| !w.is_empty()) {
             let tried = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-            if !line.is_empty() && crate::shape::layout(fonts, &text_at(&tried, size, 0.0, 0.0))?.width > width {
+            if !line.is_empty() && crate::shape::width(fonts, &text_at(&tried, size, 0.0, 0.0), letters)? > width {
                 out.push(std::mem::replace(&mut line, word.to_string()));
             } else {
                 line = tried;
@@ -377,7 +378,7 @@ fn softness(size: f64) -> f64 {
 /// The outline of every glyph of which it or its shadow shows on the canvas.
 /// `round` is how far that shadow goes past the outline. A glyph's is worked
 /// out once, however often it comes.
-fn outlines(lines: &[crate::shape::Line], reach: f64, round: f64, canvas: Canvas) -> Vec<Shape> {
+fn outlines(lines: &[crate::shape::Line], reach: f64, round: f64, canvas: Canvas, letters: &mut Letters) -> Result<Vec<Shape>> {
     let mut made: HashMap<(usize, u32), Shape> = HashMap::new();
     let mut out = Vec::new();
     for line in lines {
@@ -388,15 +389,21 @@ fn outlines(lines: &[crate::shape::Line], reach: f64, round: f64, canvas: Canvas
                 if b.x1 + far <= 0.0 || b.x0 - far >= canvas.width as f64 || b.y1 + far <= 0.0 || b.y0 - far >= canvas.height as f64 {
                     continue;
                 }
-                let shape = made.entry((cluster.font, g.id)).or_insert_with(|| {
-                    let placed = crate::svg::moved(&g.outline, [g.scale, 0.0, 0.0, -g.scale, 0.0, 0.0]);
-                    crate::outline::grown(&placed, reach)
-                });
-                out.push(crate::outline::moved(shape, g.origin.0, g.origin.1));
+                out.push(around(&mut made, cluster.font, g, reach, letters)?);
             }
         }
     }
-    out
+    Ok(out)
+}
+
+/// The outline of a glyph where it stands. `made` has those worked out before.
+fn around(made: &mut HashMap<(usize, u32), Shape>, font: usize, g: &crate::shape::Glyph, reach: f64, letters: &mut Letters) -> Result<Shape> {
+    let shape = match made.entry((font, g.id)) {
+        Entry::Occupied(kept) => kept.into_mut(),
+        Entry::Vacant(place) => place.insert(crate::outline::grown(&crate::svg::moved(&g.outline, [g.scale, 0.0, 0.0, -g.scale, 0.0, 0.0]), reach, letters)?),
+    };
+    letters.split(shape.segs.len())?;
+    Ok(crate::outline::moved(shape, g.origin.0, g.origin.1))
 }
 
 /// Lay a cue out: lines centred, wrapped to 90% of the canvas, the block
@@ -404,7 +411,10 @@ fn outlines(lines: &[crate::shape::Line], reach: f64, round: f64, canvas: Canvas
 pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> Result<Laid> {
     let (w, h) = (canvas.width as f64, canvas.height as f64);
     let size = style.size;
-    let texts = wrap(fonts, &cue.text, size, 0.9 * w)?;
+    let fonts = fonts.iter().map(|b| crate::shape::Font::new(std::sync::Arc::new(b.to_vec()))).collect::<Result<Vec<_>>>()?;
+    // All of its lines share what a font may take.
+    let mut letters = Letters::new();
+    let texts = wrap(&fonts, &cue.text, size, 0.9 * w, &mut letters)?;
     let step = 1.25 * size;
     let block = step * texts.len() as f64;
     // How far the box or the outline goes past the text.
@@ -421,7 +431,7 @@ pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> 
     };
     let middle = match style.position {
         CaptionPosition::At(p) => {
-            let widest = texts.iter().map(|t| Ok(crate::shape::layout(fonts, &text_at(t, size, 0.0, 0.0))?.width)).collect::<Result<Vec<_>>>()?.into_iter().fold(0.0, f64::max);
+            let widest = texts.iter().map(|t| crate::shape::width(&fonts, &text_at(t, size, 0.0, 0.0), &mut letters)).collect::<Result<Vec<_>>>()?.into_iter().fold(0.0, f64::max);
             let least = 0.05 * w + widest / 2.0 + round;
             if least >= w / 2.0 { w / 2.0 } else { p.x.clamp(least, w - least) }
         }
@@ -429,14 +439,14 @@ pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> 
     };
     // The baseline sits under the ascent within each line's step.
     let baseline = |i: usize| top + step * i as f64 + 0.125 * size + 0.8 * size;
-    let at = |dx: f64, dy: f64| -> Result<Vec<crate::shape::Line>> { texts.iter().enumerate().map(|(i, t)| crate::shape::layout(fonts, &text_at(t, size, middle + dx, baseline(i) + dy))).collect() };
-    let lines = at(0.0, 0.0)?;
+    let at = |dx: f64, dy: f64, letters: &mut Letters| -> Result<Vec<crate::shape::Line>> { texts.iter().enumerate().map(|(i, t)| crate::shape::layout_in(&fonts, &text_at(t, size, middle + dx, baseline(i) + dy), letters)).collect() };
+    let lines = at(0.0, 0.0, &mut letters)?;
     let reach = style.outline_width.unwrap_or(0.0);
     let drop = 0.04 * size;
-    let outline = if reach > 0.0 { outlines(&lines, reach, drop + 3.0 * softness(size) + 1.0, canvas) } else { Vec::new() };
+    let outline = if reach > 0.0 { outlines(&lines, reach, drop + 3.0 * softness(size) + 1.0, canvas, &mut letters)? } else { Vec::new() };
     let (shadow, backing) = match style.background {
         CaptionBackground::None if reach > 0.0 => (Vec::new(), None),
-        CaptionBackground::None => (at(0.0, drop)?.into_iter().flat_map(|l| l.glyphs).map(|g| g.shape).collect(), None),
+        CaptionBackground::None => (at(0.0, drop, &mut letters)?.into_iter().flat_map(|l| l.glyphs).map(|g| g.shape).collect(), None),
         CaptionBackground::Box => {
             // One rectangle around the widest line and the whole block, padded by
             // 0.25 × size and the outline on every side, with corners rounded to 0.2 × size.
@@ -453,16 +463,9 @@ pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> 
     let mut laid = Laid { lines, color: read(&style.color, [255; 3]), outline, outline_color: read(&style.outline_color, [0; 3]), shadow, drop, backing, size, spoken: None };
     if let Some(look) = look(style) {
         // A letter's is worked out once, however often it comes.
-        let made = std::cell::RefCell::new(HashMap::<(usize, u32), Shape>::new());
-        let around = |font: usize, g: &crate::shape::Glyph| {
-            if reach <= 0.0 {
-                return None;
-            }
-            let mut made = made.borrow_mut();
-            let shape = made.entry((font, g.id)).or_insert_with(|| crate::outline::grown(&crate::svg::moved(&g.outline, [g.scale, 0.0, 0.0, -g.scale, 0.0, 0.0]), reach));
-            Some(crate::outline::moved(shape, g.origin.0, g.origin.1))
-        };
-        laid.spoken = Some(crate::spoken::Words::of(look, style.highlight.as_deref().and_then(parse_color), &texts, &laid, around));
+        let mut made = HashMap::new();
+        let outline = |font: usize, g: &crate::shape::Glyph| (reach > 0.0).then(|| around(&mut made, font, g, reach, &mut letters)).transpose();
+        laid.spoken = Some(crate::spoken::Words::of(look, style.highlight.as_deref().and_then(parse_color), &texts, &laid, outline)?);
     }
     Ok(laid)
 }

@@ -1,6 +1,6 @@
 import { ENGINE_CONTRACT } from "../engineClient";
 import { EngineClient } from "../engineClient";
-import type { EngineClip, EngineStatus, TimelineDiff } from "../wire";
+import type { EngineClip, EngineMoment, EngineStatus, TimelineDiff } from "../wire";
 import { FakeTransport, initResult, toolResult } from "./fakeTransport";
 
 const M = "a".repeat(64);
@@ -15,7 +15,7 @@ const media = (hash: string, name: string) => ({
 });
 
 /** An engine at head 1 holding clips a and b, that answers project_watch and timeline_diff. */
-function engine(diff: Partial<TimelineDiff> = {}) {
+function engine(diff: Partial<TimelineDiff> = {}, moments: EngineMoment[] = []) {
   const t = new FakeTransport();
   const calls: string[] = [];
   let watchRevision = 1;
@@ -25,7 +25,7 @@ function engine(diff: Partial<TimelineDiff> = {}) {
     revision: 1,
     head_revision: 1,
     state_hash: "1",
-    state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [clip("a", "0"), clip("b", "1")] } },
+    state: { canvas: { width: 1920, height: 1080 }, ...(moments.length ? { moments } : {}), timeline: { frame_rate: "30", audio_rate: 48000, clips: [clip("a", "0"), clip("b", "1")] } },
     media: [media(M, "a.mp4")],
     branches: [{ name: "main", tip: 1, can_undo: false, can_redo: false }],
   });
@@ -64,8 +64,8 @@ function engine(diff: Partial<TimelineDiff> = {}) {
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
-async function watched(diff?: Partial<TimelineDiff>) {
-  const e = engine(diff);
+async function watched(diff?: Partial<TimelineDiff>, moments?: EngineMoment[]) {
+  const e = engine(diff, moments);
   const client = new EngineClient(e.t, "/ws");
   await client.openProject("p.toma");
   const changed = vi.fn();
@@ -92,6 +92,14 @@ describe("live refresh (project_watch)", () => {
     expect(project.sequence.clips.map((c) => c.id)).not.toContain("b");
     expect(await client.historyState("p.toma")).toEqual({ canUndo: true, canRedo: false, undoLabel: "Agent's" });
     expect(await client.changedElsewhere("p.toma")).toBe(false);
+  });
+
+  it("reads the project whole when it has moments: an older engine doesn't say that one has changed", async () => {
+    const moments: EngineMoment[] = [{ id: "boom", at: "1" }];
+    const { client, revision } = await watched({}, moments);
+    moments[0] = { id: "boom", at: "1", follows: { cut: { clip: "a", edge: "end" } } };
+    revision(3);
+    expect((await client.openProject("p.toma")).sequence.moments).toEqual([expect.objectContaining({ id: "boom", follows: expect.stringMatching(/^the end of/) })]);
   });
 
   it("says who made what it brought, and only when that is known of every step", async () => {

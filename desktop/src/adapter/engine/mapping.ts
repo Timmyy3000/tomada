@@ -1,5 +1,6 @@
 import type { EditOp } from "../../domain/edits";
-import type { CaptionStyle, CaptionTrack, Clip, Cue, FrameSettings, Id, KeyTarget, KeyTrack, KeyValue, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
+import { UNKNOWN_LENGTH } from "../../domain/clips";
+import type { Made, CaptionStyle, CaptionTrack, Clip, Cue, FrameSettings, Id, KeyTarget, KeyTrack, KeyValue, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
 import type { ClipLevels } from "../../domain/mix";
 import { captionWords, DEFAULT_CAPTION_STYLE, guessedStarts } from "../../domain/captions";
 import { VARIES } from "../../domain/speed";
@@ -114,21 +115,44 @@ function tiedKeys(lanes: readonly { keys?: readonly { at: Time; on?: EngineTie }
   return seen.length ? { tied: seen } : {};
 }
 
+/** With the start of a sound that hangs on a moment. */
+const withStart = ({ tied = [] }: { tied?: Hangs[] }, on: EngineTie | undefined): { tied?: Hangs[] } => (on || tied.length ? { tied: [...(on ? [{ at: 0, moment: on.moment }] : []), ...tied] } : {});
+
+/** Levels come for so many seconds at a time (media_peaks): one that beats on and on has an hour of them. */
+const LEVELS_S = 30;
+export const madeUrl = (hash: string, seconds: number) => `tomada-sound:${hash}/${seconds}`;
+
+/** A sound that is made, as a file would be. Its length is not in the project: see assetOf. */
+function madeSound(c: EngineClip, s: NonNullable<EngineClip["sound"]>, fps: number): Made {
+  const fastest = Math.max(...[c.speed ?? "1", ...(c.ramps ?? []).map((r) => r.to)].map((v) => Math.abs(toNumber(parseTime(v)))));
+  const last = toNumber(parseTime(c.source_in)) + toNumber(parseTime(c.duration)) * fastest;
+  const say = (v: unknown) => (typeof v === "number" ? String(Math.round(v * 100) / 100) : typeof v === "boolean" ? (v ? "On" : "Off") : typeof v === "string" ? spoken(v) : null);
+  return {
+    asset: { id: c.media, name: spoken(s.name) || "Sound", kind: "audio", duration: UNKNOWN_LENGTH, hasAudio: true, url: madeUrl(c.media, Math.max(1, Math.ceil(last / LEVELS_S)) * LEVELS_S), status: "ready", addedAt: 0 },
+    fps,
+    ...(s.start_on ? { startsOn: s.start_on.moment } : {}),
+    params: Object.entries(s.params ?? {}).flatMap(([name, v]) => (say(v) === null ? [] : [{ name: spoken(name), value: say(v)! }])),
+  };
+}
+
 /** The state's moments as the ruler shows them. `fileOf` names what a clip plays. */
 export function momentsOf(moments: readonly EngineMoment[] | undefined, fps: Rational, fileOf: (clip: string) => string | undefined): Moment[] {
   const said = (f: EngineMoment["follows"]): string | undefined => {
-    if (typeof f !== "object" || !f || !Object.values(f)[0]) return undefined;
+    if (f == null) return undefined;
+    // Said all the same: as one that follows nothing it could be moved by hand, and would lose what it follows.
+    const unknown = "something this Tomada doesn’t know";
+    if (typeof f !== "object" || !Object.values(f)[0]) return unknown;
     const of = (clip: string, how: string) => (fileOf(clip) ? ` ${how} ${fileOf(clip)}` : "");
     if ("word" in f) return `${f.word.edge === "end" ? "the end of " : ""}the word “${f.word.text}”${of(f.word.clip, "in")}`;
     if ("source" in f) return `a place${of(f.source.clip, "in") || " in a clip"}`;
     if ("cut" in f) return `the ${f.cut.edge}${of(f.cut.clip, "of") || " of a clip"}`;
-    return undefined;
+    return unknown;
   };
   return (moments ?? [])
     .filter((m) => m.at != null)
     .map((m): Moment => {
       const follows = said(m.follows);
-      const clip = follows && Object.values(m.follows!)[0]!.clip;
+      const clip = follows && Object.values(m.follows!)[0]?.clip;
       return { id: m.id, at: frameAt(parseTime(m.at), fps), ...(follows ? { follows } : {}), ...(clip ? { clip } : {}), ...(m.lost ? { lost: true } : {}), ...(m.waits_for?.length ? { waits: true } : {}) };
     })
     .sort((a, b) => a.at - b.at);
@@ -343,10 +367,11 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       ...placement(c),
       ...(c.clear ? { clear: true as const } : {}),
       // A mask, or an effect file, can leave parts of the picture see-through.
-      ...(c.clear || c.mask || c.effects?.some((e) => !e.bypass && e.effect !== "blur") ? { seeThrough: true as const } : {}),
+      ...(c.stream === "video" && (c.clear || c.mask || c.effects?.some((e) => !e.bypass && e.effect !== "blur")) ? { seeThrough: true as const } : {}),
       ...(c.effects?.length ? { effects: c.effects.map(({ id, effect, radius, bypass }) => ({ id, effect, radius: radius ?? 0, ...(bypass ? { bypass: true as const } : {}) })) } : {}),
       ...(keyTracks(c, fps).length ? { keyframes: keyTracks(c, fps) } : {}),
-      ...tiedKeys(c.keyframes, (t) => keyFrame(c.start, t, fps)),
+      ...(c.sound ? { made: madeSound(c, c.sound, toNumber(fps)) } : {}),
+      ...withStart(tiedKeys(c.keyframes, (t) => keyFrame(c.start, t, fps)), c.sound?.start_on),
       ...(c.stream === "audio" ? { levels: levelsOf(c) } : {}),
     };
   });
@@ -1334,6 +1359,15 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
     case "removeLayers":
       if (layersOnly(ctx.seq, op.group) !== undefined) return [{ op: "remove_group", group: op.group! }];
       return op.ids.map((id) => ({ op: "remove_layer" as const, id }));
+
+    case "moveMoments":
+      // Looked at again: an agent may have changed it while it was in the hand, and set_moment replaces what it follows, or makes one anew.
+      for (const id of op.ids) {
+        const m = ctx.seq.moments?.find((x) => x.id === id);
+        if (!m) throw invalid(`“${id}” isn’t in the project any more.`);
+        if (m.follows) throw invalid(`“${id}” follows ${m.follows} now, so it stays there.`);
+      }
+      return op.ids.map((id) => ({ op: "set_moment" as const, id, at: at(op.at) }));
 
     case "layerState": {
       if (!ctx.keepsState) throw unsupported(LAYER_STATE);

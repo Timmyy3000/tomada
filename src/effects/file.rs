@@ -21,6 +21,10 @@ pub enum Kind {
     Transition,
     /// No picture in. What it draws is laid over what it is put on.
     Generator,
+    /// No picture at all: a sound that is made, and what an effect does to one. See [`crate::sounds`].
+    Sound,
+    /// An effect on the sound of a clip.
+    SoundEffect,
 }
 
 /// What the effect reads besides its parameters. Only what is named here is
@@ -480,6 +484,7 @@ fn valid(m: &Manifest, reserve: bool) -> Result<()> {
                 return Err(wrong("reach, soft and past_edge are for filters; a generator draws everywhere from nothing"));
             }
         }
+        Kind::Sound | Kind::SoundEffect => return Err(wrong("a sound is written as a sound file, which begins with /* tomada sound: see the guide's topic sounds")),
     }
     if m.takes(Input::Backdrop) {
         return unsupported("an effect that reads the backdrop");

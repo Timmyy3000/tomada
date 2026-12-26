@@ -1,0 +1,22 @@
+/* tomada sound
+{
+  "name": "whoosh",
+  "version": "1.0.0",
+  "description": "Something flies past: air that swells, passes and is gone. It is loudest at the point peak, half way. pan carries it from one side to the other.",
+  "length": { "param": "duration", "low": 0.2, "high": 4 },
+  "points": { "peak": { "param": "duration", "low": 0.1, "high": 2 } },
+  "params": [
+    { "name": "duration", "description": "Seconds", "min": 0.2, "max": 4, "default": 0.9 },
+    { "name": "bright", "description": "From heavy to light", "min": 0, "max": 1, "default": 0.5 },
+    { "name": "pan", "description": "1 from left to right, -1 back, 0 in the middle", "min": -1, "max": 1, "default": 0 }
+  ],
+  "layers": [
+    { "source": "noise", "filter": { "type": "band", "at": { "from": 260, "to": { "param": "bright", "low": 700, "high": 3600 }, "over": { "param": "duration", "low": 0.1, "high": 2 } }, "q": 1.1 },
+      "level": { "attack": { "param": "duration", "low": 0.1, "high": 2 }, "decay": { "param": "duration", "low": 0.1, "high": 2 } }, "gain_db": 1,
+      "pan": { "from": { "param": "pan", "low": 0.9, "high": -0.9 }, "to": { "param": "pan", "low": -0.9, "high": 0.9 }, "over": { "param": "duration", "low": 0.2, "high": 4 } } },
+    { "source": "noise", "filter": { "type": "low", "at": 380 },
+      "level": { "attack": { "param": "duration", "low": 0.1, "high": 2 }, "decay": { "param": "duration", "low": 0.1, "high": 2 } }, "gain_db": -6,
+      "pan": { "from": { "param": "pan", "low": 0.6, "high": -0.6 }, "to": { "param": "pan", "low": -0.6, "high": 0.6 }, "over": { "param": "duration", "low": 0.2, "high": 4 } } }
+  ]
+}
+*/

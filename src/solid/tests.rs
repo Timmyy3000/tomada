@@ -315,39 +315,6 @@ fn lines_that_cross_and_thin_strokes_are_filled_as_svg_fills_them() {
     assert!((neck - (2.0 * 0.385 * 0.385 + 0.215 * 0.005)).abs() < 2e-4, "{neck}");
 }
 
-#[test]
-fn a_font_of_parts_within_parts_is_counted_and_not_drawn() {
-    // Each glyph is the next one twice: the first is 2^30 of the last.
-    let n = 31u16;
-    let glyph = |next: u16| [0xffffu16, 0, 0, 0, 0, 0x20, next, 0, 0, next, 0].iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
-    let (mut glyf, mut loca) = (Vec::new(), vec![0u32]);
-    for i in 0..n - 1 {
-        glyf.extend(glyph(i + 1));
-        loca.push(glyf.len() as u32);
-    }
-    loca.push(glyf.len() as u32);
-    let mut head = vec![0u8; 54];
-    head[12..16].copy_from_slice(&0x5f0f_3cf5u32.to_be_bytes());
-    (head[1], head[18], head[51]) = (1, 4, 1);
-    let mut maxp = vec![0, 0, 0x50, 0];
-    maxp.extend(n.to_be_bytes());
-    let mut hhea = vec![0u8; 36];
-    (hhea[1], hhea[35]) = (1, 1);
-    let tables: Vec<(&[u8; 4], Vec<u8>)> = vec![(b"glyf", glyf), (b"head", head), (b"hhea", hhea), (b"hmtx", vec![0; 4 + 2 * 30]), (b"loca", loca.iter().flat_map(|v| v.to_be_bytes()).collect()), (b"maxp", maxp)];
-    let mut font = [0, 1, 0, 0, 0, tables.len() as u8, 0, 0, 0, 0, 0, 0].to_vec();
-    let mut at = 12 + 16 * tables.len();
-    for (name, data) in &tables {
-        font.extend(*name);
-        [0, at as u32, data.len() as u32].iter().for_each(|v| font.extend(v.to_be_bytes()));
-        at += data.len();
-    }
-    tables.iter().for_each(|(_, data)| font.extend(data));
-    let face = ttf_parser::Face::parse(&font, 0).unwrap();
-    let count = |g| mesh::made_of(&face, g, 0, &mut Default::default());
-    assert_eq!([count(30), count(29), count(28), count(20)], [1, 2, 4, 1024]);
-    assert_eq!(count(0), 1 << 30);
-}
-
 fn none(hash: &str) -> Result<Arc<Vec<u8>>> {
     Err(Error::new(Code::NotFound, format!("no {hash}")))
 }

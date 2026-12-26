@@ -2,7 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import type { StoreApi } from "zustand";
 import type { Id, Project } from "../../domain/types";
 import { sequenceDuration } from "../../domain/edits";
-import { heard, heardAtSpeed } from "../../domain/mix";
+import { heard, heardByEngine } from "../../domain/mix";
 import { note } from "../../adapter/host/note";
 import type { EditorStore } from "../../state/store";
 import { reopenAt, scheduledRoute, setTrackMetersUnavailable } from "./mixer";
@@ -20,8 +20,8 @@ import { trace } from "./trace";
  * Scheduled preview audio behind a switch (decisions 0046, 0047). Off by default: preview sound plays through media
  * elements as before. On (`localStorage["tomada.scheduledAudio"] = "1"`, or a build with VITE_SCHEDULED_AUDIO=1):
  * the timeline's sound comes mixed from the engine, and the picture follows it. Source preview and reverse play
- * keep their element behaviour. Whatever the switch says, a film where a clip that is heard goes at another speed plays
- * this way: a media element can't.
+ * keep their element behaviour. Whatever the switch says, a film with a heard clip that a media element can't play
+ * (at another speed, made from a recipe, with effects on its sound) plays this way.
  */
 export function scheduledAudioSwitch(): boolean {
   if (import.meta.env.VITE_SCHEDULED_AUDIO === "1") return true;
@@ -63,7 +63,7 @@ export interface AudioDriver {
  */
 export function useScheduledRoute(api: StoreApi<EditorStore>, project: Project, isSource: boolean, playing: boolean): boolean {
   const stays = useRef(false);
-  const must = !isSource && ((playing && stays.current) || heardAtSpeed(project.sequence));
+  const must = !isSource && ((playing && stays.current) || heardByEngine(project.sequence));
   const r = must || (!isSource && scheduledAudioSwitch()) ? api.getState().client.previewAudio?.(project.id) : null;
   const rate = r?.pin.rate;
   const can = rate !== undefined && !!scheduledRoute(rate);

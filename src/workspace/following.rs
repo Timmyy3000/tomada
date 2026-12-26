@@ -190,7 +190,7 @@ impl Workspace {
         let (round_layer, round_clip) = (moving(who.round()), moving(clip.group.as_deref()));
         let together = !round_layer.is_empty() && round_layer == round_clip;
         if !round_layer.is_empty() && !together {
-            return Err(invalid(format!("{name} is in group {:?}, which keys move: and not the clip alike: take it out of that, or put the clip in the same groups", round_layer[0])));
+            return Err(invalid(format!("{name} is moved by the keys of group {:?}, and clip {:?} is not moved in the same way, so the two would drift apart. Take {name} out of that group, or clear the group's position, scale and rotation keys", round_layer[0], clip.id)));
         }
         let shown = zoom::moved(state);
         let shown_tl = timeline::of(&shown)?;

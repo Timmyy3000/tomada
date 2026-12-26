@@ -20,6 +20,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Cutouts](#cutouts): a person cut out, soft backgrounds, words behind someone
 - [3D shots](#3d-shots): glass, liquids, full realism: made by Blender from a script
 - [Sound and loudness](#sound-and-loudness): music under a voice, levels, fades, -14 LUFS
+- [Sounds and effects on sound](#sounds-and-effects-on-sound): impacts, whooshes, rises, a heartbeat, a voice on the phone, a room
 - [Checking your work](#checking-your-work): what to look at before you say it's done
 - [Watching along](#watching-along): the film in a small window over the chat, for the person, while you edit
 - [Going back](#going-back): undo, redo, earlier steps, trying another version
@@ -176,7 +177,7 @@ edit_apply {"project":"film.toma","expected_revision":1,"label":"All on the word
 **Usual mistakes**
 - Typing the word's time into keys: they stay behind when the cut changes.
 - A new take that nobody listened to: its words are not known yet.
-- A sound that should hit on the word: the start of a clip can't hang on a moment yet. Move the clip yourself.
+- A recorded sound that should hit on the word: the start of a clip can't hang on a moment yet. Move the clip yourself. One made with `set_sound` can.
 
 ## Parts of a film
 
@@ -241,8 +242,8 @@ render_sheet {"project":"film.toma","of":"card"}
 
 ## Effects and looks
 
-- **Green or blue screen:** put the clip on a track above the new background and give it `green_screen` with `add_effect`. Its `key` is the screen's colour beside the subject: read it in a frame. Then look with its `view` at `matte`: the subject white, the rest black. Screen left over: more `tolerance`. Holes in the subject: less, or less `softness`. Lamps and stands outside the screen go with `set_mask`. A person without a screen: topic cutouts.
-- **Sparks:** `add_vector` with `effect` and no `svg` or `path` is an empty layer as large as the canvas, for an effect that draws by itself. The burst begins when the layer does, so `set_layer` with `start` moves it, and `update_effect` changes its colour: the effect's id is the layer's. For one more burst add one more layer.
+- **Green or blue screen:** put the clip on a track above the new background and give it `green_screen` with `add_effect`. Its `key` is the screen's colour beside the subject: read it in a frame. Then look with its `view` at `matte`: the subject white, the rest black. Screen left over: more `tolerance`. Holes in the subject: less, or less `softness`. In dark metal or glass: `shade`, up to 0.6. Lamps outside the screen: `set_mask`. A person without a screen: topic cutouts.
+- **Sparks:** `add_vector` with `effect` and no `svg` or `path` is an empty layer for an effect that draws by itself. The burst begins when the layer does, so `set_layer` with `start` moves it, and `update_effect` changes its colour: the effect's id is the layer's. One more burst: one more layer. With `ground` they bounce.
 - **Light adds up:** give such a layer `blend` `add` or `screen` with `set_layer`. `multiply` darkens, for shadows and paper.
 - **A label that sticks to something moving:** place the layer as it should lie in one frame, in an edit before. Then `set_layer` with `follow`: `clip`, `x` and `y` of a point with an edge or a pattern on the thing, and `at`, the time you see it there. The note says from when to when it held, and when to look for yourself. It does not turn or grow with the thing. A label of several layers, a clip, or a robot with its shadow: put them in a group, and give `follow` to `set_group`. When the clip is later moved, trimmed or framed anew, the keys stay: clear them, place the layer, send `follow` again.
 - **One look for all of it:** put clips and layers in a group with `group_range`, then `add_effect` with `group` and `grade`: colours for shadows, midtones and highlights, where grey is neutral. Set single shots right with `colour_adjust` before.
@@ -467,6 +468,43 @@ render_range {"project":"film.toma","output":"film.mp4","loudness_target":-14,"l
 - Saying that it sounds good. You have measured it, not heard it. Say what you measured.
 - `set_duck` without a role on the voice's track: nothing is turned down.
 - Every sound on one track: clips on one track can't overlap.
+
+## Sounds and effects on sound
+
+`set_sound` makes a sound that stays a recipe: with the same id it changes later, in one step. It is an audio clip like any other. For a recording, or a sound you made with another program, use `media_import` and `add_clip`: both work side by side.
+
+| Sound | Params | Point |
+|---|---|---|
+| `impact` | weight (deeper and longer), hard | hit |
+| `whoosh` | duration, bright, pan (1 left to right) | peak |
+| `rise` | duration, bright | peak |
+| `heartbeat` | every (seconds from beat to beat), deep | beat |
+
+`heartbeat` goes on for as long as `duration` says.
+
+- **In time with the picture:** name the place in the shot with `set_moment` and give it as `start`. When the edit moves, the sound goes along.
+- **`point`** puts that point of the sound at `start`: with `peak` a rise ends there, also after you make it longer.
+- **Heavier, longer, brighter:** `set_sound` with the id and only what changes.
+
+**Effects** go on an audio clip with `add_effect`: `phone`, `filter` (low_cut, high_cut in Hz) and `room` (size; it rings on after the clip). Each has `amount`, 0 to 1, which keys can set. A voice that turns into a call: `split_clip` where the phone comes, then `phone` on the second part.
+
+Here `film.toma` is at revision 1, with clip `shot` from 0 and a spoken clip `voice` from 15 to 19 s. The block lands 3 s into the file of `shot`.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"Sounds","ops":[
+  {"op":"set_moment","id":"lands","clip":"shot","source":3},
+  {"op":"set_sound","id":"hit","sound":"impact","track":1,"start":{"moment":"lands"}},
+  {"op":"set_sound","id":"up","sound":"rise","track":2,"start":11,"point":"peak","params":{"duration":3}},
+  {"op":"set_sound","id":"heart","sound":"heartbeat","track":1,"start":"57/5","duration":4,"params":{"every":0.95}},
+  {"op":"split_clip","id":"voice","at":"35/2","new_id":"call"},
+  {"op":"add_effect","clip":"call","effect":"phone","id":"p"}]}
+edit_apply {"project":"film.toma","expected_revision":2,"label":"Heavier and later","ops":[
+  {"op":"set_sound","id":"hit","start":{"moment":"lands","offset":"1/2"},"params":{"weight":0.9}}]}
+```
+
+**One of your own:** read `effect_read` with `impact`, write a file like it and give it to `effect_create`. It is layers of sine, triangle, saw or noise, each with pitch, level, filter, drive, pan, start and every.
+
+**Check:** you can't hear it. `audio_measure` with `tracks` says how loud each one is and where its peak is. Say that nobody has listened yet.
 
 ## Checking your work
 

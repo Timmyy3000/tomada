@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { version as own } from "../../../../package.json";
@@ -350,10 +350,21 @@ describe("updating from inside the app", () => {
     await waitFor(() => expect(installs).toHaveBeenCalledTimes(2));
   });
 
-  it("gets the version before this one as the way back, without a page", async () => {
+  it("gets the version before this one as the way back, and says before that what may not open there", async () => {
     const { user } = await found();
-    await user.click(await screen.findByRole("button", { name: "Download 0.0.9" }));
+    const back = await screen.findByRole("button", { name: "Go back to 0.0.9" });
+    expect(screen.queryByText(/may not open/)).toBeNull();
+    await user.click(back);
+    const asks = screen.getByRole("alertdialog", { name: "Go back to 0.0.9?" });
+    expect(asks).toHaveTextContent(`A project you changed in ${own} may not open in 0.0.9.`);
+    await user.click(within(asks).getByRole("button", { name: "Cancel" }));
+    expect(invoke).not.toHaveBeenCalledWith("open_download", expect.anything());
+    // Settings is still there, and the keyboard where it was.
+    expect(back).toHaveFocus();
+    await user.click(back);
+    await user.click(screen.getByRole("button", { name: "Download 0.0.9" }));
     expect(invoke).toHaveBeenCalledWith("open_download", { version: "0.0.9" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 });
 

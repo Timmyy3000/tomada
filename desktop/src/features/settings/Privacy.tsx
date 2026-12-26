@@ -43,6 +43,10 @@ export function Privacy() {
       <section className={sharingCss.page}>
         {sharing.off && <p role="status">{sharing.off === "test" ? "This is a test version of Tomada. It sends nothing." : `Turned off by a setting on this ${COMPUTER} (TOMADA_TELEMETRY, DO_NOT_TRACK or CI). Tomada sends nothing.`}</p>}
         <SharingSwitches sharing={sharing} explained onChange={choose} />
+        <div>
+          <div className={sharingCss.line}>New versions</div>
+          <p className={sharingCss.help}>Tomada asks GitHub which there are, and sends nothing about you or your projects. It downloads none by itself.</p>
+        </div>
         {(problem === "unsaved" || failed) && (
           <p role="alert" className={styles.problem}>
             {failed ?? UNSAVED}

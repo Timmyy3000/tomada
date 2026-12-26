@@ -45,7 +45,7 @@ And each has `at`, `turn` (degrees: tipped about the axis to the right, turned a
 
 A `color` on a model stands for all of the model's own colours and is multiplied with its picture.
 
-**Single materials of a model** (contract 0.999.0) are changed by their names: `asset_import` answers with `materials`, the names the file has.
+**Single materials of a model** (contract 0.74.0) are changed by their names: `asset_import` answers with `materials`, the names the file has.
 
 ```json
 { "op": "set_scene", "layer": "product", "scene": { "parts": { "cup": {
@@ -62,7 +62,7 @@ The layer's own keys of position, scale, rotation and opacity move the finished 
 
 ## A video on a surface
 
-**Contract 0.999.0.** A film on a phone, a screen or a poster: a part made here takes a `video` where it would take a `picture`.
+**Contract 0.74.0.** A film on a phone, a screen or a poster: a part made here takes a `video` where it would take a `picture`.
 
 ```json
 { "op": "set_scene", "layer": "ad", "scene": { "parts": { "screen": {
@@ -115,4 +115,4 @@ A `.glb` of glTF 2.0: triangles with their materials' colour, metal, roughness, 
 
 Another layer on a part, animation inside models, lights of your own, glass, and one part held by another. Render people, liquids and full realism in a 3D program such as Blender, and import the clip.
 
-An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.999.0 to one with a video in it or one that changes single materials. One that has none is stored as before.
+An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials. One that has none is stored as before.

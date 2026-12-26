@@ -133,11 +133,16 @@ impl Workspace {
 
         let imported = track.style.font.iter().map(|h| store::asset_bytes(&conn, h)).collect::<Result<Vec<_>>>()?;
         let fonts: Vec<&[u8]> = imported.iter().map(Vec::as_slice).chain(crate::captions::bundled(track.style.weight)).collect();
+        let fonts = fonts.iter().map(|b| crate::shape::Font::new(std::sync::Arc::new(b.to_vec()))).collect::<Result<Vec<_>>>()?;
         let mut widths: HashMap<String, f64> = HashMap::new();
-        let mut measure = |text: &str| *widths.entry(text.to_string()).or_insert_with(|| crate::shape::layout(&fonts, &crate::captions::text_at(text, track.style.size, 0.0, 0.0)).map_or(0.0, |l| l.width));
+        let mut letters = crate::letters::Letters::of_words(words.len());
+        let mut measure = |text: &str| *widths.entry(text.to_string()).or_insert_with(|| crate::shape::width(&fonts, &crate::captions::text_at(text, track.style.size, 0.0, 0.0), &mut letters).unwrap_or(0.0));
         // As wide as captions are drawn, and a hair less: words measured one by one are not quite the line.
         let rules = Rules { line: order.line.unwrap_or(LINE), width: 0.9 * 0.99 * state.canvas.width as f64, words: order.words, places: bounds, end: film };
         let made = cueing::make(&words, &taken, &rules, &mut measure);
+        if letters.spent() {
+            return Err(crate::letters::refused());
+        }
         if made.is_empty() {
             return Err(Error::new(Code::InvalidRequest, "no captions to make: there are captions over all that is said here. With replace: true they are taken out and made anew"));
         }

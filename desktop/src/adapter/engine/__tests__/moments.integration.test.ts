@@ -61,6 +61,12 @@ describe.skipIf(!BIN)("moments in the engine (TOMADA_MCP)", { timeout: 60_000 },
     await change([{ op: "set_moment", id: "boom", at: "4" }]);
     expect(seq.moments).toEqual([{ id: "boom", at: 4 * fps }]);
     expect(layer()).toMatchObject({ start: 5 * fps, tied: [{ at: 5.5 * fps, moment: "boom" }] });
+    // By hand on the ruler it is the same.
+    seq = (await client.applyEdit(id, { type: "moveMoments", ids: ["boom"], at: 2 * fps + 7 })).sequence;
+    expect(seq.moments).toEqual([{ id: "boom", at: 2 * fps + 7 }]);
+    expect(layer()).toMatchObject({ start: 3 * fps + 7, tied: [{ at: 3.5 * fps + 7, moment: "boom" }] });
+    seq = (await client.applyEdit(id, { type: "moveMoments", ids: ["boom"], at: 4 * fps })).sequence;
+    expect(layer()).toMatchObject({ start: 5 * fps, tied: [{ at: 5.5 * fps, moment: "boom" }] });
     // Begins half a second later: its way in goes along.
     await edit({ do: "trim", edge: "start", by: fps / 2 });
     expect(layer()).toMatchObject({ start: 5.5 * fps, end: 9 * fps, tied: [{ at: 6 * fps, moment: "boom" }] });
