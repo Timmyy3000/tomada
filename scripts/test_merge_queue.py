@@ -220,8 +220,8 @@ class Trial(unittest.TestCase):
             self.assertEqual(w.next(f"desktop/src/{op}.ts"), f'return this.olderThan("{new}") ? OLD : null; // ({new})')
             self.assertEqual(w.next(f"scripts/{op}.py"), f"FIRST = (0, {new[2:4]}, 0)\nOTHER = (10, 999, 0)")
         self.assertIn("0.70.0", w.next("desktop/engine-pin.json"))
-        self.assertEqual(w.git("cat-file", "-p", "origin/next:tests/A.rs"), 'assert_eq!(v, "0.73.0");')
         w.git("checkout", "-q", "--detach", "origin/next")
+        self.assertEqual((w.work / "tests/A.rs").read_bytes(), b'assert_eq!(v, "0.73.0");\r\n')
         self.assertEqual(mq.open_in(w.work), [])
 
     def test_a_number_that_cannot_be_given_keeps_the_branch_out(self):

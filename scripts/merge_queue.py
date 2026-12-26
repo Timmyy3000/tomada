@@ -219,9 +219,10 @@ class Repo:
             if theirs != OPEN:
                 raise Clash(f"{name} has {OPEN}, and the branch doesn't raise the contract in {CONTRACT}")
             path = self.folder / name
-            text = path.read_text(encoding="utf-8", errors="surrogateescape")
+            # As bytes, as reading it as text would change the ends of its lines.
+            text = path.read_bytes().decode("utf-8", "surrogateescape")
             text = OPEN_PARTS.sub(lambda m: m[1].join(["0", new.split(".")[1]]) + m[2] + "0", re.sub(rf"(?<![\d.]){re.escape(OPEN)}(?!\d)", new, text))
-            path.write_text(text, encoding="utf-8", errors="surrogateescape", newline="")
+            path.write_bytes(text.encode("utf-8", "surrogateescape"))
         left = self.open()
         if left:
             raise Clash(f"{OPEN} is still in {', '.join(left)}")
