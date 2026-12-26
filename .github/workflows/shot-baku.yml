@@ -1,0 +1,61 @@
+name: Shot Baku
+
+# A trial, not part of Tomada: Baku as the tool that makes a shot, on computers without a graphics card.
+on:
+  push:
+    branches: [ci/shot-trial]
+    paths: [trials/shot/baku.py, trials/shot/cup.js]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shot-baku
+  cancel-in-progress: true
+
+jobs:
+  baku:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+        what: [measure, safety]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Fetch, check, unpack
+        run: |
+          python=$(command -v python3 || command -v python)
+          echo "BA=$("$python" trials/shot/baku.py fetch "$RUNNER_TEMP/baku" | tr -d '\r')" >> "$GITHUB_ENV"
+          echo "PYTHON=$python" >> "$GITHUB_ENV"
+      - name: Every socket it opens, seen from outside
+        if: ${{ runner.os == 'Linux' && matrix.what == 'measure' }}
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y -qq strace > /dev/null
+          mkdir -p "$RUNNER_TEMP/s/home"
+          export HOME="$RUNNER_TEMP/s/home" BAKU_RUNTIME_DIR="$RUNNER_TEMP/s/run" BAKU_GPU=0
+          strace -f -qq -e trace=socket,connect,execve -o "$RUNNER_TEMP/calls" "$BA" --session s session.reset --params '{"width":64,"height":64}'
+          "$BA" --session s session.shutdown
+          sleep 1
+          echo "network sockets: $(grep -c 'AF_INET' "$RUNNER_TEMP/calls" || true)"; grep -o 'socket(AF_[A-Z0-9]*' "$RUNNER_TEMP/calls" | sort | uniq -c; grep execve "$RUNNER_TEMP/calls" | cut -c1-160
+          find "$HOME" | head
+      - name: ${{ matrix.what }}
+        run: |
+          "$PYTHON" trials/shot/baku.py ${{ matrix.what }} "$BA" "$RUNNER_TEMP/b"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: baku-${{ matrix.what }}-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/baku/fetched.json
+            ${{ runner.temp }}/b/*.json
+            ${{ runner.temp }}/b/pictures/*/*.png
+            ${{ runner.temp }}/b/*/work/frames/*.png
+          retention-days: 7

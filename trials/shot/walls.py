@@ -2,6 +2,8 @@
 
     python walls.py [--read <folder>]... --write <folder> -- <command>...
 
+WALLS_SOCKETS=1 lets a program talk to its own parts through socket files, as Baku has to.
+
 Linux: Landlock for files, seccomp for every kind of socket. Mac: sandbox-exec. Windows: an AppContainer in a job.
 A trial of what each system lets a program do for another without a password or an install.
 """
@@ -45,7 +47,10 @@ def linux(read, write, command):
     arch, socket = {"x86_64": (0xC000003E, 41), "aarch64": (0xC00000B7, 198)}[os.uname().machine]
     load, equal, above, give = 0x20, 0x15, 0x35, 0x06
     allow, refuse = 0x7FFF0000, 0x00050000 | 1
+    own = os.environ.get("WALLS_SOCKETS")
     steps = [(load, 0, 0, 4), (equal, 1, 0, arch), (give, 0, 0, refuse), (load, 0, 0, 0), (above, 3, 0, 0x40000000), (equal, 2, 0, socket), (equal, 1, 0, 425), (give, 0, 0, allow), (give, 0, 0, refuse)]
+    if own:
+        steps = [*steps[:4], (above, 4, 0, 0x40000000), (equal, 3, 0, 425), (equal, 0, 3, socket), (load, 0, 0, 16), (equal, 1, 0, 1), (give, 0, 0, refuse), (give, 0, 0, allow)]
     code = ctypes.create_string_buffer(b"".join(struct.pack("HBBI", *s) for s in steps))
 
     class Program(ctypes.Structure):
@@ -62,11 +67,12 @@ def mac(read, write, command):
         return " ".join(f'(subpath "{os.path.realpath(p)}")' for p in paths)
 
     graphics = '(allow iokit-open)(allow mach-lookup (global-name "com.apple.MTLCompilerService") (global-name-prefix "com.apple.gpu"))(allow file-read* (subpath "/private/var/db/CVMS"))' if os.environ.get("WALLS_GRAPHICS") else ""
+    sockets = f"(allow network-bind network-outbound network-inbound (subpath \"{os.path.realpath(write)}\"))(allow system-socket)" if os.environ.get("WALLS_SOCKETS") else ""
     profile = f"""(version 1)(deny default)(import "/System/Library/Sandbox/Profiles/bsd.sb")
 (allow process-fork)(allow signal (target same-sandbox))(allow sysctl-read)(allow file-read-metadata)
 (allow process-exec file-read* file-map-executable {under([*read, "/usr/lib", "/usr/bin", "/bin", "/System", "/Library/Frameworks", "/Library/Fonts"])})
 (allow file-read* file-write* {under([write])}){graphics}
-(deny network*)"""
+(deny network*){sockets}"""
     os.execv("/usr/bin/sandbox-exec", ["sandbox-exec", "-p", profile, *command])
 
 

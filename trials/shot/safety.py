@@ -77,8 +77,14 @@ for kind in programs:
             f.unlink()
         own, code, took, words = go(name, kind, walls, "nosy.py", "plan.json", "answer.json")
         time.sleep(2)
+        # Sending says nothing about arriving: some walls swallow it.
+        udp.setblocking(False)
+        try:
+            arrived = udp.recv(99) == b"here"
+        except BlockingIOError:
+            arrived = False
         answer = own / "answer.json"
-        said[name] = {"answers": json.loads(answer.read_text()) if answer.exists() else f"none, ended with {code}: {words}", "written_in_home": sorted(f.name for f in bait.glob("written*"))}
+        said[name] = {"answers": json.loads(answer.read_text()) if answer.exists() else f"none, ended with {code}: {words}", "udp_arrived": arrived, "written_in_home": sorted(f.name for f in bait.glob("written*"))}
         if kind == "blender":
             for engine in ("settings", "eevee"):
                 own, code, took, words = go(f"{name}-{engine}", kind, walls, "cup.py", f"{engine}.json", "frames", "12", "12", graphics=engine == "eevee")

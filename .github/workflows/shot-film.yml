@@ -5,6 +5,7 @@ name: Shot film
 on:
   push:
     branches: [ci/shot-trial]
+    paths: [trials/shot/film.py]
 
 permissions:
   contents: read
