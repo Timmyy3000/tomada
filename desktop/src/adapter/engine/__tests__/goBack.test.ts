@@ -173,6 +173,19 @@ it("makes a whole request again with one Redo, and takes it back edit by edit", 
   expect(moved()).toEqual([30, 0, 0, 0]);
 });
 
+it("goes to the first edit of a request taken back as one, not to all of it", async () => {
+  const { s, move, moved, undoAll, client } = await opened();
+  client.showing("p.toma");
+  const a = await move("a");
+  await move("b");
+  await move("c");
+  undoAll(3);
+  await s().syncExternal();
+  expect(moved()).toEqual([0, 0, 0, 0]);
+  expect(await s().goTo(a, "“Moved a”")).toBe(true);
+  expect(moved()).toEqual([30, 0, 0, 0]);
+});
+
 it("offers to bring back only what leaves the new edit in the film, and says what else it did when asked", async () => {
   const { s, move, moved } = await opened();
   await move("a");

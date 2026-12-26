@@ -1070,7 +1070,11 @@ export class EngineClient implements TomadaClient {
       if (this.historyOf(p).canRedo) await this.steps(p).catch(() => null);
       // Redo makes the step of the newest undo again. Only when that is this very one is it the same as going there.
       if (p.history.canRedo && nextRedo(this.visits.get(p.rel)!.rows, p.head)?.edit === revision) {
+        const from = p.head;
         const r = await this.redoNow(projectId);
+        const now = this.open.get(projectId) ?? p;
+        // With all of a request made again it is further on: it goes back from there.
+        if (r && now.head > from + 1) return (await this.restore(projectId, now, revision, this.newId())) ?? { ...r, redone: true };
         if (r) return { ...r, redone: true };
       }
       return this.restore(projectId, p, revision, this.newId());
