@@ -1,0 +1,76 @@
+# 3D scenes
+
+**Contract 0.68.0.** A 3D scene is a layer: a camera, light, a ground, and things that stand on it. Where there is nothing it is clear, so it lies between footage and titles like any other layer, and has their times, groups, keys, effects and undo.
+
+```json
+[
+  { "op": "set_scene", "layer": "product", "scene": {
+      "camera": { "eye": [0.8, 1.6, 5], "at": [0, 0.5, 0], "fov": 30 },
+      "ground": { "kind": "shadow" },
+      "parts": { "cup": { "model": "<hash of cup.glb>", "color": "#f3efe6" } } } },
+  { "op": "set_layer", "layer": "product", "start": 1, "duration": 4 },
+  { "op": "set_keyframes", "layer": "product", "property": "scene", "param": "cup.turn",
+    "keys": [{ "at": 0, "value": [0, 0, 0] }, { "at": 4, "value": [0, 180, 0], "ease": "smooth" }] }
+]
+```
+
+`set_scene` is laid over what the scene is now: what it does not name stays, and `null` takes a part or a value away. `{ "parts": { "cup": { "color": "#1d4ed8" } } }` makes the cup blue. The keys of a part that is taken away go with it. One undo brings back both.
+
+## What a scene holds
+
+Lengths are in units of the scene's own: y is up, z comes towards the viewer. Models and shapes stand on the ground, y = 0, with their middle at `at`.
+
+| | |
+| --- | --- |
+| `camera` | `eye` and `at`, points; left out, everything is in view. `fov`, 1 to 120 degrees from top to bottom, 30 by default. `blur`, how wide the lens is open: 0 keeps all sharp, 0.02 is a soft background for things about 1 high. `at` is what is sharp. |
+| `light` | A photo studio: `strength` (1), `color`, and `turn`, degrees it is turned round the scene. A large light up on the left casts the shadows. |
+| `ground` | `kind`: `none`, `shadow` (the shadow alone, on what is below the layer) or `table`, a round slab that glows and mirrors a little, with `size`, from its middle to its edge, and `color`. |
+| `parts` | Up to 64, each by a name of its own. |
+
+A part is exactly one of these:
+
+| | |
+| --- | --- |
+| `model` | The hash of a `.glb` from `asset_import` with `kind` `model`. Its longest side is made 1. |
+| `word`, `font` | Up to 64 characters, one em being 1, `depth` deep. The font by name, as in `add_text`, or by hash. |
+| `outline` | SVG path data, `depth` deep. A hole goes round the other way than what it is in, as always in SVG. Its longest side is made 1. |
+| `profile` | 2 to 256 points `[radius, height]`, turned round the upright axis: a cup, a vase, a lamp. |
+| `shape`, `size` | `box`, `ball` or `cylinder`, so wide, high and deep. |
+
+And each has `at`, `turn` (degrees: tipped about the axis to the right, turned about the upright one, rolled about the one to the viewer), `scale`, `color`, `metal`, `rough` and `coat` from 0 to 1, and `glow` from 0 to 10. `round` is the radius of the edges, `corner` that of a box's four upright ones. `picture`, the hash of an imported PNG, lies over front and back; with `glow` it is a screen, shown as it is.
+
+A `color` on a model stands for the model's own colours and is multiplied with its picture.
+
+## Keys
+
+`property` is `scene`, and `param` names the thing and its value: `camera.eye`, `camera.at`, `camera.fov`, `camera.blur`, `light.strength`, `light.turn`, `light.color`, `ground.color`, and of a part `at`, `turn`, `scale`, `color`, `metal`, `rough`, `coat` and `glow`. Points and turns are three numbers, `[x, y, z]`. Times and easings are those of every key, [moments](moments.md) too.
+
+The layer's own keys of position, scale, rotation and opacity move the finished picture on the canvas. It is drawn at the size it then has, so it stays sharp. [`set_shutter`](effects-keyframes-transitions.md#motion-blur) on the layer blurs what moves in the scene; what the layer's own keys move is not blurred with it.
+
+## How it is drawn
+
+A frame is the mean of 32 simple looks at the scene. Each is taken from another point of the lens and the pixel, with another point of the key light and another direction of the sky. So shadows are soft, corners are darker where less light comes, edges are smooth, and nothing is noisy. It isn't path tracing: things mirror the studio and the table, not each other, and nothing is seen through glass.
+
+- **Always the same.** Which looks are taken depends on their number alone, and what is seen on the project and the frame's time. A frame is the same in any order, alone, in a range, and after a restart. As with every other frame, the same bytes are promised for the same graphics card and driver.
+- **Preview and export are one picture.** While playing, frames are left out when the card can't keep up, as with other heavy frames; none is drawn with fewer looks.
+- **Each look is a piece of work of its own** for the graphics card, so other programs get their turn in between.
+- A scene that stands still is drawn once.
+
+**Speed.** With `TOMADA_TIMING=1` the engine says how long one look takes, as `card: one look at a 3D scene`; a frame takes 32 of them. It hasn't been measured on a graphics card yet. On Mesa's software renderer a look at 1080p takes between a tenth and a third of a second.
+
+## Models
+
+A `.glb` of glTF 2.0: triangles with their materials' colour, metal, roughness, bumps and glow, and PNG or JPEG pictures inside the file. The model is stored in the project, so it goes where the project goes.
+
+- At most 16 MB a file. A scene, all its parts together: 1,000,000 triangles and 3,000,000 corners in 1,000 pieces, and pictures of 80 million pixels, as they are used. Those in a model may have 8192 pixels a side and are used at up to 2048, a `picture` of your own at up to 4096.
+- One model in several places is read and kept once.
+- Refused: compressed geometry (Draco, meshopt), KTX2 pictures, sparse accessors.
+- Not shown: animation, skins and morphs, lights and cameras in the file, clear materials.
+
+**A file from somewhere else** can only be refused. Every place in it is checked before it is read, what it asks for is counted before room is made, nothing in it is run, and links to other files or the web aren't followed.
+
+## Not yet
+
+A video or another layer on a part, animation inside models, lights of your own, glass, and one part held by another. Render people, liquids and full realism in a 3D program such as Blender, and import the clip.
+
+An engine before 0.68.0 answers `newer_format` to a project that has a scene. One that has none is stored as before.

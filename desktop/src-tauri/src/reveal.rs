@@ -78,6 +78,19 @@ pub fn open_release_page(version: String) -> Result<(), String> {
     os::browse(&release_page(&version)?)
 }
 
+/// The installer of a release for this computer, as the release names it.
+fn installer(version: &str) -> Result<String, String> {
+    let page = release_page(version)?;
+    let file = if cfg!(target_os = "macos") { "aarch64.dmg" } else { "x64-setup.exe" };
+    Ok(format!("{}/Tomada_{version}_{file}", page.replacen("/releases/tag/", "/releases/download/", 1)))
+}
+
+/// Has the person's own browser download the installer of a release, for a Tomada that can't update itself.
+#[tauri::command(async)]
+pub fn open_download(version: String) -> Result<(), String> {
+    os::browse(&installer(&version)?)
+}
+
 #[cfg(windows)]
 mod os {
     use std::ffi::c_void;
@@ -205,7 +218,7 @@ mod os {
 
 #[cfg(test)]
 mod tests {
-    use super::{inside, release_page, video};
+    use super::{inside, installer, release_page, video};
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -307,8 +320,11 @@ mod tests {
     #[test]
     fn only_the_page_of_a_release_opens() {
         assert_eq!(release_page("0.4.2").unwrap(), "https://github.com/Timmyy3000/tomada/releases/tag/v0.4.2");
+        let file = if cfg!(target_os = "macos") { "Tomada_0.4.2_aarch64.dmg" } else { "Tomada_0.4.2_x64-setup.exe" };
+        assert_eq!(installer("0.4.2").unwrap(), format!("https://github.com/Timmyy3000/tomada/releases/download/v0.4.2/{file}"));
         for v in ["", "0.4", "0.4.2.1", "v0.4.2", "0.4.2/../../x", "0.4.x", "0..2", "0.4.123456", "0.4.2 ", "file:///c:/x.exe", "\u{0660}.4.2"] {
             assert!(release_page(v).is_err(), "{v:?}");
+            assert!(installer(v).is_err(), "{v:?}");
         }
     }
 

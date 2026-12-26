@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { Captions, Layers, MousePointer2, Settings, Shapes, Type } from "lucide-react";
+import { Captions, Layers, MousePointer2, Settings } from "lucide-react";
+import { LayerIcon, mainly, whatMainly } from "../../components/LayerIcon";
 import { MenuItem } from "../../components/Menu";
 import { cuesOf } from "../../domain/captions";
 import { clipName } from "../../domain/clips";
@@ -56,9 +57,8 @@ export function NothingSelected({ project }: { project: Project }) {
           <Items label="Under the playhead">
             {cue && <Item icon={<Captions size={15} aria-hidden />} name={cue.text} detail="Caption" onClick={() => s().selectCue(cue.id)} />}
             {layers.map((b) => {
-              const text = b.layers.some((l) => l.kind === "text");
-              const Icon = b.items && !b.layers.every((l) => l.kind === "text") ? Layers : text ? Type : Shapes;
-              return <Item key={b.key} icon={<Icon size={15} aria-hidden />} name={b.label} detail={b.items ? "Group" : text ? "Text" : "Graphic"} onClick={() => s().selectLayers(b.layers.map((l) => l.id), b.key)} />;
+              const group = b.items && !b.layers.every((l) => l.kind === "text");
+              return <Item key={b.key} icon={group ? <Layers size={15} aria-hidden /> : <LayerIcon of={mainly(b.layers)} size={15} />} name={b.label} detail={b.items ? "Group" : whatMainly(b.layers)} onClick={() => s().selectLayers(b.layers.map((l) => l.id), b.key)} />;
             })}
             {clips.map((c) => {
               const { kind, Icon } = clipKind(project, c);

@@ -40,6 +40,7 @@ mod live;
 mod parts;
 mod cueing;
 mod sheet;
+mod shots;
 mod speech;
 mod start;
 mod tightening;
@@ -1348,6 +1349,16 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
             }
             (None, None) => field(&mut h, "layer", &layer.stored),
         }
+        if let Laid::Scene(laid, _) = &layer.laid {
+            if laid.moves() {
+                if let Some(solid) = layer.solid(Some(frame), &plan.lifted)? {
+                    field(&mut h, "scene at that time", &solid.key);
+                }
+            }
+        }
+        if layer.figure.is_some() {
+            field(&mut h, "its parts at frame", &frame.to_le_bytes());
+        }
         let smear = layer.smear(frame, &plan.carried)?;
         if !smear.is_empty() {
             field(&mut h, "while the shutter is open", &smear.iter().flatten().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
@@ -1364,6 +1375,9 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
     }
     for cue in scene.captions.iter().filter(|c| c.covers(frame)) {
         field(&mut h, "caption", &cue.stored);
+        if let Some(words) = &cue.laid.spoken {
+            field(&mut h, "caption's words", &words.state(&cue.spoken, frame, cue.rate).iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+        }
         let faded = scene.cue_fade(cue, frame, plan)?;
         if faded < 1.0 {
             field(&mut h, "caption faded", &faded.to_le_bytes());
@@ -1457,6 +1471,14 @@ fn glyphs(lines: &[crate::shape::Line]) -> Vec<&crate::text::Shape> {
     lines.iter().flat_map(|l| l.glyphs.iter().map(|g| &g.shape)).collect()
 }
 
+/// The first frame of each word of a cue whose look goes by them.
+fn spoken_frames(tl: &Timeline, cue: &crate::contract::Cue, style: &CaptionStyle) -> Result<Vec<i64>> {
+    if crate::captions::look(style).is_none() {
+        return Ok(Vec::new());
+    }
+    Ok(crate::spoken::starts(cue)?.into_iter().map(|w| crate::spoken::frame(cue, w, tl.frame_rate)).collect())
+}
+
 /// A cue laid out, on output frames `first .. end`.
 struct CueDrawn {
     first: i64,
@@ -1466,9 +1488,38 @@ struct CueDrawn {
     stored: Vec<u8>,
     /// The group it is in, which it fades with.
     group: Option<String>,
+    /// The frames its words are spoken from, when its look goes by them, and frames a second.
+    spoken: Vec<i64>,
+    rate: f64,
 }
 
 impl CueDrawn {
+    /// Its words at a frame, when they are drawn one by one.
+    fn shown(&self, frame: Option<i64>) -> Option<crate::spoken::Shown<'_>> {
+        Some(self.laid.spoken.as_ref()?.at(&self.spoken, frame?, self.rate))
+    }
+
+    /// The picture that [`CueDrawn::shown`] is, over `over` pictures: as [`CueDrawn::groups`].
+    fn spoken_groups<'a>(&'a self, shown: &'a crate::spoken::Shown<'a>, over: usize) -> Vec<Group<'a>> {
+        use crate::spoken::Inks;
+        let paints = |all: &'a [Inks<'a>]| all.iter().map(|i| match i {
+            Inks::Lying(shapes, color) => Paint { shapes: shapes.clone(), color: *color, even_odd: false, ..Default::default() },
+            Inks::Made(shapes, color) => Paint { shapes: shapes.iter().collect(), color: *color, even_odd: false, ..Default::default() },
+        }).collect::<Vec<_>>();
+        let mut out = Vec::new();
+        if let Some(backing) = &self.laid.backing {
+            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: [0.0, 0.0, 0.0, 0.6], even_odd: false, ..Default::default() }], blur: 0.0, over, looks: None, smear: Vec::new(), solid: None });
+        }
+        if !shown.shadow.is_empty() {
+            let looks = Looks { steps: Vec::new(), place: look::Place::whole(0, 0), fade: 0.5, blend: Default::default() };
+            out.push(Group { paints: paints(&shown.shadow), blur: self.laid.softness(), over, looks: Some(looks), smear: Vec::new(), solid: None });
+        }
+        if !shown.ink.is_empty() {
+            out.push(Group { paints: paints(&shown.ink), blur: 0.0, over, looks: None, smear: Vec::new(), solid: None });
+        }
+        out
+    }
+
     fn covers(&self, frame: i64) -> bool {
         self.first <= frame && frame < self.end
     }
@@ -1480,19 +1531,19 @@ impl CueDrawn {
         let shade = [0.0, 0.0, 0.0, 0.6];
         let mut out = Vec::new();
         if let Some(backing) = &self.laid.backing {
-            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false, ..Default::default() }], blur: 0.0, over, looks: None, smear: Vec::new() });
+            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false, ..Default::default() }], blur: 0.0, over, looks: None, smear: Vec::new(), solid: None });
         }
         if !self.laid.shadow.is_empty() {
-            out.push(Group { paints: vec![Paint { shapes: self.laid.shadow.iter().collect(), color: [0.0, 0.0, 0.0, 0.5], even_odd: false, ..Default::default() }], blur: self.laid.softness(), over, looks: None, smear: Vec::new() });
+            out.push(Group { paints: vec![Paint { shapes: self.laid.shadow.iter().collect(), color: [0.0, 0.0, 0.0, 0.5], even_odd: false, ..Default::default() }], blur: self.laid.softness(), over, looks: None, smear: Vec::new(), solid: None });
         }
         if !cast.is_empty() {
             // Outlines lie over each other. Laid black and faded as one, their shadow is as dark there as anywhere.
             let looks = Looks { steps: Vec::new(), place: look::Place::whole(0, 0), fade: 0.5, blend: Default::default() };
-            out.push(Group { paints: vec![Paint { shapes: cast.iter().collect(), color: [0.0, 0.0, 0.0, 1.0], even_odd: false, ..Default::default() }], blur: self.laid.softness(), over, looks: Some(looks), smear: Vec::new() });
+            out.push(Group { paints: vec![Paint { shapes: cast.iter().collect(), color: [0.0, 0.0, 0.0, 1.0], even_odd: false, ..Default::default() }], blur: self.laid.softness(), over, looks: Some(looks), smear: Vec::new(), solid: None });
         }
         let letters = Paint { shapes: glyphs(&self.laid.lines), color: rgba(self.laid.color, 1.0), even_odd: false, ..Default::default() };
         let outline = (!self.laid.outline.is_empty()).then(|| Paint { shapes: self.laid.outline.iter().collect(), color: rgba(self.laid.outline_color, 1.0), even_odd: false, ..Default::default() });
-        out.push(Group { paints: outline.into_iter().chain([letters]).collect(), blur: 0.0, over, looks: None, smear: Vec::new() });
+        out.push(Group { paints: outline.into_iter().chain([letters]).collect(), blur: 0.0, over, looks: None, smear: Vec::new(), solid: None });
         out
     }
 }
@@ -1502,6 +1553,7 @@ enum Laid {
     Title(text::Layout),
     Text(shape::Line),
     Vector(svg::Doc, Vec<svg::Placed>),
+    Scene(crate::solid::Laid, Canvas),
 }
 
 struct Drawn {
@@ -1511,6 +1563,8 @@ struct Drawn {
     color: [f32; 4],
     /// Present when the layer has a motion and the project a timeline.
     rig: Option<Rig>,
+    /// What the parts of its drawing do, on a timeline.
+    figure: Option<crate::figure::Rig>,
     /// What its text comes to over time, on a timeline, when that changes.
     telling: Option<Telling>,
     /// When the layer is on screen. `None`: at every frame.
@@ -1604,8 +1658,26 @@ impl Drawn {
         self.poser.as_ref().filter(|p| p.keyed()).map(|p| p.at_but(frame, lifted)).transpose()
     }
 
+    /// The 3D scene it is, as it is drawn at an output frame, or at rest. `None`: it is none, or does not show.
+    fn solid(&self, frame: Option<i64>, lifted: &[String]) -> Result<Option<Arc<crate::solid::draw::Frame>>> {
+        let Laid::Scene(laid, _) = &self.laid else { return Ok(None) };
+        let (t, pose, open) = match (frame, &self.poser) {
+            (Some(k), _) if !self.covers(k) => return Ok(None),
+            (Some(k), Some(poser)) => (poser.seconds(k)?, self.pose_in(k, lifted)?, poser.open()),
+            _ => (Time::ZERO, None, None),
+        };
+        if pose.is_some_and(|p| p.flat()) {
+            return Ok(None);
+        }
+        laid.frame(t, open, pose.map_or(svg::IDENTITY, |p| p.map())).map(|f| Some(Arc::new(f)))
+    }
+
     /// Where it is while the shutter is open: see [`Poser::smear`].
     fn smear(&self, frame: i64, carried: &[String]) -> Result<Vec<svg::Affine>> {
+        // A scene has its own shutter, for what moves in it.
+        if matches!(self.laid, Laid::Scene(..)) {
+            return Ok(Vec::new());
+        }
         self.poser.as_ref().filter(|p| p.keyed() && self.covers(frame)).map_or(Ok(Vec::new()), |p| p.smear(frame, carried))
     }
 
@@ -1617,13 +1689,20 @@ impl Drawn {
 
     /// Whether the layer is not the same at every frame it is on screen.
     fn changes(&self) -> bool {
-        self.rig.is_some() || self.telling.is_some() || self.poser.as_ref().is_some_and(|p| p.keyed())
+        self.rig.is_some() || self.figure.is_some() || self.telling.is_some() || self.poser.as_ref().is_some_and(|p| p.keyed()) || matches!(&self.laid, Laid::Scene(laid, _) if laid.moves())
     }
 
     /// What the layer's effects do at an output frame, or at rest. `None`: it
     /// has none, or is not on screen.
     fn looks(&self, frame: Option<i64>, files: &look::Files, lifted: &[String]) -> Result<Option<Looks>> {
-        let Some(stack) = &self.stack else { return Ok(None) };
+        let Some(stack) = &self.stack else {
+            // The opacity of a scene comes after it is drawn, as with effects.
+            let faded = match (&self.laid, frame) {
+                (Laid::Scene(..), Some(k)) if self.covers(k) => self.pose_in(k, lifted)?.map(|p| p.opacity).filter(|o| *o < 1.0),
+                _ => None,
+            };
+            return Ok(faded.map(|o| Looks { steps: Vec::new(), place: look::Place::whole(0, 0), fade: o as f32, blend: Default::default() }));
+        };
         let (at, pose) = match (frame, &self.poser) {
             (Some(frame), _) if !self.covers(frame) => return Ok(None),
             (Some(frame), Some(poser)) => (Some(poser.seconds(frame)?), self.pose_in(frame, lifted)?),
@@ -1643,6 +1722,7 @@ impl Drawn {
         match &self.laid {
             Laid::Title(l) => vec![Paint { shapes: l.shapes.iter().collect(), color: self.color, even_odd: false, ..Default::default() }],
             Laid::Text(l) => vec![Paint { shapes: l.glyphs.iter().map(|g| &g.shape).collect(), color: self.color, even_odd: false, ..Default::default() }],
+            Laid::Scene(..) => Vec::new(),
             Laid::Vector(_, paths) => paths
                 .iter()
                 .flat_map(|p| {
@@ -1683,7 +1763,7 @@ impl Drawn {
         }
         let keyed = self.pose_in(frame, lifted)?;
         let told = self.told(frame)?;
-        if self.rig.is_none() && keyed.is_none() && told.is_none() {
+        if self.rig.is_none() && self.figure.is_none() && keyed.is_none() && told.is_none() {
             return Ok(None);
         }
         if keyed.is_some_and(|p| p.flat()) {
@@ -1735,6 +1815,29 @@ impl Drawn {
                 let view = view(trims.as_ref().and_then(|(_, pose)| pose.blur));
                 let mut out = Vec::new();
                 let mut making = svg::Making::frame();
+                if let Some(figure) = &self.figure {
+                    let at = figure.at(self.poser.as_ref().expect("on a timeline").seconds(frame)?)?;
+                    let whole = keyed.map_or(svg::IDENTITY, |p| p.map());
+                    for (i, (p, at)) in paths.iter().zip(&at).enumerate() {
+                        let map = svg::compose(whole, at.map);
+                        let size = map[0].hypot(map[1]).max(map[2].hypot(map[3]));
+                        if size <= 0.0 || at.opacity <= 0.0 {
+                            continue;
+                        }
+                        let made = |shape, ink: &svg::Painted, opacity: f64, even_odd| {
+                            let (color, brush) = painted(ink, opacity * at.opacity * alpha);
+                            Made { shapes: vec![shape], color, even_odd, brush: brush.map(|b| b.moved(map)), folds: p.folds.clone() }
+                        };
+                        if let Some(fill) = &p.fill {
+                            out.push(made(p.fill_through(at.cmds.as_deref(), map, size, view, &mut making)?, fill, p.opacity, p.even_odd));
+                        }
+                        if let Some((s, ink)) = p.stroke.as_ref().and_then(|s| Some((s, s.ink.as_ref()?))) {
+                            let own = trims.as_ref().and_then(|(rig, pose)| rig.paths.iter().position(|at| *at == i).map(|n| pose.states[n].fraction));
+                            out.push(made(p.stroke_through(at.cmds.as_deref(), map, size, at.trim * own.unwrap_or(1.0), view, &mut making)?, ink, s.opacity, false));
+                        }
+                    }
+                    return Ok(Some(Posed { made: out, blur: trims.and_then(|(_, pose)| pose.blur).unwrap_or(0.0) }));
+                }
                 for (i, p) in paths.iter().enumerate() {
                     // A gradient goes where its path goes.
                     let made = |shape, ink: &svg::Painted, opacity: f64, even_odd| {
@@ -1758,6 +1861,7 @@ impl Drawn {
                 }
                 Posed { made: out, blur: trims.and_then(|(_, pose)| pose.blur).unwrap_or(0.0) }
             }
+            (_, _, Laid::Scene(..)) => Posed { made: Vec::new(), blur: 0.0 },
             _ => unreachable!("a rig is built for its own kind of layer"),
         }))
     }
@@ -1790,6 +1894,7 @@ impl Drawn {
             (Laid::Title(l), _) => l.line_box,
             (Laid::Text(l), _) => l.line_box,
             (Laid::Vector(doc, _), Layer::Vector(v)) => svg::view_rect(doc, v.x, v.y, v.scale),
+            (Laid::Scene(_, canvas), _) => Rect { x0: 0.0, y0: 0.0, x1: canvas.width as f64, y1: canvas.height as f64 },
             _ => unreachable!("a layer is laid out as its own kind"),
         }
     }
@@ -1801,6 +1906,7 @@ impl Drawn {
         match &self.laid {
             Laid::Title(l) => vec![Paint { shapes: l.shapes.iter().collect(), color: MASK, even_odd: false, ..Default::default() }],
             Laid::Text(l) => vec![Paint { shapes: l.glyphs.iter().enumerate().filter(|(i, _)| wanted(*i)).map(|(_, g)| &g.shape).collect(), color: MASK, even_odd: false, ..Default::default() }],
+            Laid::Scene(..) => Vec::new(),
             Laid::Vector(_, paths) => paths
                 .iter()
                 .enumerate()
@@ -1843,8 +1949,8 @@ impl Scene {
         seated.sort_by_key(|(_, seat)| *seat);
         let boxed = |i: usize| -> Result<Option<Rect>> {
             let layer = &self.layers[i];
-            // Nor where it is while the shutter is open.
-            if layer.stack.is_some() || !frame.map_or(Ok(Vec::new()), |k| layer.smear(k, &[]))?.is_empty() {
+            // Nor where it is while the shutter is open, nor how far the shadows of a scene go.
+            if layer.stack.is_some() || matches!(layer.laid, Laid::Scene(..)) || !frame.map_or(Ok(Vec::new()), |k| layer.smear(k, &[]))?.is_empty() {
                 return Ok(None);
             }
             let empty = Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 };
@@ -1890,6 +1996,11 @@ impl Scene {
         self.layers.iter().map(|l| l.looks(frame, &self.files, lifted)).collect()
     }
 
+    /// Per layer, the 3D scene it is at `frame`.
+    fn solids(&self, frame: Option<i64>, lifted: &[String]) -> Result<Vec<Option<Arc<crate::solid::draw::Frame>>>> {
+        self.layers.iter().map(|l| l.solid(frame, lifted)).collect()
+    }
+
     /// Per layer, where it is while the shutter is open at `frame`.
     fn smears(&self, frame: Option<i64>, carried: &[String]) -> Result<Vec<Vec<svg::Affine>>> {
         self.layers.iter().map(|l| frame.map_or(Ok(Vec::new()), |k| l.smear(k, carried))).collect()
@@ -1897,19 +2008,20 @@ impl Scene {
 
     /// Everything to paint, in drawing order: each layer as made, or at rest,
     /// over as many pictures as its seat says. A layer without one is behind a clip.
-    fn groups<'a>(&'a self, made: &'a [Option<Posed>], looks: Vec<Option<Looks>>, smears: Vec<Vec<svg::Affine>>, seats: &[Option<usize>]) -> Vec<Group<'a>> {
+    fn groups<'a>(&'a self, made: &'a [Option<Posed>], looks: Vec<Option<Looks>>, smears: Vec<Vec<svg::Affine>>, solids: Vec<Option<Arc<crate::solid::draw::Frame>>>, seats: &[Option<usize>]) -> Vec<Group<'a>> {
         let mut groups: Vec<Group> = self
             .layers
             .iter()
             .zip(made)
             .zip(looks)
             .zip(smears)
+            .zip(solids)
             .zip(seats)
-            .filter_map(|((((layer, posed), looks), smear), seat)| {
+            .filter_map(|(((((layer, posed), looks), smear), solid), seat)| {
                 let over = (*seat)?;
                 Some(match posed {
-                    None => Group { paints: layer.paints(), blur: 0.0, over, looks, smear },
-                    Some(posed) => Group { paints: posed.paints(None), blur: posed.blur, over, looks, smear },
+                    None => Group { paints: layer.paints(), blur: 0.0, over, looks, smear, solid },
+                    Some(posed) => Group { paints: posed.paints(None), blur: posed.blur, over, looks, smear, solid },
                 })
             })
             .collect();
@@ -2458,6 +2570,7 @@ impl Workspace {
             AssetKind::Image => &["png"],
             AssetKind::Font => &["otf", "ttf"],
             AssetKind::Svg => &["svg"],
+            AssetKind::Model => &["glb"],
         };
         if !allowed.contains(&extension.as_str()) {
             let bundled = match kind {
@@ -3364,6 +3477,8 @@ impl Workspace {
             self.laid.clear();
         }
         let drawn = Arc::new(Self::lay_with(assets, layer, state, rate)?);
+        // Models and their pictures are large: of a scene only the way it is now is kept.
+        self.laid.retain(|_, d| !matches!(d.laid, Laid::Scene(..)) || (d.id != drawn.id && state.layers.iter().any(|l| l.id() == d.id)));
         self.laid.insert(key, drawn.clone());
         Ok(drawn)
     }
@@ -3396,7 +3511,7 @@ impl Workspace {
         let json = serde_json::to_vec(&order::pictured(layer)).expect("a layer serialises");
         let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
         let mut drawn = match layer {
-            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&assets.bytes(&t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, telling: None, span, poser: None, stack: None, stored: json },
+            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&assets.bytes(&t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, figure: None, telling: None, span, poser: None, stack: None, stored: json },
             Layer::Text(t) => {
                 let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| assets.font(hash)).collect::<Result<Vec<_>>>()?;
                 let rest = crate::telling::at_rest(t);
@@ -3407,7 +3522,7 @@ impl Workspace {
                 };
                 let arrives = Self::arrives(layer, state, rate)?;
                 let telling = rate.and_then(|rate| Telling::new(t, fonts, t.motion.clone().zip(span).map(|(m, span)| (m, span, canvas, rate)), arrives));
-                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, telling, span, poser: None, stack: None, stored: json }
+                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, figure: None, telling, span, poser: None, stack: None, stored: json }
             }
             Layer::Vector(v) => {
                 let doc = svg::parse(&assets.bytes(&v.svg)?)?;
@@ -3416,7 +3531,12 @@ impl Workspace {
                     (Some(m), Some((rate, span))) => Some(Rig::Paths(PathRig::new(&paths, m, span, rate)?)),
                     _ => None,
                 };
-                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, telling: None, span, poser: None, stack: None, stored: json }
+                let figure = if rate.is_some() { crate::figure::Rig::new(&doc, v, &paths)? } else { None };
+                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, figure, telling: None, span, poser: None, stack: None, stored: json }
+            }
+            Layer::Scene(s) => {
+                let laid = crate::solid::Laid::new(&s.scene, &s.staging.keyframes, |hash| assets.bytes(hash))?;
+                Drawn { id, laid: Laid::Scene(laid, canvas), color: [0.0, 0.0, 0.0, 1.0], rig: None, figure: None, telling: None, span, poser: None, stack: None, stored: json }
             }
         };
         let bounds = drawn.line_box(layer);
@@ -3487,7 +3607,8 @@ impl Workspace {
                     laid
                 }
             };
-            out.push(CueDrawn { first: a, end: b, laid, stored, group: cue.group.clone() });
+            let spoken = spoken_frames(tl, cue, &style)?;
+            out.push(CueDrawn { first: a, end: b, laid, stored, group: cue.group.clone(), spoken, rate: tl.frame_rate.as_f64() });
         }
         Ok(out)
     }
@@ -3510,17 +3631,23 @@ impl Workspace {
         for ((layer, made), _) in scene.layers.iter().zip(&made).zip(seats).filter(|(_, seat)| seat.is_some()) {
             layer.paintable(made.as_ref(), scene.canvas)?;
         }
-        let cues: Vec<(&CueDrawn, Vec<text::Shape>)> = scene.captions.iter().filter(|c| frame.is_some_and(|k| c.covers(k))).map(|c| (c, c.laid.outline_shadow())).collect();
-        let mut groups = scene.groups(&made, scene.looks(frame, &plan.lifted)?, scene.smears(frame, &plan.carried)?, seats);
+        let cues: Vec<(&CueDrawn, Vec<text::Shape>, Option<crate::spoken::Shown>)> = scene.captions.iter().filter(|c| frame.is_some_and(|k| c.covers(k))).map(|c| match c.shown(frame) {
+            None => (c, c.laid.outline_shadow(), None),
+            shown => (c, Vec::new(), shown),
+        }).collect();
+        let mut groups = scene.groups(&made, scene.looks(frame, &plan.lifted)?, scene.smears(frame, &plan.carried)?, scene.solids(frame, &plan.lifted)?, seats);
         let mut scopes = plan.scopes.clone();
         timing::add("cpu: pose the layers", clock);
-        for (cue, cast) in &cues {
+        for (cue, cast, shown) in &cues {
             let fade = frame.map_or(Ok(1.0), |k| scene.cue_fade(cue, k, plan))?;
             if fade <= 0.0 {
                 continue;
             }
             let from = groups.len();
-            groups.extend(cue.groups(cast, over.len()));
+            match shown {
+                Some(shown) => groups.extend(cue.spoken_groups(shown, over.len())),
+                None => groups.extend(cue.groups(cast, over.len())),
+            }
             // Its shadow, outline and letters fade as one.
             if fade < 1.0 {
                 scopes.push(Scope { plates: 0..0, groups: from..groups.len(), steps: Vec::new(), fade: fade as f32, smear: Vec::new() });
@@ -3574,7 +3701,7 @@ impl Workspace {
 
     /// Rasterise a mask on an empty canvas and box the pixels that got ink.
     fn ink(&mut self, canvas: Canvas, mask: Vec<Paint>, blur: f64) -> Result<(Option<PixelRect>, u64)> {
-        let rgb = self.drawn(canvas.width, canvas.height, None, &[], &[Group { paints: mask, blur, over: 0, looks: None, smear: Vec::new() }])?;
+        let rgb = self.drawn(canvas.width, canvas.height, None, &[], &[Group { paints: mask, blur, over: 0, looks: None, smear: Vec::new(), solid: None }])?;
         let (mut pixels, mut b) = (0u64, PixelRect { x0: u32::MAX, y0: u32::MAX, x1: 0, y1: 0 });
         for (i, px) in rgb.chunks_exact(3).enumerate() {
             if px[0] > 0 {
@@ -5898,15 +6025,19 @@ impl Workspace {
         };
         let scene_differs = drawn(&state_a) != drawn(&state_b) || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
         // The cue a frame shows, by its text and resolved style.
-        type Shown = (i64, i64, (String, CaptionStyle, Vec<String>));
+        type Shown = (i64, i64, (String, CaptionStyle, Vec<String>, Vec<i64>));
         let shown_cues = |tl: &Timeline| -> Result<Vec<Shown>> {
             let Some(track) = tl.captions.as_ref().filter(|c| !c.hidden) else { return Ok(Vec::new()) };
-            track.cues.iter().map(|c| Ok((timeline::frame_at_or_after(tl, c.start)?, timeline::frame_at_or_after(tl, c.end)?, (c.text.clone(), crate::captions::style_of(&track.style, c), crate::captions::fonts_of(&track.style, c))))).collect()
+            track.cues.iter().map(|c| {
+                let style = crate::captions::style_of(&track.style, c);
+                let words = spoken_frames(tl, c, &style)?;
+                Ok((timeline::frame_at_or_after(tl, c.start)?, timeline::frame_at_or_after(tl, c.end)?, (c.text.clone(), style, crate::captions::fonts_of(&track.style, c), words)))
+            }).collect()
         };
         // A layer below a track changes places when a clip changes tracks.
         let seats = |state: &State, s: &Stack, k: i64| order::seats(state, &library, s, k).ok();
         let (cues_a, cues_b) = (shown_cues(tl_a)?, shown_cues(tl_b)?);
-        fn cue_at(cues: &[Shown], k: i64) -> Option<&(String, CaptionStyle, Vec<String>)> {
+        fn cue_at(cues: &[Shown], k: i64) -> Option<&(String, CaptionStyle, Vec<String>, Vec<i64>)> {
             let i = cues.partition_point(|c| c.0 <= k);
             i.checked_sub(1).map(|i| &cues[i]).filter(|c| k < c.1).map(|c| &c.2)
         }
@@ -6009,7 +6140,7 @@ impl Workspace {
         let count = track.cues.len();
         report.survived.push(ExportNote { item: "captions".into(), note: format!("{count} cue{} with {} text and timing to the millisecond", if count == 1 { "" } else { "s" }, if count == 1 { "its" } else { "their" }) });
         if track.style != CaptionStyle::default() || track.cues.iter().any(|c| c.style.is_some()) {
-            report.dropped.push(ExportNote { item: "captions".into(), note: "caption styles (font, weight, size, position, background, color and outline) are not part of a subtitle file; the player draws the cues its own way".into() });
+            report.dropped.push(ExportNote { item: "captions".into(), note: "caption styles (font, weight, size, position, background, color, outline and the look of the spoken word) are not part of a subtitle file; the player draws the cues its own way".into() });
         }
         if whole > count {
             report.dropped.push(ExportNote { item: "captions".into(), note: format!("{} more are hidden with their group in the project, and their sound is silent, so they are not in the file", whole - count) });
@@ -6679,6 +6810,14 @@ impl Workspace {
                     });
                 }
             }
+            (Laid::Scene(laid, _), Layer::Scene(_)) => {
+                seen.line_box = drawn.line_box(found);
+                let t = drawn.poser.as_ref().filter(|_| asked.is_some()).map_or(Ok(Time::ZERO), |p| p.seconds(frame))?;
+                // Where its things are, seen from its camera: the ink of the other kinds is not worked out for it.
+                if drawn.covers(frame) || asked.is_none() {
+                    seen.outline_bounds = laid.bounds(t, through.unwrap_or(svg::IDENTITY), canvas)?;
+                }
+            }
             (Laid::Vector(doc, paths), Layer::Vector(v)) => {
                 seen.line_box = svg::view_rect(doc, v.x, v.y, v.scale);
                 let whole = |p: &svg::Placed| [Some(&p.shape), p.stroke.as_ref().map(|s| &s.shape)].into_iter().flatten().filter(|s| !s.is_empty()).fold(None, |u, s| union(u, s.bounds));
@@ -6761,6 +6900,7 @@ impl Workspace {
             Request::MediaImportMany { project, paths } => out(self.media_import_many(&project, &paths)?),
             Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),
             Request::MediaPeaks { project, media, start_s, end_s, columns, format } => out(self.media_peaks(&project, &media, start_s, end_s, columns, format)?),
+            Request::ShotMake { project, name, script, settings, seconds, quality, minutes, download } => out(self.shot_make(&project, &ShotOrder { name, script, settings, seconds, quality, minutes, download })?),
             Request::MatteMake { project, clip, media, revision, start, end, person, points, download } => out(self.matte_make(&project, &MatteOrder { clip, media, revision, start, end, person, points, download })?),
             Request::Transcribe { project, media, clip, revision, start, end, download } => out(self.transcribe(&project, &SpeechOrder { media, clip, revision, start, end, download })?),
             Request::CaptionsMake { project, expected_revision, branch, clip, start, end, line, words, replace } => {

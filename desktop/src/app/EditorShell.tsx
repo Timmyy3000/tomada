@@ -1,6 +1,7 @@
 import { AllowMedia } from "../features/media/AllowMedia";
 import { PanelBoundary } from "./Failure";
 import { ExportHost } from "../features/export/ExportDialog";
+import { UpdateButton } from "../features/settings/UpdateButton";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { CircleAlert, History, PanelLeft, PanelRight, Redo2, Undo2 } from "lucide-react";
 import { Button, IconButton } from "../components/Button";
@@ -252,6 +253,7 @@ export function EditorShell() {
           {mode === "demo" && (
             <DemoBadge />
           )}
+          <UpdateButton />
           <ShortcutsHost />
           <ExportHost />
           <AllowMedia />

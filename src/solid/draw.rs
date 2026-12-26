@@ -1,0 +1,568 @@
+//! Draws a scene as the mean of many simple looks at it: each from another point of the
+//! lens and of the pixel, with another point of the key light and another direction of the
+//! sky. That one loop gives soft shadows, light from all round, smooth edges, depth of
+//! field and motion blur. Which points is decided by the number of the look alone, so a
+//! frame is the same whatever was drawn before it.
+//!
+//! Each look is a piece of work of its own for the card, which is free for others in between.
+
+use std::collections::HashMap;
+use std::num::NonZeroU64;
+use std::sync::Arc;
+
+use wgpu::util::DeviceExt;
+use wgpu::TextureFormat as F;
+
+use super::glb::Pic;
+use super::math::{across, add, cosine, dot, facing, flat, looking, mirror, moved, mul, perspective, point, scaled, sine, sub, times, turned, unit, M4, V3};
+use super::{GroundKind, Shape};
+use crate::svg::Affine;
+
+/// How many looks a frame is the mean of.
+pub const LOOKS: usize = 32;
+
+/// One shape at one moment.
+pub struct Thing {
+    pub shape: Arc<Shape>,
+    pub place: M4,
+    pub base: [f64; 4],
+    pub metal: f64,
+    pub rough: f64,
+    pub coat: f64,
+    pub glow: V3,
+    /// Its glow is a picture that is shown as it is, under glass.
+    pub screen: bool,
+    /// Which of the shape's pictures count.
+    pub pics: [bool; 4],
+}
+
+/// The scene at one moment.
+pub struct Moment {
+    pub eye: V3,
+    pub at: V3,
+    pub fov: f64,
+    pub blur: f64,
+    pub tint: V3,
+    pub turn: f64,
+    pub ground: GroundKind,
+    pub ground_color: V3,
+    pub ground_size: f64,
+    pub things: Vec<Thing>,
+}
+
+/// All that decides one picture of a scene.
+pub struct Frame {
+    /// One, or one for each look while the shutter is open.
+    pub moments: Vec<Moment>,
+    pub middle: V3,
+    /// The light and its shadows are laid out for a scene so large.
+    pub size: f64,
+    /// How the layer lies on the canvas.
+    pub lay: Affine,
+    /// The same bytes for the same picture.
+    pub key: Vec<u8>,
+}
+
+struct SoftBox {
+    at: V3,
+    wide: f64,
+    high: f64,
+    light: f64,
+    tint: V3,
+}
+
+/// The lights of the studio, for a scene of size 1. The first casts the shadows.
+const STUDIO: [SoftBox; 6] = [
+    SoftBox { at: [-2.4, 3.7, 3.0], wide: 1.5, high: 1.5, light: 8.0, tint: [1.0, 0.97, 0.93] },
+    // Two tall strips that draw the edges, and a wide one behind.
+    SoftBox { at: [5.0, 1.6, 0.6], wide: 0.5, high: 2.6, light: 6.0, tint: [0.9, 0.95, 1.0] },
+    SoftBox { at: [-5.0, 1.4, -1.6], wide: 0.45, high: 2.4, light: 5.0, tint: [0.93, 0.96, 1.0] },
+    SoftBox { at: [0.6, 3.0, -5.0], wide: 2.4, high: 0.7, light: 4.0, tint: [1.0, 0.98, 0.95] },
+    // Low in front, so that upright faces have a light to pass by as they turn.
+    SoftBox { at: [2.6, 0.2, 5.0], wide: 0.7, high: 2.2, light: 1.6, tint: [1.0; 3] },
+    SoftBox { at: [-3.4, 0.6, 4.4], wide: 0.35, high: 2.2, light: 1.4, tint: [1.0; 3] },
+];
+const SKY: V3 = [0.5, 0.52, 0.56];
+/// How brightly the table glows.
+const GLOW: f64 = 0.75;
+
+/// A shape on the card.
+struct Held {
+    key: String,
+    bytes: u64,
+    verts: wgpu::Buffer,
+    index: wgpu::Buffer,
+    count: u32,
+    pics: wgpu::BindGroup,
+    /// Kept for as long as the shape: see [`Gpu::pics`].
+    _views: Vec<Arc<wgpu::TextureView>>,
+    has: [bool; 4],
+}
+
+/// What is drawn into, for one size of picture.
+struct Targets {
+    size: (u32, u32),
+    key_map: wgpu::TextureView,
+    sky_map: wgpu::TextureView,
+    one: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    mirror: wgpu::TextureView,
+    sum: wgpu::TextureView,
+}
+
+/// Most bytes of shapes kept for the next frame.
+const KEEP: u64 = 256 << 20;
+
+pub struct Gpu {
+    /// Those used last are at the end.
+    shapes: Vec<Held>,
+    targets: Option<Targets>,
+    /// The pictures of the shapes above: many shapes may share one, and it goes with the last of them.
+    pics: Vec<(std::sync::Weak<Pic>, bool, std::sync::Weak<wgpu::TextureView>)>,
+    look_bgl: wgpu::BindGroupLayout,
+    thing_bgl: wgpu::BindGroupLayout,
+    pics_bgl: wgpu::BindGroupLayout,
+    maps_bgl: wgpu::BindGroupLayout,
+    sum_bgl: wgpu::BindGroupLayout,
+    key: wgpu::RenderPipeline,
+    sky: wgpu::RenderPipeline,
+    thing: wgpu::RenderPipeline,
+    table: wgpu::RenderPipeline,
+    shadow: wgpu::RenderPipeline,
+    add: wgpu::RenderPipeline,
+    out: wgpu::RenderPipeline,
+    blank: Vec<wgpu::TextureView>,
+    /// The pictures of what has none.
+    bare: wgpu::BindGroup,
+    /// Two triangles on the ground.
+    ground: wgpu::Buffer,
+}
+
+/// Bytes from one look or thing to the next, and what the shader reads of each.
+const LOOK: u64 = 768;
+const LOOK_READ: u64 = 640;
+const THING_READ: u64 = 176;
+const THING: u64 = 256;
+const D: F = F::Depth32Float;
+const HDR: F = F::Rgba16Float;
+
+/// Points that fill the unit square evenly. `way` is odd, so that each use takes the points in another order.
+fn spread(i: usize, n: usize, way: usize) -> (f64, f64) {
+    let k = ((i * way) % n) as f64;
+    ((0.5 + k * 0.754_877_666_246_692_7).fract(), (0.5 + k * 0.569_840_290_998_053_2).fract())
+}
+
+/// A point of the square on the round disc, as evenly.
+fn on_disc((x, y): (f64, f64)) -> (f64, f64) {
+    (x.sqrt() * cosine(y * 360.0), x.sqrt() * sine(y * 360.0))
+}
+
+impl Gpu {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Gpu {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("3D"), source: wgpu::ShaderSource::Wgsl(include_str!("solid.wgsl").into()) });
+        let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: both, ty, count: None };
+        let uniform = |size| wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: NonZeroU64::new(size) };
+        let tex = |sample_type| wgpu::BindingType::Texture { sample_type, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
+        let (soft, hard) = (wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureSampleType::Float { filterable: false });
+        let group = |entries: &[_]| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries });
+        let look_bgl = group(&[entry(0, uniform(LOOK_READ))]);
+        let thing_bgl = group(&[entry(0, uniform(THING_READ))]);
+        let pics_bgl = group(&[entry(0, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)), entry(1, tex(soft)), entry(2, tex(soft)), entry(3, tex(soft)), entry(4, tex(soft))]);
+        let maps_bgl = group(&[entry(0, tex(wgpu::TextureSampleType::Depth)), entry(1, tex(wgpu::TextureSampleType::Depth)), entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)), entry(3, tex(hard))]);
+        let sum_bgl = group(&[entry(0, tex(hard))]);
+        let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
+        let pipe = |vs: &str, fs: Option<(&str, F, Option<wgpu::BlendState>)>, groups: &[&wgpu::BindGroupLayout], depth: Option<i32>| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: groups, push_constant_ranges: &[] });
+            let buffers = [wgpu::VertexBufferLayout { array_stride: 32, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs }];
+            let targets = fs.map(|(_, format, blend)| [Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })]);
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(vs),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState { module: &module, entry_point: Some(vs), compilation_options: Default::default(), buffers: if depth.is_some() { &buffers } else { &[] } },
+                primitive: Default::default(),
+                depth_stencil: depth.map(|bias| wgpu::DepthStencilState { format: D, depth_write_enabled: true, depth_compare: wgpu::CompareFunction::Less, stencil: Default::default(), bias: wgpu::DepthBiasState { constant: bias, slope_scale: bias as f32, clamp: 0.0 } }),
+                multisample: Default::default(),
+                fragment: fs.as_ref().zip(targets.as_ref()).map(|((name, ..), targets)| wgpu::FragmentState { module: &module, entry_point: Some(name), compilation_options: Default::default(), targets }),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+        let all = [&look_bgl, &thing_bgl, &pics_bgl, &maps_bgl];
+        let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let blank: Vec<wgpu::TextureView> = [[255u8; 4], [255; 4], [128, 128, 255, 255], [255; 4]].iter().map(|c| texture(device, queue, &Pic { width: 1, height: 1, data: c.to_vec() }, false)).collect();
+        let sampler = device.create_sampler(&Default::default());
+        let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Sampler(&sampler) }];
+        entries.extend(blank.iter().enumerate().map(|(i, v)| wgpu::BindGroupEntry { binding: i as u32 + 1, resource: wgpu::BindingResource::TextureView(v) }));
+        let bare = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("3D pictures"), layout: &pics_bgl, entries: &entries });
+        Gpu {
+            key: pipe("vs_key", None, &all[..2], Some(2)),
+            sky: pipe("vs_sky", None, &all[..2], Some(2)),
+            thing: pipe("vs_thing", Some(("fs_thing", HDR, None)), &all, Some(0)),
+            table: pipe("vs_thing", Some(("fs_table", HDR, None)), &all, Some(0)),
+            shadow: pipe("vs_thing", Some(("fs_shadow", HDR, over)), &all, Some(0)),
+            add: pipe("vs_full", Some(("fs_add", HDR, Some(wgpu::BlendState { color: add, alpha: add }))), &[&look_bgl, &sum_bgl], None),
+            out: pipe("vs_full", Some(("fs_out", HDR, None)), &[&look_bgl, &sum_bgl], None),
+            ground: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("3D ground"),
+                contents: bytemuck::cast_slice(&[[-1.0f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|p| [p[0], 0.0, p[1], 0.0, 1.0, 0.0, 0.0, 0.0])),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            shapes: Vec::new(),
+            targets: None,
+            pics: Vec::new(),
+            bare,
+            blank,
+            look_bgl,
+            thing_bgl,
+            pics_bgl,
+            maps_bgl,
+            sum_bgl,
+        }
+    }
+
+    /// Give back what was kept for the next frame.
+    pub fn release(&mut self) {
+        self.shapes.clear();
+        self.targets = None;
+        self.pics.clear();
+    }
+
+    fn held(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, shape: &Shape) -> Held {
+        let buffer = |contents: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("3D shape"), contents, usage });
+        self.pics.retain(|(pic, _, view)| pic.strong_count() > 0 && view.strong_count() > 0);
+        let mut views: Vec<Arc<wgpu::TextureView>> = Vec::new();
+        for i in 0..4 {
+            let encoded = i % 3 == 0;
+            views.push(match &shape.pics[i] {
+                None => Arc::new(self.blank[i].clone()),
+                Some(p) => match self.pics.iter().find(|(there, e, _)| *e == encoded && std::ptr::eq(there.as_ptr(), Arc::as_ptr(p))).and_then(|(.., view)| view.upgrade()) {
+                    Some(view) => view,
+                    None => {
+                        let view = Arc::new(texture(device, queue, p, encoded));
+                        self.pics.push((Arc::downgrade(p), encoded, Arc::downgrade(&view)));
+                        view
+                    }
+                },
+            });
+        }
+        let (repeat, linear) = (wgpu::AddressMode::Repeat, wgpu::FilterMode::Linear);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { address_mode_u: repeat, address_mode_v: repeat, mag_filter: linear, min_filter: linear, mipmap_filter: linear, anisotropy_clamp: 8, ..Default::default() });
+        let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Sampler(&sampler) }];
+        entries.extend(views.iter().enumerate().map(|(i, v)| wgpu::BindGroupEntry { binding: i as u32 + 1, resource: wgpu::BindingResource::TextureView(v) }));
+        let (verts, index): (&[u8], &[u8]) = (bytemuck::cast_slice(&shape.mesh.verts), bytemuck::cast_slice(&shape.mesh.index));
+        // With its smaller sizes a picture takes a third more.
+        let pics: usize = shape.pics.iter().flatten().map(|p| p.data.len() / 3 * 4).sum();
+        Held {
+            key: shape.key.clone(),
+            bytes: (verts.len() + index.len() + pics) as u64,
+            verts: buffer(verts, wgpu::BufferUsages::VERTEX),
+            index: buffer(index, wgpu::BufferUsages::INDEX),
+            count: shape.mesh.index.len() as u32,
+            pics: device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("3D pictures"), layout: &self.pics_bgl, entries: &entries }),
+            _views: views,
+            has: [0, 1, 2, 3].map(|i| shape.pics[i].is_some()),
+        }
+    }
+
+    /// The picture of a frame, as large as the canvas: colours times alpha.
+    pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, (w, h): (u32, u32)) -> wgpu::Texture {
+        let clock = crate::timing::start();
+        // The shapes of this frame go last, then the oldest are let go.
+        let mut seen = std::collections::HashSet::new();
+        for shape in frame.moments.iter().flat_map(|m| &m.things).map(|t| &t.shape).filter(|s| seen.insert(s.key.as_str())) {
+            match self.shapes.iter().position(|s| s.key == shape.key) {
+                Some(at) => {
+                    let there = self.shapes.remove(at);
+                    self.shapes.push(there);
+                }
+                None => {
+                    let made = self.held(device, queue, shape);
+                    self.shapes.push(made);
+                }
+            }
+        }
+        let needed = |s: &Held| seen.contains(s.key.as_str());
+        while self.shapes.iter().map(|s| s.bytes).sum::<u64>() > KEEP && self.shapes.first().is_some_and(|s| !needed(s)) {
+            self.shapes.remove(0);
+        }
+        let index: HashMap<&str, usize> = self.shapes.iter().enumerate().map(|(i, s)| (s.key.as_str(), i)).collect();
+        if self.targets.as_ref().is_none_or(|t| t.size != (w, h)) {
+            self.targets = None;
+            self.targets = Some(Targets::new(device, (w, h)));
+        }
+        let targets = self.targets.as_ref().expect("made above");
+
+        let nearer = device.create_sampler(&wgpu::SamplerDescriptor { compare: Some(wgpu::CompareFunction::LessEqual), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        let view = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
+        let maps = |m| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("3D maps"),
+                layout: &self.maps_bgl,
+                entries: &[view(0, &targets.key_map), view(1, &targets.sky_map), wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&nearer) }, view(3, m)],
+            })
+        };
+        let (maps_main, maps_mirror) = (maps(&targets.mirror), maps(&self.blank[0]));
+        let sum_of = |v| device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("3D sum"), layout: &self.sum_bgl, entries: &[view(0, v)] });
+        let (one_in, sum_in) = (sum_of(&targets.one), sum_of(&targets.sum));
+        // Its own, as a frame may show more than one scene.
+        let picture = Targets::texture(device, (w, h), HDR);
+        let out = picture.create_view(&Default::default());
+
+        let uniform = |data: &[f32]| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("3D numbers"), contents: bytemuck::cast_slice(data), usage: wgpu::BufferUsages::UNIFORM });
+        let bind = |layout, buffer: &wgpu::Buffer, size| {
+            let resource = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size: NonZeroU64::new(size) });
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("3D numbers"), layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource }] })
+        };
+        let of = |moment: &Moment| {
+            let held: Vec<&Held> = moment.things.iter().map(|t| &self.shapes[index[t.shape.key.as_str()]]).collect();
+            let thing = bind(&self.thing_bgl, &uniform(&numbers(frame, moment, &held)), THING_READ);
+            (held, thing)
+        };
+        let mut things = of(&frame.moments[0]);
+        for i in 0..LOOKS {
+            let moment = &frame.moments[i % frame.moments.len()];
+            if frame.moments.len() > 1 && i > 0 {
+                things = of(moment);
+            }
+            let (held, thing) = (&things.0, &things.1);
+            let look = bind(&self.look_bgl, &uniform(&frame.look(moment, i, (w, h))), LOOK_READ);
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("3D look") });
+            let color = |view, load| Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } });
+            let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+            let mut pass = |to: Option<wgpu::RenderPassColorAttachment>, depth: Option<&wgpu::TextureView>, work: &dyn Fn(&mut wgpu::RenderPass)| {
+                let to = if to.is_some() { vec![to] } else { vec![] };
+                let depth = depth.map(|view| wgpu::RenderPassDepthStencilAttachment { view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None });
+                work(&mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("3D"), color_attachments: &to, depth_stencil_attachment: depth, ..Default::default() }));
+            };
+            let all = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, second: bool, maps: Option<&wgpu::BindGroup>| {
+                pass.set_pipeline(pipe);
+                pass.set_bind_group(0, &look, &[if second { LOOK as u32 } else { 0 }]);
+                if let Some(maps) = maps {
+                    pass.set_bind_group(3, maps, &[]);
+                }
+                for (k, shape) in held.iter().enumerate() {
+                    // The table keeps no light from what stands on it, and is not on itself.
+                    if shape.key == "table" && (second || maps.is_none()) {
+                        continue;
+                    }
+                    pass.set_bind_group(1, thing, &[k as u32 * THING as u32]);
+                    if maps.is_some() {
+                        pass.set_bind_group(2, &shape.pics, &[]);
+                    }
+                    pass.set_vertex_buffer(0, shape.verts.slice(..));
+                    pass.set_index_buffer(shape.index.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..shape.count, 0, 0..1);
+                }
+            };
+            pass(None, Some(&targets.key_map), &|p| all(p, &self.key, false, None));
+            pass(None, Some(&targets.sky_map), &|p| all(p, &self.sky, false, None));
+            if moment.ground == GroundKind::Table {
+                pass(color(&targets.mirror, clear), Some(&targets.depth), &|p| all(p, &self.thing, true, Some(&maps_mirror)));
+            }
+            pass(color(&targets.one, clear), Some(&targets.depth), &|p| {
+                all(p, &self.thing, false, Some(&maps_main));
+                let pipe = match moment.ground {
+                    GroundKind::None => return,
+                    GroundKind::Shadow => &self.shadow,
+                    GroundKind::Table => &self.table,
+                };
+                p.set_pipeline(pipe);
+                p.set_bind_group(0, &look, &[0]);
+                // After the things, the ground is one more.
+                p.set_bind_group(1, thing, &[held.len() as u32 * THING as u32]);
+                p.set_bind_group(2, &self.bare, &[]);
+                p.set_bind_group(3, &maps_main, &[]);
+                p.set_vertex_buffer(0, self.ground.slice(..));
+                p.draw(0..6, 0..1);
+            });
+            pass(color(&targets.sum, if i == 0 { clear } else { wgpu::LoadOp::Load }), None, &|p| {
+                p.set_pipeline(&self.add);
+                p.set_bind_group(0, &look, &[0]);
+                p.set_bind_group(1, &one_in, &[]);
+                p.draw(0..3, 0..1);
+            });
+            if i + 1 == LOOKS {
+                pass(color(&out, clear), None, &|p| {
+                    p.set_pipeline(&self.out);
+                    p.set_bind_group(0, &look, &[0]);
+                    p.set_bind_group(1, &sum_in, &[]);
+                    p.draw(0..3, 0..1);
+                });
+            }
+            queue.submit([encoder.finish()]);
+        }
+        if clock.is_some() {
+            // Only when timing: otherwise nothing waits for the card here.
+            let _ = device.poll(wgpu::Maintain::Wait);
+            let seconds = clock.map_or(0.0, |c| c.elapsed().as_secs_f64());
+            (0..LOOKS).for_each(|_| crate::timing::put("card: one look at a 3D scene", seconds / LOOKS as f64));
+        }
+        picture
+    }
+}
+
+impl Targets {
+    fn texture(device: &wgpu::Device, (width, height): (u32, u32), format: F) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("3D"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+    }
+
+    fn new(device: &wgpu::Device, size: (u32, u32)) -> Targets {
+        let view = |size, format| Targets::texture(device, size, format).create_view(&Default::default());
+        Targets { size, key_map: view((2048, 2048), D), sky_map: view((1536, 1536), D), one: view(size, HDR), depth: view(size, D), mirror: view(size, HDR), sum: view(size, HDR) }
+    }
+}
+
+/// What the shaders take of each thing of a moment, and last of the ground.
+fn numbers(frame: &Frame, moment: &Moment, held: &[&Held]) -> Vec<f32> {
+    let mut data: Vec<f32> = Vec::with_capacity((moment.things.len() + 1) * THING as usize / 4);
+    let mut put = |place: M4, rest: [f64; 16]| {
+        data.extend(place.iter().flatten().map(|v| *v as f32));
+        facing(place).iter().map(|c| unit_or(*c)).for_each(|c| data.extend([c[0] as f32, c[1] as f32, c[2] as f32, 0.0]));
+        data.extend(rest.map(|v| v as f32));
+        data.resize(data.len().next_multiple_of(THING as usize / 4), 0.0);
+    };
+    let yes = |v: bool| if v { 1.0 } else { 0.0 };
+    for (t, shape) in moment.things.iter().zip(held) {
+        let [a, b, c, d] = [0, 1, 2, 3].map(|i| yes(shape.has[i] && t.pics[i]));
+        put(t.place, [t.base[0], t.base[1], t.base[2], t.base[3], t.metal, t.rough, t.coat, yes(t.screen), t.glow[0], t.glow[1], t.glow[2], 0.0, a, b, c, d]);
+    }
+    let place = match moment.ground {
+        GroundKind::Shadow => mul(moved(frame.middle[0], 0.0, frame.middle[2]), scaled(6.0 * frame.size, 1.0, 6.0 * frame.size)),
+        _ => scaled(moment.ground_size, 1.0, moment.ground_size),
+    };
+    put(place, [0.0; 16]);
+    data
+}
+
+/// Cofactors of a small scale are small: only their direction counts, and one length for all three.
+fn unit_or(c: V3) -> V3 {
+    times(c, 1.0 / dot(c, c).sqrt().max(1e-30))
+}
+
+impl Frame {
+    /// From the world to the canvas, before any look's own shift.
+    pub fn view(&self, moment: &Moment, size: (u32, u32)) -> M4 {
+        self.seen(moment, size, (0.0, 0.0), (0.0, 0.0)).0
+    }
+
+    /// The same from a point of the lens and a part of a pixel to the side, and where that point is.
+    fn seen(&self, moment: &Moment, (w, h): (u32, u32), (lx, ly): (f64, f64), (px, py): (f64, f64)) -> (M4, V3) {
+        let (w, h) = (w as f64, h as f64);
+        let toward = unit(sub(moment.at, moment.eye));
+        let (u, v) = across(times(toward, -1.0));
+        let eye = add(moment.eye, add(times(u, lx), times(v, ly)));
+        // The lens moves and the plane in focus stays: a sheared view, not a turned one.
+        let far = dot(sub(moment.at, moment.eye), toward).max(1e-6);
+        let look = mul(moved(-lx, -ly, 0.0), looking(moment.eye, moment.at));
+        let away = sub(self.middle, moment.eye);
+        let mut lens = perspective(moment.fov, w / h, 0.01 * far.min(self.size), dot(away, away).sqrt() + 30.0 * self.size);
+        lens[2][0] -= lens[0][0] * lx / far;
+        lens[2][1] -= lens[1][1] * ly / far;
+        // The layer's own place on the canvas, in pixels from its corner, as the card counts.
+        let [a, b, c, d, e, f] = self.lay;
+        let mut lay = super::math::ONE;
+        lay[0] = [a, -b * w / h, 0.0, 0.0];
+        lay[1] = [-c * h / w, d, 0.0, 0.0];
+        lay[3] = [a + c * h / w + 2.0 * e / w - 1.0 + px / w, 1.0 - b * w / h - d - 2.0 * f / h + py / h, 0.0, 1.0];
+        (mul(lay, mul(lens, look)), eye)
+    }
+
+    /// The numbers of a look, and after them the same from below the table, for the mirror image.
+    fn look(&self, moment: &Moment, i: usize, (w, h): (u32, u32)) -> Vec<f32> {
+        let n = LOOKS;
+        let (px, py) = spread(i, n, 1);
+        let (lx, ly) = on_disc(spread(i, n, 5));
+        let (view, eye) = self.seen(moment, (w, h), (lx * moment.blur, ly * moment.blur), (px * 2.0 - 1.0, py * 2.0 - 1.0));
+
+        let size = self.size;
+        let studio = turned(1, moment.turn);
+        let key = &STUDIO[0];
+        let faces = unit(times(point(studio, key.at), -1.0));
+        let (ku, kv) = across(times(faces, -1.0));
+        let (a, b) = spread(i, n, 3);
+        let from = add(times(ku, (a * 2.0 - 1.0) * key.wide), times(kv, (b * 2.0 - 1.0) * key.high));
+        let key_at = add(self.middle, times(add(point(studio, key.at), from), size));
+        let key_view = mul(perspective(42.0, 1.0, size, 14.0 * size), looking(key_at, self.middle));
+        let (a, b) = spread(i, n, 7);
+        // Never quite level: a shadow from there would have no end.
+        let up = 0.04 + 0.96 * a;
+        let level = (1.0 - up * up).sqrt();
+        let sky_dir = [level * cosine(b * 360.0), up, level * sine(b * 360.0)];
+        let sky_view = mul(flat(2.4 * size, 0.0, 12.0 * size), looking(add(self.middle, times(sky_dir, 6.0 * size)), self.middle));
+
+        // The mirror's own unevenness: a little tilt, another one in every look, blurs what is further off it.
+        let (gx, gz) = on_disc(spread(i, n, 11));
+        let under = mirror(unit([gx * 0.012, 1.0, gz * 0.012]));
+        let tinted = |v: V3| [v[0] * moment.tint[0], v[1] * moment.tint[1], v[2] * moment.tint[2]];
+        let kind = match moment.ground {
+            GroundKind::None => 0.0,
+            GroundKind::Shadow => 1.0,
+            GroundKind::Table => 2.0,
+        };
+        let mut out = Vec::with_capacity(LOOK as usize / 2);
+        for (view, eye, below) in [(view, eye, 0.0), (mul(view, under), point(under, eye), 1.0)] {
+            for m in [view, key_view, sky_view] {
+                out.extend(m.iter().flatten().map(|v| *v as f32));
+            }
+            let mut four = |v: V3, w: f64| out.extend([v[0] as f32, v[1] as f32, v[2] as f32, w as f32]);
+            four(eye, 1.0);
+            four(key_at, 4.0 * key.wide * key.high * size * size);
+            four(tinted(times(key.tint, key.light)), 0.0);
+            four(faces, 0.0);
+            four(sky_dir, 0.0);
+            four(tinted(SKY), 0.0);
+            for b in &STUDIO {
+                let (dir, far) = (unit(point(studio, b.at)), dot(b.at, b.at).sqrt());
+                four(dir, b.wide / far);
+                four(across(dir).0, b.high / far);
+                four(tinted(times(b.tint, b.light)), 0.025);
+            }
+            four([kind, moment.ground_size, GLOW], size);
+            four(moment.ground_color, 0.0);
+            four(self.middle, 0.0);
+            four([STUDIO.len() as f64, 1.0 / n as f64, 1.0], below);
+            out.resize(out.len().next_multiple_of(LOOK as usize / 4), 0.0);
+        }
+        out
+    }
+}
+
+/// With every smaller size down to one pixel, so that nothing shimmers far away.
+fn texture(device: &wgpu::Device, queue: &wgpu::Queue, pic: &Pic, encoded: bool) -> wgpu::TextureView {
+    let sizes = 32 - pic.width.max(pic.height).leading_zeros();
+    let t = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: pic.width, height: pic.height, depth_or_array_layers: 1 },
+        mip_level_count: sizes,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: if encoded { F::Rgba8UnormSrgb } else { F::Rgba8Unorm },
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut smaller: Option<Pic> = None;
+    for k in 0..sizes {
+        if k > 0 {
+            smaller = Some(smaller.as_ref().unwrap_or(pic).half());
+        }
+        let p = smaller.as_ref().unwrap_or(pic);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &t, mip_level: k, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &p.data,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * p.width), rows_per_image: None },
+            wgpu::Extent3d { width: p.width, height: p.height, depth_or_array_layers: 1 },
+        );
+    }
+    t.create_view(&Default::default())
+}

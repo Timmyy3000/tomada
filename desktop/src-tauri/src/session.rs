@@ -29,6 +29,15 @@ pub struct Project {
     pub revision: u64,
 }
 
+/// What became of a film an agent asked to be watched (watch.rs).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Answer {
+    pub ask: String,
+    pub shown: bool,
+    /// In a sentence, for the agent and the person.
+    pub says: String,
+}
+
 #[derive(Serialize)]
 struct Record<'a> {
     version: u32,
@@ -37,6 +46,8 @@ struct Record<'a> {
     started: &'a str,
     updated: String,
     projects: &'a [Project],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    watch: Vec<Answer>,
 }
 
 pub struct Session {
@@ -47,6 +58,8 @@ pub struct Session {
     /// Held from reading the list until the file is renamed into place, so the heartbeat, a focus and a
     /// webview report never interleave: an older list can't land over a newer one.
     projects: Mutex<Vec<Project>>,
+    /// The last few, the newest last.
+    watch: Mutex<Vec<Answer>>,
     /// Serialises roots.json writes the same way.
     roots_lock: Mutex<()>,
 }
@@ -102,7 +115,7 @@ fn plain(p: &str) -> String {
 
 impl Session {
     pub fn new(home: PathBuf, app_version: &str) -> Self {
-        Session { home, pid: std::process::id(), app_version: app_version.to_owned(), started: utc(SystemTime::now()), projects: Mutex::new(Vec::new()), roots_lock: Mutex::new(()) }
+        Session { home, pid: std::process::id(), app_version: app_version.to_owned(), started: utc(SystemTime::now()), projects: Mutex::new(Vec::new()), watch: Mutex::default(), roots_lock: Mutex::new(()) }
     }
 
     fn record_path(&self) -> PathBuf {
@@ -117,8 +130,25 @@ impl Session {
 
     /// Write the record from `projects`, the list the caller holds locked until the rename.
     fn write_locked(&self, projects: &[Project]) -> std::io::Result<()> {
-        let record = Record { version: 1, pid: self.pid, app_version: &self.app_version, started: &self.started, updated: utc(SystemTime::now()), projects };
+        let record = Record { version: 1, pid: self.pid, app_version: &self.app_version, started: &self.started, updated: utc(SystemTime::now()), projects, watch: self.watch.lock().unwrap_or_else(|e| e.into_inner()).clone() };
         write_atomic(&self.record_path(), &serde_json::to_vec_pretty(&record).map_err(std::io::Error::other)?)
+    }
+
+    /// The answer to a film asked for; written at once. Those before it stay a while: who asked may not have read them yet.
+    pub fn answer(&self, answer: Answer) -> std::io::Result<()> {
+        {
+            let mut said = self.watch.lock().unwrap_or_else(|e| e.into_inner());
+            said.push(answer);
+            let old = said.len().saturating_sub(8);
+            said.drain(..old);
+        }
+        self.write()
+    }
+
+    /// Where the app is, for `tomada-mcp watch`, and that this one can be asked to only show a film.
+    pub fn set_app(&self, exe: &Path) -> std::io::Result<()> {
+        let exe = exe.to_str().map(plain).ok_or_else(|| std::io::Error::other("the app's path isn't valid text"))?;
+        write_atomic(&self.home.join("app.json"), &serde_json::to_vec_pretty(&serde_json::json!({ "version": 1, "app_version": self.app_version, "exe": exe, "watch": true })).map_err(std::io::Error::other)?)
     }
 
     /// The project the app shows, if any.
@@ -174,6 +204,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tomada-session-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn answers_asked_for_at_once_are_all_there_to_read() {
+        let home = temp_home("answers");
+        let s = Session::new(home.clone(), "0.9.0");
+        for i in 0..10 {
+            s.answer(Answer { ask: i.to_string(), shown: true, says: "there".into() }).unwrap();
+        }
+        let rec: serde_json::Value = serde_json::from_slice(&std::fs::read(s.record_path()).unwrap()).unwrap();
+        let asks: Vec<&str> = rec["watch"].as_array().unwrap().iter().map(|a| a["ask"].as_str().unwrap()).collect();
+        assert_eq!(asks, ["2", "3", "4", "5", "6", "7", "8", "9"]);
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

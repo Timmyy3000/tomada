@@ -44,6 +44,14 @@ export type Theme = "system" | "light" | "dark";
 /** A page of Settings (24): Edit → Settings…, Ctrl+, or Home's gear. */
 export type SettingsPage = "general" | "shortcuts" | "providers" | "monitoring" | "about" | "project";
 
+/** Whether the chat can use this one now, as far as is known: what Settings and the chat's setup go by. */
+export function chatWorks(s: Pick<EditorStore, "agentProviders" | "programs" | "connection">, id: AgentProviderId): boolean {
+  const { connected, signedOut } = s.agentProviders[id], program = s.programs[id];
+  // Codex says that it isn't signed in where it runs on a key or gateway of the person's own.
+  const own = id === "codex" && !!s.connection?.models.some((m) => m.ownKey);
+  return connected && !signedOut && (program?.installed ?? s.connection?.installed?.[id]) !== false && (program?.signedIn !== false || own);
+}
+
 /** The appearance and the colour theme chosen in Settings, kept across launches, each on its own (24A). */
 export const THEME_KEY = "tomada.theme";
 export const PALETTE_KEY = "tomada.palette";
@@ -338,7 +346,7 @@ export interface EditorActions {
   /** Asks this computer for one of them, and hears that it was installed or signed in since. Null when it can't be asked. */
   lookAt(provider: AgentProviderId): Promise<ChatProgram | null>;
   /** The chat was set up with this provider: it is used from here on, by the open film's chat too. */
-  chatIsReady(provider: AgentProviderId): void;
+  chatIsReady(provider: AgentProviderId, again?: boolean): void;
   /** Start the stopped engine again and reopen the project shown at its head (or refresh Home). */
   restartEngine(): Promise<void>;
   closeSettings(): void;
@@ -394,12 +402,18 @@ export interface EditorActions {
   edit(op: EditOp, label: string, undoLabel?: string, project?: Id): Promise<boolean>;
   /** The same for a field that says itself why it wasn't taken, and keeps what was typed: null once it is saved. `project`: the one it was typed in; it is saved into no other. */
   tryEdit(op: EditOp, label: string, undoLabel?: string, project?: Id): Promise<string | null>;
-  /** Keeps a field's typed text in mind until `release`: settle() saves it. */
-  holdDraft(commit: () => Promise<void>): () => void;
-  /** Saves what is typed and waits for every edit under way: the app is closing. */
-  settle(): Promise<void>;
+  /** Keeps a field's typed text in mind until `release`: settle() saves it by `commit`. `left`: the text that is still there, or null. */
+  holdDraft(commit: () => Promise<void>, left: () => string | null): () => void;
+  /** Keeps a form in mind that saves nothing by itself: `says` what a restart would lose of it, or null. */
+  holdForm(says: () => string | null): () => void;
+  /** Saves what is typed and waits for every edit under way: the app is closing. Says what can't be saved as it is, or null. */
+  settle(): Promise<string | null>;
   /** What closing Tomada now would cut off, in a sentence; null when nothing. */
   busyWith(): string | null;
+  /** What nobody could bring back after closing Tomada, in a sentence; null when nothing. */
+  unsent(): string | null;
+  /** Whether any project opened this session has a chat: they end with Tomada. */
+  chatted(): boolean;
   /** Edits still on their way to the project file. */
   editsWaiting(): number;
   /** What puts these text and graphics layers back as they looked before the first change by hand since the project was opened; null when nothing does. */
@@ -610,7 +624,20 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     const solid = new Map<Id, number>();
     let waiting = 0;
     let choosing = false;
-    const drafts = new Set<() => Promise<void>>();
+    const drafts = new Set<{ commit: () => Promise<void>; left: () => string | null }>();
+    const forms = new Set<() => string | null>();
+    /** Files being copied in, or being chosen. */
+    let adding = 0;
+    const whileAdding = <T>(run: Promise<T>): Promise<T> => {
+      const count = (n: number) => {
+        adding += n;
+        // For who shows busyWith.
+        set({});
+      };
+      count(1);
+      return run.finally(() => count(-1));
+    };
+    const everyChat = () => [...get().chats, ...[...rooms.values()].flatMap((r) => r.chats)];
     /** Stops the export running now, when the client can cancel one. */
     let exportAbort: AbortController | null = null;
     let captionAbort: AbortController | null = null;
@@ -1219,8 +1246,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (p.installed && mine.connected && allAgents?.installed?.[provider] === false) await askAgents(provider);
         return p;
       },
-      chatIsReady: (provider) => {
+      chatIsReady: (provider, again = false) => {
         connect(provider, true);
+        client.signedInAnew?.(provider);
+        // It was in use already: the chat stays with the model, and with the one, that the person has.
+        if (again) return;
         const saved = savedModel();
         if (!saved || providerOf(saved.id) !== provider) saveModel(ownDefault(provider), null);
         // The film's chat heard who is installed before this one was.
@@ -1373,7 +1403,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       importFiles: async (files) => {
         const p = get().project;
         if (!p) return null;
-        return mergeImport(p.id, await client.importFiles(p.id, files));
+        return mergeImport(p.id, await whileAdding(client.importFiles(p.id, files)));
       },
       nativeImport: () => client.pickAndImport !== undefined,
       importDroppedPaths: async (paths) => {
@@ -1384,7 +1414,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           return mergeImport(p.id, { imported: [], rejected: paths.map((path) => ({ name: path.split(/[\\/]/).pop() || path, reason })) });
         }
         try {
-          return mergeImport(p.id, await client.importDroppedPaths(p.id, paths));
+          return mergeImport(p.id, await whileAdding(client.importDroppedPaths(p.id, paths)));
         } catch (e) {
           return mergeImport(p.id, { imported: [], rejected: [{ name: "Import", reason: (e as Error).message }] });
         }
@@ -1423,7 +1453,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // The relink is a commit the live refresh sees too; its "Updated" must not cover what happened here (L16).
         const say = (text: string, detail?: string) => set({ toast: { id: ++toastId, text, undoable: false, keep: true, ...(detail ? { detail } : {}) } });
         try {
-          const fixed = how === "copy" ? await client.copyMediaIn!(p.id, assetId) : await client.locateMedia!(p.id, assetId);
+          const fixed = await whileAdding(how === "copy" ? client.copyMediaIn!(p.id, assetId) : client.locateMedia!(p.id, assetId));
           if (!fixed) return false;
           if (fixed.id !== assetId) {
             // Other contents: the engine added it as new media (or had it already) and the original is unchanged.
@@ -1446,7 +1476,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       pickAndImport: async () => {
         const p = get().project;
         if (!p || !client.pickAndImport) return null;
-        const result = await client.pickAndImport(p.id);
+        const result = await whileAdding(client.pickAndImport(p.id));
         return result && mergeImport(p.id, result);
       },
 
@@ -1458,25 +1488,41 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         return why;
       },
       editsWaiting: () => waiting,
-      holdDraft: (commit) => {
-        drafts.add(commit);
-        return () => void drafts.delete(commit);
+      holdDraft: (commit, left) => {
+        const draft = { commit, left };
+        drafts.add(draft);
+        return () => void drafts.delete(draft);
+      },
+      holdForm: (says) => {
+        forms.add(says);
+        return () => void forms.delete(says);
       },
       settle: async () => {
-        await Promise.all([...drafts].map((commit) => commit()));
+        await Promise.all([...drafts].map((d) => d.commit()));
         await serial(async () => {});
+        // A field that was being saved already hears of it just after its edit is through.
+        await new Promise((r) => setTimeout(r));
+        return [...drafts].map((d) => d.left()).find((text) => text !== null) ?? null;
       },
       busyWith: () => {
         const s = get();
-        const chats = [...s.chats, ...[...rooms.values()].flatMap((r) => r.chats)];
         if (s.exporting) return "It waits until your export is done.";
         if (s.projectCopy?.status === "running") return "It waits until your project is copied.";
-        if (chats.some((c) => agentWorking(c.messages))) return "It waits until the chat is done.";
+        if (everyChat().some((c) => agentWorking(c.messages))) return "It waits until the chat is done.";
         if (s.captionJob?.status === "running") return "It waits until your captions are done.";
-        if (s.saveState.kind === "saving") return "It waits until your last change is saved.";
-        if (s.saveState.kind === "failed") return "Your last change isn’t saved yet. Save it or undo it first.";
+        // Home says itself what it does: a project being made from files, or opened.
+        if (adding) return "It waits until your files are added.";
+        if (s.busy) return "It waits until your project is open.";
         return null;
       },
+      unsent: () => {
+        for (const says of forms) {
+          const lost = says();
+          if (lost) return lost;
+        }
+        return everyChat().some((c) => c.draft.trim() || c.draftReferences.length) ? "You haven’t sent your message in the chat yet. A restart clears it." : null;
+      },
+      chatted: () => everyChat().some((c) => c.messages.length > 0),
       layersBack: (layers) => hand.back(layers),
       saveSettings: (patch) => {
         // Typed for the project on screen now: by the time its turn comes, another may have been opened.

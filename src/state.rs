@@ -33,6 +33,8 @@ pub trait AssetCheck {
     fn effect(&self, name: &str) -> Result<Option<(String, Manifest)>>;
     /// The bytes of an imported SVG.
     fn svg(&self, hash: &str) -> Result<Vec<u8>>;
+    /// Make the shapes of a 3D scene from its files. An error names what cannot be made.
+    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<()>;
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -107,6 +109,7 @@ pub(crate) fn place_of(l: &Layer) -> LayerPlace {
         Layer::Title(t) => (t.x, t.y, None),
         Layer::Text(t) => (t.x, t.y, t.motion.as_ref().and_then(|m| m.projection).map(|p| (p.vanish_x, p.vanish_y))),
         Layer::Vector(v) => (v.x, v.y, None),
+        Layer::Scene(_) => (0.0, 0.0, None),
     };
     LayerPlace { layer: l.id().to_string(), x, y, vanish_x: vanish.map(|v| v.0), vanish_y: vanish.map(|v| v.1), positions: staging::positions(l) }
 }
@@ -121,6 +124,8 @@ pub(crate) fn shift_layer(layer: &mut Layer, dx: f64, dy: f64) {
             }
         }
         Layer::Vector(v) => (v.x, v.y) = (v.x + dx, v.y + dy),
+        // Its picture is always as large as the canvas.
+        Layer::Scene(_) => {}
     }
     staging::shift_positions(layer, dx, dy);
 }
@@ -135,6 +140,7 @@ pub(crate) fn put_layer(layer: &mut Layer, place: &LayerPlace) {
             }
         }
         Layer::Vector(v) => (v.x, v.y) = (place.x, place.y),
+        Layer::Scene(_) => {}
     }
     staging::put_positions(layer, &place.positions);
 }
@@ -630,12 +636,14 @@ pub(crate) fn valid_key_value(property: Animated, param: Option<EffectParam>, va
         (Animated::Effect, KeyValue::Number(v)) => KeyValue::Number(within("effect", v, f64::MIN, f64::MAX)?),
         (Animated::Effect, KeyValue::Point { x, y }) => KeyValue::Point { x: within("effect x", x, f64::MIN, f64::MAX)?, y: within("effect y", y, f64::MIN, f64::MAX)? },
         (Animated::Effect, KeyValue::Color(c)) => KeyValue::Color(c),
-        (_, KeyValue::Point { .. } | KeyValue::Color(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
+        (Animated::Trim | Animated::Shape | Animated::Pose, _) | (_, KeyValue::Name(_)) => return Err(invalid("trim, shape and pose are of a part of a vector layer: name layer and part")),
+        (_, KeyValue::Point { .. } | KeyValue::Color(_) | KeyValue::Space(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
         (Animated::Scale, KeyValue::Number(v)) => KeyValue::Number(within("scale", v, MIN_SCALE, MAX_SCALE)?),
         (Animated::Rotation, KeyValue::Number(v)) => KeyValue::Number(within("rotation", v, -MAX_ROTATION, MAX_ROTATION)?),
         (Animated::Opacity, KeyValue::Number(v)) => KeyValue::Number(within("opacity", v, 0.0, 1.0)?),
         (Animated::Gain, KeyValue::Number(v)) => KeyValue::Number(within("gain", v, GAIN_DB.0, GAIN_DB.1)?),
         (Animated::Mask, _) => return Err(invalid("a mask lane needs param")),
+        (Animated::Scene, _) => return Err(invalid("a clip is no 3D scene: keys of property scene are for a layer made with set_scene")),
         (Animated::Number, _) => return Err(invalid("a clip has no number to count: keys of property number are for a text layer with number")),
     })
 }
@@ -650,7 +658,7 @@ pub(crate) fn held_key_value(c: &Clip, lane: &Keyframes, value: KeyValue, check:
         (Animated::Rotation, _) => (-MAX_ROTATION, MAX_ROTATION),
         (Animated::Opacity, _) => (0.0, 1.0),
         (Animated::Gain, _) => GAIN_DB,
-        (Animated::Mask, None) | (Animated::Number, _) => return Ok(value),
+        (Animated::Mask, None) | (Animated::Number | Animated::Scene | Animated::Trim | Animated::Shape | Animated::Pose, _) => return Ok(value),
     };
     Ok(match value {
         KeyValue::Number(v) => KeyValue::Number(v.clamp(lo, hi) + 0.0),
@@ -1114,31 +1122,51 @@ fn caption_op(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check
                 for q in captions.iter_mut().flat_map(|c| &mut c.cues).filter(|q| q.group.is_none()) {
                     q.group = was.get(q.id.as_str()).and_then(|g| (*g).clone());
                 }
+                // Nor of when its words are spoken.
+                let was: std::collections::HashMap<&str, &Cue> = before.iter().flat_map(|c| &c.cues).filter(|q| !q.words.is_empty()).map(|q| (q.id.as_str(), q)).collect();
+                for q in captions.iter_mut().flat_map(|c| &mut c.cues).filter(|q| q.words.is_empty() && q.start < q.end) {
+                    if let Some(old) = was.get(q.id.as_str()).filter(|old| crate::spoken::akin(&old.text, &q.text)) {
+                        let mut old = (*old).clone();
+                        crate::spoken::retimed(&mut old, q.start, q.end)?;
+                        crate::spoken::reworded(&mut old, &q.text)?;
+                        q.words = old.words;
+                    }
+                }
             }
             tl.captions = captions;
             // Stored as it is kept: ids assigned, cues sorted (below).
             Op::SetCaptions { captions: None }
         }
-        Op::AddCue { start, end, text, id } => {
+        Op::AddCue { start, end, text, id, words } => {
             let id = id.clone().unwrap_or_else(|| format!("cue-{rev}-{index_in_batch}"));
             let c = tl.captions.get_or_insert_with(Captions::default);
             if c.cues.iter().any(|q| q.id == id) {
                 return Err(invalid(format!("there is a cue {id:?} already")));
             }
-            c.cues.push(Cue { id: id.clone(), start: *start, end: *end, text: text.clone(), heard: None, style: None, group: None });
+            c.cues.push(Cue { id: id.clone(), start: *start, end: *end, text: text.clone(), heard: None, style: None, group: None, words: words.clone().unwrap_or_default() });
+            if check.is_some() && words.is_some() {
+                crate::spoken::given(c.cues.last().expect("just put there"))?;
+            }
             checked = Some(vec![id.clone()]);
-            Op::AddCue { start: *start, end: *end, text: text.clone(), id: Some(id) }
+            Op::AddCue { start: *start, end: *end, text: text.clone(), id: Some(id), words: words.clone() }
         }
-        Op::UpdateCue { id, start, end, text } => {
-            if start.is_none() && end.is_none() && text.is_none() {
-                return Err(invalid("update_cue needs start, end or text"));
+        Op::UpdateCue { id, start, end, text, words } => {
+            if start.is_none() && end.is_none() && text.is_none() && words.is_none() {
+                return Err(invalid("update_cue needs start, end, text or words"));
             }
             let c = track(tl)?;
             let i = cue_at(c, id)?;
             let q = &mut c.cues[i];
-            q.start = start.unwrap_or(q.start);
-            q.end = end.unwrap_or(q.end);
-            q.text = text.clone().unwrap_or_else(|| q.text.clone());
+            crate::spoken::retimed(q, start.unwrap_or(q.start), end.unwrap_or(q.end))?;
+            if let Some(text) = text {
+                crate::spoken::reworded(q, text)?;
+            }
+            if let Some(words) = words {
+                q.words = words.clone();
+                if check.is_some() {
+                    crate::spoken::given(q)?;
+                }
+            }
             checked = Some(vec![id.clone()]);
             op.clone()
         }
@@ -1149,11 +1177,11 @@ fn caption_op(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check
             checked = Some(Vec::new());
             op.clone()
         }
-        Op::SetCaptionStyle { cue, font, weight, size, position, background, color, outline_color, outline_width, clear, reset } => {
+        Op::SetCaptionStyle { cue, font, weight, size, position, background, color, outline_color, outline_width, look, highlight, clear, reset } => {
             let c = track(tl)?;
             // Each field: set to a value, cleared (null or listed in clear), or left.
             let mut cleared: Vec<CaptionStyleField> = clear.clone();
-            for (field, null) in [(CaptionStyleField::Font, font == &Some(None)), (CaptionStyleField::Weight, weight == &Some(None)), (CaptionStyleField::Size, size == &Some(None)), (CaptionStyleField::Position, position == &Some(None)), (CaptionStyleField::Background, background == &Some(None)), (CaptionStyleField::Color, color == &Some(None)), (CaptionStyleField::OutlineColor, outline_color == &Some(None)), (CaptionStyleField::OutlineWidth, outline_width == &Some(None))] {
+            for (field, null) in [(CaptionStyleField::Font, font == &Some(None)), (CaptionStyleField::Weight, weight == &Some(None)), (CaptionStyleField::Size, size == &Some(None)), (CaptionStyleField::Position, position == &Some(None)), (CaptionStyleField::Background, background == &Some(None)), (CaptionStyleField::Color, color == &Some(None)), (CaptionStyleField::OutlineColor, outline_color == &Some(None)), (CaptionStyleField::OutlineWidth, outline_width == &Some(None)), (CaptionStyleField::Look, look == &Some(None)), (CaptionStyleField::Highlight, highlight == &Some(None))] {
                 if null {
                     cleared.push(field);
                 }
@@ -1162,7 +1190,8 @@ fn caption_op(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check
             cleared.dedup();
             let (font, weight, size, position, background) = (font.clone().flatten(), weight.flatten(), size.flatten(), position.flatten(), background.flatten());
             let (color, outline_color, outline_width) = (color.clone().flatten(), outline_color.clone().flatten(), outline_width.flatten());
-            let given = [(CaptionStyleField::Font, font.is_some()), (CaptionStyleField::Weight, weight.is_some()), (CaptionStyleField::Size, size.is_some()), (CaptionStyleField::Position, position.is_some()), (CaptionStyleField::Background, background.is_some()), (CaptionStyleField::Color, color.is_some()), (CaptionStyleField::OutlineColor, outline_color.is_some()), (CaptionStyleField::OutlineWidth, outline_width.is_some())];
+            let (look, highlight) = (look.flatten(), highlight.clone().flatten());
+            let given = [(CaptionStyleField::Font, font.is_some()), (CaptionStyleField::Weight, weight.is_some()), (CaptionStyleField::Size, size.is_some()), (CaptionStyleField::Position, position.is_some()), (CaptionStyleField::Background, background.is_some()), (CaptionStyleField::Color, color.is_some()), (CaptionStyleField::OutlineColor, outline_color.is_some()), (CaptionStyleField::OutlineWidth, outline_width.is_some()), (CaptionStyleField::Look, look.is_some()), (CaptionStyleField::Highlight, highlight.is_some())];
             for (field, set) in given {
                 if set && cleared.contains(&field) {
                     return Err(invalid(format!("set_caption_style both sets and clears {}", serde_json::to_value(field).unwrap().as_str().unwrap())));
@@ -1186,6 +1215,8 @@ fn caption_op(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check
                     own.color = if clears(CaptionStyleField::Color) { None } else { color.clone().or(own.color) };
                     own.outline_color = if clears(CaptionStyleField::OutlineColor) { None } else { outline_color.clone().or(own.outline_color) };
                     own.outline_width = if clears(CaptionStyleField::OutlineWidth) { None } else { outline_width.or(own.outline_width) };
+                    own.look = if clears(CaptionStyleField::Look) { None } else { look.or(own.look) };
+                    own.highlight = if clears(CaptionStyleField::Highlight) { None } else { highlight.clone().or(own.highlight) };
                     q.style = (own != CueStyle::default()).then_some(own);
                     checked = Some(vec![id.clone()]);
                 }
@@ -1201,11 +1232,13 @@ fn caption_op(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check
                     st.color = if clears(CaptionStyleField::Color) { None } else { color.clone().or(st.color) };
                     st.outline_color = if clears(CaptionStyleField::OutlineColor) { None } else { outline_color.clone().or(st.outline_color) };
                     st.outline_width = if clears(CaptionStyleField::OutlineWidth) { None } else { outline_width.or(st.outline_width) };
+                    st.look = if clears(CaptionStyleField::Look) { None } else { look.or(st.look) };
+                    st.highlight = if clears(CaptionStyleField::Highlight) { None } else { highlight.clone().or(st.highlight) };
                     c.style = st;
                 }
             }
             // Stored with nulls as a clear list, which older engines refuse rather than misread.
-            Op::SetCaptionStyle { cue: cue.clone(), font: font.map(Some), weight: weight.map(Some), size: size.map(Some), position: position.map(Some), background: background.map(Some), color: color.map(Some), outline_color: outline_color.map(Some), outline_width: outline_width.map(Some), clear: cleared, reset: *reset }
+            Op::SetCaptionStyle { cue: cue.clone(), font: font.map(Some), weight: weight.map(Some), size: size.map(Some), position: position.map(Some), background: background.map(Some), color: color.map(Some), outline_color: outline_color.map(Some), outline_width: outline_width.map(Some), look: look.map(Some), highlight: highlight.map(Some), clear: cleared, reset: *reset }
         }
         Op::SetCaptionTrack { hidden, locked } => {
             if hidden.is_none() && locked.is_none() {
@@ -1254,6 +1287,9 @@ fn add_transition(t: Transition) -> Op {
 
 fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<(Op, Op)> {
     if let Some(done) = mask::apply(state, op, check)? {
+        return Ok(done);
+    }
+    if let Some(done) = crate::figure::apply(state, op, check)? {
         return Ok(done);
     }
     if let Some(done) = staging::apply(state, op, rev, index_in_batch, check)? {
@@ -1542,12 +1578,52 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             state.layers[i] = Layer::Text(t);
             Ok((op.clone(), Op::SetRange { layer: layer.clone(), range: r.id, start: r.start, end: r.end }))
         }
+        Op::SetScene { layer: id, scene } => {
+            let checked = |new: crate::solid::Space| -> Result<crate::solid::Space> {
+                new.valid()?;
+                if let Some(check) = check {
+                    for (name, part) in &new.parts {
+                        for (hash, kind) in part.files() {
+                            if check.kind(hash)? != Some(kind) {
+                                return Err(invalid(format!("part {name:?}: {hash:?} is not an imported file of kind {}; call asset_import with that kind first", format!("{kind:?}").to_lowercase())));
+                            }
+                        }
+                    }
+                    check.lay_scene(&new)?;
+                }
+                Ok(new)
+            };
+            let Some(i) = state.layers.iter().position(|l| l.id() == id) else {
+                let (id, index) = new_layer_id(state, &Some(id.clone()), "scene", rev, index_in_batch, &None)?;
+                let made = checked(crate::solid::patched(&Default::default(), scene)?)?;
+                let layer = Layer::Scene(crate::contract::Scene { kind: crate::contract::SceneKind::Scene, id: id.clone(), scene: made, staging: Default::default() });
+                staging::check(&layer)?;
+                state.layers.insert(index, layer);
+                return Ok((op.clone(), Op::RemoveLayer { id }));
+            };
+            let Layer::Scene(old) = &state.layers[i] else {
+                return Err(invalid(format!("layer {id:?} is a {:?} layer, not a 3D scene; give the scene a name of its own", state.layers[i].kind())));
+            };
+            let (old, mut new) = (old.clone(), old.clone());
+            new.scene = checked(crate::solid::patched(&old.scene, scene)?)?;
+            // The keys of a part go with it.
+            let gone = |l: &Keyframes| l.param.as_ref().and_then(|p| p.as_str().split_once('.')).is_some_and(|(part, _)| old.scene.parts.contains_key(part) && !new.scene.parts.contains_key(part));
+            let keyframes = new.staging.keyframes.iter().filter(|l| l.property != Animated::Scene || !gone(l)).cloned().collect();
+            new.staging.keyframes = keyframes;
+            if new == old {
+                return Err(invalid("set_scene changes nothing"));
+            }
+            let layer = Layer::Scene(new);
+            staging::check(&layer)?;
+            state.layers[i] = layer;
+            Ok((op.clone(), Op::RestoreLayer { index: i, layer: Box::new(Layer::Scene(old)) }))
+        }
         Op::AddVector { path, fill, .. } if path.is_some() || fill.is_some() => Err(invalid("a path is made into an SVG of the project before it is added")),
         Op::AddVector { effect, params, .. } if effect.is_some() || params.is_some() => Err(invalid("a layer needs a timeline to have effects: create the project with frame_rate")),
         Op::AddVector { id, index, svg, path: _, fill: _, effect: _, params: _, x, y, scale, opacity, paths, motion, start, start_on, duration, below_track, group } => {
             let (id, index) = new_layer_id(state, id, "vector", rev, index_in_batch, index)?;
             validate_motion(state, motion, LayerKind::Vector)?;
-            let v = Vector { kind: VectorKind::Vector, id: id.clone(), svg: svg.clone(), x: *x, y: *y, scale: *scale, opacity: *opacity, paths: paths.clone(), motion: motion.clone(), staging: staged(state, (*start, start_on), *duration, *below_track, group)? };
+            let v = Vector { kind: VectorKind::Vector, id: id.clone(), svg: svg.clone(), x: *x, y: *y, scale: *scale, opacity: *opacity, paths: paths.clone(), motion: motion.clone(), figure: None, staging: staged(state, (*start, start_on), *duration, *below_track, group)? };
             validate_vector(&v, check)?;
             let stored = add_vector_op(&v, index);
             let layer = Layer::Vector(v);
@@ -1646,7 +1722,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     before
                 }
                 // `validate_motion` refuses a motion on a title; this is `null` on a title.
-                Layer::Title(_) => return Err(invalid("set_motion changes nothing: a title has no motion")),
+                Layer::Title(_) | Layer::Scene(_) => return Err(invalid("set_motion changes nothing: the layer has no motion")),
             };
             staging::check(&state.layers[i])?;
             Ok((op.clone(), Op::SetMotion { layer: layer.clone(), motion: before }))
@@ -2462,10 +2538,13 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let lane = lane_of(c, *property, effect, param)?;
             let l = find_lane(c, &lane).ok_or_else(|| invalid(format!("{property:?} of clip {clip:?} has no keys to clear").to_lowercase()))?;
             let gone = c.keyframes.remove(l);
-            let inverse = Op::SetKeyframes { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1.clone(), param: lane.2, keys: gone.keys };
+            let inverse = Op::SetKeyframes { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1.clone(), param: lane.2, keys: gone.keys, part: None, repeat: None };
             Ok((Op::ClearKeyframes { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1, param: lane.2 }, inverse))
         }
-        Op::SetKeyframes { clip: Some(clip), layer: _, property, effect, param, keys } => {
+        Op::SetKeyframes { clip: Some(clip), layer: _, property, effect, param, keys, part, repeat } => {
+            if part.is_some() || repeat.is_some() {
+                return Err(invalid("part and repeat are for a vector layer"));
+            }
             let tl = timeline(state)?;
             let i = find_clip(tl, clip)?;
             let c = &mut tl.clips[i];
@@ -2489,7 +2568,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             valid_keyframes(c)?;
             valid_effects(c)?;
-            let whole = |keys: Vec<Keyframe>| Op::SetKeyframes { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1.clone(), param: lane.2, keys };
+            let whole = |keys: Vec<Keyframe>| Op::SetKeyframes { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1.clone(), param: lane.2, keys, part: None, repeat: None };
             Ok((whole(new), whole(before)))
         }
         Op::RemoveClip { id, alone: _ } => {
@@ -2558,6 +2637,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             Ok((op.clone(), set_gain_op(clip, g)))
         }
         Op::SetMask { .. } | Op::SetLayer { .. } | Op::RestoreLayer { .. } | Op::AddEffect { .. } | Op::UpdateEffect { .. } | Op::RemoveEffect { .. } | Op::SetKeyframe { .. } | Op::MoveKeyframe { .. } | Op::RemoveKeyframe { .. } | Op::ClearKeyframes { .. } | Op::SetKeyframes { .. } => unreachable!("mask::apply and staging::apply answer these first"),
+        Op::SetFigure { .. } => unreachable!("figure::apply answers it first"),
         Op::SetShutter { .. } => unreachable!("shutter::apply answers it first"),
         Op::SetGroup { .. } | Op::MoveGroup { .. } | Op::TrimGroup { .. } | Op::RenameGroup { .. } | Op::RemoveGroup { .. } | Op::ShiftBeside { .. } | Op::GroupRange { .. } | Op::RestoreLayers { .. } => unreachable!("groups::apply answers these first"),
         Op::SetMoment { .. } | Op::RemoveMoment { .. } | Op::FollowMoments { .. } => crate::moments::apply(state, op),
@@ -2612,6 +2692,9 @@ mod tests {
         }
         fn svg(&self, _: &str) -> Result<Vec<u8>> {
             Ok(Vec::new())
+        }
+        fn lay_scene(&self, _: &crate::solid::Space) -> Result<()> {
+            Ok(())
         }
     }
 
@@ -2668,7 +2751,7 @@ mod tests {
                 scale: 3.0,
                 opacity: 0.5,
                 paths: vec![PathEdit { path: "p".into(), d: Some("M0 0H1".into()), fill: Some("none".into()), opacity: Some(0.5) }],
-                motion: motion(),
+                motion: motion(), figure: None,
                 staging: staging(),
             }),
         ];
@@ -2712,7 +2795,7 @@ mod tests {
         let tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: vec![], captions: None, around: Vec::new(), began: Vec::new() };
         let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(tl), layer_groups: vec![], moments: Vec::new() };
         let far = Time::new(9_000_000_000_000_000_000, 1).unwrap();
-        let big = Cue { id: "big".into(), start: Time::ZERO, end: far, text: "Far".into(), heard: None, style: None, group: None };
+        let big = Cue { id: "big".into(), start: Time::ZERO, end: far, text: "Far".into(), heard: None, style: None, group: None, words: Vec::new() };
         let stored = Op::SetCaptions { captions: Some(Captions { cues: vec![big], locked: true, ..Default::default() }) };
         let empty = s.clone();
         let (_, undo) = apply(&mut s, &stored, 1, 0, None).unwrap();
@@ -2726,10 +2809,10 @@ mod tests {
         let e = apply(&mut empty.clone(), &stored, 4, 0, Some(&Fonts)).unwrap_err();
         assert!(e.message.contains("at most 1000000 s"), "{}", e.message);
         apply(&mut s, &Op::SetCaptionTrack { hidden: None, locked: Some(false) }, 4, 0, Some(&Fonts)).unwrap();
-        let add = Op::AddCue { start: Time::ZERO, end: Time::int(1), text: "x".into(), id: Some("a".into()) };
+        let add = Op::AddCue { start: Time::ZERO, end: Time::int(1), text: "x".into(), id: Some("a".into()), words: None };
         assert!(apply(&mut s.clone(), &add, 5, 0, Some(&Fonts)).unwrap_err().message.contains("overlap"));
-        apply(&mut s, &Op::UpdateCue { id: "big".into(), start: None, end: Some(Time::int(5)), text: None }, 5, 0, Some(&Fonts)).unwrap();
-        apply(&mut s, &Op::AddCue { start: Time::int(5), end: Time::int(6), text: "y".into(), id: Some("b".into()) }, 6, 0, Some(&Fonts)).unwrap();
+        apply(&mut s, &Op::UpdateCue { id: "big".into(), start: None, end: Some(Time::int(5)), text: None, words: None }, 5, 0, Some(&Fonts)).unwrap();
+        apply(&mut s, &Op::AddCue { start: Time::int(5), end: Time::int(6), text: "y".into(), id: Some("b".into()), words: None }, 6, 0, Some(&Fonts)).unwrap();
     }
 
     #[test]

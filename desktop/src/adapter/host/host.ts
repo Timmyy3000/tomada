@@ -115,14 +115,32 @@ export const useForNewProjects = (folder: string): Promise<void> => ask("use_for
 /** Why a project called `name` can't be made in `folder`; null when it can. */
 export const folderProblem = (folder: string, name: string): Promise<FolderProblem | null> => ask("folder_problem", { folder, name });
 
+/** A film an agent asked to be shown in the floating preview alone (src-tauri/src/watch.rs). */
+export interface Watch {
+  ask: string;
+  /** Seconds from its start. */
+  at: number | null;
+  /** The editor's window is out of sight: only the small one can say something. */
+  alone: boolean;
+}
+
+/** What became of it: the command that asked reads this. */
+export const answerWatch = (ask: string, shown: boolean, says: string): Promise<void> => invoke("watch_answer", { answer: { ask, shown, says } });
+
 /** Calls `open` with each project Windows hands to the app (a double-click, or "Open with") until `signal` aborts. */
-export async function onProjectFromSystem(open: (path: string) => void, signal: AbortSignal): Promise<void> {
+export async function onProjectFromSystem(open: (path: string, watch: Watch | null) => void, signal: AbortSignal): Promise<void> {
   // Taking one is final, so a listener that is over must leave it for the next.
-  const take = () => void (signal.aborted || ask<string | null>("take_opened_project").then((path) => path && open(path), () => {}));
-  const stop = await listen("tomada://open-project", take);
+  const take = async (): Promise<void> => {
+    while (!signal.aborted) {
+      const next = await ask<{ path: string; watch: Watch | null } | null>("take_opened_project").catch(() => null);
+      if (!next) return;
+      open(next.path, next.watch);
+    }
+  };
+  const stop = await listen("tomada://open-project", () => void take());
   if (signal.aborted) return stop();
   signal.addEventListener("abort", stop);
-  take(); // the one the app was started with
+  void take(); // the one the app was started with
 }
 
 /** Select a file or folder of the workspace in Explorer; anything outside it is refused (src-tauri/src/reveal.rs). */
@@ -140,6 +158,8 @@ export const openLogFolder = (): Promise<void> => ask("open_log_folder");
 
 /** Open the page of a release of Tomada in the person's browser (src-tauri/src/reveal.rs, which knows the address). */
 export const openReleasePage = (version: string): Promise<void> => ask("open_release_page", { version });
+/** Has the person's own browser download a version's installer for this computer: straight away, without a page. */
+export const openDownload = (version: string): Promise<void> => ask("open_download", { version });
 
 /** Pages of the chat's providers, and our form for a bug (src-tauri/src/help.rs, which knows their addresses). */
 export type Page = "claude-plans" | "claude-help" | "codex-plans" | "codex-help" | "report";
@@ -155,7 +175,7 @@ export const openPage = (name: Page): Promise<void> => ask("open_page", { name }
 export const chatProgram = (provider: "claude" | "codex"): Promise<ChatProgram> => ask("chat_program", { provider });
 
 /** Why an update from inside the app didn't work (src-tauri/src/update.rs). */
-export type UpdateProblem = "offline" | "missing" | "wrong" | "refused" | "stopped";
+export type UpdateProblem = "offline" | "missing" | "wrong" | "refused" | "full" | "stopped";
 /** Whether this Tomada can update itself: an installed one that knows whose signature to ask for. */
 export const updatePossible = (): Promise<boolean> => (isTauri() ? invoke<boolean>("update_possible").catch(() => false) : Promise.resolve(false));
 /** Downloads the installer of a version and checks it. Rejects with an UpdateProblem. Nothing is installed yet. */

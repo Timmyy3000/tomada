@@ -1,4 +1,5 @@
 import type { Layer, LayerGroup } from "./layers";
+import type { Hangs, Moment } from "./moments";
 import type { ClipLevels, TrackDuck } from "./mix";
 /**
  * UI-side view of a Tomada project. The engine owns the real model; these types
@@ -144,6 +145,8 @@ export interface Clip {
   text?: TextStyle;
   /** Animated properties, one track each, shaped as docs/effects-keyframes-transitions.md has them. */
   keyframes?: KeyTrack[];
+  /** Its keys that hang on a moment, of any property, also those without controls here. `at` is clip time. */
+  tied?: Hangs[];
   /** Filters on the picture, in the order they apply (group 17). Absent: none. */
   effects?: Effect[];
 }
@@ -258,6 +261,8 @@ export interface Sequence {
   layers?: Layer[];
   /** Engine only: what is set on groups of them as a whole. A group with nothing set is only its layers' `group`. */
   layerGroups?: LayerGroup[];
+  /** Engine only: names for times, in order of time (domain/moments.ts). Absent when there are none. */
+  moments?: Moment[];
   /** The master fader in dB, on the sum of the heard tracks (engine 0.18 set_master_gain). Absent is 0. */
   masterGainDb?: number;
   /** Transitions on cuts (group 17). Absent when there are none. See domain/transitions.ts. */

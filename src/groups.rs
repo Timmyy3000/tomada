@@ -9,7 +9,7 @@ use crate::contract::{Animated, Clip, Code, Cue, Edge, Effect, Error, GroupState
 use crate::effects::stored;
 use crate::footage::{self, Who};
 use crate::links::{partners, source_ends};
-use crate::staging::{self, Anchor, Times};
+use crate::staging::{self, Anchor, Follow, Times};
 use crate::state::{place_of, put_layer, AssetCheck};
 
 /// What is set on a group. One with nothing set has no entry.
@@ -44,6 +44,9 @@ pub struct LayerGroup {
     /// its own in it and says nothing itself. See [`Op::SetShutter`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shutter: Option<u32>,
+    /// What its position keys were measured from, to do it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<Follow>,
 }
 
 /// A layer and its place in the paint order.
@@ -408,10 +411,11 @@ pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Op
             locked,
             anchor,
             keyframes,
+            follow,
         } => {
             known(state, group)?;
-            if hidden.is_none() && locked.is_none() && anchor.is_none() && keyframes.is_empty() {
-                return Err(invalid("set_group needs hidden, locked, anchor or keyframes"));
+            if hidden.is_none() && locked.is_none() && anchor.is_none() && keyframes.is_empty() && follow.is_none() {
+                return Err(invalid("set_group needs hidden, locked, anchor or keyframes, or follow"));
             }
             if (anchor.is_some() || !keyframes.is_empty()) && state.timeline.is_none() {
                 return Err(invalid(
@@ -427,9 +431,12 @@ pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Op
             if let Some(anchor) = anchor {
                 new.anchor = anchor.map(|a| Anchor { x: a.x + 0.0, y: a.y + 0.0 }).filter(|a| (a.x, a.y) != (0.0, 0.0));
             }
+            if let Some(follow) = follow {
+                new.follow = follow.clone();
+            }
             for lane in keyframes {
                 let of_effect = lane.property == Animated::Effect;
-                if matches!(lane.property, Animated::Mask | Animated::Number | Animated::Gain) || of_effect != (lane.effect.is_some() && lane.param.is_some()) {
+                if matches!(lane.property, Animated::Mask | Animated::Number | Animated::Gain | Animated::Scene) || of_effect != (lane.effect.is_some() && lane.param.is_some()) {
                     return Err(invalid("a group's keyframes set position, scale, rotation and opacity, or property effect with effect, the id of one of its effects, and param"));
                 }
                 if let Some(id) = lane.effect.as_ref().filter(|id| !new.effects.iter().any(|e| e.id == **id)) {
@@ -604,7 +611,12 @@ pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Op
             // Its clips are trimmed by ops of their own, which come after: see `trims`.
             let cue = |c: &Cue| -> Result<Option<Cue>> {
                 let new = trim.of(&format!("caption {:?} is on screen", c.id), c.start, Some(c.end))?;
-                Ok(Some(new.map_or_else(|| c.clone(), |(start, end)| Cue { start, end: end.unwrap_or(c.end), ..c.clone() })))
+                let mut c = c.clone();
+                if let Some((start, end)) = new {
+                    let end = end.unwrap_or(c.end);
+                    crate::spoken::retimed(&mut c, start, end)?;
+                }
+                Ok(Some(c))
             };
             let some = footage::cues_in(state, group).next().is_some();
             let tl = if some { footage::each(state, &Who::group(group), live, |c| Ok(Some(c.clone())), cue)? } else { None };
@@ -788,7 +800,10 @@ pub(crate) fn judge(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<()
         Op::SetLayer {
             layer, group: Some(Some(_)), ..
         }
-        | Op::UpdatePath { layer, .. } => one(layer),
+        | Op::UpdatePath { layer, .. }
+        | Op::SetFigure { layer, .. }
+        | Op::SetKeyframes { layer: Some(layer), part: Some(_), .. }
+        | Op::SetKeyframes { layer: Some(layer), property: Animated::Pose, .. } => one(layer),
         Op::SetKeyframe {
             layer: Some(layer),
             property: Animated::Scale,
@@ -820,7 +835,7 @@ pub(crate) fn judge(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<()
             )));
         }
         if let Layer::Vector(v) = layer {
-            let same = serde_json::to_string(&(&v.svg, v.scale, &v.paths, own * outer)).expect("it serialises");
+            let same = serde_json::to_string(&(&v.svg, v.scale, &v.paths, own * outer, &v.figure)).expect("it serialises");
             if judged.insert(same) {
                 check
                     .place_vector(v, outer)
@@ -845,7 +860,7 @@ pub(crate) fn enters(op: &Op) -> Option<&str> {
 /// The group an op edits as a whole. Its hide and lock can always be changed.
 pub(crate) fn edits(op: &Op) -> Option<&str> {
     match op {
-        Op::SetGroup { group, anchor, keyframes, .. } if anchor.is_some() || !keyframes.is_empty() => Some(group),
+        Op::SetGroup { group, anchor, keyframes, follow, .. } if anchor.is_some() || !keyframes.is_empty() || follow.is_some() => Some(group),
         Op::MoveGroup { group, .. } | Op::TrimGroup { group, .. } | Op::RenameGroup { group, .. } | Op::RemoveGroup { group } => Some(group),
         Op::AddEffect { group, .. } | Op::UpdateEffect { group, .. } | Op::RemoveEffect { group, .. } => group.as_deref(),
         Op::SetShutter { group, .. } => group.as_deref(),

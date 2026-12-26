@@ -145,6 +145,8 @@
   --color-primary-pressed: #000000;
   --color-on-primary: #ffffff;
   --color-warning: #8a5a00;
+  /* A name for a time, and what hangs on it. */
+  --color-moment: #0c7d74;
   --color-error: #b3261e;
   --color-error-bg: #fbe3e0;
   /* A danger button pointed at and pressed, and its text then; what went well, as text. Every theme makes its own from these. */
@@ -242,6 +244,7 @@
     --color-primary-pressed: #d6d6d6;
     --color-on-primary: #111111;
     --color-warning: #f0c37a;
+    --color-moment: #5fcfc3;
     --color-error: #ff9d94;
     --color-error-bg: #3a2422;
     --color-error-bg-hover: color-mix(in srgb, var(--color-error) 6%, var(--color-error-bg));
@@ -324,6 +327,7 @@
   --color-primary-pressed: #d6d6d6;
   --color-on-primary: #111111;
   --color-warning: #f0c37a;
+  --color-moment: #5fcfc3;
   --color-error: #ff9d94;
   --color-error-bg: #3a2422;
   --color-error-bg-hover: color-mix(in srgb, var(--color-error) 6%, var(--color-error-bg));

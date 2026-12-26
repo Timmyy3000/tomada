@@ -1,0 +1,219 @@
+// One look at the scene: one place in the lens, one moment of the shutter, one
+// point of the key light and one direction of the sky. A frame is the mean of many.
+
+struct Box { dir: vec4f, u: vec4f, color: vec4f }
+struct Look {
+    view: mat4x4f, key_view: mat4x4f, sky_view: mat4x4f,
+    eye: vec4f,
+    key_at: vec4f, key_color: vec4f, key_faces: vec4f,
+    sky_dir: vec4f, sky_color: vec4f,
+    boxes: array<Box, 6>,
+    ground: vec4f, // 0 none, 1 shadow, 2 table; its size, its light, the size of the scene
+    ground_color: vec4f,
+    middle: vec4f, // of the scene
+    count: vec4f, // boxes, share of the frame, exposure, whether this is the mirror image
+}
+struct Thing {
+    model: mat4x4f,
+    face0: vec4f, face1: vec4f, face2: vec4f,
+    base: vec4f,
+    make: vec4f, // metal, rough, clear coat, screen
+    glow: vec4f,
+    pics: vec4f, // colour, rough and metal, bumps, glow
+}
+@group(0) @binding(0) var<uniform> look: Look;
+@group(1) @binding(0) var<uniform> thing: Thing;
+@group(2) @binding(0) var smooth_s: sampler;
+@group(2) @binding(1) var pic_base: texture_2d<f32>;
+@group(2) @binding(2) var pic_make: texture_2d<f32>;
+@group(2) @binding(3) var pic_bump: texture_2d<f32>;
+@group(2) @binding(4) var pic_glow: texture_2d<f32>;
+@group(3) @binding(0) var key_depth: texture_depth_2d;
+@group(3) @binding(1) var sky_depth: texture_depth_2d;
+@group(3) @binding(2) var nearer: sampler_comparison;
+@group(3) @binding(3) var mirrored: texture_2d<f32>;
+
+struct Out {
+    @builtin(position) clip: vec4f,
+    @location(0) at: vec3f,
+    @location(1) faces: vec3f,
+    @location(2) uv: vec2f,
+}
+
+@vertex fn vs_thing(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f) -> Out {
+    let at = thing.model * vec4f(p, 1.0);
+    return Out(look.view * at, at.xyz, thing.face0.xyz * n.x + thing.face1.xyz * n.y + thing.face2.xyz * n.z, uv);
+}
+@vertex fn vs_key(@location(0) p: vec3f) -> @builtin(position) vec4f { return look.key_view * thing.model * vec4f(p, 1.0); }
+@vertex fn vs_sky(@location(0) p: vec3f) -> @builtin(position) vec4f { return look.sky_view * thing.model * vec4f(p, 1.0); }
+
+fn seen(map: texture_depth_2d, view: mat4x4f, at: vec3f) -> f32 {
+    let c = view * vec4f(at, 1.0);
+    let p = c.xyz / c.w;
+    let uv = vec2f(p.x, -p.y) * 0.5 + 0.5;
+    let px = 1.0 / vec2f(textureDimensions(map));
+    var s = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let o = vec2f(f32(i & 1), f32(i >> 1)) * 1.5 - 0.75;
+        s += textureSampleCompareLevel(map, nearer, uv + o * px, p.z);
+    }
+    let outside = any(uv < vec2f(0.0)) || any(uv > vec2f(1.0));
+    return select(s * 0.25, 1.0, outside);
+}
+
+fn sky(d: vec3f) -> vec3f { return look.sky_color.rgb * mix(0.3, 1.0, smoothstep(-0.15, 0.9, d.y)); }
+
+// How much of the table there is at a place on it, seen as softly as `wide`.
+fn table(at: vec3f, wide: f32) -> f32 {
+    if look.ground.x < 1.5 { return 0.0; }
+    return 1.0 - smoothstep(look.ground.y - wide, look.ground.y + wide, length(at.xz));
+}
+
+// What a surface as rough as this sees of the light boxes, the sky and the table that way.
+fn around(at: vec3f, r: vec3f, rough: f32) -> vec3f {
+    var c = sky(normalize(r + vec3f(0.0, rough * 0.4, 0.0)));
+    if r.y < 0.0 && at.y > 0.0 {
+        let t = at.y / max(-r.y, 0.02);
+        // The farther its edge is, the softer: nothing is so smooth that it draws a line on what it mirrors.
+        let wide = 0.04 * look.ground.y + t * (0.12 + rough);
+        c = mix(c, look.ground_color.rgb * look.ground.z, table(at + r * t, wide) * smoothstep(0.0, 0.2 + rough * 0.4, -r.y));
+    }
+    for (var i = 0; i < i32(look.count.x); i++) {
+        let b = look.boxes[i];
+        let d = dot(r, b.dir.xyz);
+        let v = cross(b.dir.xyz, b.u.xyz);
+        let p = vec2f(dot(r, b.u.xyz), dot(r, v)) / max(d, 0.05);
+        let half = vec2f(b.dir.w, b.u.w);
+        // A box seen through a round blur: wide and faint when rough, with as much light in all.
+        let k = 1.0 / (b.color.w + 1.6 * rough * rough);
+        let s = 0.5 * (tanh(clamp((p + half) * k, vec2f(-8.0), vec2f(8.0))) - tanh(clamp((p - half) * k, vec2f(-8.0), vec2f(8.0))));
+        c += b.color.rgb * s.x * s.y * smoothstep(0.02, 0.25, d);
+    }
+    return c;
+}
+
+// The share a surface mirrors of what is round it (Karis' fit).
+fn mirrors(f0: vec3f, rough: f32, nv: f32) -> vec3f {
+    let r = rough * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
+    let a = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    let ab = vec2f(-1.04, 1.04) * a + r.zw;
+    return f0 * ab.x + ab.y;
+}
+
+// Khronos' neutral tone curve: colours below the shoulder stay what they are.
+fn toned(light: vec3f) -> vec3f {
+    var c = light * look.count.z;
+    let x = min(c.r, min(c.g, c.b));
+    c -= select(0.04, x - 6.25 * x * x, x < 0.08);
+    let peak = max(c.r, max(c.g, c.b));
+    if peak < 0.76 { return c; }
+    let top = 1.0 - 0.0576 / (peak - 0.52);
+    c *= top / peak;
+    return mix(c, vec3f(top), 1.0 - 1.0 / (0.15 * (peak - top) + 1.0));
+}
+
+// Light that comes straight from the key box's point and the sky's direction, each with its shadow.
+fn lit(at: vec3f, n: vec3f) -> vec4f {
+    let to = look.key_at.xyz - at;
+    let far = dot(to, to);
+    let l = to / sqrt(far);
+    let off = at + n * 0.004 * look.ground.w;
+    let key = max(dot(n, l), 0.0) * max(dot(-l, look.key_faces.xyz), 0.0) * look.key_at.w / far;
+    let key_seen = seen(key_depth, look.key_view, off);
+    let open = seen(sky_depth, look.sky_view, off);
+    let from_sky = 2.0 * max(dot(n, look.sky_dir.xyz), 0.0) * open;
+    return vec4f(look.key_color.rgb * key * key_seen / 3.14159 + look.sky_color.rgb * from_sky, 0.35 + 0.65 * mix(key_seen, open, 0.5));
+}
+
+@fragment fn fs_thing(i: Out) -> @location(0) vec4f {
+    // The table mirrors what is on it, not itself.
+    if look.count.w > 0.0 && i.at.y < 0.0 { discard; }
+    let v = normalize(look.eye.xyz - i.at);
+    let dp1 = dpdx(i.at); let dp2 = dpdy(i.at);
+    let du1 = dpdx(i.uv); let du2 = dpdy(i.uv);
+    var n = normalize(i.faces);
+    // The side that is looked at.
+    let g = cross(dp1, dp2);
+    n = select(-n, n, dot(n, g) * dot(g, v) >= 0.0);
+    let bends = dot(dpdx(n), dpdx(n)) + dot(dpdy(n), dpdy(n));
+    let smooth_n = n;
+    let bump = textureSample(pic_bump, smooth_s, i.uv).xyz * 2.0 - 1.0;
+    if thing.pics.z > 0.0 {
+        let a = cross(dp2, n); let b = cross(n, dp1);
+        let t = a * du1.x + b * du2.x; let s = a * du1.y + b * du2.y;
+        let m = max(max(dot(t, t), dot(s, s)), 1e-20);
+        // Which way round depends on whether the picture lies mirrored on screen.
+        let way = select(-1.0, 1.0, dot(cross(dp1, dp2), n) > 0.0);
+        n = normalize((t * bump.x - s * bump.y) * way / sqrt(m) + n * bump.z);
+    }
+    let base = thing.base * mix(vec4f(1.0), textureSample(pic_base, smooth_s, i.uv), thing.pics.x);
+    let make = mix(vec3f(1.0), textureSample(pic_make, smooth_s, i.uv).rgb, thing.pics.y);
+    let glow = thing.glow.rgb * mix(vec3f(1.0), textureSample(pic_glow, smooth_s, i.uv).rgb, thing.pics.w);
+    let metal = thing.make.x * make.b;
+    // Where a surface bends within a pixel its light is spread, or it would sparkle.
+    let a = pow(clamp(thing.make.y * make.g, 0.045, 1.0), 2.0);
+    let rough = sqrt(sqrt(min(a * a + min(bends, 0.18), 1.0)));
+
+    let nv = clamp(dot(n, v), 0.001, 1.0);
+    let light = lit(i.at, n);
+    let r = reflect(-v, n);
+    // Some light comes back up from the table, more the nearer it is.
+    let below = clamp(0.5 - 0.5 * n.y, 0.0, 1.0) * table(i.at, 0.05 * look.ground.y) * look.ground_color.rgb * look.ground.z * 0.75 / (1.0 + 1.5 * max(i.at.y, 0.0) / look.ground.w);
+    var soft = light.rgb + below + look.sky_color.rgb * 0.06;
+    for (var k = 1; k < i32(look.count.x); k++) {
+        let b = look.boxes[k];
+        soft += b.color.rgb * 4.0 * b.dir.w * b.u.w * max(dot(n, b.dir.xyz), 0.0) / 3.14159 * light.a;
+    }
+    let f0 = mix(vec3f(0.04), base.rgb, metal);
+    var c = base.rgb * (1.0 - metal) * soft + around(i.at, r, rough) * mirrors(f0, rough, nv) * light.a + glow;
+    if thing.make.z > 0.0 {
+        let cv = clamp(dot(smooth_n, v), 0.001, 1.0);
+        let f = mirrors(vec3f(0.04), 0.05, cv).x * thing.make.z;
+        c = c * (1.0 - f) + around(i.at, reflect(-v, smooth_n), 0.05) * f * light.a;
+    }
+    let screen = thing.make.w;
+    return vec4f(max(mix(toned(c), glow, screen) + toned(c - glow) * screen, vec3f(0.0)), 1.0);
+}
+
+// The table: glass with light in it, darker where things stand in its way, with their mirror image.
+@fragment fn fs_table(i: Out) -> @location(0) vec4f {
+    if length(i.at.xz) > look.ground.y { discard; }
+    let v = normalize(look.eye.xyz - i.at);
+    let light = lit(i.at, vec3f(0.0, 1.0, 0.0));
+    let f = 0.05 + 0.6 * pow(1.0 - clamp(v.y, 0.0, 1.0), 4.0);
+    let m = textureLoad(mirrored, vec2i(i.clip.xy), 0);
+    let own = toned(look.ground_color.rgb * (0.62 * light.rgb + look.ground.z * 0.4));
+    return vec4f(own * (1.0 - m.a * f) + m.rgb * f, 1.0);
+}
+
+// The shadow alone: how much of the light that would come here is kept away, as black that lets the rest through.
+@fragment fn fs_shadow(i: Out) -> @location(0) vec4f {
+    let n = vec3f(0.0, 1.0, 0.0);
+    let even = vec3f(0.33);
+    let to = look.key_at.xyz - i.at;
+    let far = dot(to, to);
+    let l = to / sqrt(far);
+    let key = max(l.y, 0.0) * max(dot(-l, look.key_faces.xyz), 0.0) * look.key_at.w / far * dot(look.key_color.rgb, even) / 3.14159;
+    let above = dot(look.sky_color.rgb, even);
+    let open = key + above * 2.0 * look.sky_dir.y;
+    let kept = max(open - dot(lit(i.at, n).rgb, even), 0.0) / max(key + above, 1e-4);
+    let away = length(i.at.xz - look.middle.xz) / look.ground.w;
+    return vec4f(0.0, 0.0, 0.0, clamp(kept * 0.75 * (1.0 - smoothstep(3.5, 5.5, away)), 0.0, 1.0));
+}
+
+struct Full { @builtin(position) clip: vec4f }
+@vertex fn vs_full(@builtin(vertex_index) i: u32) -> Full {
+    return Full(vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0));
+}
+@group(1) @binding(0) var sum: texture_2d<f32>;
+@fragment fn fs_add(i: Full) -> @location(0) vec4f { return textureLoad(sum, vec2i(i.clip.xy), 0) * look.count.y; }
+
+// To what the compositor takes: encoded colours times alpha, with a grain below one step so that no bands show.
+@fragment fn fs_out(i: Full) -> @location(0) vec4f {
+    let c = textureLoad(sum, vec2i(i.clip.xy), 0);
+    let a = clamp(c.a, 0.0, 1.0);
+    let l = clamp(c.rgb / max(a, 1e-5), vec3f(0.0), vec3f(1.0));
+    let e = select(1.055 * pow(l, vec3f(1.0 / 2.4)) - 0.055, l * 12.92, l < vec3f(0.0031308));
+    let grain = fract(52.9829189 * fract(dot(floor(i.clip.xy), vec2f(0.06711056, 0.00583715)))) - 0.5;
+    return vec4f(clamp(e * a + grain / 255.0 * a, vec3f(0.0), vec3f(a)), a);
+}

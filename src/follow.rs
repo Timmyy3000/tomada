@@ -8,6 +8,16 @@
 //! frame before; then it is held against the piece as it was at first, so that
 //! small errors do not add up. How alike the two are says how sure the place is.
 
+/// What to send for a clip that is to follow a point: only a group with it in can.
+/// `within`: the group it is in already.
+pub(crate) fn instead(clip: &str, within: Option<&str>, follow: &serde_json::Value) -> String {
+    let group = within.map_or_else(|| clip.to_string(), |g| format!("{g}/{clip}"));
+    let first = serde_json::json!({ "op": "group_range", "group": group, "clips": [clip] });
+    let then = serde_json::json!({ "op": "set_group", "group": group, "follow": follow });
+    let inside = if within.is_none() { format!(". If the clip is in a group already, name the new one inside that, as in \"its group/{clip}\"") } else { String::new() };
+    format!("a clip follows a point in a group of its own. Send this in one edit: {first} and this in the next: {then}{inside}")
+}
+
 /// Frames are made smaller by a whole number until they are at most this wide.
 const WIDEST: usize = 960;
 /// Alike, from -1 to 1: under this the point is lost, or has slid off to something else.

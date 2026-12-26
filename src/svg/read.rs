@@ -222,6 +222,8 @@ struct Reader<'a, 'd> {
     /// What passes down to an element from what it is in, in the file: by element and property.
     passed: HashMap<(NodeId, &'static str), Option<Arc<str>>>,
     paths: Vec<SvgPath>,
+    parts: Vec<super::Node>,
+    part: Option<usize>,
     unnamed: Vec<usize>,
     work: Rc<Work>,
     /// What the file calls its own elements.
@@ -279,7 +281,7 @@ fn parsed(bytes: &[u8]) -> Result<(Doc, Rc<Work>)> {
         }
     }
 
-    let mut reader = Reader { doc: &doc, view, ids: HashMap::new(), sheet: Sheet::default(), known: HashMap::new(), passed: HashMap::new(), paths: Vec::new(), unnamed: Vec::new(), work: work.clone(), namespace: root.tag_name().namespace(), dashes: HashMap::new(), data: 0, folds: 0, gradients: HashMap::new(), stops: HashMap::new(), clips: HashMap::new() };
+    let mut reader = Reader { doc: &doc, view, ids: HashMap::new(), sheet: Sheet::default(), known: HashMap::new(), passed: HashMap::new(), paths: Vec::new(), parts: Vec::new(), part: None, unnamed: Vec::new(), work: work.clone(), namespace: root.tag_name().namespace(), dashes: HashMap::new(), data: 0, folds: 0, gradients: HashMap::new(), stops: HashMap::new(), clips: HashMap::new() };
     // What is written about the picture is not of it, whatever it holds.
     let mut after = 0;
     for node in root.descendants().filter(|n| n.is_element()) {
@@ -319,7 +321,7 @@ fn parsed(bytes: &[u8]) -> Result<(Doc, Rc<Work>)> {
         clips: Default::default(),
     };
     reader.draw(root, &top, false, &mut Vec::new())?;
-    let Reader { mut paths, unnamed, .. } = reader;
+    let Reader { mut paths, unnamed, parts, .. } = reader;
 
     let mut taken: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for p in paths.iter().filter(|p| !p.id.is_empty()) {
@@ -337,7 +339,7 @@ fn parsed(bytes: &[u8]) -> Result<(Doc, Rc<Work>)> {
     if paths.is_empty() {
         return Err(invalid("the SVG has no <path> or shape to draw"));
     }
-    Ok((Doc { view, paths }, work))
+    Ok((Doc { view, paths, parts }, work))
 }
 
 /// Count what the XML reader will have to do: it compares every attribute of an
@@ -1181,6 +1183,7 @@ impl<'a, 'd> Reader<'a, 'd> {
         let length = |to: &Self, name: &str, along, or: f64| known.get(name).filter(|v| *v != "auto").map_or(Ok(or), |v| to.length(node, name, v, along));
         let extra = if name == "use" { [1.0, 0.0, 0.0, 1.0, length(self, "x", Along::X, 0.0)?, length(self, "y", Along::Y, 0.0)?] } else { IDENTITY };
         let Some(own) = self.own(node, &known, parent, false, extra)? else { return Ok(()) };
+        let round = self.enter(known.id, false);
         if name == "use" {
             let reference = known.href.ok_or_else(|| invalid(format!("<use> at {} has no href", self.place(node))))?;
             let there = self.target(node, "href", reference)?;
@@ -1195,6 +1198,7 @@ impl<'a, 'd> Reader<'a, 'd> {
                 let (w, h) = (length(self, "width", Along::X, own(2, Along::X, self.view[2])?)?, length(self, "height", Along::Y, own(3, Along::Y, self.view[3])?)?);
                 pass.transform = compose(pass.transform, [1.0, 0.0, 0.0, 1.0, own(0, Along::X, 0.0)?, own(1, Along::Y, 0.0)?]);
                 if !(w > 0.0 && h > 0.0) {
+                    self.part = round;
                     return Ok(());
                 }
                 if its.get("overflow") != Some("visible") {
@@ -1222,6 +1226,7 @@ impl<'a, 'd> Reader<'a, 'd> {
             }
             on.pop();
         }
+        self.part = round;
         if let Some(area) = own.within {
             self.hold(node, from, area, own.pass.transform)?;
         }
@@ -1229,6 +1234,16 @@ impl<'a, 'd> Reader<'a, 'd> {
             self.fade(node, from, own.opacity)?;
         }
         Ok(())
+    }
+
+    /// What follows is in the part `id`, when that names one. The part before it is given back.
+    fn enter(&mut self, id: Option<&str>, path: bool) -> Option<usize> {
+        let round = self.part;
+        if let Some(id) = id.filter(|id| is_selector(id)) {
+            self.parts.push(super::Node { id: id.to_string(), inside: round, path });
+            self.part = Some(self.parts.len() - 1);
+        }
+        round
     }
 
     /// Fade all paths from `from` on as one picture.
@@ -1292,7 +1307,9 @@ impl<'a, 'd> Reader<'a, 'd> {
             Corner::Bevel => Join::Bevel,
         };
         let stroke = own.stroke.map(|ink| Stroke { ink, width: own.stroke_width, opacity: own.stroke_opacity * opacity, cap: own.cap, join, dashes: own.dashes, dash_offset, path_length });
-        self.paths.push(SvgPath { id: id.unwrap_or_default(), d, transform: own.transform, fill: own.fill, opacity: own.fill_opacity * opacity, even_odd: own.even_odd, stroke, clips: own.clips, folds: Vec::new() });
+        let round = self.enter(id.as_deref(), true);
+        let part = std::mem::replace(&mut self.part, round);
+        self.paths.push(SvgPath { id: id.unwrap_or_default(), d, transform: own.transform, fill: own.fill, opacity: own.fill_opacity * opacity, even_odd: own.even_odd, stroke, clips: own.clips, folds: Vec::new(), part });
         Ok(())
     }
 }

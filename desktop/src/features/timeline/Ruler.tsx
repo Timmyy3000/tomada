@@ -1,8 +1,10 @@
-import { useCallback, useSyncExternalStore, type CSSProperties, type HTMLAttributes, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useMemo, useSyncExternalStore, type CSSProperties, type HTMLAttributes, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { beginItemDrag } from "../../app/dnd/itemDrag";
 import { formatCompact, formatRuler } from "../../domain/time";
 import { useEditor } from "../../state/store";
 import { RULER_HEIGHT, rulerSteps, tickLabelLeft, timeToX } from "./timelineMath";
+import type { Moment } from "../../domain/moments";
+import { covered, MomentList, MomentMarks, momentPlaces } from "./Moments";
 import { clock } from "./names";
 import styles from "./Timeline.module.css";
 import type { Viewport } from "./viewport";
@@ -68,6 +70,7 @@ export function RulerBand({
   empty,
   liveRange,
   marking,
+  moments,
   onRulerPointerDown,
   onPlayheadPointerDown,
   children,
@@ -85,6 +88,7 @@ export function RulerBand({
   /** The marked range, or the one being marked (`marking`). */
   liveRange: Span | null;
   marking: boolean;
+  moments: readonly Moment[] | undefined;
   onRulerPointerDown: (e: ReactPointerEvent<HTMLDivElement>) => void;
   onPlayheadPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
   children: ReactNode;
@@ -103,6 +107,9 @@ export function RulerBand({
     if (isMajor) majorTicks.push(sec);
     else if (!empty) marks += `M${Math.round(timeToX(sec * fps, ppf)) + 0.5} 20V24`;
   }
+  const says = (sec: number) => (steps.major < 1 ? clock(Math.round(sec * fps), fps) : formatRuler(Math.round(sec * fps), fps));
+  const labelWidth = Math.ceil(says(endSec).length * 6.4);
+  const named = useMemo(() => (empty ? [] : momentPlaces(moments ?? [], ppf, steps.major * perSec, labelWidth)), [empty, moments, ppf, steps.major, perSec, labelWidth]);
   return (
     <div className={styles.rulerBand} data-ruler-band data-empty={empty || undefined}>
       <div className={styles.rulerCover} style={{ width: heads }} aria-hidden />
@@ -118,14 +125,19 @@ export function RulerBand({
         </svg>
         {majorTicks.map((sec) => {
           const x = timeToX(sec * fps, ppf);
+          // Half a label beside a name reads as part of it.
+          const under = covered(named, x, labelWidth);
           return (
             <span key={`M${sec}`} className={styles.major} style={{ left: x }}>
-              <TickLabel x={x} ppf={ppf} end={width} alone={empty}>
-                {steps.major < 1 ? clock(Math.round(sec * fps), fps) : formatRuler(Math.round(sec * fps), fps)}
-              </TickLabel>
+              {!under && (
+                <TickLabel x={x} ppf={ppf} end={width} alone={empty}>
+                  {says(sec)}
+                </TickLabel>
+              )}
             </span>
           );
         })}
+        <MomentMarks places={named} fps={fps} x0={view.x0} x1={view.x1} />
         {liveRange && (
           <span
             className={styles.range}
@@ -140,6 +152,7 @@ export function RulerBand({
           />
         )}
       </div>
+      {!empty && moments && <MomentList moments={moments} fps={fps} />}
       {/* The playhead's head and the live readouts ride with the ruler. */}
       {!empty && (
         <Playhead heads={heads} ppf={ppf} scroller={scroller} style={{ top: PLAYHEAD_TOP, height: RULER_HEIGHT - PLAYHEAD_TOP }} data-playhead-head>

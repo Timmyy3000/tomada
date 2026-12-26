@@ -147,7 +147,12 @@ impl Workspace {
         let mut cues = Vec::new();
         for m in &made {
             let text = put_right(&m.text, &mut fixes);
-            cues.push(Cue { id: String::new(), start: seconds(m.start), end: seconds(m.end), heard: Some(m.text.clone()), text, style: None, group: groups[words[m.first].place].clone() });
+            // One for each word as it is written: a name put right may be two.
+            let mut spoken: Vec<Time> = words[m.first..m.until].iter().map(|w| seconds((w.start - m.start).max(0))).collect();
+            if spoken.len() != crate::spoken::count(&text) || !spoken.is_sorted() {
+                spoken.clear();
+            }
+            cues.push(Cue { words: spoken, id: String::new(), start: seconds(m.start), end: seconds(m.end), heard: Some(m.text.clone()), text, style: None, group: groups[words[m.first].place].clone() });
         }
         for cue in replaced.iter().filter(|c| c.heard.as_ref() != Some(&c.text)) {
             if cue.heard.is_none() || fixes.iter().any(|f| f.cue == cue.id && !f.used) || corrections(std::slice::from_ref(cue)).is_empty() {

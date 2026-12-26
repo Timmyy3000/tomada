@@ -27,6 +27,7 @@ pub mod cutout;
 mod easing;
 pub mod effects;
 pub mod export;
+pub mod figure;
 pub mod folder;
 mod follow;
 pub mod footage;
@@ -59,13 +60,21 @@ pub mod pictures;
 mod ramp;
 pub mod render;
 mod replace;
+
+/// Whether `shot_make` can run on this computer.
+pub fn shots_available() -> bool {
+    shots::available()
+}
 pub mod resample;
 pub mod session;
 pub mod speech;
+pub mod spoken;
 pub mod shape;
 pub mod shutter;
 pub mod small;
 mod shorten;
+mod shots;
+pub mod solid;
 mod speed;
 mod spelling;
 pub mod staging;
@@ -85,6 +94,7 @@ pub mod timeline;
 pub mod timing;
 pub mod together;
 pub mod watch;
+pub mod watching;
 mod workspace;
 pub mod whole;
 mod zoom;

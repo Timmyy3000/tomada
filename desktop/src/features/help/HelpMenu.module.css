@@ -1,0 +1,3 @@
+.help[aria-expanded="true"], .help:hover:not(:disabled) { background: var(--color-hover); color: var(--color-text); }
+/* Smaller than the window gets by hand: only fitted to a small screen. */
+@media (max-width: 960px) { .help span { display: none; } }

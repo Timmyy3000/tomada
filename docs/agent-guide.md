@@ -14,10 +14,14 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Parts of a film](#parts-of-a-film): move, hide, trim or remove a whole stretch with everything in it
 - [Titles and motion](#titles-and-motion): text, keyframes, words on the beat, counters, shapes, groups
 - [Effects and looks](#effects-and-looks): green screens, sparks, light, one look over a film
+- [3D](#3d): a product, a model, a logo, a word with depth or a cup, over footage
+- [Characters](#characters): a figure with joints, poses, walking, waving, blinking, a mouth that speaks
 - [Captions and speech](#captions-and-speech): what is said, cues, their look, .srt files
 - [Cutouts](#cutouts): a person cut out, soft backgrounds, words behind someone
+- [3D shots](#3d-shots): glass, liquids, full realism: made by Blender from a script
 - [Sound and loudness](#sound-and-loudness): music under a voice, levels, fades, -14 LUFS
 - [Checking your work](#checking-your-work): what to look at before you say it's done
+- [Watching along](#watching-along): the film in a small window over the chat, for the person, while you edit
 - [Going back](#going-back): undo, redo, earlier steps, trying another version
 - [Trouble](#trouble): what people run into, and what to tell them
 
@@ -237,10 +241,10 @@ render_sheet {"project":"film.toma","of":"card"}
 
 ## Effects and looks
 
-- **Green or blue screen:** put the clip on a track above the new background and give it `green_screen` with `add_effect`. Its `key` is the screen's colour beside the subject: read it in a frame. Then look with its `view` at `matte`: the subject white, the rest black. Screen left over: more `tolerance`. Holes in the subject: less, or less `softness`. Lamps and stands outside the screen go with `set_mask`. A person without a screen: topic cutouts.
+- **Green or blue screen:** put the clip on a track above the new background and give it `green_screen` with `add_effect`. Its `key` is the screen's colour beside the subject: read it in a frame. Then look with its `view` at `matte`: the subject white, the rest black. Screen left over: more `tolerance`. Holes in the subject: less, or less `softness`; in dark metal or glass `shade` at 0.6, and where it mirrors the screen `reflections`, a little over the hole's width in pixels. Lamps and stands outside the screen go with `set_mask`. A person without a screen: topic cutouts.
 - **Sparks:** `add_vector` with `effect` and no `svg` or `path` is an empty layer as large as the canvas, for an effect that draws by itself. The burst begins when the layer does, so `set_layer` with `start` moves it, and `update_effect` changes its colour: the effect's id is the layer's. For one more burst add one more layer.
 - **Light adds up:** give such a layer `blend` `add` or `screen` with `set_layer`. `multiply` darkens, for shadows and paper.
-- **A label that sticks to something moving:** place the layer as it should lie in one frame, in an edit before. Then `set_layer` with `follow`: `clip`, `x` and `y` of a point with an edge or a pattern on the thing, and `at`, the time you see it there. The note says from when to when it held, and when to look for yourself. It does not turn or grow with the thing. When the clip is later moved, trimmed or framed anew, the keys stay: clear them, place the layer, send `follow` again.
+- **A label that sticks to something moving:** place the layer as it should lie in one frame, in an edit before. Then `set_layer` with `follow`: `clip`, `x` and `y` of a point with an edge or a pattern on the thing, and `at`, the time you see it there. The note says from when to when it held, and when to look for yourself. It does not turn or grow with the thing. A label of several layers, a clip, or a robot with its shadow: put them in a group, and give `follow` to `set_group`. When the clip is later moved, trimmed or framed anew, the keys stay: clear them, place the layer, send `follow` again.
 - **One look for all of it:** put clips and layers in a group with `group_range`, then `add_effect` with `group` and `grade`: colours for shadows, midtones and highlights, where grey is neutral. Set single shots right with `colour_adjust` before.
 - **Something else:** `effect_read` with `template`, or `sparks` for one that draws from nothing, then `effect_create` and `effect_test`. Work all of it out from the time and the seed.
 
@@ -262,12 +266,81 @@ render_png {"project":"film.toma","frame":112}
 - Sparks put on a clip: there they begin with the clip's source, and are often over before the clip starts.
 - A strong grade on skin. Keep the midtones near grey.
 
+## 3D
+
+A 3D scene is a layer: a camera, light and parts on the ground. Behind them the footage shows.
+
+- **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` takes a part away. A blue cup: `{"parts":{"cup":{"color":"#1d4ed8"}}}`.
+- **A part** is one of: `model` (hash of a .glb from `asset_import` with `kind` `model`; its longest side is made 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
+- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat` (varnish), each of these three from 0 to 1, and `glow`. `round` and `corner` round the edges of a box; `depth` is that of a word or outline.
+- **A picture on it:** `picture`, the hash of a PNG; with `glow` 1 a lit screen. Not a video yet.
+- **`camera`:** `eye`, `at`, `fov`, and `blur` for a soft background (0.02). Without `eye` and `at` all is in view.
+- **`ground`:** `kind` `none` (the default), `shadow` (only that, on the footage) or `table` (a round white slab, with `size` and `color`). **`light`:** `strength`, `color`, `turn`.
+- **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `cup.turn`, `cup.color`. `set_shutter` 180 blurs what is fast.
+
+Here `film.toma` is at revision 1 and lasts at least 6 s.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"A cup that turns","ops":[
+  {"op":"set_scene","layer":"product","scene":{"ground":{"kind":"shadow"},"parts":{
+    "cup":{"profile":[[0,0],[0.4,0],[0.45,0.05],[0.5,1],[0.46,1],[0.42,0.08],[0,0.08]],"color":"#f3efe6","rough":0.3,"coat":1},
+    "handle":{"outline":"M0 0C60 0 60 70 0 70V56C40 56 40 14 0 14Z","depth":0.16,"round":0.05,"scale":0.6,"at":[0.68,0.2,0],"color":"#f3efe6","rough":0.3,"coat":1}}}},
+  {"op":"set_layer","layer":"product","start":1,"duration":4},
+  {"op":"set_keyframes","layer":"product","property":"scene","param":"light.turn","keys":[{"at":0,"value":-40},{"at":4,"value":40}]},
+  {"op":"set_keyframes","layer":"product","property":"scene","param":"camera.eye","keys":[{"at":0,"value":[0.8,1.6,5]},{"at":4,"value":[0.4,1.1,3],"ease":"smooth"}]}]}
+render_sheet {"project":"film.toma","of":"product"}
+```
+
+**Check:** a large `render_png`. `layer_inspect` says where the parts lie (`outline_bounds`).
+
+**Time:** without a graphics card (a render's reply says so under adapter: software) a 1080p frame takes 3 to 8 s, 10 s of film up to half an hour. Tell the person before a long render.
+
+**Usual mistakes**
+- `color` colours all of a model, coffee and cup: what keeps its colour needs a part of its own.
+- Parts turn each round its own middle: turn the camera, or use one model.
+- A thin thing looks flat from the front: turn it 20 degrees.
+- People, liquids, glass: topic shots.
+
+## Characters
+
+One SVG holds the whole figure. Every element with an `id` is a part and takes along what is inside it: a hand goes in its arm's `<g>`.
+
+1. **Draw it**, what lies behind first, limbs hanging down. `asset_import` with `kind` `svg`, then `add_vector`.
+2. **`set_figure`:** `pivot` is a joint in viewBox units: the shoulder, the hip. A pose says how parts lie: `rotation` (degrees clockwise), `position` (a step from where it is drawn), `scale`, `opacity`, `shape`. `rest` is the drawing.
+3. **`set_keyframes` with `property` `pose`** blends from pose to pose. With `part` too, that part has its own: legs walk, an arm waves. `repeat` plays the keys again.
+4. **One value of a `part`:** `rotation`, `position`, `scale`, `opacity`, `trim` (of a stroke). They go before poses.
+
+- **Walk:** two poses, 0.4 s a step, and `position` keys without `part`.
+- **Blink:** `scale` `{"x":1,"y":0.1}` of the eyes for a tenth of a second.
+- **Mouth:** give its path `shapes`, and a key for each syllable, by `transcribe`. Hang them with `on` on a moment at the voice clip's start, and they go along when it moves.
+
+Here `film.toma` is at revision 1. `pip.svg` has the parts `arm-r`, `leg-l`, `leg-r`, `eyes` and `mouth`, in a viewBox of 200 by 300.
+
+```
+asset_import {"project":"film.toma","path":"pip.svg","kind":"svg"}
+edit_apply {"project":"film.toma","expected_revision":1,"label":"Pip walks in and waves","ops":[
+  {"op":"add_vector","id":"pip","svg":"<hash of pip.svg>","x":860,"y":500,"scale":1.5,"start":0,"duration":6},
+  {"op":"set_figure","layer":"pip","parts":{"arm-r":{"pivot":{"x":140,"y":130}},"leg-l":{"pivot":{"x":80,"y":200}},"leg-r":{"pivot":{"x":120,"y":200}},"mouth":{"shapes":{"open":"M85 90Q100 85 115 90Q100 120 85 90Z"}}},
+   "poses":{"left":{"leg-l":{"rotation":-25},"leg-r":{"rotation":25}},"right":{"leg-l":{"rotation":25},"leg-r":{"rotation":-25}},"up":{"arm-r":{"rotation":-150}},"out":{"arm-r":{"rotation":-110}}}},
+  {"op":"set_keyframes","layer":"pip","property":"position","keys":[{"at":0,"value":{"x":-320,"y":500}},{"at":"12/5","value":{"x":860,"y":500}}]},
+  {"op":"set_keyframes","layer":"pip","property":"pose","repeat":3,"keys":[{"at":0,"value":"rest"},{"at":"1/5","value":"left"},{"at":"3/5","value":"right"},{"at":"4/5","value":"rest"}]},
+  {"op":"set_keyframes","layer":"pip","part":"arm-r","property":"pose","keys":[{"at":3,"value":"rest"},{"at":"33/10","value":"up"},{"at":"36/10","value":"out"},{"at":"39/10","value":"up"},{"at":"42/10","value":"rest","ease":"smooth"}]},
+  {"op":"set_keyframes","layer":"pip","part":"eyes","property":"scale","keys":[{"at":2,"value":1},{"at":"21/10","value":{"x":1,"y":0.1}},{"at":"22/10","value":1}]},
+  {"op":"set_keyframes","layer":"pip","part":"mouth","property":"shape","keys":[{"at":3,"value":"rest"},{"at":"31/10","value":"open"},{"at":"33/10","value":"rest"}]}]}
+render_sheet {"project":"film.toma","frames":[6,18,63,99,108]}
+```
+
+**Usual mistakes**
+- No `pivot`: the part turns about its own middle, and the arm comes off.
+
 ## Captions and speech
 
 1. `transcribe` the clip or file. The first time it is refused with a download size: ask the person, then repeat with its phrase as `download`.
 2. Set the look with `set_caption_style` if there are captions already; lines are fitted to it.
 3. `captions_make` with `expected_revision`. For vertical video add `words` 2 or 3.
 4. Show the person the words in `check`, and ask about every name: a wrong name can look sure. Correct with `update_cue`.
+
+**The spoken word lit up:** `set_caption_style` with `look`: `color`, `box`, or `pop`, words that come one by one. `highlight` is its colour, `position` `{"x":960,"y":800}` puts captions anywhere. Big words: `pop`, `size` 150 and `words` 3. A note says when word times are only guessed.
 
 Without speech recognition, use `add_cue` for each caption, in timeline seconds; an `.srt` you were given becomes one for each entry. Don't guess what is said: ask for the words.
 
@@ -330,6 +403,41 @@ render_sheet {"project":"film.toma","moments":"all"}
 - `grow` together with `clean_edge`: it makes a hard edge of soft hair.
 - A cutout of a picture: `matte_make` is for video. Use a PNG with transparency, or a shape with `path`.
 
+## 3D shots
+
+**A product, a cup or a logo that turns, or a word with depth: topic 3d.** That needs no download and changes with one edit. This is for the rest.
+
+`shot_make` runs a script in Blender, shut in on this machine, and links a video with a clear background, for `add_clip` like any other.
+
+1. **The first time it's refused** with the size of a download and a phrase. Tell the person what it says of size, licence and speed. If they agree, repeat the call with the phrase as `download`. Never agree for them.
+2. **Make a `preview` first** and look at `sheet`: a quarter of the canvas, seconds of work.
+3. **Then `half` or `final`.** On the processor, so slow. One over `minutes` (default 5) is refused after its first frame, with about how long all of it takes: tell the person before giving more.
+4. **To change it,** call again with the same `name` and only the new `settings`. You get another file; `replace_media` puts it in the clip, all else staying.
+
+**The script** is JavaScript with Blender's names: `D` is bpy.data, `C` is bpy.context, `bpy.ops` works, keyword arguments are one object. No Python, `require`, file or network; bring no pictures. The scene is empty: make objects, materials, lights and a camera, and set `C.scene.camera`. Read what may change from `params`: your `settings`, and `frames`, `fps`, `seconds`, `width`, `height`. Frames are 0 to `params.frames - 1`, drawn with Cycles.
+
+```
+shot_make {"project":"film.toma","name":"cup","seconds":2,"settings":{"colour":[0.8,0.05,0.03]},"script":"
+bpy.ops.mesh.primitive_cylinder_add({radius:1,depth:2,vertices:96});
+const cup=C.active_object, m=D.materials.new('glaze'); m.use_nodes=true;
+const p=m.node_tree.nodes.get('Principled BSDF').inputs;
+p.get('Base Color').default_value=[...params.colour,1]; p.get('Roughness').default_value=0.25;
+cup.data.materials.append(m);
+cup.rotation_euler=[0.4,0,0]; cup.keyframe_insert('rotation_euler',{frame:0});
+cup.rotation_euler=[0.4,0,3.1]; cup.keyframe_insert('rotation_euler',{frame:params.frames});
+const l=D.objects.new('light',D.lights.new('light','AREA')); l.data.energy=600; l.data.size=3; l.location=[3,-4,5]; l.rotation_euler=[0.8,0,0.6];
+C.scene.collection.objects.link(l);
+const c=D.objects.new('camera',D.cameras.new('camera')); c.location=[0,-8,0]; c.rotation_euler=[1.5708,0,0];
+C.scene.collection.objects.link(c); C.scene.camera=c;"}
+shot_make {"project":"film.toma","name":"cup","settings":{"colour":[0.02,0.12,0.67]}}
+```
+
+**Good to know**
+- Colours are linear, 0 to 1, not `#rrggbb`.
+- Film, sheet, script and settings are in `shots` beside the project. `project_export` takes the film if a clip uses it, not its script and settings: copy the `shots` folder too, or it can't be changed there.
+- A film from any other program is as good: `media_import`, then `add_clip` or `replace_media`. Each version is a new file.
+- A shot plays and exports on every computer. Only making one needs Blender, on Windows or Linux for now; on a Mac shot_make says it is not available yet.
+
 ## Sound and loudness
 
 All tracks are summed. A clip has one level (`set_clip_gain`), a part of it another (`set_gain`), and its ends fade from and to silence (`set_fade`).
@@ -391,6 +499,31 @@ timeline_inspect {"project":"film.toma"}
 - **Smooth movement and sound by ear:** say that you haven't seen it play or heard it, and ask the person to watch once.
 
 **Usual mistake:** drawing the whole film after each small edit. A sheet of the changed part is enough; `render_range` at the end draws only what changed.
+
+## Watching along
+
+The person's Tomada app can show the film in a small window that stays over other programs. The editor doesn't open, and the keyboard stays with the person. Do it when they want to watch, not by yourself after every edit.
+
+It's a command for your terminal, not a tool. Give the film's whole path:
+
+`tomada-mcp watch '<whole path of film.toma>' --at 12`
+
+- Keep the single quotes: names can hold `$` and other signs that a terminal acts on. A quote in the name itself is written twice in PowerShell, and as `'\''` elsewhere.
+- In PowerShell, put `&` and a space in front of it all.
+- `--at` is the place in seconds. Leave it out to begin at the start.
+- The window follows each `edit_apply` by itself and stays where it is. To show what you changed somewhere else, give the command again with that place.
+- Nothing plays until the person presses Play. Its **Open editor** button opens the whole app at the same place.
+
+**It answers in one sentence.** Pass on what it says when the film didn't open:
+- **Another film is open.** Tomada shows one at a time. The person closes that one, then you try again.
+- **Closed in.** If your commands run in a sandbox, a window can't come up from there. The answer has a line that the person can run in their own terminal.
+- **No app, or too old.** The person installs, updates or opens Tomada once.
+
+**Usual mistake:** taking this for a check. You don't see the window. Look yourself, as in the topic `checking`:
+
+```
+render_sheet {"project":"film.toma","moments":"all"}
+```
 
 ## Going back
 

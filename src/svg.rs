@@ -126,6 +126,17 @@ pub struct SvgPath {
     /// It shows only inside all of them.
     pub clips: Arc<Vec<ClipPath>>,
     pub folds: Folds,
+    /// The part it is, or the innermost it is in, by its place in [`Doc::parts`].
+    pub part: Option<usize>,
+}
+
+/// An element with an id: it and all in it can move as one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub id: String,
+    pub inside: Option<usize>,
+    /// It is a path or a shape itself, and no group or copy.
+    pub path: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -151,6 +162,8 @@ pub struct Doc {
     pub view: [f64; 4],
     /// In paint order.
     pub paths: Vec<SvgPath>,
+    /// What is round a part comes before it.
+    pub parts: Vec<Node>,
 }
 
 fn unsupported(msg: impl Into<String>) -> Error {
@@ -736,6 +749,44 @@ impl Placed {
         making.work.take(stroke::work(&lines, &pen))?;
         Ok(Some(stroke::outline_through(lines, &pen, pose.map_sized())))
     }
+
+    /// The path, or `cmds` instead, filled where `map` carries it, `size` times as large at most.
+    /// With `view`, what is outside that is left out or worked out roughly, as in [`Placed::fill_at`].
+    pub fn fill_through(&self, cmds: Option<&[Cmd]>, map: Affine, size: f64, view: Option<Rect>, making: &mut Making) -> Result<Shape> {
+        if let Some(part) = self.clipped(None, map, size, making)? {
+            return Ok(part);
+        }
+        let (cmds, m) = (cmds.unwrap_or(&self.cmds), compose(map, self.matrix));
+        making.work.take(4 * cmds.len() as u64)?;
+        if view.is_some_and(|v| outside(hull(&moved(cmds, m)), v)) {
+            return Ok(Shape::new());
+        }
+        making.count(cmds, m, view)?;
+        Ok(shape_through(cmds, m, view))
+    }
+
+    /// The first `fraction` of its stroke, the same way.
+    pub fn stroke_through(&self, cmds: Option<&[Cmd]>, map: Affine, size: f64, fraction: f64, view: Option<Rect>, making: &mut Making) -> Result<Shape> {
+        let Some(s) = self.stroke.as_ref().filter(|_| fraction > 0.0) else { return Ok(Shape::new()) };
+        if let Some(part) = self.clipped(Some(fraction), map, size, making)? {
+            return Ok(part);
+        }
+        let (cmds, m) = (cmds.unwrap_or(&self.cmds), compose([size, 0.0, 0.0, size, 0.0, 0.0], self.matrix));
+        // A mitre reaches out by its limit times half the width.
+        let limit = if let Join::Miter(limit) = s.pen.join { limit.max(1.0) } else { 1.0 };
+        let far = s.pen.width * size * limit;
+        making.work.take(4 * cmds.len() as u64)?;
+        let wide = view.map(|v| Rect { x0: v.x0 - far, y0: v.y0 - far, x1: v.x1 + far, y1: v.y1 + far });
+        if wide.is_some_and(|v| outside(hull(&moved(cmds, compose(map, self.matrix))), v)) {
+            return Ok(Shape::new());
+        }
+        making.count(cmds, m, None)?;
+        let lines = stroke::flatten(&moved(cmds, m));
+        let lines = if fraction >= 1.0 { lines } else { stroke::trim(&lines, fraction * stroke::length(&lines)) };
+        let pen = s.pen.sized(size);
+        making.work.take(stroke::work(&lines, &pen))?;
+        Ok(stroke::outline_through(lines, &pen, compose(map, [1.0 / size, 0.0, 0.0, 1.0 / size, 0.0, 0.0])))
+    }
 }
 
 /// One path of a vector layer with the layer's edits applied, on the canvas.
@@ -800,6 +851,18 @@ pub fn weight(doc: &Doc, v: &Vector) -> Result<(u64, u64)> {
     Ok(making.work.done())
 }
 
+/// The same of each path by itself, when it may be `times` as much as placing a drawing.
+pub fn weights(doc: &Doc, v: &Vector, times: u64) -> Result<Vec<u64>> {
+    let mut making = Making::of(Work::placing(times));
+    let mut out = Vec::with_capacity(doc.paths.len());
+    for p in &doc.paths {
+        let before = making.work.done().0;
+        each_of(doc, std::slice::from_ref(p), v, &mut making, drop)?;
+        out.push(making.work.done().0 - before);
+    }
+    Ok(out)
+}
+
 /// Whether it can be drawn as large as `v` says, which keys will have it. Of a
 /// file that cuts nothing and draws nothing twice a frame shows only a part
 /// then, and what is outside that is not worked out finely.
@@ -808,9 +871,13 @@ pub fn judge(doc: &Doc, v: &Vector) -> Result<()> {
     each(doc, v, &mut Making::of(Work::placing(if cuts { 1 } else { 8 })), drop)
 }
 
-fn each(doc: &Doc, v: &Vector, making: &mut Making, mut then: impl FnMut(Placed)) -> Result<()> {
+fn each(doc: &Doc, v: &Vector, making: &mut Making, then: impl FnMut(Placed)) -> Result<()> {
+    each_of(doc, &doc.paths, v, making, then)
+}
+
+fn each_of(doc: &Doc, paths: &[SvgPath], v: &Vector, making: &mut Making, mut then: impl FnMut(Placed)) -> Result<()> {
     let to_canvas = placement(doc, v.x, v.y, v.scale);
-    for p in &doc.paths {
+    for p in paths {
         let edit = v.paths.iter().find(|e| e.path == p.id);
         let d = edit.and_then(|e| e.d.clone()).unwrap_or_else(|| p.d.clone());
         let named = |mut e: Error| {
@@ -984,7 +1051,7 @@ mod tests {
     fn dashes_are_placed_with_their_path() {
         let ink = |more: &str| {
             let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 10"><path d="M0 5h100" fill="none" stroke="#000" stroke-width="2" {more}/></svg>"##);
-            let v = Vector { kind: crate::contract::VectorKind::Vector, id: "v".into(), svg: String::new(), x: 0.0, y: 0.0, scale: 2.0, opacity: 1.0, paths: Vec::new(), motion: None, staging: Default::default() };
+            let v = Vector { kind: crate::contract::VectorKind::Vector, id: "v".into(), svg: String::new(), x: 0.0, y: 0.0, scale: 2.0, opacity: 1.0, paths: Vec::new(), motion: None, figure: None, staging: Default::default() };
             place(&parse(svg.as_bytes()).unwrap(), &v).map(|p| {
                 let s = p[0].stroke.as_ref().unwrap();
                 let edges = |shape: &Shape| {
@@ -1011,7 +1078,7 @@ mod tests {
         let rects: String = (0..200).map(|i| format!(r##"<rect x="{}" y="{}" width="9" height="9" stroke="red"/>"##, i % 20 * 10, i / 20 * 10)).collect();
         let curves: String = (0..300).map(|i| format!("M{} {}c9 -9 30 40 60 0z", i % 20 * 10, i / 20 * 7)).collect();
         let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><clipPath id="c"><path d="{curves}"/></clipPath><g clip-path="url(#c)">{rects}</g></svg>"##);
-        let v = Vector { kind: crate::contract::VectorKind::Vector, id: "v".into(), svg: String::new(), x: 0.0, y: 0.0, scale: 1.0, opacity: 1.0, paths: Vec::new(), motion: None, staging: Default::default() };
+        let v = Vector { kind: crate::contract::VectorKind::Vector, id: "v".into(), svg: String::new(), x: 0.0, y: 0.0, scale: 1.0, opacity: 1.0, paths: Vec::new(), motion: None, figure: None, staging: Default::default() };
         let placed = place(&parse(svg.as_bytes()).unwrap(), &v).unwrap();
         let frame = |scale: f64, turned: f64| {
             let mut making = Making::frame();

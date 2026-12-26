@@ -8,6 +8,7 @@ import { clipName } from "../../domain/clips";
 import { clipEnd } from "../../domain/edits";
 import { effectName, effectsOf } from "../../domain/effects";
 import { holds, sourceAt, speedWords } from "../../domain/speed";
+import { lostSays } from "../../domain/moments";
 import type { Clip, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { isPictureClip } from "../effects/parts";
@@ -108,6 +109,7 @@ export function ClipProperties({ project, clip }: { project: Project; clip: Clip
       </Head>
       <Main>
         <Why onUnlock={unlock}>{locked}</Why>
+        <Why warns>{lostSays(project.sequence.moments, [clip, ...partners].flatMap((c) => (c.tied ?? []).map((t) => t.moment)))}</Why>
         {picture && (
           <Held by={locked}>
             <TransformSection project={project} clip={clip} name={name} locked={locked} />
