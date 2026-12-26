@@ -3883,8 +3883,7 @@ impl Workspace {
             self.ask_matrices(library, clips.iter().flat_map(|clip| files.get(clip).into_iter().chain(mattes.get(clip))))?;
         }
         // Whether the card can make the colours of long stretches of video: not for the few frames
-        // of a sheet. Asked beside this, and
-        // waited for where the first of them is opened.
+        // of a sheet. Asked beside this, and waited for where the first of them is opened.
         let mut colours = None;
         if decodes && !preview && !one_by_one && these.is_none() && self.view.is_none() && !self.warm.live {
             // By file, those shown first asked first. Not of a clip with a frame that goes out as it is.
@@ -4200,10 +4199,12 @@ impl Workspace {
                         let left = || until.saturating_duration_since(std::time::Instant::now());
                         let clock = timing::start();
                         let form = loop {
+                            if !drawn {
+                                break None;
+                            }
                             job.check()?;
                             let step = left().min(std::time::Duration::from_millis(50));
                             match (self.forms.of(&files[&clip].media, step), trial.passed(step)) {
-                                _ if !drawn => break None,
                                 (Some(None), _) | (_, Some(false)) => break None,
                                 (Some(form), Some(true)) => break form,
                                 _ if left().is_zero() => break None,

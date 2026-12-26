@@ -1763,9 +1763,8 @@ impl FrameReader {
     /// Whether the frame just read has the form it was opened for.
     fn as_before(&self) -> bool {
         let (Some(shape), Some(plain)) = (&self.run.planes, &self.plain) else { return false };
-        let want = Kind::of;
         // Said before the frame was given. One that does not say it is taken to have another form.
-        plain.passed.recv_timeout(Duration::from_secs(5)).is_ok_and(|p| want(&p.pix_fmt, shape.kind.matrix(), p.full) == Some(shape.kind) && p.size == format!("{}x{}", shape.width, shape.height))
+        plain.passed.recv_timeout(Duration::from_secs(5)).is_ok_and(|p| Kind::of(&p.pix_fmt, shape.kind.matrix(), p.full) == Some(shape.kind) && p.size == format!("{}x{}", shape.width, shape.height))
     }
 
     /// The form of a frame is another, or none came: read the whole run once more
