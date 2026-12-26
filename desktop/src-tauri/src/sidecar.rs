@@ -135,16 +135,31 @@ pub fn home_folder() -> Option<PathBuf> {
     std::env::var_os(k).filter(|v| !v.is_empty()).and_then(|h| PathBuf::from(h).canonicalize().ok()).map(plain)
 }
 
-/// A folder a sidecar may work in: an absolute, existing folder inside the granted fs scope (as named or where it
-/// really is), not a drive root, not the home folder or one above it, and not inside a system folder. Returns its
-/// canonical form.
+/// Whether any component of `dir` is a link, including a Windows junction. A link inside the granted scope can name a
+/// folder outside it, and a link swapped after a check can do the same a moment later.
+fn has_link(dir: &Path) -> bool {
+    let mut at = PathBuf::new();
+    for part in dir.components() {
+        at.push(part.as_os_str());
+        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A folder a sidecar may work in: an absolute, existing folder with no links in its path, whose real location is
+/// inside the granted fs scope, not a drive root, not the home folder or one above it, and not inside a system folder.
+/// Returns its canonical form.
 pub fn work_folder(dir: &Path, home: Option<&Path>, os: &[PathBuf], in_scope: &dyn Fn(&Path) -> bool) -> Result<PathBuf, String> {
     if !dir.is_absolute() {
         return Err(format!("{} isn't an absolute path", dir.display()));
     }
-    let named = dir;
+    if has_link(dir) {
+        return Err(format!("{} goes through a link, which Tomada doesn't follow for a workspace", dir.display()));
+    }
     let dir = plain(dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?);
-    if !in_scope(named) && !in_scope(&dir) {
+    if !in_scope(&dir) {
         return Err(format!("{} is outside the workspace Tomada was given", dir.display()));
     }
     if !dir.is_dir() {
@@ -383,6 +398,56 @@ mod tests {
         assert!(agent_folder(&work.join("Downloads").join("x.toma"), None, &[], &scope).unwrap_err().contains("outside the workspace"));
         assert!(work_folder(&work.join("Downloads"), None, &[], &scope).unwrap_err().contains("outside the workspace"));
         assert!(work_folder(Path::new("granted"), None, &[], &any).unwrap_err().contains("absolute"));
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    fn link_folder(to: &Path, at: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(to, at).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            // A junction, which needs no rights on Windows, unlike a symlink.
+            std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().is_ok_and(|o| o.status.success())
+        }
+    }
+
+    /// A link inside the granted scope cannot send an engine or the agent to a folder outside it, and a link to
+    /// another folder inside the scope is also refused so one cannot be swapped in after a check.
+    #[test]
+    fn a_link_in_the_scope_cannot_reach_outside_it() {
+        let work = temp("link-scope");
+        let (granted, secret) = (work.join("granted"), work.join("secret"));
+        std::fs::create_dir_all(&granted).unwrap();
+        std::fs::create_dir_all(&secret).unwrap();
+        std::fs::write(secret.join("cut.toma"), b"{}").unwrap();
+        let scope = |p: &Path| p.starts_with(&granted);
+        // Windows needs Developer Mode or admin rights for a junction; without them there is nothing to check.
+        if link_folder(&secret, &granted.join("out")) {
+            for said in [
+                work_folder(&granted.join("out"), None, &[], &scope).unwrap_err(),
+                agent_folder(&granted.join("out").join("cut.toma"), None, &[], &scope).unwrap_err(),
+            ] {
+                assert!(said.contains("link") || said.contains("outside the workspace"), "{said}");
+            }
+            std::fs::create_dir_all(granted.join("inside")).unwrap();
+            assert!(link_folder(&granted.join("inside"), &granted.join("in")));
+            assert!(work_folder(&granted.join("in"), None, &[], &scope).unwrap_err().contains("link"));
+        } else {
+            assert!(cfg!(windows), "symlinks always work on unix");
+        }
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    /// The real folder is checked against the scope, not just the name the webview gave.
+    #[test]
+    fn the_canonical_path_not_just_the_name_must_be_in_scope() {
+        let work = temp("canonical-scope");
+        let granted = work.join("granted");
+        std::fs::create_dir_all(&granted).unwrap();
+        let named = granted.join("..").join("granted");
+        assert!(work_folder(&named, None, &[], &|p| p == &named).unwrap_err().contains("outside the workspace"));
         std::fs::remove_dir_all(&work).unwrap();
     }
 
