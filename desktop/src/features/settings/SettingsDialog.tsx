@@ -185,8 +185,12 @@ function General() {
   );
 }
 
+const LOG = `It stays on this ${COMPUTER}, and says what the preview and the engine did and when. Never the names of your files, or words from your projects.`;
+
 function About() {
   const [problem, setProblem] = useState<string | null>(null);
+  const before = useUpdates((s) => s.before);
+  const say = (asked: Promise<void>) => void asked.then(() => setProblem(null), (e: Error) => setProblem(e.message));
   return (
     <>
       <div className={styles.about}>
@@ -200,14 +204,61 @@ function About() {
       {isTauri() && <NewVersion />}
       {isTauri() && (
         <section>
-          <Button onClick={() => void openLogFolder().then(() => setProblem(null), (e: Error) => setProblem(e.message))}>Open log folder</Button>
-          <p className={styles.help}>The log stays on this {COMPUTER}. It says what the preview and the engine did and when, never the names of your files or words from your projects.</p>
+          <div className={styles.trouble}>
+            {before && <GoingBack before={before} onAsked={say} />}
+            <Button title={LOG} aria-description={LOG} onClick={() => say(openLogFolder())}>
+              Open log folder
+            </Button>
+          </div>
           {problem && (
             <p role="alert" className={styles.problem}>
               {problem}
             </p>
           )}
         </section>
+      )}
+    </>
+  );
+}
+
+/** The way back to the version before this one. Asked before the download: what may not open there has to be known by then. */
+function GoingBack({ before, onAsked }: { before: string; onAsked: (asked: Promise<void>) => void }) {
+  const [asks, setAsks] = useState(false);
+  return (
+    <>
+      <p>
+        Trouble with this version?{" "}
+        <button type="button" className={styles.back} aria-haspopup="dialog" onClick={() => setAsks(true)}>
+          Go back to {before}
+        </button>
+      </p>
+      {asks && (
+        <DialogFrame
+          alert
+          title={`Go back to ${before}?`}
+          width={420}
+          onClose={() => setAsks(false)}
+          actions={
+            <>
+              <Button variant="quiet" onClick={() => setAsks(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                data-first
+                onClick={() => {
+                  setAsks(false);
+                  onAsked(openDownload(before));
+                }}
+              >
+                Download {before}
+              </Button>
+            </>
+          }
+        >
+          <p>A project you changed in {version} may not open in {before}.</p>
+          <p>Your browser downloads {before}. Close Tomada, then install it over this version.</p>
+        </DialogFrame>
       )}
     </>
   );
@@ -246,7 +297,6 @@ function LookButton() {
 /** The newer version that is out, and whether Tomada looks for one by itself. */
 function NewVersion() {
   const newer = useShown();
-  const before = useUpdates((s) => s.before);
   const open = (asked: Promise<void>) => void asked.then(() => setProblem(null), (e: Error) => setProblem(e.message));
   const auto = useUpdates((s) => s.auto);
   const [problem, setProblem] = useState<string | null>(null);
@@ -278,12 +328,6 @@ function NewVersion() {
           <span>Look for a new version once a day</span>
           <Switch label="Look for a new version once a day" checked={auto} onChange={setAuto} />
         </div>
-        <p className={styles.help}>Tomada asks GitHub which versions there are, and sends nothing about you or your projects. It never downloads or installs anything by itself.</p>
-        {before && (
-          <p className={styles.help}>
-            Trouble with this version? <button type="button" className={styles.back} onClick={() => open(openDownload(before))}>Download {before}</button> and install it over this one. A project you changed in this version may not open in {before}.
-          </p>
-        )}
       </section>
     </>
   );
@@ -304,7 +348,7 @@ function LivePreview() {
           <span>Live preview</span>
           <Switch label="Live preview" checked={on} onChange={setLivePreview} />
         </div>
-        <p className={styles.help}>Shows text, graphics and effects as you play, with nothing to prepare first. If the preview gives you trouble, turn this off. Tomada then prepares it in parts, as before.</p>
+        <p className={styles.help}>Turn this off if the preview gives you trouble.</p>
       </div>
     </section>
   );
@@ -345,7 +389,7 @@ function VideoWithoutCard() {
           <Switch label={WITHOUT_CARD} checked={setting.saved} onChange={(on) => void choose(on)} />
         </div>
         <p className={styles.help}>
-          Try this if your screen flickers or goes black while a film plays. It gives the processor more work. HEVC video, which many phones record, then can’t play as a file on its own. On the timeline and in exports it still shows.
+          For a screen that flickers or goes black. HEVC video, as from many phones, then plays only on the timeline.
         </p>
         {setting.saved !== setting.now && (
           <p role="status" className={styles.help}>
@@ -434,7 +478,7 @@ function Providers() {
       <section className={styles.setUp} data-quiet={works.length > 0 || undefined} aria-label="Setup">
         <p>
           {works.length === 0
-            ? "Say what to change in your film, and the chat does it. Tomada shows you how to set it up, step by step."
+            ? "Say what to change in your film, and the chat does it."
             : other
               ? `Add ${PROVIDER_LABEL[other]}, or sign in with another account.`
               : "Sign in again, or with another account."}
@@ -487,7 +531,6 @@ function Providers() {
           );
         })}
       </ul>
-      <p className={styles.lead}>The chat works with the ones connected here. Choose the model in the chat.</p>
     </>
   );
 }

@@ -3,8 +3,8 @@ import type { Sharing } from "../../domain/sharing";
 import css from "./Sharing.module.css";
 
 export const SWITCHES = [
-  { id: "usage", label: "Anonymous usage", help: "Once a day: the version, your system, how Tomada was installed, and which chat programs and models were used. No name, no ID, nothing from your films." },
-  { id: "feedback", label: "Feedback from agents", help: "An agent can tell us about a bug in Tomada, or an idea, in a short text. It is told to leave out your film. Tomada takes out the names, file names, addresses and keys it finds, but it is free text. A copy of each is kept for you to read." },
+  { id: "usage", label: "Anonymous usage", help: "Once a day: Tomada’s version, how it was installed, your system, and the chat programs and models used. No name, no ID, nothing from your films." },
+  { id: "feedback", label: "Feedback from agents", help: "An agent can write to us about a bug or an idea. It is told to leave out your film, and Tomada takes out the names, file names, addresses and keys it finds. But it is free text." },
 ] as const;
 
 export const UNSAVED = "That wasn’t saved. The switches show how it is now.";

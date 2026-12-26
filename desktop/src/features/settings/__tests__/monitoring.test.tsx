@@ -84,7 +84,7 @@ describe("Settings, Monitoring", () => {
     answer({ ...playing, cards: [], parts: { ...playing.parts, agent: { processor: 0, memory: 90 << 20, card: 0 } } });
     await seconds(1);
     expect(screen.getByText("Tomada isn’t using the graphics card.")).toBeInTheDocument();
-    expect(screen.getByText(/^Claude Code and Codex/)).toBeInTheDocument();
+    expect(screen.getByRole("rowheader", { name: "Chat" })).toHaveAttribute("title", expect.stringMatching(/aren’t counted/));
   });
 
   it("says that its numbers are old when Windows stops answering", async () => {
