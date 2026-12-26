@@ -18,10 +18,10 @@ const MOST: f64 = 1.0e9;
 const PIECES: usize = 960;
 const DEPTH: u32 = 14;
 /// Points a curve may have, and places the formula may be worked out at.
-const POINTS: usize = 12_000;
-const WORK: usize = 200_000;
-/// Keys of one property, a frame each while they are enough.
-const KEYS: i64 = 3_000;
+const POINTS: usize = 30_000;
+const WORK: usize = 400_000;
+/// Keys of one property, one a frame while they are enough. A layer has three such.
+const KEYS: i64 = 1_200;
 
 /// A number, or a formula without `x`: `"2*pi"`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -129,6 +129,14 @@ impl Sum {
         }
     }
 
+    /// Whether it ends in a bracket that is all of its last part, with nothing divided before it: (x + 1), 2(x + 1).
+    fn bracketed(&self) -> bool {
+        match self {
+            Sum::Two(b'*', a, b) => b.holds() == 0 && (a.bracketed() || matches!(**a, Sum::Number(..) | Sum::Named(..) | Sum::X)),
+            _ => self.holds() == 0,
+        }
+    }
+
     /// As a person writes it, on one line. What it says is what is worked out.
     fn written(&self) -> String {
         let within = |a: &Sum, least: u8| if a.holds() >= least { a.written() } else { format!("({})", a.written()) };
@@ -141,23 +149,29 @@ impl Sum {
             Sum::Of("sqrt", _, a) if a.holds() == 4 && !matches!(**a, Sum::Of(..)) => format!("√{}", a.written()),
             Sum::Of("sqrt", _, a) => format!("√({})", a.written()),
             Sum::Of(name, _, a) => format!("{name}({})", a.written()),
-            Sum::Two(op @ (b'+' | b'-'), a, b) => format!("{} {} {}", within(a, 0), if *op == b'+' { "+" } else { "−" }, within(b, if matches!(**b, Sum::Minus(_)) { 3 } else { 1 })),
+            Sum::Two(op @ (b'+' | b'-'), a, b) => {
+                let right = within(b, 1);
+                let right = if right.starts_with('−') { format!("({right})") } else { right };
+                format!("{} {} {right}", a.written(), if *op == b'+' { "+" } else { "−" })
+            }
             Sum::Two(b'/', a, b) => format!("{}/{}", within(a, 1), within(b, 3)),
             Sum::Two(b'*', a, b) => {
                 let (left, right) = (within(a, 1), within(b, 3));
                 // Side by side only where nobody can read it as something else.
-                let counts = matches!(**a, Sum::Number(..)) || matches!(&**a, Sum::Two(b'*', _, last) if matches!(**last, Sum::Named(..)));
+                let number = |s: &Sum| matches!(s, Sum::Number(..)) || matches!(s, Sum::Minus(n) if matches!(**n, Sum::Number(..)));
+                let counts = number(a) || matches!(&**a, Sum::Two(b'*', n, last) if number(n) && matches!(**last, Sum::Named(..)));
                 let first = right.chars().next().unwrap_or(' ');
                 match () {
-                    _ if left.ends_with(')') && first == '(' => format!("{left}{right}"),
+                    _ if a.bracketed() && b.holds() == 0 => format!("{left}{right}"),
                     _ if !counts || first.is_ascii_digit() => format!("{left} · {right}"),
                     // A function has a name of more than one letter.
-                    _ if right.chars().nth(1).is_some_and(|c| c.is_ascii_alphabetic()) => format!("{left} {right}"),
+                    _ if first.is_ascii_alphabetic() && right.chars().nth(1).is_some_and(|c| c.is_ascii_alphabetic()) => format!("{left} {right}"),
                     _ => format!("{left}{right}"),
                 }
             }
             Sum::Two(_, a, b) => {
-                let base = within(a, 4);
+                // Of a root it is the root that is raised.
+                let base = if matches!(&**a, Sum::Of("sqrt", ..)) { format!("({})", a.written()) } else { within(a, 4) };
                 let (sign, power) = if let Sum::Minus(p) = &**b { ("⁻", &**p) } else { ("", &**b) };
                 match power {
                     Sum::Number(_, text) if text.bytes().all(|c| c.is_ascii_digit()) => {
@@ -348,7 +362,7 @@ fn amount(a: &Amount) -> Result<f64> {
 /// Two amounts, the smaller first and so far apart that numbers between them can be told apart.
 fn span(what: &str, [a, b]: &[Amount; 2]) -> Result<(f64, f64)> {
     let (from, to) = (amount(a)?, amount(b)?);
-    let least = 1.0e-4_f64.max(1.0e-9 * from.abs().max(to.abs()));
+    let least = 1.0e-6_f64.max(1.0e-9 * from.abs().max(to.abs()));
     if to - from >= least { Ok((from, to)) } else { Err(invalid(format!("{what} goes from the smaller to the larger, and they lie {least} apart at least: not from {from} to {to}"))) }
 }
 
@@ -437,6 +451,8 @@ struct Curve<'a> {
     x: (f64, f64),
     y: (f64, f64),
     frame: Frame,
+    /// How far from the curve a line may be, in pixels.
+    near: f64,
     work: usize,
     /// Pieces of the curve, each without a gap.
     pieces: Vec<Vec<Dot>>,
@@ -448,7 +464,7 @@ impl Curve<'_> {
     fn is(&mut self, x: f64) -> Result<Is> {
         self.work += 1;
         if self.work > WORK || self.points > POINTS {
-            return Err(invalid("the curve goes up and down too often to be drawn: show a shorter stretch of x"));
+            return Err(invalid("the curve goes up and down too often to be drawn: show a stretch of x where it does so less than some hundred times"));
         }
         let v = self.f.at(x);
         let (low, high) = self.y;
@@ -489,7 +505,7 @@ impl Curve<'_> {
         let (near, half) = (a.0 + 0.382 * (b.0 - a.0), a.0 + 0.5 * (b.0 - a.0));
         let (n, h) = (self.is(near)?, self.is(half)?);
         let plain = match (a.1, b.1, n, h) {
-            (Is::At(p), Is::At(q), Is::At(n), Is::At(h)) => (n - (p + 0.382 * (q - p))).abs() < 0.3 && (h - (p + q) / 2.0).abs() < 0.3,
+            (Is::At(p), Is::At(q), Is::At(n), Is::At(h)) => (n - (p + 0.382 * (q - p))).abs() < self.near && (h - (p + q) / 2.0).abs() < self.near,
             (Is::At(_), ..) | (_, Is::At(_), ..) | (_, _, Is::At(_), _) | (_, _, _, Is::At(_)) => false,
             (p, q, n, h) => p == q && q == n && n == h,
         };
@@ -499,7 +515,7 @@ impl Curve<'_> {
         }
         // As close as it is looked at: what still jumps is torn there.
         if let (Is::At(p), Is::At(q)) = (a.1, b.1) {
-            if !plain && (p - q).abs() > 2.0 {
+            if !plain && (p - q).abs() > 6.0 * self.near {
                 self.open = false;
             }
         }
@@ -524,9 +540,14 @@ impl Curve<'_> {
     /// The end of the curve when it is drawn as far as `x`, and how much that is. No place: there is none there.
     fn tip(&self, x: f64) -> (Option<(f64, f64)>, f64) {
         let mut gone = 0.0;
+        let mut before: Option<Dot> = None;
         for p in &self.pieces {
             let (first, last) = (p[0], p[p.len() - 1]);
             if x < first.x {
+                // One place without a value, as of sin(x)/x at 0, is no gap anybody sees.
+                if let Some(b) = before.filter(|b| (first.at.0 - b.at.0).hypot(first.at.1 - b.at.1) < 1.0) {
+                    return (Some(b.at), b.gone);
+                }
                 break;
             }
             if x <= last.x {
@@ -537,6 +558,7 @@ impl Curve<'_> {
                 return (Some((mix(a.at.0, b.at.0), mix(a.at.1, b.at.1))), mix(a.gone, b.gone));
             }
             gone = last.gone;
+            before = Some(last);
         }
         (None, gone)
     }
@@ -551,23 +573,32 @@ fn reach(f: &Sum, from: f64, to: f64, text: &str) -> Result<(f64, f64)> {
         return Err(invalid(format!("{text:?} has no value anywhere from {from} to {to}")));
     }
     let endless = || invalid(format!("{text:?} grows past all bounds from {from} to {to}: say with range what to show, such as [-5, 5]"));
-    // Closer to where it is highest and lowest: a pole goes on and on, a peak does not.
+    // Closer and closer to where it is highest and lowest: a pole goes on and on, a peak has a top.
+    let step_x = (to - from) / PIECES as f64;
     for up in [true, false] {
         let of = |v: f64| if !v.is_finite() { f64::NEG_INFINITY } else if up { v } else { -v };
         let top = (0..=PIECES).fold(0, |m, i| if of(all[i]) > of(all[m]) { i } else { m });
-        let (a, b) = (at(top.saturating_sub(2)), at((top + 2).min(PIECES)));
-        let found = (0..=997).map(|k| f.at(a + (b - a) * k as f64 / 997.0)).filter(|v| v.is_finite()).fold(f64::NEG_INFINITY, |m, v| m.max(of(v)));
-        let size = (high - low).max(1.0e-300);
-        if found - of(all[top]) > 2.0 * size {
-            return Err(endless());
+        let (mut best, mut x, mut wide) = (of(all[top]), at(top), 4.0 * step_x);
+        for round in 0.. {
+            let (a, b) = ((x - wide).max(from), (x + wide).min(to));
+            let found = (0..=401).map(|k| a + (b - a) * k as f64 / 401.0).map(|x| (of(f.at(x)), x)).fold((best, x), |m, n| if n.0 > m.0 { n } else { m });
+            let grown = found.0 - best;
+            (best, x) = found;
+            if grown <= 0.01 * (high - low).abs().max(best.abs()) {
+                break;
+            }
+            if round == 8 || best > MOST {
+                return Err(endless());
+            }
+            wide /= 40.0;
         }
-        if up { high = high.max(found) } else { low = low.min(-found) }
+        if up { high = high.max(best) } else { low = low.min(-best) }
     }
     if low < -MOST || high > MOST {
         return Err(endless());
     }
     // One value alone lies in the middle.
-    let least = 1.0e-4_f64.max(1.0e-6 * low.abs().max(high.abs()));
+    let least = 1.0e-6_f64.max(1.0e-9 * low.abs().max(high.abs()));
     if high - low < least {
         let by = 1.0_f64.max(0.1 * low.abs());
         (low, high) = (low - by, high + by);
@@ -589,42 +620,51 @@ fn before(svg: &[u8]) -> Option<Asked> {
     serde_json::from_str(&words.replace("&lt;", "<").replace("&amp;", "&")).ok()
 }
 
-/// A graph that is there: what its layers' ids begin with, and what it was asked with, as it lies now.
+/// A graph that is there: what its layers' ids begin with, the group it is in, and what it was asked with, as it lies now.
 struct There {
     name: String,
+    group: Option<String>,
     asked: Asked,
+    /// Seconds from its axes to its curve.
+    lead: Time,
 }
 
-/// Which layers are of the graph called `name`: those it makes, still in its group.
-fn own(l: &Layer, name: &str, group: &str) -> bool {
-    let mine = l.id().strip_prefix(name).and_then(|r| r.strip_prefix('-')).is_some_and(|what| {
+/// Whether an id is one of those the graph called `name` gives.
+fn own(id: &str, name: &str) -> bool {
+    id.strip_prefix(name).and_then(|r| r.strip_prefix('-')).is_some_and(|what| {
         ["axes", "curve", "point", "value", "formula"].contains(&what) || what.strip_prefix(['x', 'y']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    });
-    mine && l.staging().is_some_and(|s| s.group.as_deref() == Some(group))
+    })
 }
 
-/// The graph in a group, whatever the group was called when it was made. Moved
-/// or trimmed since, it is where it is now.
-fn there(state: &State, group: &str, default: Frame, read: impl Fn(&str) -> Result<Vec<u8>>) -> Result<Option<There>> {
+/// The graph in a group, whatever the group was called when it was made, or the
+/// one of that name that is in no group any more. Moved or trimmed since, it is
+/// where its curve and its axes are now.
+fn there(state: &State, group: &str, read: impl Fn(&str) -> Result<Vec<u8>>) -> Result<Option<There>> {
+    let called = group.rsplit('/').next().unwrap_or_default();
+    let mut found: Vec<(&crate::contract::Vector, &str, Asked)> = Vec::new();
     for l in &state.layers {
         let Layer::Vector(v) = l else { continue };
-        let Some(name) = v.id.strip_suffix("-curve").filter(|_| v.staging.group.as_deref() == Some(group) && !v.svg.is_empty()) else { continue };
-        let Some(mut asked) = before(&read(&v.svg)?) else { continue };
-        let all = || state.layers.iter().filter(|l| own(l, name, group)).filter_map(Layer::staging);
-        let start = match all().map(|s| s.start).min() {
-            Some(first) => first,
-            None => v.staging.start,
-        };
-        let ends = all().map(|s| s.duration.map(|d| s.start.plus(d)).transpose()).collect::<Result<Vec<_>>>()?;
-        asked.start = Some(start);
-        asked.duration = if ends.iter().any(Option::is_none) { None } else { ends.into_iter().flatten().max().map(|e| e.minus(start)).transpose()? };
-        if (v.x, v.y) != (0.0, 0.0) {
-            let f = asked.frame.unwrap_or(default);
-            asked.frame = Some(Frame { x: f.x + v.x, y: f.y + v.y, ..f });
+        let Some(name) = v.id.strip_suffix("-curve").filter(|_| !v.svg.is_empty()) else { continue };
+        let here = v.staging.group.as_deref() == Some(group) || v.staging.group.is_none() && name == called;
+        if let Some(asked) = if here { before(&read(&v.svg)?) } else { None } {
+            found.push((v, name, asked));
         }
-        return Ok(Some(There { name: name.to_string(), asked }));
     }
-    Ok(None)
+    if found.len() > 1 {
+        let names: Vec<String> = found.iter().map(|(_, name, _)| format!("{name:?}")).collect();
+        return Err(invalid(format!("the group {group:?} has the graphs {} in it: give each a group of its own with set_layer", names.join(" and "))));
+    }
+    let Some((v, name, mut asked)) = found.pop() else { return Ok(None) };
+    let curve = v.staging.start;
+    let axes = state.layers.iter().find(|l| l.id().strip_suffix("-axes") == Some(name)).and_then(Layer::staging).map(|s| s.start);
+    // Trimmed at its start, the axes and the curve may come together.
+    let start = axes.filter(|a| *a <= curve).unwrap_or(curve.minus(Time::int(LEAD))?.max(Time::ZERO));
+    asked.start = Some(start);
+    asked.duration = v.staging.duration.map(|d| curve.plus(d)?.minus(start)).transpose()?;
+    if let Some(f) = &mut asked.frame {
+        (f.x, f.y) = (f.x + v.x, f.y + v.y);
+    }
+    Ok(Some(There { name: name.to_string(), group: v.staging.group.clone(), asked, lead: curve.minus(start)? }))
 }
 
 /// A time a key may have: exact, or to the thousandth where that is too fine.
@@ -640,7 +680,7 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&st
     };
     let (canvas_w, canvas_h) = (state.canvas.width as f64, state.canvas.height as f64);
     let default = Frame { x: 0.14 * canvas_w, y: 0.24 * canvas_h, width: 0.70 * canvas_w, height: 0.58 * canvas_h };
-    let was = there(state, group, default, read)?;
+    let was = there(state, group, read)?;
     let name = match &was {
         Some(t) => t.name.clone(),
         None => group.rsplit('/').next().unwrap_or_default().to_string(),
@@ -649,8 +689,11 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&st
         return Err(invalid(format!("the graph {group:?} needs a group whose name is 1 to 40 of a-z A-Z 0-9 - _: its layers are called after it")));
     }
     let named = |what: &str| format!("{name}-{what}");
+    // Made in the time it has, unless another start is asked for.
+    let lead = was.as_ref().filter(|_| asked.start.is_none()).map_or(Time::int(LEAD), |t| t.lead);
+    let (known, was_in) = (was.is_some(), was.as_ref().and_then(|t| t.group.clone()));
     let old = was.map(|t| t.asked).unwrap_or_default();
-    let now = Asked {
+    let mut now = Asked {
         y: asked.y.clone().or(old.y),
         x: asked.x.clone().or(old.x),
         range: asked.range.clone().or(old.range),
@@ -665,9 +708,12 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&st
     let f = formula(&text)?;
     // How large letters and lines are: by the shorter side, as a person sees it.
     let unit = canvas_w.min(canvas_h) / 1080.0;
+    let small = now.frame.is_none();
     let at = now.frame.unwrap_or(default);
+    // Kept with the graph: another canvas has another middle.
+    now.frame = Some(at);
     if ![at.x, at.y, at.width, at.height].iter().all(|v| v.is_finite() && v.abs() <= 1.0e5) || at.width < 20.0 || at.height < 20.0 {
-        return Err(invalid(if now.frame.is_some() { "frame needs x, y, width and height in canvas pixels, 20 wide and high at least" } else { "the canvas is too small for a graph" }));
+        return Err(invalid(if small { "the canvas is too small for a graph" } else { "frame needs x, y, width and height in canvas pixels, 20 wide and high at least" }));
     }
     let of_pi = now.x.as_ref().is_none_or(|x| x.iter().any(|a| matches!(a, Amount::Formula(t) if t.contains("pi"))));
     let (from, to) = now.x.as_ref().map_or(Ok((0.0, 2.0 * std::f64::consts::PI)), |x| span("x", x))?;
@@ -682,9 +728,8 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&st
     };
     let (line, ink) = (color(&now.color, "#4cc9f0")?, color(&now.ink, "#ffffff")?);
     let start = now.start.unwrap_or(Time::ZERO);
-    let lead = Time::int(LEAD);
     if let Some(d) = now.duration.filter(|d| *d <= lead) {
-        return Err(invalid(format!("the axes take the first second, so a duration of {d} s leaves nothing for the curve")));
+        return Err(invalid(format!("the axes take the first {lead} s, so a duration of {d} s leaves nothing for the curve")));
     }
     // Not longer than the graph is there, unless that was asked for.
     let room = now.duration.map(|d| d.minus(lead)).transpose()?;
@@ -694,7 +739,7 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&st
     }
     if asked.draw.is_some() || asked.duration.is_some() {
         if let Some(r) = room.filter(|r| *r < draw) {
-            return Err(invalid(format!("the curve takes {draw} s, a second after the start, and the graph is there for {r} s after that second: give a shorter draw or a longer duration")));
+            return Err(invalid(format!("the curve takes {draw} s, and after the axes the graph is there for {r} s: give a shorter draw or a longer duration")));
         }
     }
 
@@ -724,7 +769,7 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&st
     ));
 
     // ---- the curve
-    let mut curve = Curve { f: &f, x: (from, to), y: (low, high), frame: at, work: 0, pieces: Vec::new(), open: false, points: 0 };
+    let mut curve = Curve { f: &f, x: (from, to), y: (low, high), frame: at, near: 0.3 * unit.max(1.0), work: 0, pieces: Vec::new(), open: false, points: 0 };
     curve.draw()?;
     let length = curve.pieces.last().and_then(|p| p.last()).map_or(0.0, |d| d.gone);
     if length <= 0.0 {
@@ -739,7 +784,7 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&st
     let rate = timeline.frame_rate;
     let first = from_curve.times(rate)?.floor() + 1;
     let last = from_curve.plus(draw)?.times(rate)?.ceil();
-    let every = ((last - first) / KEYS + 1).max(1);
+    let every = ((last - first + KEYS - 1) / KEYS).max(1);
     let mut times = vec![Time::ZERO];
     for k in (first..last).step_by(every as usize) {
         let t = fine(Time::int(k).over(rate)?.minus(from_curve)?)?;
@@ -751,7 +796,7 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&st
     times.retain(|t| *t < end);
     times.push(end);
     // As fine as the axis is, two decimals at least.
-    let decimals = (2.0 - ((high - low) / 2.0).log10().floor()).clamp(2.0, 6.0) as usize;
+    let decimals = (2.0 - ((high - low) / 2.0).log10().floor()).clamp(2.0, crate::telling::MAX_DECIMALS as f64) as usize;
     let zero = 0.5 * 10f64.powi(-(decimals as i32));
     let (mut drawn, mut places, mut values, mut seen) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut there: Option<bool> = None;
@@ -814,9 +859,10 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&st
     ]);
     let title = format!("y = {}", f.written());
     // One too long for a line of the canvas is written smaller, and one nobody could read is cut.
-    let letters = title.chars().count();
-    let title = if letters > 160 { format!("{}…", title.chars().take(159).collect::<String>()) } else { title };
-    let size = 72.0_f64.min(1.7 * 0.9 * canvas_w / unit / letters.min(160) as f64).max(16.0);
+    let room_for = |size: f64| (1.7 * 0.9 * canvas_w / unit / size).floor() as usize;
+    let most = room_for(16.0).clamp(12, 160);
+    let title = if title.chars().count() > most { format!("{}…", title.chars().take(most - 1).collect::<String>()) } else { title };
+    let size = 72.0_f64.min(1.7 * 0.9 * canvas_w / unit / title.chars().count() as f64).max(16.0);
     let middle = ((left + right) / 2.0).clamp(0.05 * canvas_w, 0.95 * canvas_w);
     out.push(vec![label(named("formula"), &title, size, middle, (top - past - 40.0 * unit).max(80.0 * unit), "center", &line, 700), fade(named("formula"))]);
     let hides = seen.len() > 1 || seen.first().is_some_and(|s| s["value"] == 0);
@@ -841,12 +887,13 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&st
 
     // ---- in the place of what was there, layer by layer: what lies between them stays between them
     let new: Vec<String> = out.iter().map(|o| o[0]["id"].as_str().unwrap_or_default().to_string()).collect();
-    if let Some(taken) = state.layers.iter().find(|l| new.iter().any(|id| id == l.id()) && !own(l, &name, group)) {
+    let mine = |l: &Layer| known && own(l.id(), &name);
+    if let Some(taken) = state.layers.iter().find(|l| new.iter().any(|id| id == l.id()) && !mine(l)) {
         return Err(invalid(format!("there is a layer {:?} that is not of the graph {group:?}: give the graph another group", taken.id())));
     }
-    let gone: Vec<&Layer> = state.layers.iter().filter(|l| own(l, &name, group)).collect();
+    let gone: Vec<&Layer> = state.layers.iter().filter(|l| mine(l)).collect();
     let mut order: Vec<&str> = state.layers.iter().map(|l| l.id()).filter(|id| new.iter().any(|n| n == id) || !gone.iter().any(|g| g.id() == *id)).collect();
-    let mut after = state.layers.iter().position(|l| own(l, &name, group)).map_or(order.len(), |i| state.layers[..i].iter().filter(|l| order.contains(&l.id())).count());
+    let mut after = state.layers.iter().position(mine).map_or(order.len(), |i| state.layers[..i].iter().filter(|l| order.contains(&l.id())).count());
     for id in &new {
         after = match order.iter().position(|o| o == id) {
             Some(i) => i + 1,
@@ -861,10 +908,16 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&st
         let Some(n) = new.iter().position(|o| o == id) else { continue };
         let mut all = std::mem::take(&mut out[n]);
         all[0]["index"] = json!(index);
-        // How it was shown is the person's: hidden, under a track, mixed with what is below.
-        if let Some(s) = gone.iter().find(|l| l.id() == *id).and_then(|l| l.staging()) {
-            let s = serde_json::to_value(s).map_err(|e| Error::new(Code::Corrupt, e.to_string()))?;
-            let kept: serde_json::Map<String, Value> = ["hidden", "below_track", "blend"].iter().filter_map(|k| Some((k.to_string(), s.get(*k)?.clone()))).collect();
+        // How it was shown is the person's: hidden, under a track, mixed with what is below, in
+        // another group, hanging on a moment. A label there was none of goes by the axes.
+        let same = gone.iter().find(|l| l.id() == *id);
+        if let Some(s) = same.or_else(|| gone.iter().find(|l| l.id() == named("axes"))).and_then(|l| l.staging()) {
+            let v = serde_json::to_value(s).map_err(|e| Error::new(Code::Corrupt, e.to_string()))?;
+            let what: &[&str] = if same.is_some() && asked.start.is_none() { &["hidden", "below_track", "blend", "start_on"] } else { &["hidden", "below_track", "blend"] };
+            let mut kept: serde_json::Map<String, Value> = what.iter().filter_map(|k| Some((k.to_string(), v.get(*k)?.clone()))).collect();
+            if let Some(other) = s.group.as_ref().filter(|g| same.is_some() && Some(*g) != was_in.as_ref() && *g != group) {
+                kept.insert("group".into(), json!(other));
+            }
             if !kept.is_empty() {
                 let mut op = json!({ "op": "set_layer", "layer": id });
                 op.as_object_mut().expect("an object").extend(kept);
@@ -905,6 +958,14 @@ mod tests {
             ("e^(-x^2)", "e^(−x²)"),
             ("2^3^2", "2^(3²)"),
             ("2*3*x", "2 · 3 · x"),
+            ("1/(2x)*(x+1)", "1/(2x) · (x + 1)"),
+            ("x/(x+1)*(x-1)", "x/(x + 1) · (x − 1)"),
+            ("sqrt(x)^2", "(√x)²"),
+            ("sqrt(x+1)*(x-1)", "√(x + 1) · (x − 1)"),
+            ("-2x+3", "−2x + 3"),
+            ("3--2x", "3 − (−2x)"),
+            ("2(x+1)(x-1)", "2(x + 1)(x − 1)"),
+            ("2sqrt(x)", "2√x"),
             ("x^2*3", "x² · 3"),
             ("2*-x", "2(−x)"),
             ("100*exp(-x/3)", "100 exp(−x/3)"),
@@ -943,7 +1004,7 @@ mod tests {
 
     fn curve(text: &str, x: (f64, f64), y: (f64, f64)) -> Vec<Vec<Dot>> {
         let f = formula(text).unwrap();
-        let mut c = Curve { f: &f, x, y, frame: BOX, work: 0, pieces: Vec::new(), open: false, points: 0 };
+        let mut c = Curve { f: &f, x, y, frame: BOX, near: 0.3, work: 0, pieces: Vec::new(), open: false, points: 0 };
         c.draw().unwrap_or_else(|e| panic!("{text}: {e}"));
         c.pieces
     }
@@ -976,9 +1037,14 @@ mod tests {
         assert!(top[0].last().unwrap().at.1 < 3.0, "{:?}", top[0].last());
         let root = curve("sqrt(x)", (-4.0, 4.0), (0.0, 2.0));
         assert!((root[0][0].at.0 - 672.0).abs() < 0.1 && root[0][0].at.1 > 620.0, "{:?}", root[0][0]);
+        // One place without a value is no gap for the point.
+        let f = formula("sin(x)/x").unwrap();
+        let mut c = Curve { f: &f, x: (-20.0, 20.0), y: (-1.0, 1.0), frame: BOX, near: 0.3, work: 0, pieces: Vec::new(), open: false, points: 0 };
+        c.draw().unwrap();
+        assert!(c.tip(0.0).0.is_some_and(|p| p.1 < 1.0));
         // What nobody could see is not drawn at any price.
         let f = formula("sin(1000000*x)").unwrap();
-        let mut c = Curve { f: &f, x: (0.0, 6.0), y: (-1.0, 1.0), frame: BOX, work: 0, pieces: Vec::new(), open: false, points: 0 };
+        let mut c = Curve { f: &f, x: (0.0, 6.0), y: (-1.0, 1.0), frame: BOX, near: 0.3, work: 0, pieces: Vec::new(), open: false, points: 0 };
         assert!(c.draw().unwrap_err().message.contains("too often"));
     }
 
@@ -987,11 +1053,17 @@ mod tests {
         let of = |text: &str, a: f64, b: f64| reach(&formula(text).unwrap(), a, b, text);
         assert_eq!(of("sin(x)", 0.0, 6.3).unwrap(), (-1.0, 1.0));
         assert_eq!(of("exp(-x^2)", -1000.0, 1000.0).unwrap(), (0.0, 1.0));
+        assert_eq!(of("exp(-(x-5)^2)", 0.0, 3000.0).unwrap(), (0.0, 1.0));
+        assert_eq!(of("1/(1+100*(x-3.3)^2)", 0.0, 1000.0).unwrap(), (0.0, 1.0));
+        let (low, high) = of("0.00001*sin(x)", 0.0, 6.3).unwrap();
+        assert!((low + 1.0e-5).abs() < 1.0e-12 && (high - 1.0e-5).abs() < 1.0e-12, "{low} {high}");
+        let (low, high) = of("5000000+sin(x)", 0.0, 6.3).unwrap();
+        assert!(high - low < 5.0, "{low} {high}");
         let (low, high) = of("7", 0.0, 1.0).unwrap();
         assert!(low < 7.0 && high > 7.0);
         let (low, high) = of("10^8", 0.0, 1.0).unwrap();
         assert!(low < 1.0e8 && high > 1.0e8);
-        for (text, a, b) in [("1/x", -4.0, 4.0), ("1/x", -3.0, 4.1), ("tan(x)", 0.0, 3.0), ("10^17", 0.0, 1.0), ("exp(50)", 0.0, 1.0), ("x+10^17", 0.0, 1.0), ("exp(x^3)", 0.0, 6.0)] {
+        for (text, a, b) in [("1/x", -4.0, 4.0), ("1/x", -3.0, 4.1), ("1/(x-0.333333)", 0.0, 1.0), ("tan(x)", 0.0, 3.0), ("10^17", 0.0, 1.0), ("exp(50)", 0.0, 1.0), ("x+10^17", 0.0, 1.0), ("exp(x^3)", 0.0, 6.0)] {
             assert!(of(text, a, b).unwrap_err().message.contains("say with range"), "{text}");
         }
         assert!(span("x", &[Amount::Number(1.0), Amount::Number(1.0)]).is_err() && span("range", &[Amount::Number(f64::NAN), Amount::Number(1.0)]).is_err());

@@ -214,7 +214,7 @@ fn what_lies_between_its_layers_stays_there() {
 #[test]
 fn any_length_of_a_film_will_do() {
     let mut b = Board::new("lengths");
-    for (start, draw, duration) in [("1001/30000", "121121/24000", "20"), ("0", "101101/30000", "20"), ("1/7", "22/7", "20"), ("0", "1/50", "2")] {
+    for (start, draw, duration) in [("1001/30000", "121121/24000", "20"), ("0", "101101/30000", "20"), ("1/7", "22/7", "20"), ("0", "1/50", "2"), ("0", "69", "80"), ("0", "3600", "3700")] {
         b.plot(json!({ "y": "sin(x)", "start": start, "draw": draw, "duration": duration })).unwrap_or_else(|e| panic!("{draw}: {e}"));
         b.frame(15);
     }
@@ -228,4 +228,53 @@ fn any_length_of_a_film_will_do() {
     }
     b.plot(json!({ "y": "e^x", "x": [0, 2] })).unwrap();
     assert_eq!(b.layer("g-formula")["text"], "y = e^x");
+}
+
+#[test]
+fn a_graph_that_was_changed_by_hand_is_found_and_kept() {
+    let mut b = Board::new("hand");
+    let edit = |b: &mut Board, ops: Value| b.head = b.call("edit_apply", json!({ "expected_revision": b.head, "ops": ops })).unwrap_or_else(|e| panic!("{e}"))["revision"].as_i64().unwrap();
+    // A layer of somebody else is not taken for a part of a graph there is none of.
+    edit(&mut b, json!([{ "op": "add_text", "id": "g-value", "group": "g", "text": "Mine", "font": "DM Sans 700", "size_px": 30, "x": 9, "y": 40 }]));
+    let e = b.plot(json!({ "y": "x" })).unwrap_err();
+    assert!(e.message.contains("not of the graph"), "{e}");
+    edit(&mut b, json!([{ "op": "remove_layer", "id": "g-value" }]));
+    b.plot(json!({ "y": "sin(x)", "start": 1, "draw": 2, "duration": 6 })).unwrap();
+    let times = |b: &mut Board, id: &str| (b.layer(id)["start"].clone(), b.layer(id)["duration"].clone());
+    // The title earlier: the graph stays where it is.
+    edit(&mut b, json!([{ "op": "set_layer", "layer": "g-formula", "start": 0 }]));
+    b.plot(json!({ "color": "#ff00ff" })).unwrap();
+    assert_eq!((times(&mut b, "g-axes"), times(&mut b, "g-curve")), ((json!("1"), json!("6")), (json!("2"), json!("5"))));
+    // Its start cut off, the curve begins where it begins.
+    edit(&mut b, json!([{ "op": "trim_group", "group": "g", "edge": "start", "to": 3 }]));
+    let was = times(&mut b, "g-curve");
+    b.plot(json!({ "color": "#4cc9f0" })).unwrap();
+    assert_eq!(times(&mut b, "g-curve"), was);
+    // One layer in another group, all of them under a track: so it stays, for new labels too.
+    edit(&mut b, json!([{ "op": "set_layer", "layer": "g-formula", "group": "titles" }]));
+    let all: Vec<Value> = b.layers().iter().map(|l| json!({ "op": "set_layer", "layer": l["id"], "below_track": 1 })).collect();
+    edit(&mut b, json!(all));
+    let few = b.layers().len();
+    b.plot(json!({ "range": [-9, 9], "x": [-20, 20] })).unwrap();
+    assert_eq!(b.layer("g-formula")["group"], "titles");
+    assert!(b.layers().len() != few && b.layers().iter().all(|l| l["below_track"] == 1));
+    // Out of any group it is still the graph of its name.
+    edit(&mut b, json!([{ "op": "rename_group", "group": "g", "to": null }]));
+    b.plot(json!({ "y": "cos(x)" })).unwrap();
+    assert_eq!((b.layer("g-curve")["group"].clone(), b.layer("g-formula")["text"].clone()), (json!("g"), json!("y = cos(x)")));
+}
+
+#[test]
+fn another_canvas_moves_the_graph_once() {
+    let mut b = Board::new("canvas");
+    b.plot(json!({ "y": "sin(x)", "draw": 2, "duration": 4 })).unwrap();
+    let edit = |b: &mut Board, ops: Value| b.head = b.call("edit_apply", json!({ "expected_revision": b.head, "ops": ops })).unwrap_or_else(|e| panic!("{e}"))["revision"].as_i64().unwrap();
+    edit(&mut b, json!([{ "op": "set_canvas", "width": 1200, "height": 700 }]));
+    let place = |b: &mut Board| b.call("layer_inspect", json!({ "layer": "g-axes" })).unwrap()["ink_bounds"].clone();
+    let was = place(&mut b);
+    b.plot(json!({ "color": "#ff00ff" })).unwrap();
+    let now = place(&mut b);
+    for k in ["x0", "x1", "y0", "y1"] {
+        assert!((was[k].as_f64().unwrap() - now[k].as_f64().unwrap()).abs() < 8.0, "{was} {now}");
+    }
 }

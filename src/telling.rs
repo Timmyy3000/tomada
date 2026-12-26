@@ -12,7 +12,7 @@ use crate::timeline::value_at;
 /// Where the number stands in a layer's text.
 pub const NUMBER: &str = "{number}";
 /// Most decimals of a number, and the largest it may be either way.
-const MAX_DECIMALS: u32 = 6;
+pub const MAX_DECIMALS: u32 = 6;
 pub const MAX_NUMBER: f64 = 1e12;
 /// How long a word takes to appear, from its time on.
 const FADE: f64 = 0.1;
