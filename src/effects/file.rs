@@ -19,7 +19,7 @@ pub enum Kind {
     Filter,
     /// Two pictures and a progress.
     Transition,
-    /// No picture in.
+    /// No picture in. What it draws is laid over what it is put on.
     Generator,
 }
 
@@ -472,12 +472,19 @@ fn valid(m: &Manifest, reserve: bool) -> Result<()> {
                 return Err(wrong("reach, soft and past_edge are for filters; a transition reads two whole frames"));
             }
         }
-        Kind::Generator => return unsupported("effect files of kind \"generator\""),
+        Kind::Generator => {
+            if m.takes(Input::Picture) {
+                return Err(wrong("a generator reads no picture: take \"picture\" out of inputs, or make it a filter"));
+            }
+            if m.reach.is_some() || m.soft.is_some() || m.past_edge {
+                return Err(wrong("reach, soft and past_edge are for filters; a generator draws everywhere from nothing"));
+            }
+        }
     }
     if m.takes(Input::Backdrop) {
         return unsupported("an effect that reads the backdrop");
     }
-    if !m.takes(Input::Picture) {
+    if !m.takes(Input::Picture) && m.kind != Kind::Generator {
         return Err(wrong("an effect reads a picture: put \"picture\" in inputs"));
     }
     if m.inputs.iter().enumerate().any(|(i, input)| m.inputs[..i].contains(input)) {

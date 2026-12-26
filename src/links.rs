@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 
 use crate::contract::{Clip, Code, Edge, Error, Op, Result, Role, Sound, State, Stream, Time, Timeline};
+use crate::effects::EffectKind;
 use crate::state::{AssetCheck, MAX_TRACK};
 
 fn invalid(msg: impl Into<String>) -> Error {
@@ -156,6 +157,21 @@ impl<'a> Links<'a> {
                 let (steps, said) = crate::zoom::spread(state, op, check)?;
                 self.said.extend(said);
                 Ok(steps)
+            }
+            // Stored as the two ops it stands for.
+            Op::AddVector { id, effect: Some(asked), params, .. } => {
+                let mut layer = op.clone();
+                let own = id.clone().unwrap_or_else(|| format!("vector-{rev}-{nth}"));
+                if let Op::AddVector { id, effect, params, .. } = &mut layer {
+                    (*id, *effect, *params) = (Some(own.clone()), None, None);
+                }
+                let EffectKind::File(_) = asked else {
+                    return Err(invalid("add_vector takes an effect file; put a blur on the layer with add_effect"));
+                };
+                // It is called as the layer is, so that two bursts of one effect are not the same: the seed comes from its id.
+                let called = own.clone();
+                let effect = Op::AddEffect { clip: None, layer: Some(own), group: None, effect: *asked, hash: None, radius: None, params: params.clone(), id: Some(called), index: None, bypass: false, keyframes: Vec::new() };
+                Ok(vec![Step { op: layer, partner: None }, Step { op: effect, partner: None }])
             }
             Op::TakeOut { .. } => {
                 let (steps, said, on) = crate::shorten::spread(state, op, rev, nth, check)?;

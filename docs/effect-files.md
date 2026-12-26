@@ -2,7 +2,7 @@
 
 An effect file is a look written in WGSL with a manifest of its parameters. An agent writes one, stores it in the project, sees it on a sheet, puts it on a clip and changes it, all without a new build of the engine. New in contract 0.39.0.
 
-This version draws filters, on video clips and on text and vector layers, and transitions between two clips. Generators, several passes of code and reading the backdrop have their place in the format and are refused with `unsupported` until the engine draws them.
+This version draws filters and generators, on video clips and on text and vector layers, and transitions between two clips. Several passes of code and reading the backdrop have their place in the format and are refused with `unsupported` until the engine draws them.
 
 ## From nothing to a look
 
@@ -50,7 +50,7 @@ fn effect(uv: vec2f) -> vec4f {
 | `version` | 1 to 32 characters, such as `1.0.0`. It is for people; the hash of the file is what a project goes by. |
 | `description`, `use_when`, `fails_when` | What it does, when to reach for it and when not to. 1 to 600 characters each. |
 | `derived_from` | Optional: what it was made from. |
-| `kind` | `filter`, or `transition`: see [Transitions](#transitions). |
+| `kind` | `filter`, `generator`: see [Generators](#generators), or `transition`: see [Transitions](#transitions). |
 | `inputs` | `picture`, and `time` or `seed` if the code reads them. Only what is listed is there. |
 | `params` | Up to 16. See below. |
 | `reach` | Optional: how far from the ink the effect draws, so that only that much of a frame is worked out. See [Reach](#reach). |
@@ -155,6 +155,25 @@ fn effect(uv: vec2f) -> vec4f {
 - **Return `before(uv)` at 0 and `after(uv)` at 1**, or the film jumps. `effect_test` draws a transition between two test pictures at five points, tries each param half way, and warns of a jump at either end, also with each param at its lowest and highest and with each choice.
 - Which cut, how long and what an edit does to it is as for a dissolve: see [transitions](effects-keyframes-transitions.md).
 
+## Generators
+
+A generator draws from nothing: sparks, light, a moving background. It takes no `picture`, and none of `reach`, `soft` and `past_edge`; `time` and `seed` as a filter does. What it returns lies over what it is put on, by its alpha.
+
+- On a layer, `uv` runs over the layer's box, and it can draw anywhere on the canvas. `time` counts from the moment the layer appears, so moving the layer's `start` moves all of it.
+- On a clip, `time` is the source's own.
+- **A layer of its own** (contract 0.63.0): `add_vector` with `effect`, and `params` if you like, but no `svg` or `path`, makes an empty layer as large as the canvas for it. It is stored as an `add_vector` with an empty drawing and an `add_effect` whose `id` is the layer's, so two bursts of one effect differ. Start, length, keys, groups, hide and undo are those of any layer. With `path` or `svg` the effect goes on that shape, and can be a filter too.
+
+```jsonc
+{ "op": "add_vector", "id": "burst", "effect": "sparks", "start": 6, "duration": 2, "params": { "at": { "x": 0.4, "y": 0.5 } } }
+{ "op": "set_layer", "layer": "burst", "blend": "add" }                                   // light adds up
+{ "op": "set_layer", "layer": "burst", "start": "13/2" }                                  // half a second later
+{ "op": "update_effect", "layer": "burst", "id": "burst", "params": { "color": "#3a7bff" } }   // and blue
+```
+
+- **Work everything out from `time` and `seed`.** A frame is drawn by itself, in any order: nothing is kept from the frame before. Where a spark is follows from its number, the seed and the time.
+
+`effect_read` with `sparks` returns one to learn from.
+
 ## Built in
 
 | | |
@@ -163,9 +182,12 @@ fn effect(uv: vec2f) -> vec4f {
 | `colour_adjust` | `exposure` in stops, `temperature` (-3 to 3; 0.4 warms an ordinary shot, one that looks blue needs 1 to 1.5) and `tint` (-1 to 1) for white balance, `contrast` and `saturation` as multiples. At its defaults it changes nothing. For skin that is too red, take `tint` a little below 0, `temperature` too if it is also orange, then `saturation` a little below 1. |
 | `glow` | Light round words and graphics, or from the bright parts of footage. `radius`, `strength`, `tint`, and `threshold`: 0 lets all of it glow, about 0.6 only highlights. |
 | `soft_shadow` | A shadow behind words and graphics, and behind a clip that is smaller than the frame. `radius`, `offset` with `x` and `y`, `opacity` and `color`; in white, with no offset, a light edge round dark words. |
+| `green_screen` | Makes a green or blue screen see-through. `key` is the screen's colour beside the subject, taken from a frame; `tolerance` and `softness` say how much goes and how gradually; `spill` takes the screen's light off the subject. With `view` at `matte`, what stays is white. |
+| `sparks` | A generator: one burst from the point `at`, in fractions of the picture, when its layer begins. `color`, `count`, `speed`, `direction` and `spread`, `gravity`, `life`, `thickness`. |
+| `grade` | One look for a film: a colour each for `shadows`, `midtones` and `highlights`, where grey changes nothing, and a level each. On a group it is over everything in it. |
 | `block_wipe` | A transition: the next picture opens through a grid of blocks. `blocks` across the frame, `direction` (`right`, `left`, `down`, `up`, `outward`), `scatter` for how far from in order, and `overlap` for how long each takes. |
 
-All but `blur` are effect files like any other: `effect_read` returns one, to learn from or to copy under another name. They need no `effect_create`; the first use copies that exact version into the project, and later engines keep drawing it. They are always allowed.
+All but `blur` are effect files like any other: `effect_read` returns one, to learn from or to copy under another name. They need no `effect_create`; the first use copies that exact version into the project, and later engines keep drawing it. They are always allowed. Where a project has an effect of its own by one of these names, the name means that one.
 
 ## Seeing it
 

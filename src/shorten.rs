@@ -352,7 +352,7 @@ fn layer(l: &Layer, gone: &Gone, rate: Time, check: &dyn AssetCheck, out: &mut V
     let id = l.id().to_string();
     let retimed = (start, duration) != (from, lasts);
     if retimed {
-        out.push(Op::SetLayer { layer: id.clone(), start: Some(start), start_on: None, duration: lasts.map(|_| duration), anchor: None, below_track: None, hidden: None, locked: None, group: None });
+        out.push(Op::SetLayer { layer: id.clone(), start: Some(start), start_on: None, duration: lasts.map(|_| duration), anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: None });
     }
     if let Some(s) = l.staging() {
         for lane in &s.keyframes {

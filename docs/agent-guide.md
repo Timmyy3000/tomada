@@ -13,6 +13,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Moments](#moments): keep titles, shakes and level dips on a word, also after a new take
 - [Parts of a film](#parts-of-a-film): move, hide, trim or remove a whole stretch with everything in it
 - [Titles and motion](#titles-and-motion): text, keyframes, words on the beat, counters, shapes, groups
+- [Effects and looks](#effects-and-looks): green screens, sparks, light, one look over a film
 - [Captions and speech](#captions-and-speech): what is said, cues, their look, .srt files
 - [Cutouts](#cutouts): a person cut out, soft backgrounds, words behind someone
 - [Sound and loudness](#sound-and-loudness): music under a voice, levels, fades, -14 LUFS
@@ -233,6 +234,33 @@ render_sheet {"project":"film.toma","of":"card"}
 **Usual mistakes**
 - A group faded to 0 stays at 0: a later layer in it is never seen. The reply notes it.
 - Too short to read: allow about a second and a third of a second for each word.
+
+## Effects and looks
+
+- **Green or blue screen:** put the clip on a track above the new background and give it `green_screen` with `add_effect`. Its `key` is the screen's colour beside the subject: read it in a frame. Then look with its `view` at `matte`: the subject white, the rest black. Screen left over: more `tolerance`. Holes in the subject: less, or less `softness`. Lamps and stands outside the screen go with `set_mask`. A person without a screen: topic cutouts.
+- **Sparks:** `add_vector` with `effect` and no `svg` or `path` is an empty layer as large as the canvas, for an effect that draws by itself. The burst begins when the layer does, so `set_layer` with `start` moves it, and `update_effect` changes its colour: the effect's id is the layer's. For one more burst add one more layer.
+- **Light adds up:** give such a layer `blend` `add` or `screen` with `set_layer`. `multiply` darkens, for shadows and paper.
+- **A label that sticks to something moving:** place the layer as it should lie in one frame, in an edit before. Then `set_layer` with `follow`: `clip`, `x` and `y` of a point with an edge or a pattern on the thing, and `at`, the time you see it there. The note says from when to when it held, and when to look for yourself. It does not turn or grow with the thing. When the clip is later moved, trimmed or framed anew, the keys stay: clear them, place the layer, send `follow` again.
+- **One look for all of it:** put clips and layers in a group with `group_range`, then `add_effect` with `group` and `grade`: colours for shadows, midtones and highlights, where grey is neutral. Set single shots right with `colour_adjust` before.
+- **Something else:** `effect_read` with `template`, or `sparks` for one that draws from nothing, then `effect_create` and `effect_test`. Work all of it out from the time and the seed.
+
+Here `film.toma` is at revision 1, with `talk` from 0 to 8 s on a canvas of 1920 × 1080.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"Sparks at 3 s and one look","ops":[
+  {"op":"add_vector","id":"burst","effect":"sparks","start":3,"duration":2,"params":{"at":{"x":0.6,"y":0.5}}},
+  {"op":"set_layer","layer":"burst","blend":"add"},
+  {"op":"group_range","group":"film","start":0,"end":8},
+  {"op":"add_effect","group":"film","effect":"grade","id":"look","params":{"shadows":"#5f7f90","highlights":"#90806a"}}]}
+edit_apply {"project":"film.toma","expected_revision":2,"label":"Half a second later and blue","ops":[
+  {"op":"set_layer","layer":"burst","start":"7/2"},
+  {"op":"update_effect","layer":"burst","id":"burst","params":{"color":"#3a7bff"}}]}
+render_png {"project":"film.toma","frame":112}
+```
+
+**Usual mistakes**
+- Sparks put on a clip: there they begin with the clip's source, and are often over before the clip starts.
+- A strong grade on skin. Keep the midtones near grey.
 
 ## Captions and speech
 

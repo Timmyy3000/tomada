@@ -464,6 +464,36 @@ fn six_pictures_at_once_keep_six_decoders() {
     assert_eq!(started, 6);
 }
 
+/// A key, sparks, light and shade laid on the film, and one look over it all: played, it is what the export draws.
+#[test]
+fn effects_and_blends_play_as_they_are_exported() {
+    let ops = |media: &str| -> Vec<Op> {
+        let shape = |id: &str, x: i64, blend: &str| {
+            [
+                json!({ "op": "add_vector", "id": id, "path": "M0 0H30V60H0Z", "fill": "#7050a0", "x": x, "y": 15, "opacity": 0.8 }),
+                json!({ "op": "set_layer", "layer": id, "blend": blend }),
+            ]
+        };
+        let mut all = vec![
+            json!({ "op": "add_clip", "id": "under", "media": media, "stream": "video", "track": 0, "start": 0, "source_in": 1, "duration": 3 }),
+            json!({ "op": "add_clip", "id": "over", "media": media, "stream": "video", "track": 1, "start": 0, "source_in": 4, "duration": 3 }),
+            json!({ "op": "add_effect", "clip": "over", "effect": "green_screen", "id": "k", "params": { "key": "#00ff00", "tolerance": 0.6 } }),
+            json!({ "op": "add_vector", "id": "burst", "effect": "sparks", "start": "1/3", "params": { "thickness": 15 } }),
+            json!({ "op": "set_layer", "layer": "burst", "blend": "add" }),
+        ];
+        all.extend(shape("a", 5, "add").into_iter().chain(shape("b", 60, "screen")).chain(shape("c", 115, "multiply")));
+        all.push(json!({ "op": "set_keyframes", "layer": "b", "property": "position", "keys": [{ "at": 0, "value": { "x": 40, "y": 15 } }, { "at": 2, "value": { "x": 90, "y": 20 } }] }));
+        all.push(json!({ "op": "set_shutter", "layer": "b", "shutter": 360 }));
+        // Once straight on the film, once in a group that is one picture.
+        all.push(json!({ "op": "group_range", "group": "all", "start": 0, "end": 3 }));
+        serde_json::from_value(Value::from(all)).unwrap()
+    };
+    decoders_while_playing("effects", ops, 60, &[0, 9, 10, 25, 59]);
+    let look = json!([{ "op": "group_range", "group": "all", "layers": ["burst", "a", "b", "c"] }, { "op": "add_effect", "group": "all", "effect": "grade", "params": { "shadows": "#406080", "highlight_level": 0.3 } }]);
+    let graded = |media: &str| [ops(media), serde_json::from_value(look.clone()).unwrap()].concat();
+    decoders_while_playing("effects-graded", graded, 60, &[0, 9, 10, 25, 59]);
+}
+
 /// A picture over its own larger copy is read once for both.
 #[test]
 fn the_same_frame_twice_is_read_once() {

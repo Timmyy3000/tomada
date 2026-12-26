@@ -218,6 +218,8 @@ pub(crate) struct Item<'a> {
     pub tied: bool,
     /// How long the shutter is open for it, and whether keys of its own move it.
     pub shutter: (Option<u32>, bool),
+    /// It is laid on what is below it in a way of its own. See [`crate::staging::Blend`].
+    pub blends: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -303,7 +305,10 @@ impl Wholes {
             let runs = runs_of(&inside);
             // Two that are drawn as one are both in it or both not.
             let torn = runs.iter().any(|(a, b)| (*a > 0 && items[a - 1].tied) || items[*b].tied);
-            let one = if steps.is_empty() { runs.len() == 1 && last > first && Self::meet(items, first, last)? } else { true };
+            // One that adds light to the film does so as it fades too: alone on a canvas it would have nothing
+            // to add to. Then each thing fades by itself.
+            let blends = inside.iter().any(|i| items[*i].blends);
+            let one = if steps.is_empty() { !blends && runs.len() == 1 && last > first && Self::meet(items, first, last)? } else { true };
             if torn {
                 continue;
             }
