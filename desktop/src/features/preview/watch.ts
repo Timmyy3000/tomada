@@ -14,7 +14,7 @@ const PLAIN = { width: 1280, height: 720 };
 export async function watchFilm(api: StoreApi<EditorStore>, id: string | null, { at, alone }: Watch): Promise<{ shown: boolean; says: string }> {
   const open = () => (api.getState().screen === "editor" ? api.getState().project : null);
   const other = open();
-  if (other && other.id !== id) return { shown: false, says: `Tomada has another film open, “${other.name}”, and shows one at a time. Nothing was changed. Close that film first to watch this one.` };
+  if (other && other.id !== id) return { shown: false, says: `Tomada has another film open, “${other.name}”, and shows one at a time. Nothing was changed. Ask the person to close it first, then open this one.` };
   if (!other && id !== null) await api.getState().openProject(id);
   const film = open();
   if (!film || film.id !== id) {

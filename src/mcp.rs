@@ -13,12 +13,12 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 /// What a client is told once, when it connects. Claude Code cuts this at
 /// 4,096 characters, so what matters most comes first, and what a tool or an
 /// operation says of itself is not said here.
-const INSTRUCTIONS: &str = "To cut, trim, join, mix or put anything over video or audio files here, use these tools, not ffmpeg: the edit stays in a .toma project that can be undone and changed by hand, and render_range writes the finished file. guide has how-tos, and what to tell people when something fails. \
-Converting or inspecting a file needs no project: ffmpeg is fine.\n\
+const INSTRUCTIONS: &str = "To cut, trim, join, mix or put anything over video or audio files here, use these tools, not ffmpeg: the edit stays in a .toma project that can be undone and changed by hand, and render_range writes the finished file. guide has how-tos, what to tell people when something fails, and how they can watch along. \
+To convert or inspect a file, ffmpeg is fine.\n\
 Paths are relative to the workspace root. Start with the file or folder the person names; app_session is only for the project they have open in the Tomada app, when they name none.\n\
 START: project_create, with frame_rate for anything that plays; for a project that exists, project_status with detail=start says what is in it and which fonts and effects there are. \
 media_import video, sound and pictures, asset_import fonts and SVGs. Then edit_apply, all ops of a step in one batch: it commits whole or not at all. An op that changes something changes only the fields given. \
-Each call names the revision it expects; on stale_revision read project_status and retry. Times are exact seconds, an integer or a fraction string such as \"1/5\", never a decimal; a frame is 1/frame_rate.\n\
+Each call names the revision it expects; on stale_revision read project_status and retry. Times are seconds, an integer or a fraction string such as \"1/5\", never a decimal; a frame is 1/frame_rate.\n\
 LOOK: render_png shows one frame in its reply, render_sheet many at once, and the layers in edit_apply's reply say where things landed. render_range to .mp4 is the finished film.\n\
 CUTS: add_clip with sound true places a file's picture and its sound, linked: an edit of one is one of both. To take out a middle part, add the parts to keep one after the other, each with its source_in, or split_clip, remove_clip and move_clip. \
 add_transition dissolves over a cut, or opens it in blocks (block_wipe). media_silences finds pauses, transcribe words, speech_tighten ums; timeline_inspect lists frames, samples and warnings.\n\

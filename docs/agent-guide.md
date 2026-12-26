@@ -17,6 +17,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Cutouts](#cutouts): a person cut out, soft backgrounds, words behind someone
 - [Sound and loudness](#sound-and-loudness): music under a voice, levels, fades, -14 LUFS
 - [Checking your work](#checking-your-work): what to look at before you say it's done
+- [Watching along](#watching-along): the film in a small window over the chat, for the person, while you edit
 - [Going back](#going-back): undo, redo, earlier steps, trying another version
 - [Trouble](#trouble): what people run into, and what to tell them
 
@@ -363,6 +364,30 @@ timeline_inspect {"project":"film.toma"}
 - **Smooth movement and sound by ear:** say that you haven't seen it play or heard it, and ask the person to watch once.
 
 **Usual mistake:** drawing the whole film after each small edit. A sheet of the changed part is enough; `render_range` at the end draws only what changed.
+
+## Watching along
+
+The person's Tomada app can show the film in a small window that stays over other programs. The editor doesn't open, and the keyboard stays with the person. Do it when they want to watch, not by yourself after every edit.
+
+It's a command for your terminal, not a tool. Give the film's whole path:
+
+`tomada-mcp watch "<whole path of film.toma>" --at 12`
+
+- In PowerShell, put `&` and a space in front of it.
+- `--at` is the place in seconds. Leave it out to begin at the start.
+- The window follows each `edit_apply` by itself and stays where it is. To show what you changed somewhere else, give the command again with that place.
+- Nothing plays until the person presses Play. Its **Open editor** button opens the whole app at the same place.
+
+**It answers in one sentence.** Pass on what it says when the film didn't open:
+- **Another film is open.** Tomada shows one at a time. The person closes that one, then you try again.
+- **Closed in.** If your commands run in a sandbox, a window can't come up from there. The answer has a line that the person can run in their own terminal.
+- **No app, or too old.** The person installs, updates or opens Tomada once.
+
+**Usual mistake:** taking this for a check. You don't see the window. Look yourself, as in the topic `checking`:
+
+```
+render_sheet {"project":"film.toma","moments":"all"}
+```
 
 ## Going back
 

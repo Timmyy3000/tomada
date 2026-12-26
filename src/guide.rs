@@ -31,7 +31,8 @@ pub fn read(asked: Option<&str>) -> Result<Guide> {
     };
     let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
     match topics().find(|t| plain(t.name) == plain(asked)) {
-        Some(t) => Ok(Guide { topic: Some(t.name.to_string()), text: t.text.to_string() }),
+        // An agent can type it as it stands: the engine isn't on its PATH.
+        Some(t) => Ok(Guide { topic: Some(t.name.to_string()), text: t.text.replace("tomada-mcp watch", &crate::watching::command()) }),
         None => Err(Error::new(Code::InvalidRequest, format!("the guide has no topic {asked:?}; it has\n{}", list()))),
     }
 }
@@ -43,13 +44,13 @@ mod tests {
     #[test]
     fn every_topic_is_short_and_found_by_its_name() {
         let names: Vec<&str> = topics().map(|t| t.name).collect();
-        assert_eq!(names, ["first film", "cutting", "zoom", "speed", "moments", "parts", "titles", "captions", "cutouts", "sound", "checking", "going back", "trouble"]);
+        assert_eq!(names, ["first film", "cutting", "zoom", "speed", "moments", "parts", "titles", "captions", "cutouts", "sound", "checking", "watching", "going back", "trouble"]);
         let index = read(None).unwrap();
         for t in topics() {
             assert!(t.text.chars().count() <= 3_000, "{}: {} characters", t.name, t.text.chars().count());
             assert!(index.text.contains(&format!("- {}: {}", t.name, t.about)));
             for asked in [t.name.to_string(), t.name.to_uppercase(), t.name.replace(' ', "_"), t.name.replace(' ', "-")] {
-                assert_eq!(read(Some(&asked)).unwrap().text, t.text);
+                assert_eq!(read(Some(&asked)).unwrap().text.replace(&crate::watching::command(), "tomada-mcp watch"), t.text);
             }
         }
         assert_eq!(read(Some(" ")).unwrap(), index);

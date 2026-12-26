@@ -90,7 +90,7 @@ describe("a film an agent asks to be watched", () => {
     const small = start();
     expect(await ask("D:\\films\\notes.toma", { ask: "1", at: null, alone: true })).toMatchObject({ shown: false });
     expect(await small.findByText("The film didn’t open")).toBeInTheDocument();
-    expect(small.getByRole("button", { name: "Open editor" })).toBeInTheDocument();
+    expect(small.getAllByRole("button", { name: "Open editor" })).toHaveLength(1);
     act(() => usePreview.getState().small!.close());
     expect(await ask("D:\\films\\notes.toma", { ask: "2", at: null, alone: false })).toMatchObject({ shown: false });
     expect(smallWindow.open).toHaveBeenCalledTimes(1);

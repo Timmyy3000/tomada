@@ -114,6 +114,10 @@ The folder is `%APPDATA%\Tomada` on Windows, `~/Library/Application Support/Toma
 
 The app writes it to a temporary file and renames it, rewrites it when a project is opened or closed or its branch or revision changes and at least every 30 seconds, and deletes it on a clean exit. The server goes by the file's modified time: a record not written for 90 seconds is passed over, which is how the record of an app that crashed stops counting. It does not look at `pid`, and it ignores fields it does not know. `path` must be absolute.
 
+- `app.json` says where the app is, for `tomada-mcp watch`: `{"version": 1, "app_version": "0.9.0", "exe": "<absolute file>", "watch": true}`. The app writes it at each start; `watch` says that it can show a film without its editor.
+
+`tomada-mcp watch <film.toma> [--at <seconds>]` starts that program with `<film.toma> --watch <ask>`, where `ask` is a name for this one question, and waits for the app's answer in its session record: `"watch": {"ask": "<ask>", "shown": true, "says": "<a sentence>"}`. A running app takes it over from the second start. It ends with 0 when the film is shown and with 1 otherwise, and prints the sentence either way.
+
 What the server does with them:
 
 - The folder of each project in a live record counts as a workspace root for as long as the record lists it (a project at the top of a disk is the exception: the whole disk is never a root). This is read on every call, so a project the app has just opened is reachable at once and one it has closed is not.

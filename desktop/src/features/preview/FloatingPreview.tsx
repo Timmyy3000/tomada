@@ -43,25 +43,32 @@ function Nothing({ small, says }: { small: SmallWindow; says: Says }) {
   if (!ready) return null;
   return (
     <main className={styles.film} aria-label="Floating preview" onPointerDown={onPointerDown}>
-      <Saying says={says} />
-      <div className={styles.shade} aria-hidden />
-      <Top />
+      <Saying says={says} toEditor />
+      <Top bare />
     </main>
   );
 }
 
-const Saying = ({ says }: { says: Says }) => (
-  <div className={styles.says} role="status">
-    <strong>{says.title}</strong>
-    <span>{says.text}</span>
+const OpenEditor = () => (
+  <button type="button" className={styles.pill} onClick={backToEditor}>
+    Open editor
+  </button>
+);
+
+/** `toEditor`: the editor is the only way on, so its button stands here, seen without pointing. */
+const Saying = ({ says, toEditor }: { says: Says; toEditor?: boolean }) => (
+  <div className={styles.says} data-to-editor={toEditor || undefined}>
+    <div role="status">
+      <strong>{says.title}</strong>
+      <span>{says.text}</span>
+    </div>
+    {toEditor && <OpenEditor />}
   </div>
 );
 
-const Top = () => (
+const Top = ({ bare }: { bare?: boolean }) => (
   <div className={styles.top}>
-    <button type="button" className={styles.pill} onClick={backToEditor}>
-      Open editor
-    </button>
+    {bare ? <span /> : <OpenEditor />}
     <button type="button" className={styles.pill} data-square aria-label="Close the preview" title="Close the preview" onClick={closePreview}>
       <X size={15} aria-hidden />
     </button>
@@ -151,7 +158,9 @@ function Film({ small }: { small: SmallWindow }) {
   const { muted, captions, says: ofViewer } = usePreview();
   // Asked in the editor's window, which may be out of sight (AllowMedia).
   const asks = project.media.some((m) => m.asks && !m.asks.refused);
-  const says = useComesBack() ?? (asks ? { title: "This film uses files outside its folder", text: "Open the editor to allow them or not." } : ofViewer);
+  const engineUp = useEditor((s) => s.engine.state === "up");
+  const says = useComesBack() ?? (asks ? { title: "This film uses files outside its folder", text: "Open the editor to choose whether to allow them." } : ofViewer);
+  const toEditor = asks && engineUp;
   const { list, note } = useEdits();
   const goToEdit = useGoToEdit();
   // Where it works is known only once its edit is in, and of an agent in another app not even that it does.
@@ -196,8 +205,8 @@ function Film({ small }: { small: SmallWindow }) {
             <CaptionOverlay seq={project.sequence} frame={frame} />
           </div>
         )}
-        {says && <Saying says={says} />}
-        <div className={styles.shade} aria-hidden />
+        {says && <Saying says={says} toEditor={toEditor} />}
+        {!toEditor && <div className={styles.shade} aria-hidden />}
         <div className={styles.note} role="status">
           {note && (
             <div className={styles.new}>
@@ -215,7 +224,7 @@ function Film({ small }: { small: SmallWindow }) {
             </div>
           )}
         </div>
-        <Top />
+        <Top bare={toEditor} />
         <div className={styles.track}>
           <span className={styles.rail} />
           <span className={styles.played} style={{ width: `${at}%` }} />
