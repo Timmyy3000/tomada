@@ -59,10 +59,12 @@ describe.skipIf(!BIN)("captions that follow the voice, in the engine (TOMADA_MCP
     await edit({ type: "cueText", cueId: "a", text: "Here we stop" });
     await edit({ type: "cueTime", cueId: "b", end: 5 * seq.fps });
     // The whole track sent back, as an import or an undo of one does.
-    await edit({ type: "setCaptions", captions: track() });
+    // As it is, the engine finds nothing in it that is new: that nothing was lost on the way.
+    await expect(edit({ type: "setCaptions", captions: track() })).rejects.toThrow(/changes nothing/);
+    await edit({ type: "setCaptions", captions: { ...track(), cues: track().cues.map((c) => (c.id === "b" ? { ...c, text: "Extraordinary days" } : c)) } });
     const now = (await read()).captions;
     expect(now.style).toMatchObject({ ...style, size: 120, color: "#eeeeee" });
-    expect(now.cues.map((c) => c.text)).toEqual(["Here we stop", "Extraordinary things"]);
+    expect(now.cues.map((c) => c.text)).toEqual(["Here we stop", "Extraordinary days"]);
     expect(now.cues[1]!.style).toEqual({ look: "box" });
     expect(await words()).toEqual(before);
     // Moved as it is, the words go along: their times count from the start.
