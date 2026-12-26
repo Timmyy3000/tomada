@@ -351,8 +351,12 @@ function settings(from: Sequence, now: Sequence): string | null {
   if (!same(from.tracks, now.tracks)) return onTracks(from, now) ?? "changed the tracks";
   const louder = (now.masterGainDb ?? 0) - (from.masterGainDb ?? 0);
   if (louder) return `made the whole film ${loudness(louder)}`;
-  const rest = ({ clips: _c, layers: _l, layerGroups: _g, graphicsEnd: _e, ...r }: Sequence) => r;
-  return same(rest(from), rest(now)) ? null : "changed the film’s settings";
+  const rest = ({ clips: _c, layers: _l, layerGroups: _g, graphicsEnd: _e, moments: _m, ...r }: Sequence) => r;
+  if (!same(rest(from), rest(now))) return "changed the film’s settings";
+  const [was, is] = [from.moments ?? [], now.moments ?? []];
+  if (same(was, is)) return null;
+  const more = is.filter((m) => !was.some((w) => w.id === m.id)).length;
+  return more ? (more === 1 ? "named a moment" : `named ${more} moments`) : is.length < was.length ? "took out a moment’s name" : "moved a moment";
 }
 
 const SWITCHES = { muted: ["muted", "unmuted"], soloed: ["soloed", "stopped soloing"], hidden: ["hid", "showed"], locked: ["locked", "unlocked"] } as const;

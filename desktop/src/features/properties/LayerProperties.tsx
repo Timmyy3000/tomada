@@ -231,12 +231,15 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
       {field("Opacity", opacity, "%", noOpacity, [0, 100], (v, began) => act(...fades(v), began))}
     </PropertyRow>
   );
+  const blend = last.blend ?? "normal";
+  // One that only a newer Tomada knows is named, and stays until another is chosen.
+  const blends = BLENDS.some((b) => b.value === blend) ? BLENDS : [...BLENDS, { value: blend as Blend, label: blend.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) }];
   const blendRow = one && !api.getState().unsupported("blend") && (
     <PropertyRow label="Blend">
       {blocked ? (
-        <Value>{BLENDS.find((b) => b.value === (last.blend ?? "normal"))!.label}</Value>
+        <Value>{blends.find((b) => b.value === blend)!.label}</Value>
       ) : (
-        <Select<Blend> label="Blend" value={last.blend ?? "normal"} options={BLENDS} onChange={(to) => now({ do: "blend", to }, `Set Blend on ${name} to ${BLENDS.find((b) => b.value === to)!.label}`, `Set Blend on ${name}`)} />
+        <Select<Blend> label="Blend" value={blend as Blend} options={blends} onChange={(to) => now({ do: "blend", to }, `Set Blend on ${name} to ${blends.find((b) => b.value === to)!.label}`, `Set Blend on ${name}`)} />
       )}
     </PropertyRow>
   );

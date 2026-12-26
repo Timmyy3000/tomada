@@ -3,7 +3,7 @@ import type { Separator } from "../../domain/count";
 import type { EngineEase, EngineKeyValue, EngineNumber, EngineOp, EngineTie, Time } from "./wire";
 import { EngineError } from "./mcp";
 import { add, eq, formatTime, frameAt, frameTime, parseTime, rational, sub, toNumber, type Rational } from "./time";
-import { movesOf, type Channel, type RawLane, type RawMotion } from "./layerMotion";
+import { laneKey, movesOf, type Channel, type RawLane, type RawMotion } from "./layerMotion";
 
 /** What parts thousands, as the engine writes it. */
 export const SEPARATORS = { none: undefined, comma: ",", point: ".", space: " " } as const satisfies Record<Separator, EngineNumber["separator"]>;
@@ -26,7 +26,8 @@ export interface RawLayer {
   duration?: Time | null;
   motion?: RawMotion;
   blend?: string;
-  keyframes?: { property: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }[];
+  start_on?: EngineTie;
+  keyframes?: { property: string; effect?: string; param?: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }[];
 }
 
 /** Places to a thousandth of a pixel; factors to nine digits, as a small drawing's is all in its decimals. */
@@ -42,13 +43,13 @@ type Key = NonNullable<RawLayer["keyframes"]>[number]["keys"][number];
  * One layer's change as engine ops, from what the engine has now. What stays as it is is left out: the engine refuses
  * an edit that changes nothing, and the whole group's with it.
  */
-export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefined, fps: Rational): EngineOp[] {
+export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefined, fps: Rational, /** Moments that move as much as the layer does. */ along: (moment: string) => boolean = () => false): EngineOp[] {
   if (!raw) throw new EngineError("not_found", "It isn’t in the project any more.");
   // A 3D scene and the like have no numbers of their own: what can be changed of them by hand is in keys.
   const own_ = !raw.kind || raw.kind === "text" || raw.kind === "title" || raw.kind === "vector";
   const text = own_ && raw.kind !== "vector";
   const ops: EngineOp[] = [];
-  const lane = (property: string) => raw.keyframes?.find((l) => l.property === property)?.keys ?? [];
+  const lane = (property: string) => raw.keyframes?.find((l) => laneKey(l) === property)?.keys ?? [];
   const [x, y, was] = [raw.x ?? 0, raw.y ?? 0, raw.scale ?? 1];
   const grow = p.grow ?? (p.placed !== undefined ? p.placed / was : 1);
   const to = { x: p.x === undefined ? x : round(p.x), y: p.y === undefined ? y : round(p.y) };
@@ -66,7 +67,7 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
   if (!own_ && p.opacity !== undefined && faded.length < 2) {
     const value = factor(p.opacity / 100);
     if (near(value, 1)) faded.length && ops.push({ op: "clear_keyframes", layer: id, property: "opacity" });
-    else if (value !== faded[0]?.value) lanes.set("opacity", [{ at: faded[0]?.at ?? "0", value, ease: "linear" }]);
+    else if (value !== faded[0]?.value) lanes.set("opacity", [{ at: "0", ease: "linear", ...faded[0], value }]);
   }
   if (own_ && p.opacity !== undefined && !near(p.opacity / 100, raw.opacity ?? 1)) put("opacity", raw.opacity ?? 1, factor(p.opacity / 100));
   if (text) {
@@ -113,13 +114,13 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
     const [kx, ky] = [factor(w * by), factor(h * by)];
     const value = near(kx, ky) ? kx : { x: kx, y: ky };
     if (typeof value === "number" && near(value, 1)) fixed.length && ops.push({ op: "clear_keyframes", layer: id, property: "scale" });
-    else if (!near(kx, w) || !near(ky, h)) lanes.set("scale", [{ at: fixed[0]?.at ?? "0", value, ease: "linear" }]);
+    else if (!near(kx, w) || !near(ky, h)) lanes.set("scale", [{ at: "0", ease: "linear", ...fixed[0], value }]);
   }
   const turned = lane("rotation");
   if (p.turn !== undefined && turned.length < 2) {
     const value = round(p.turn);
     if (value === 0) turned.length && ops.push({ op: "clear_keyframes", layer: id, property: "rotation" });
-    else if (value !== turned[0]?.value) lanes.set("rotation", [{ at: turned[0]?.at ?? "0", value, ease: "linear" }]);
+    else if (value !== turned[0]?.value) lanes.set("rotation", [{ at: "0", ease: "linear", ...turned[0], value }]);
   }
 
   // The layer's own time, or its motion's, which set_layer makes its own. Exact, so a move leaves its length alone.
@@ -139,14 +140,19 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
   if (p.retime) ops.push(...retime(id, raw, p.retime, { began, lasted, start: p.start, length: p.end === undefined && p.start === undefined ? null : true }, lanes, fps));
   if (p.blend && p.blend !== (raw.blend ?? "normal")) ops.push({ op: "set_layer", layer: id, blend: p.blend });
   const begins = p.start !== undefined ? frameTime(p.start, fps) : add(began, frameTime(p.shift ?? 0, fps));
-  for (const [property, k] of lanes) ops.push({ op: "set_keyframes", layer: id, property, keys: k.map((key) => retied(key, lane(property), began, begins)) });
+  // Left as they are, keys that hang on a moment would stay at it when the layer goes.
+  if (!eq(began, begins)) for (const l of raw.keyframes ?? []) if (!lanes.has(laneKey(l)) && l.keys.some((k) => k.on && !along(k.on.moment))) lanes.set(laneKey(l), l.keys);
+  for (const [key, k] of lanes) {
+    const { property = key, effect, param } = raw.keyframes?.find((l) => laneKey(l) === key) ?? {};
+    ops.push({ op: "set_keyframes", layer: id, property, ...(effect ? { effect } : {}), ...(param ? { param } : {}), keys: k.map((one) => (one.on && along(one.on.moment) ? one : retied(one, lane(key), began, begins))) });
+  }
   return ops;
 }
 
 /** A key that hangs on a moment and was put elsewhere by hand stays on it, at the new distance: with both given, the engine goes by the moment. */
 function retied(key: Key, before: readonly Key[], began: Rational, begins: Rational): Key {
   const was = key.on && before.find((k) => k.on?.moment === key.on!.moment && (k.on.offset ?? 0) === (key.on!.offset ?? 0));
-  if (!was || eq(parseTime(was.at), parseTime(key.at))) return key;
+  if (!was) return key;
   const by = sub(add(begins, parseTime(key.at)), add(began, parseTime(was.at)));
   return by.n === 0n ? key : { ...key, on: { moment: key.on!.moment, offset: say(add(parseTime(key.on!.offset ?? 0), by)) } };
 }
@@ -184,13 +190,13 @@ function retime(id: string, raw: RawLayer, r: Retime, was: { began: Rational; la
   const changed = <T extends { at: Time }>(a: T[], b: T[]) => a.some((k, i) => !eq(parseTime(k.at), parseTime(b[i]!.at)));
 
   for (const l of raw.keyframes ?? []) {
-    const mine = moves.filter((m) => m.lane === l.property);
+    const mine = moves.filter((m) => m.lane === laneKey(l));
     if (!mine.length) continue;
-    const before = lanes.get(l.property) ?? l.keys;
+    const before = lanes.get(laneKey(l)) ?? l.keys;
     const after = before.map((k, i) => ({ ...k, at: place(mine.find((m) => m.keys!.includes(i))!)(k.at) }));
     // On its clock and in order: two that fall together are one.
     const kept = after.filter((k, i) => parseTime(k.at).n >= 0n && !after.slice(i + 1).some((n) => toNumber(parseTime(n.at)) <= toNumber(parseTime(k.at))));
-    if (kept.length && (kept.length !== before.length || changed(before, after))) lanes.set(l.property, kept);
+    if (kept.length && (kept.length !== before.length || changed(before, after))) lanes.set(laneKey(l), kept);
   }
 
   if (!raw.motion) return [];

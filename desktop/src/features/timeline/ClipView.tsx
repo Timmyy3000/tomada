@@ -261,9 +261,9 @@ export const ClipView = memo(function ClipView({
           {keyTimes.map((at) => (
             <span key={at} className={styles.keyframe} style={{ left: timeToX(at, ppf) }} aria-hidden />
           ))}
-          <TiedKeys of={clip.tied?.filter((t) => t.at >= 0 && t.at <= clip.duration)} start={0} ppf={ppf} />
         </>
       )}
+      <TiedKeys of={clip.tied?.filter((t) => t.at >= 0 && t.at <= clip.duration)} start={0} ppf={ppf} />
       {/* Trim zones on every unlocked clip: no visible handle, the resize cursor on hover (item 29). */}
       {!t.locked && !picking && !closed && edgeZone > 0 && (
         <>

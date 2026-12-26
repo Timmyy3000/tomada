@@ -4,8 +4,8 @@ import type { ClipLevels } from "../../domain/mix";
 import { DEFAULT_CAPTION_STYLE } from "../../domain/captions";
 import { VARIES } from "../../domain/speed";
 import { effectProblem } from "../../domain/effects";
-import { BLENDS, flagged, groupName, withGroups, type Blend, type Layer, type LayerGroup } from "../../domain/layers";
-import type { Hangs, Moment } from "../../domain/moments";
+import { flagged, groupName, within, withGroups, type Layer, type LayerGroup } from "../../domain/layers";
+import { momentsOn, type Hangs, type Moment } from "../../domain/moments";
 import { animationOf, movesOf, type RawLane, type RawMotion } from "./layerMotion";
 import { changesIn, groupChange } from "../../domain/layerEdits";
 import { layerOps, SEPARATORS, type RawLayer } from "./layerOps";
@@ -116,7 +116,8 @@ function tiedKeys(lanes: readonly { keys?: readonly { at: Time; on?: EngineTie }
 
 /** The state's moments as the ruler shows them. `fileOf` names what a clip plays. */
 export function momentsOf(moments: readonly EngineMoment[] | undefined, fps: Rational, fileOf: (clip: string) => string | undefined): Moment[] {
-  const said = (f: NonNullable<EngineMoment["follows"]>): string | undefined => {
+  const said = (f: EngineMoment["follows"]): string | undefined => {
+    if (typeof f !== "object" || !f) return undefined;
     const of = (clip: string, how: string) => (fileOf(clip) ? ` ${how} ${fileOf(clip)}` : "");
     if ("word" in f) return `${f.word.edge === "end" ? "the end of " : ""}the word “${f.word.text}”${of(f.word.clip, "in")}`;
     if ("source" in f) return `a place${of(f.source.clip, "in") || " in a clip"}`;
@@ -124,8 +125,9 @@ export function momentsOf(moments: readonly EngineMoment[] | undefined, fps: Rat
     return undefined;
   };
   return (moments ?? [])
+    .filter((m) => m.at !== undefined)
     .map((m): Moment => {
-      const follows = m.follows && said(m.follows);
+      const follows = said(m.follows);
       return { id: m.id, at: frameAt(parseTime(m.at), fps), ...(follows ? { follows } : {}), ...(m.lost ? { lost: true } : {}), ...(m.waits_for?.length ? { waits: true } : {}) };
     })
     .sort((a, b) => a.at - b.at);
@@ -152,36 +154,38 @@ function countOf(text: string, { decimals = 0, value = 0, separator: by }: Engin
 /** Effects that change what they are put on. */
 const FILTERS = new Set(["blur", "colour_adjust", "glow", "soft_shadow", "green_screen", "grade"]);
 /** "green_screen" as people say it. */
-const spoken = (name: string) => name.replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
+const spoken = (name: unknown) => String(name ?? "").replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 /** What the engine calls its kinds of layers, where that isn't what people do. */
 const KINDS: Record<string, string> = { plot: "Graph", figure: "Character" };
 
 /** What a layer is besides text or a drawing, and what is in it. */
-function madeOf(l: { kind?: string; scene?: RawScene; effects?: { id: string; effect: string; bypass?: boolean; params?: unknown }[]; blend?: string; paths?: unknown[]; motion?: unknown }): Partial<Layer> & Pick<Layer, "kind"> {
-  const { kind = "text" } = l;
+function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; scene?: RawScene; effects?: { id: string; effect: string; bypass?: boolean; params?: unknown }[]; blend?: string; paths?: unknown[]; motion?: unknown }): Partial<Layer> & Pick<Layer, "kind"> {
+  const kind = l.kind ?? "text";
   const first = l.effects?.[0];
   const shared: Partial<Layer> = {
     ...(l.effects?.length ? { effects: l.effects.map((e) => ({ name: spoken(e.effect), ...(e.bypass ? { off: true as const } : {}) })) } : {}),
-    ...(BLENDS.some((b) => b.value === l.blend && b.value !== "normal") ? { blend: l.blend as Blend } : {}),
+    ...(l.blend && l.blend !== "normal" ? { blend: l.blend } : {}),
   };
-  const params = l.effects?.length ? { inside: JSON.stringify(l.effects) } : {};
+  // Keys of an effect or of what is in a scene, which nothing else here shows.
+  const lanes = l.keyframes?.filter((k) => k.param) ?? [];
+  const params = l.effects?.length ? { inside: JSON.stringify([l.effects, lanes]) } : {};
   if (kind === "text" || kind === "title") return { kind: "text", ...shared, ...params };
   if (kind === "vector") {
-    // ponytail: the state doesn't say that a layer is empty but for its effect. add_vector with an effect leaves one whose
-    // id is its own name; a shape given a filter of the project's own that way is called an effect too.
-    const effect = first && first.id === first.effect && !FILTERS.has(first.effect) && !l.paths?.length && !l.motion;
+    // ponytail: the state doesn't say that a layer is empty but for its effect. add_vector with an effect gives that the
+    // layer's id; a shape given a filter of the project's own that way is called an effect too.
+    const effect = first && first.id === l.id && !FILTERS.has(first.effect) && !l.paths?.length && !l.motion;
     return { kind: "vector", ...(effect ? { what: "Effect" } : {}), ...shared, ...params };
   }
   if (kind === "scene") {
-    const parts = Object.entries(l.scene?.parts ?? {}).map(([name, p]) => ({ name: spoken(name), what: p.word !== undefined ? `“${p.word}”` : p.model !== undefined ? "Model" : p.shape ? spoken(p.shape) : "Shape" }));
-    return { kind: "scene", what: "3D scene", ...shared, inside: JSON.stringify([l.scene, l.effects]), ...(parts.length ? { parts } : {}) };
+    const parts = Object.entries(l.scene?.parts ?? {}).map(([name, p]) => ({ name: spoken(name), what: p?.word !== undefined ? `“${p.word}”` : p?.model !== undefined ? "Model" : typeof p?.shape === "string" ? spoken(p.shape) : "Shape" }));
+    return { kind: "scene", what: "3D scene", ...shared, inside: JSON.stringify([l.scene, l.effects, lanes]), ...(parts.length ? { parts } : {}) };
   }
   // One this version doesn't know yet is there too, under its own name.
   const { id: _i, start: _s, duration: _d, start_on: _o, keyframes: _k, hidden: _h, locked: _l, group: _g, blend: _b, below_track: _t, ...rest } = l as Record<string, unknown>;
-  return { kind: "other", what: KINDS[kind] ?? spoken(kind), ...shared, inside: JSON.stringify(rest) };
+  return { kind: "other", what: KINDS[kind] ?? spoken(kind), ...shared, inside: JSON.stringify([rest, lanes]) };
 }
 interface RawScene {
-  parts?: Record<string, { word?: string; model?: string; shape?: string }>;
+  parts?: Record<string, { word?: string; model?: string; shape?: unknown } | null>;
 }
 
 type RawKeys = Parameters<typeof tiedKeys>[0];
@@ -1235,7 +1239,7 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       if (change === "nothing") return [];
       if (change) {
         const group = whole!;
-        if ("by" in change) return [{ op: "move_group", group, delta_frames: change.by }];
+        if ("by" in change) return [{ op: "move_group", group, delta_frames: change.by }, ...rehung(ctx, group, change.by)];
         if ("edge" in change) return [{ op: "trim_group", group, edge: change.edge, to: framesToTime(change.to, ctx.fps) }];
         return [{ op: "move_group", group, dx: change.dx, dy: change.dy }];
       }
@@ -1265,6 +1269,24 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
     case "frame":
       throw unsupported(reason ?? "Not supported by the engine.");
   }
+}
+
+/** A group moved in time, but not the moments its layers hang on: these stay at the new distance, else the engine puts them back. */
+function rehung(ctx: EditContext, group: string, by: number): EngineOp[] {
+  const { layers = [], layerGroups = [], clips, moments = [] } = ctx.seq;
+  const inside = (path: string | undefined) => within(path, group);
+  const elsewhere = new Set([
+    ...layers.filter((l) => !inside(l.group)).flatMap(momentsOn),
+    ...[...clips, ...layerGroups.filter((g) => !inside(g.path))].flatMap((x) => (x.tied ?? []).map((t) => t.moment)),
+  ]);
+  // The engine takes one that follows nothing along when all that hangs on it moves.
+  const along = (id: string) => !elsewhere.has(id) && moments.some((m) => m.id === id && (m.lost || !m.follows));
+  const raw = new Map((Array.isArray(ctx.state?.layers) ? (ctx.state.layers as RawLayer[]) : []).map((l) => [l.id, l]));
+  return layers.filter((l) => inside(l.group) && momentsOn(l).some((m) => !along(m))).flatMap((l) => {
+    const own = raw.get(l.id);
+    // Its start has moved with the group already: said again only where that sets the distance.
+    return layerOps({ id: l.id, patch: { shift: by } }, own, ctx.fps, along).filter((op) => op.op !== "set_layer" || (own?.start_on && !along(own.start_on.moment)));
+  });
 }
 
 /** An unused engine id from `base`; for a picture, its `-sound` partner id must be free too. */

@@ -20,8 +20,14 @@ export interface RawMotion {
 }
 export interface RawLane {
   property: string;
+  /** Which of several lanes of one property: an effect's value, or a part of a 3D scene. */
+  effect?: string;
+  param?: string;
   keys?: { at: Time; value?: unknown }[];
 }
+
+/** What tells a layer's lanes of keys apart. */
+export const laneKey = ({ property, effect, param }: Pick<RawLane, "property" | "effect" | "param">): string => (effect || param ? [property, effect ?? "", param ?? ""].join("|") : property);
 
 const instant = (t: Time | undefined) => t === undefined || toNumber(parseTime(t)) === 0;
 
@@ -62,7 +68,7 @@ export function animationOf(motion: RawMotion | undefined, lanes: RawLane[] | un
   for (const l of lanes ?? []) {
     const n = l.keys?.length ?? 0;
     // One key is a fixed value. What a number counts has a section of its own.
-    if (n > 1 && l.property !== "number") say(`${l.property[0]!.toUpperCase()}${l.property.slice(1)}, ${n} keyframes`, l.keys![0]!.at);
+    if (n > 1 && l.property !== "number") say(`${(l.param ?? l.property).replace(/[._]/g, " ").replace(/^./, (c) => c.toUpperCase())}, ${n} keyframes`, l.keys![0]!.at);
   }
   return out.sort((a, b) => a.at - b.at);
 }
@@ -106,7 +112,7 @@ export function movesOf(raw: { text?: string; motion?: RawMotion; keyframes?: Ra
       }),
     ),
     ...(raw.keyframes ?? []).flatMap((l) =>
-      (l.keys?.length ?? 0) < 2 ? [] : runsOf(l.keys!, duration, rate).map((keys) => ({ from: toNumber(parseTime(l.keys![keys[0]!]!.at)) * rate, to: toNumber(parseTime(l.keys![keys.at(-1)!]!.at)) * rate, lane: l.property, keys })),
+      (l.keys?.length ?? 0) < 2 ? [] : runsOf(l.keys!, duration, rate).map((keys) => ({ from: toNumber(parseTime(l.keys![keys[0]!]!.at)) * rate, to: toNumber(parseTime(l.keys![keys.at(-1)!]!.at)) * rate, lane: laneKey(l), keys })),
     ),
   ];
 }

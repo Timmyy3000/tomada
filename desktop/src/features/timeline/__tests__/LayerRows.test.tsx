@@ -1056,7 +1056,7 @@ describe("words that arrive one by one", () => {
 it("shows a 3D scene, an effect and a kind it doesn't know, each to select, hide and delete, with nothing empty in Properties", async () => {
   const { store } = await setup(null, [
     { id: "product", kind: "scene", start: "1", duration: "4", scene: { parts: { cup: { shape: "cylinder" } } }, start_on: { moment: "boom" } },
-    { id: "burst", kind: "vector", x: 0, y: 0, scale: 1, opacity: 1, start: "6", duration: "2", effects: [{ id: "sparks", effect: "sparks" }] },
+    { id: "burst", kind: "vector", x: 0, y: 0, scale: 1, opacity: 1, start: "6", duration: "2", effects: [{ id: "burst", effect: "sparks" }] },
     { id: "curve", kind: "plot", start: "9", duration: "2" },
   ]);
   const press = (name: RegExp) => fireEvent.click(screen.getByRole("button", { name }));
@@ -1090,7 +1090,9 @@ it("puts moments on the ruler, says when one is lost, and goes to one on a press
   expect(mark("sale").title).toMatch(/has lost the word “today”/);
   expect(document.querySelector('[data-tie="sale"]')).toHaveAttribute("data-lost");
   fireEvent.keyDown(screen.getByRole("button", { name: /^Today, text/ }), { key: "Enter" });
-  expect(screen.getByText(/has lost the word “today”/)).toBeInTheDocument();
+  expect(screen.getByText(/has lost the word “today”/, { selector: "p" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Today, text/ })).toHaveAccessibleName(/tied to sale, which is lost/);
+  expect(within(screen.getByRole("list", { name: "Moments" })).getAllByRole("listitem")).toHaveLength(2);
   fireEvent.pointerDown(mark("boom"), { button: 0 });
   expect(store.getState().frame).toBe(30);
 });

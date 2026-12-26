@@ -20,8 +20,8 @@ export interface Layer {
   inside?: string;
   /** Effects on it, by name. */
   effects?: { name: string; off?: true }[];
-  /** How it lies on what is below; absent is normal. */
-  blend?: Blend;
+  /** How it lies on what is below: a Blend, or one this version doesn't know. Absent is normal. */
+  blend?: string;
   /** The moment its start hangs on, and how long after it. */
   startsOn?: { moment: Id; by: Frames };
   /** Its keys that hang on a moment, at frames of the film. */

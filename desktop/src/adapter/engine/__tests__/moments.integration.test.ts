@@ -53,20 +53,37 @@ describe.skipIf(!BIN)("moments in the engine (TOMADA_MCP)", { timeout: 60_000 },
     // Moved in the picture: its position keys are written anew, and still hang on it.
     await edit({ do: "move", dx: 30, dy: 0 });
     expect(layer()).toMatchObject({ x: 230, tied: [{ at: 2.5 * fps, moment: "boom" }] });
-    // A second later by hand: on its moment, at that distance.
+    // A second later by hand: on its moment, at that distance, and what it does with it.
     await edit({ do: "shift", by: fps });
-    expect(layer()).toMatchObject({ start: 3 * fps, startsOn: { moment: "boom", by: fps } });
+    expect(layer()).toMatchObject({ start: 3 * fps, startsOn: { moment: "boom", by: fps }, tied: [{ at: 3.5 * fps, moment: "boom" }] });
 
     // The moment goes elsewhere, and all of it goes along.
     await change([{ op: "set_moment", id: "boom", at: "4" }]);
     expect(seq.moments).toEqual([{ id: "boom", at: 4 * fps }]);
-    expect(layer().start).toBe(5 * fps);
-    expect(layer().tied!.every((k) => k.moment === "boom")).toBe(true);
+    expect(layer()).toMatchObject({ start: 5 * fps, tied: [{ at: 5.5 * fps, moment: "boom" }] });
+    // Begins half a second later: its way in goes along.
+    await edit({ do: "trim", edge: "start", by: fps / 2 });
+    expect(layer()).toMatchObject({ start: 5.5 * fps, end: 9 * fps, tied: [{ at: 6 * fps, moment: "boom" }] });
+
+    // In a group, with another layer elsewhere on the same moment: the group moves, the moment and the other one stay.
+    await change([
+      { op: "add_text", id: "other", text: "There", font, size_px: 60, color: "#ffffff", x: 0, y: 0, duration: "1", start: { moment: "boom" } },
+      { op: "set_layer", layer: "headline", group: "Title" },
+    ]);
+    seq = (await client.applyEdit(id, { type: "layers", ids: ["headline"], group: "Title", act: { do: "shift", by: fps } })).sequence;
+    expect(seq.moments).toEqual([{ id: "boom", at: 4 * fps }]);
+    expect(layer()).toMatchObject({ start: 6.5 * fps, tied: [{ at: 7 * fps, moment: "boom" }] });
+    expect(seq.layers!.find((l) => l.id === "other")!.start).toBe(4 * fps);
+    // With all that hangs on it in the group, the moment goes along.
+    await change([{ op: "remove_layer", id: "other" }]);
+    seq = (await client.applyEdit(id, { type: "layers", ids: ["headline"], group: "Title", act: { do: "shift", by: -fps } })).sequence;
+    expect(seq.moments).toEqual([{ id: "boom", at: 3 * fps }]);
+    expect(layer()).toMatchObject({ start: 5.5 * fps, tied: [{ at: 6 * fps, moment: "boom" }] });
 
     await change([{ op: "remove_moment", id: "boom" }]);
     expect(seq.moments).toBeUndefined();
     expect(layer().startsOn).toBeUndefined();
-    expect(layer().start).toBe(5 * fps);
+    expect(layer().start).toBe(5.5 * fps);
     mcp.close();
   });
 });

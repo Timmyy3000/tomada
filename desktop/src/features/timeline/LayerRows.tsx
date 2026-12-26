@@ -6,11 +6,12 @@ import { carriedReason, changesTo, patched, shiftBy, trimBy, type LayerAct } fro
 import { groupsOf, layersTarget, rowsOf, stateOf, type Layer, type LayerBar, type LayerRow } from "../../domain/layers";
 import { arrivalsOf, movedWord, wordsIn } from "../../domain/arrivals";
 import { formatCompact } from "../../domain/time";
+import type { Hangs } from "../../domain/moments";
 import type { Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { BarLit } from "./AgentMarks";
 import { Keep } from "./Keep";
-import { Ties, tiedTo } from "./Moments";
+import { TiedKeys, Ties, tiedTo, useLost } from "./Moments";
 import { HeadSwitch, LayerMenu, type GroupToggle } from "./LayerState";
 import { byHow, clock, movedBy, trimmedTo } from "./names";
 import { moveLabel, nearestSnap, snapTargets, trimLabel } from "./editMath";
@@ -267,6 +268,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
                   key={bar.key}
                   bar={bar}
                   keys={bar.group === undefined ? undefined : groupKeys.get(bar.group)}
+                  tied={bar.group === undefined ? undefined : stored?.find((g) => g.path === bar.group)?.tied}
                   by={inHand && bar.layers.every((l) => inHand.layers.has(l.id)) ? inHand.by : 0}
                   part={bar.layers[0]!.part}
                   opened={openedPart}
@@ -299,8 +301,9 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
 /** In the middle of a sentence. */
 const said = (what: string) => (/^\d/.test(what) ? what : what.toLowerCase());
 
-const Bar = memo(function Bar({ bar, keys, by, part, opened, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu, onGrab }: { bar: LayerBar; /** When the group's own keys are, and how far a hand has moved them. */ keys: readonly Frames[] | undefined; by: Frames; /** The part of the film it is in. */ part: string | undefined; /** The part that is open now. */ opened: string | null; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (menu: OpenMenu) => void; onGrab: (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => void }) {
+const Bar = memo(function Bar({ bar, keys, tied, by, part, opened, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu, onGrab }: { bar: LayerBar; /** When the group's own keys are, and how far a hand has moved them. */ keys: readonly Frames[] | undefined; /** Those that hang on a moment. */ tied: readonly Hangs[] | undefined; by: Frames; /** The part of the film it is in. */ part: string | undefined; /** The part that is open now. */ opened: string | null; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (menu: OpenMenu) => void; onGrab: (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => void }) {
   const api = useEditorApi();
+  const lost = useLost();
   const onSelect = () => (picking ? api.getState().completePick(layersTarget(bar.label, bar.layers)) : api.getState().selectLayers(bar.layers.map((l) => l.id), bar.key));
   const hands = useContext(PartHandsContext);
   /** The part it is in, while that goes as one. */
@@ -342,7 +345,7 @@ const Bar = memo(function Bar({ bar, keys, by, part, opened, ppf, fps, headerWid
       () => setHeld(null),
     );
   };
-  const what = `${picking ? "Pick " : ""}${bar.label}, ${bar.layers.length === 1 ? said(whatMainly(bar.layers)) : `${bar.layers.length} layers`}, ${formatCompact(bar.start, fps)} to ${formatCompact(bar.end, fps)}${hidden === true ? ", hidden" : ""}${locked === true ? ", locked" : ""}${keys ? ", animated" : ""}${tiedTo(bar.layers)}`;
+  const what = `${picking ? "Pick " : ""}${bar.label}, ${bar.layers.length === 1 ? said(whatMainly(bar.layers)) : `${bar.layers.length} layers`}, ${formatCompact(bar.start, fps)} to ${formatCompact(bar.end, fps)}${hidden === true ? ", hidden" : ""}${locked === true ? ", locked" : ""}${keys ? ", animated" : ""}${tiedTo(bar.layers, lost)}`;
   return (
     <div
       className={css.bar}
@@ -436,6 +439,7 @@ const Bar = memo(function Bar({ bar, keys, by, part, opened, ppf, fps, headerWid
       {keys?.map((at) => (
         <span key={at} className={styles.keyframe} style={{ left: timeToX(at + by - bar.start, ppf) }} data-group-key aria-hidden />
       ))}
+      <TiedKeys of={tied} start={bar.start - by} ppf={ppf} />
       {!picking && closed === null && locked === false && zone > 0 && (
         <>
           <span className={styles.handle} style={{ width: zone }} data-edge="start" aria-hidden />

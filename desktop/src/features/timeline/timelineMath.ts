@@ -8,7 +8,7 @@ export const mixerHeads = (panelWidth: number) => Math.min(332, Math.max(150, pa
 export const RULER_HEIGHT = 28;
 export const TRACK_AREA_RIGHT_INSET = 10;
 /** What a ruler's label needs after its mark, with the time area's right inset to help. */
-export const LABEL = 18;
+const LABEL = 18;
 /** Panel width used before layout is measured (and in jsdom). */
 export const DEFAULT_PANEL_WIDTH = 1096;
 export const MIN_ZOOM = 1;

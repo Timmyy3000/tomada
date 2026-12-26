@@ -1,13 +1,15 @@
 import { expect, it } from "vitest";
 import { groupsOf, whatIs } from "../../../domain/layers";
-import { filledReason } from "../../../domain/layerEdits";
+import { workOf } from "../../../domain/agentWork";
+import type { Sequence } from "../../../domain/types";
+import { changesTo, filledReason, groupChange, type LayerAct } from "../../../domain/layerEdits";
 import { momentSays } from "../../../domain/moments";
 import { layerOps, type RawLayer } from "../layerOps";
-import { layersOf, momentsOf } from "../mapping";
+import { layerGroupsOf, layersOf, momentsOf, toEngineOps } from "../mapping";
 
 const FPS = { n: 30n, d: 1n };
 const scene = { kind: "scene", id: "product", start: "1", duration: "4", scene: { camera: { fov: 30 }, parts: { cup: { profile: [[0, 0]], color: "#f3efe6" }, the_box: { shape: "box" }, title: { word: "New" }, phone: { model: "ab" } } } };
-const sparks = { kind: "vector", id: "burst", svg: "ee", x: 0, y: 0, scale: 1, opacity: 1, start: "3", duration: "2", blend: "add", effects: [{ id: "sparks", effect: "sparks", params: { color: "#ffaa00" } }] };
+const sparks = { kind: "vector", id: "burst", svg: "ee", x: 0, y: 0, scale: 1, opacity: 1, start: "3", duration: "2", blend: "add", effects: [{ id: "burst", effect: "sparks", params: { color: "#ffaa00" } }] };
 const one = (raw: object) => layersOf([raw], FPS, 300)[0]!;
 
 it("names what a layer is, also one this version doesn't know", () => {
@@ -16,7 +18,7 @@ it("names what a layer is, also one this version doesn't know", () => {
   expect(one({ kind: "plot", id: "curve", start: "0", plot: { fn: "x^2" } })).toMatchObject({ kind: "other", what: "Graph" });
   expect(one({ kind: "paper_fold", id: "x-1" })).toMatchObject({ kind: "other", what: "Paper fold", open: true });
   // A drawing with a filter on it, and one with two effects, stay graphics; a title has no kind.
-  expect(whatIs(one({ ...sparks, effects: [{ id: "glow", effect: "glow" }] }))).toBe("Graphic");
+  expect(whatIs(one({ ...sparks, effects: [{ id: "burst", effect: "glow" }] }))).toBe("Graphic");
   expect(whatIs(one({ ...sparks, effects: [{ id: "light", effect: "sparks" }] }))).toBe("Graphic");
   expect(whatIs(one({ id: "t", text: "Hi" }))).toBe("Text");
 });
@@ -64,4 +66,58 @@ it("keeps a key on its moment when a trim moves it, at the new distance", () => 
   expect(ops.at(-1)).toMatchObject({ op: "set_keyframes", keys: [{ at: "3" }, { at: "7/2", on: { moment: "boom", offset: "-2/5" } }] });
   const moved = layerOps({ id: "t", patch: { x: 10 } }, { ...raw, keyframes: [{ property: "position", keys: [{ at: "0", value: { x: 0, y: 0 } }, { at: "1", value: { x: 5, y: 0 }, on: { moment: "boom" } }] }] }, FPS);
   expect(moved.at(-1)).toMatchObject({ op: "set_keyframes", keys: [{}, { at: "1", on: { moment: "boom" } }] });
+});
+
+/** What a hand's change to this one layer sends. */
+const byHand = (raw: object, act: LayerAct) => changesTo(groupsOf([one(raw)], 30)[0]!, act).flatMap((c) => layerOps(c, raw as RawLayer, FPS));
+const on = { moment: "boom" };
+
+it("trims each lane of a scene or an effect as its own", () => {
+  const lane = (param: string, value: unknown) => ({ property: "scene", param, keys: [{ at: "0", value: [0, 0, 0] }, { at: "4", value }] });
+  const moving = { ...scene, keyframes: [lane("camera.eye", [0, 1, 5]), lane("cup.turn", [0, 180, 0])] };
+  expect(byHand(moving, { do: "trim", edge: "end", by: -30 })).toMatchObject([
+    { op: "set_layer", duration: "3" },
+    { op: "set_keyframes", property: "scene", param: "camera.eye", keys: [{ at: "0" }, { at: "3", value: [0, 1, 5] }] },
+    { op: "set_keyframes", property: "scene", param: "cup.turn", keys: [{ at: "0" }, { at: "3", value: [0, 180, 0] }] },
+  ]);
+  const busy = { ...sparks, keyframes: [{ property: "effect", effect: "burst", param: "count", keys: [{ at: "0", value: 1 }, { at: "2", value: 9 }] }] };
+  expect(byHand(busy, { do: "trim", edge: "end", by: -15 }).at(-1)).toMatchObject({ property: "effect", effect: "burst", param: "count", keys: [{ at: "0" }, { at: "3/2" }] });
+});
+
+it("takes keys that hang on a moment along when a hand moves or trims the layer", () => {
+  const fade = { id: "t", kind: "vector", x: 0, y: 0, scale: 1, opacity: 1, start: "2", duration: "4", keyframes: [{ property: "opacity", keys: [{ at: "0", value: 0 }, { at: "1/2", value: 1, on }] }] };
+  const later = { op: "set_keyframes", keys: [{ at: "0" }, { at: "1/2", on: { moment: "boom", offset: "1" } }] };
+  expect(byHand(fade, { do: "shift", by: 30 })).toMatchObject([{ op: "set_layer", start: "3" }, later]);
+  expect(byHand(fade, { do: "trim", edge: "start", by: 30 }).at(-1)).toMatchObject(later);
+  // A value alone keeps the tie as it is.
+  expect(layerOps({ id: "s", patch: { opacity: 40 } }, { ...(scene as unknown as RawLayer), keyframes: [{ property: "opacity", keys: [{ at: "1", value: 0.8, on }] }] }, FPS)).toEqual([{ op: "set_keyframes", layer: "s", property: "opacity", keys: [{ at: "1", value: 0.4, ease: "linear", on }] }]);
+});
+
+const film = (raws: object[], more: Partial<Sequence> = {}): Sequence => ({ fps: 30, frame: { width: 1920, height: 1080, backdrop: "#000000" }, tracks: [], clips: [], layers: layersOf(raws, FPS, 900), ...more });
+
+it("moves a group with what hangs on a word, and leaves alone what the engine takes along", () => {
+  const text = (id: string, moment: string, group?: string) => ({ id, kind: "text", text: id, x: 0, y: 0, start: "1", duration: "2", start_on: { moment }, ...(group ? { group } : {}) });
+  const raws = [text("a", "word", "g"), text("b", "beat", "g"), text("c", "shared", "g"), text("d", "shared")];
+  const layerGroups = layerGroupsOf([{ group: "g" }], FPS);
+  const seq = film(raws, { layerGroups, layers: layersOf(raws, FPS, 900, layerGroups), moments: [{ id: "word", at: 30, follows: "the word “go”" }, { id: "beat", at: 30 }, { id: "shared", at: 30 }] });
+  const ops = toEngineOps({ type: "layers", ids: ["a", "b", "c"], group: "g", act: { do: "shift", by: 30 } }, { seq, fps: FPS, state: { layers: raws } } as unknown as Parameters<typeof toEngineOps>[1], {} as never);
+  expect(ops).toEqual([{ op: "move_group", group: "g", delta_frames: 30 }, { op: "set_layer", layer: "a", start: "2" }, { op: "set_layer", layer: "c", start: "2" }]);
+});
+
+it("refuses a place typed for a group with a scene in it", () => {
+  const raws = [{ kind: "text", id: "a", text: "Hi", x: 500, y: 400, start: "0", duration: "2", group: "g" }, { ...scene, group: "g" }];
+  expect(() => groupChange(film(raws), "g", { do: "place", x: 100 })).toThrow(/3D scene in it, which fills the picture/);
+  expect(groupChange(film(raws), "g", { do: "shift", by: 10 })).toEqual({ by: 10 });
+});
+
+it("shows an agent's work on what is in a scene, and says what became of a moment", () => {
+  const turn = (to: number) => film([{ ...scene, keyframes: [{ property: "scene", param: "cup.turn", keys: [{ at: "0", value: [0, 0, 0] }, { at: "4", value: [0, to, 0] }] }] }]);
+  expect(workOf(turn(180), turn(360), [])?.says).toMatch(/Product/);
+  const said = (a: Sequence["moments"], b: Sequence["moments"]) => workOf(film([scene], a ? { moments: a } : {}), film([scene], b ? { moments: b } : {}), [])?.says;
+  expect([said(undefined, [{ id: "boom", at: 3 }]), said([{ id: "boom", at: 3 }], [{ id: "boom", at: 9 }]), said([{ id: "boom", at: 3 }], undefined)]).toEqual([expect.stringMatching(/named a moment/), expect.stringMatching(/moved a moment/), expect.stringMatching(/took out a moment/)]);
+});
+
+it("opens a film with values of a shape it doesn't know", () => {
+  for (const raw of [{ ...scene, scene: { parts: { a: null, b: { shape: { box: 1 } } } } }, { ...sparks, effects: [{ id: "x" }] }, { id: "k", kind: null, text: "Hi" }, { ...scene, scene: null }, { ...sparks, blend: "soft_light" }]) expect(() => one(raw)).not.toThrow();
+  expect(momentsOf([{ id: "a", at: "1", follows: "beat" }, { id: "b" }] as never, FPS, () => undefined)).toEqual([{ id: "a", at: 30 }]);
 });

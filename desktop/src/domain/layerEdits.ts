@@ -293,7 +293,7 @@ export function carriedReason(bar: Pick<LayerBar, "layers" | "group">, does: Lay
   if (does !== "shift" && !PLACING.includes(does)) return null;
   // A group moved as a whole takes its own keys along.
   const whole = bar.group !== undefined && WHOLE.includes(does);
-  const full = does !== "shift" && !whole && filledReason(bar);
+  const full = does !== "shift" && filledReason(bar);
   if (full) return full;
   const by = bar.layers.flatMap((l) => Object.entries(l.carried ?? {})).filter(([path]) => !(whole && within(path, bar.group!))).map(([, how]) => how);
   if (by.includes("moves")) return "It moves with its group. Ask the chat to change it.";

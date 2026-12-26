@@ -1,10 +1,10 @@
-import { useCallback, useSyncExternalStore, type CSSProperties, type HTMLAttributes, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useMemo, useSyncExternalStore, type CSSProperties, type HTMLAttributes, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { beginItemDrag } from "../../app/dnd/itemDrag";
 import { formatCompact, formatRuler } from "../../domain/time";
-import { useEditor } from "../../state/store";
-import { LABEL, RULER_HEIGHT, rulerSteps, tickLabelLeft, timeToX } from "./timelineMath";
+import { useEditor, useEditorApi } from "../../state/store";
+import { RULER_HEIGHT, rulerSteps, tickLabelLeft, timeToX } from "./timelineMath";
 import type { Moment } from "../../domain/moments";
-import { MomentMarks, momentPlaces } from "./Moments";
+import { covered, MomentList, MomentMarks, momentPlaces } from "./Moments";
 import { clock } from "./names";
 import styles from "./Timeline.module.css";
 import type { Viewport } from "./viewport";
@@ -93,6 +93,7 @@ export function RulerBand({
   onPlayheadPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
   children: ReactNode;
 }) {
+  const api = useEditorApi();
   const steps = rulerSteps(ppf * fps, fps);
   const majorTicks: number[] = [];
   // One path for all the small marks: a view can have hundreds, and each on a whole pixel, as the browser puts a box.
@@ -107,7 +108,16 @@ export function RulerBand({
     if (isMajor) majorTicks.push(sec);
     else if (!empty) marks += `M${Math.round(timeToX(sec * fps, ppf)) + 0.5} 20V24`;
   }
-  const named = empty ? [] : momentPlaces(moments ?? [], ppf);
+  const says = (sec: number) => (steps.major < 1 ? clock(Math.round(sec * fps), fps) : formatRuler(Math.round(sec * fps), fps));
+  const labelWidth = Math.ceil(says(endSec).length * 6.4);
+  const named = useMemo(() => (empty ? [] : momentPlaces(moments ?? [], ppf, steps.major * perSec, labelWidth)), [empty, moments, ppf, steps.major, perSec, labelWidth]);
+  /** On a name it goes to that time exactly; the drag goes on from there. */
+  const press = (e: ReactPointerEvent<HTMLDivElement>) => {
+    onRulerPointerDown(e);
+    const id = (e.target as Element).closest<HTMLElement>("[data-moment]")?.dataset.moment;
+    const at = moments?.find((m) => m.id === id)?.at;
+    if (at !== undefined && e.button === 0 && !e.shiftKey && !api.getState().picking) api.getState().seek(at);
+  };
   return (
     <div className={styles.rulerBand} data-ruler-band data-empty={empty || undefined}>
       <div className={styles.rulerCover} style={{ width: heads }} aria-hidden />
@@ -115,7 +125,7 @@ export function RulerBand({
         className={styles.ruler}
         data-time-area
         style={{ left: heads, width }}
-        onPointerDown={onRulerPointerDown}
+        onPointerDown={press}
         aria-hidden
       >
         <svg className={styles.minor} width={width} height={24}>
@@ -124,18 +134,18 @@ export function RulerBand({
         {majorTicks.map((sec) => {
           const x = timeToX(sec * fps, ppf);
           // Half a label beside a name reads as part of it.
-          const covered = named.some((n) => x < n.x + n.width + 2 && x + LABEL > n.x);
+          const under = covered(named, x, labelWidth);
           return (
             <span key={`M${sec}`} className={styles.major} style={{ left: x }}>
-              {!covered && (
+              {!under && (
                 <TickLabel x={x} ppf={ppf} end={width} alone={empty}>
-                  {steps.major < 1 ? clock(Math.round(sec * fps), fps) : formatRuler(Math.round(sec * fps), fps)}
+                  {says(sec)}
                 </TickLabel>
               )}
             </span>
           );
         })}
-        {!empty && moments && <MomentMarks moments={moments} ppf={ppf} fps={fps} x0={view.x0} x1={view.x1} />}
+        <MomentMarks places={named} fps={fps} x0={view.x0} x1={view.x1} />
         {liveRange && (
           <span
             className={styles.range}
@@ -150,6 +160,7 @@ export function RulerBand({
           />
         )}
       </div>
+      {!empty && moments && <MomentList moments={moments} fps={fps} />}
       {/* The playhead's head and the live readouts ride with the ruler. */}
       {!empty && (
         <Playhead heads={heads} ppf={ppf} scroller={scroller} style={{ top: PLAYHEAD_TOP, height: RULER_HEIGHT - PLAYHEAD_TOP }} data-playhead-head>

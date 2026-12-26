@@ -1,4 +1,5 @@
-import { Captions, Group, Layers, Trash2, Type } from "lucide-react";
+import { Captions, Group, Trash2 } from "lucide-react";
+import { LayerIcon, mainly, whatMainly } from "../../components/LayerIcon";
 import { Button } from "../../components/Button";
 import { MenuItem } from "../../components/Menu";
 import { PropertyRow } from "../../components/Section";
@@ -65,7 +66,7 @@ export function PartProperties({ project, part }: { project: Project; part: Part
             return <Item key={c.id} icon={<Icon size={15} aria-hidden />} name={clipName(media, c, "Clip")} detail={pair.length > 1 ? `${kind} with sound` : kind} onClick={go(() => api.getState().selectClips(pair))} />;
           })}
           {bars.map((b) => (
-            <Item key={b.key} icon={b.layers.some((l) => l.kind === "text") ? <Type size={15} aria-hidden /> : <Layers size={15} aria-hidden />} name={b.label} detail={b.layers.some((l) => l.kind === "text") ? "Text" : "Graphic"} onClick={go(() => api.getState().selectLayers(b.layers.map((l) => l.id), b.key))} />
+            <Item key={b.key} icon={<LayerIcon of={mainly(b.layers)} size={15} />} name={b.label} detail={whatMainly(b.layers)} onClick={go(() => api.getState().selectLayers(b.layers.map((l) => l.id), b.key))} />
           ))}
           {part.cues.map((c) => (
             <Item key={c.id} icon={<Captions size={15} aria-hidden />} name={c.text} detail="Caption" onClick={go(() => api.getState().selectCue(c.id))} />
