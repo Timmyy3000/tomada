@@ -36,7 +36,7 @@ export type ProviderEvent =
    * `rejected`: the provider refused the user. "signIn": it isn't signed in, which its own CLI's login puts right.
    * "plan": it is, with an account whose plan doesn't include it. "key": a gateway or key setting, which a login can't. "model": it has no such model for this user.
    */
-  | { type: "turn.done"; turnId: string; status: "completed" | "interrupted" | "failed"; error?: string; rejected?: "signIn" | "plan" | "key" | "model" };
+  | { type: "turn.done"; turnId: string; status: "completed" | "interrupted" | "failed"; /** Those that answered, as the program names them. */ models?: string[]; error?: string; rejected?: "signIn" | "plan" | "key" | "model" };
 
 export type AgentEvent = ProviderEvent & { chatId: string };
 

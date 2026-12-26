@@ -1,3 +1,4 @@
+import type { FeedbackSent, Sharing } from "../domain/sharing";
 import type { EditOp, SettingsPatch } from "../domain/edits";
 import type { TimedWord } from "../domain/captions";
 import type { HistoryPage } from "../domain/history";
@@ -65,7 +66,7 @@ export interface EditResult {
  * Things a client may or may not do. Edit ops are named by their type. The UI
  * keeps unsupported ones visible but unavailable, with the client's reason.
  */
-export type Capability = EditOp["type"] | "blend" | "redo" | "importFiles" | "createFromFiles" | "importPaths" | "export" | "transcribe" | "exportSettings" | "exportProject" | "captionFont" | "captionLook" | "heldKeys";
+export type Capability = EditOp["type"] | "blend" | "sharing" | "redo" | "importFiles" | "createFromFiles" | "importPaths" | "export" | "transcribe" | "exportSettings" | "exportProject" | "captionFont" | "captionLook" | "heldKeys";
 
 /** What this device can transcribe with (18B): languages, whether it can detect one, and its local speech model. */
 export interface CaptionSetup {
@@ -193,6 +194,12 @@ export interface TomadaClient {
 
   /** Desktop app: ask for the folder new projects go to (defaultFolder), or go back to the workspace. */
   pickNewProjectsFolder?(): Promise<void>;
+  /** What is sent to us from here. Where `unsupported("sharing")` has a reason, nothing is and there is nothing to choose. */
+  sharing?(): Promise<Sharing>;
+  setSharing?(patch: Partial<Pick<Sharing, "usage" | "feedback" | "told">>): Promise<Sharing>;
+  feedbackSent?(): Promise<FeedbackSent>;
+  /** The models an answer in the chat came from, for the counts. The engine keeps only names it knows. */
+  modelsUsed?(models: readonly string[]): void;
   resetNewProjectsFolder?(): Promise<void>;
   /** Desktop app: ask for the folder of one new project. Null when cancelled. */
   pickProjectFolder?(): Promise<string | null>;

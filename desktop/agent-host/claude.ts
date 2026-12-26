@@ -119,6 +119,8 @@ class ClaudeSession implements AgentSession {
   dead: string | null = null;
   private readonly keyed: boolean;
   private readonly model: string | undefined;
+  /** The models of this turn's answers, a subagent's too. */
+  private readonly answered = new Set<string>();
 
   constructor(run: QueryFn, options: SessionOptions, executable: string | undefined, env: Record<string, string | undefined>) {
     this.keyed = claudeKeyed(env);
@@ -201,7 +203,9 @@ class ClaudeSession implements AgentSession {
     if (this.turn !== turn) return;
     this.turn = null;
     this.tools.clear();
-    turn.emit({ type: "turn.done", turnId: turn.id, status, ...(error ? failure("claude", error, this.keyed, this.model) : {}) });
+    const models = [...this.answered];
+    this.answered.clear();
+    turn.emit({ type: "turn.done", turnId: turn.id, status, ...(models.length ? { models } : {}), ...(error ? failure("claude", error, this.keyed, this.model) : {}) });
     turn.done();
   }
 
@@ -238,6 +242,8 @@ class ClaudeSession implements AgentSession {
         return;
       }
       case "assistant":
+        // What Claude Code says itself, as that someone is signed out, is from "<synthetic>".
+        if (m.message.model && !m.message.model.startsWith("<")) this.answered.add(m.message.model);
         for (const block of m.message.content) {
           if (block.type !== "tool_use" && block.type !== "mcp_tool_use") continue;
           const tool = block.type === "mcp_tool_use" ? { server: block.server_name, name: block.name } : splitToolName(block.name);

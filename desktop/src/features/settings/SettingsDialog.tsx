@@ -1,5 +1,5 @@
 import { useEffect, useId, useReducer, useRef, useState } from "react";
-import { Activity, Clapperboard, Info, Keyboard, MessageSquare, Palette as PaletteIcon, Search, X } from "lucide-react";
+import { Activity, Clapperboard, Info, Keyboard, MessageSquare, Palette as PaletteIcon, Search, ShieldCheck, X } from "lucide-react";
 import { COMPUTER } from "../../platform";
 import { Button, IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
@@ -23,6 +23,7 @@ import { relativeDay } from "../home/homeLogic";
 import { Monitoring } from "./Monitoring";
 import { PALETTES, SWATCHES, TILES } from "./palettes";
 import { openChatSetup } from "../chat-setup/store";
+import { Privacy } from "./Privacy";
 import { look, setAuto, useDailyLook, useNewer, useShown, useUpdates } from "./updates";
 import { keepFocus, Updating } from "./Updating";
 import styles from "./SettingsDialog.module.css";
@@ -58,6 +59,7 @@ const PAGES: { id: SettingsPage; label: string; icon: typeof Keyboard }[] = [
   { id: "providers", label: "Chat", icon: MessageSquare },
   { id: "shortcuts", label: "Keyboard shortcuts", icon: Keyboard },
   { id: "monitoring", label: "Monitoring", icon: Activity },
+  { id: "privacy", label: "Privacy", icon: ShieldCheck },
   { id: "about", label: "About", icon: Info },
 ];
 
@@ -82,7 +84,7 @@ export function SettingsDialog({ page, onPage, onClose }: { page: SettingsPage; 
   useEffect(() => api.getState().holdForm(() => (unsaved.current ? "What you typed under Project isn’t saved yet. A restart clears it." : null)), [api]);
   const newer = useNewer();
   // Only the installed app can ask Windows, and only Windows is asked so far.
-  const known = PAGES.filter((p) => p.id !== "monitoring" || isNativeWindows());
+  const known = PAGES.filter((p) => (p.id === "monitoring" ? isNativeWindows() : p.id !== "privacy" || api.getState().unsupported("sharing") === null));
   const pages = project ? [{ id: "project" as const, label: "Project", icon: Clapperboard }, ...known] : known;
   const at = pages.some((p) => p.id === page) ? page : "general";
   const close = project ? form.dismiss : onClose;
@@ -116,7 +118,7 @@ export function SettingsDialog({ page, onPage, onClose }: { page: SettingsPage; 
               </IconButton>
             </div>
             <OverlayScroll wrapperClassName={styles.scroll} className={styles.body}>
-              {at === "project" ? form.fields : at === "general" ? <General /> : at === "providers" ? <Providers /> : at === "monitoring" ? <Monitoring /> : at === "about" ? <About /> : <Shortcuts />}
+              {at === "project" ? form.fields : at === "general" ? <General /> : at === "providers" ? <Providers /> : at === "monitoring" ? <Monitoring /> : at === "privacy" ? <Privacy /> : at === "about" ? <About /> : <Shortcuts />}
             </OverlayScroll>
             {at === "project" && <div className={styles.foot}>{form.footer}</div>}
           </main>

@@ -65,6 +65,22 @@ describe("Claude through the Agent SDK", () => {
     expect(seen.options!.tools).not.toContain("Edit");
   });
 
+  it("says which models answered, a helper's too, each turn anew", async () => {
+    const from = (model: string) => ({ type: "assistant", parent_tool_use_id: null, message: { model, content: [] } }) as unknown as SDKMessage;
+    let turn = 0;
+    const { run } = fakeQuery(async function* () {
+      if (turn++) yield from("<synthetic>");
+      else yield* [from("claude-opus-5-6"), from("claude-haiku-5-5"), from("claude-opus-5-6")];
+      yield result();
+    });
+    const session = await new ClaudeProvider(run).open({ cwd: "/work", mcp: null });
+    const events: ProviderEvent[] = [];
+    await session.send("hi", (e) => void events.push(e));
+    await session.send("again", (e) => void events.push(e));
+    expect(events.filter((e) => e.type === "turn.done")).toMatchObject([{ models: ["claude-opus-5-6", "claude-haiku-5-5"] }, { status: "completed" }]);
+    expect(events.at(-1)).not.toHaveProperty("models");
+  });
+
   it("says what to do about a Claude it can't start, and starts nothing", async () => {
     const run = vi.fn();
     const claude = new ClaudeProvider(run, "C:\\npm\\claude.cmd");

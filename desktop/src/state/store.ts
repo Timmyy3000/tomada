@@ -1,3 +1,4 @@
+import { sharingSaved } from "./sharing";
 import { partNamed } from "../domain/parts";
 import { ROW_SCALE } from "../features/timeline/timelineMath";
 import { HandChanges, type LayerPatch } from "../domain/layerEdits";
@@ -42,7 +43,7 @@ import type {
 
 export type Theme = "system" | "light" | "dark";
 /** A page of Settings (24): Edit → Settings…, Ctrl+, or Home's gear. */
-export type SettingsPage = "general" | "shortcuts" | "providers" | "monitoring" | "about" | "project";
+export type SettingsPage = "general" | "shortcuts" | "providers" | "monitoring" | "privacy" | "about" | "project";
 
 /** Whether the chat can use this one now, as far as is known: what Settings and the chat's setup go by. */
 export function chatWorks(s: Pick<EditorStore, "agentProviders" | "programs" | "connection">, id: AgentProviderId): boolean {
@@ -1500,6 +1501,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       settle: async () => {
         await Promise.all([...drafts].map((d) => d.commit()));
         await serial(async () => {});
+        await sharingSaved();
         // A field that was being saved already hears of it just after its edit is through.
         await new Promise((r) => setTimeout(r));
         return [...drafts].map((d) => d.left()).find((text) => text !== null) ?? null;
@@ -1960,7 +1962,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           }
           release();
           apply(e);
-          if (e.type !== "turn.done" || !provider) return;
+          if (e.type !== "turn.done") return;
+          if (e.models && e.status === "completed") client.modelsUsed?.(e.models);
+          if (!provider) return;
           const signedOut = e.rejected === "signIn" ? true : e.status === "completed" ? false : null;
           const providers = get().agentProviders;
           if (signedOut !== null && signedOut !== providers[provider].signedOut) set({ agentProviders: { ...providers, [provider]: { ...providers[provider], signedOut } } });

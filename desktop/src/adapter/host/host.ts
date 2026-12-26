@@ -162,7 +162,7 @@ export const openReleasePage = (version: string): Promise<void> => ask("open_rel
 export const openDownload = (version: string): Promise<void> => ask("open_download", { version });
 
 /** Pages of the chat's providers, and our form for a bug (src-tauri/src/help.rs, which knows their addresses). */
-export type Page = "claude-plans" | "claude-help" | "codex-plans" | "codex-help" | "report";
+export type Page = "claude-plans" | "claude-help" | "codex-plans" | "codex-help" | "telemetry" | "report";
 /** A Mac's own Help menu asks for one of the app's windows. */
 export const onHelpMenu = (then: (what: "chat" | "shortcuts") => void): (() => void) => {
   if (!isTauri()) return () => {};
