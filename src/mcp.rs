@@ -61,7 +61,7 @@ fn op_summary(ops: &Value) -> String {
 }
 
 /// Fields that several operations have, by the name they go by in [`op_summary`].
-const SHARED: [(&str, &str); 2] = [("KEY", "clip?,effect?,layer?,param?,property"), ("TEXT", "align?,color?,direction?,fallback?,number?,opacity?,ranges?,tracking_px?,word_times?")];
+const SHARED: [(&str, &str); 3] = [("SPAN", "below_track?,duration?,end?,group?,start?"), ("KEY", "clip?,effect?,layer?,param?,property"), ("TEXT", "align?,color?,direction?,fallback?,number?,opacity?,ranges?,tracking_px?,word_times?")];
 
 /// What an agent is told of each tool, in as few words as fresh agents were found to need: it is
 /// read into the context of every one of them. The words are in `tools.json`, one operation a

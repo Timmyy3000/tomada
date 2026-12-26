@@ -913,8 +913,8 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&st
         let same = gone.iter().find(|l| l.id() == *id);
         if let Some(s) = same.or_else(|| gone.iter().find(|l| l.id() == named("axes"))).and_then(|l| l.staging()) {
             let v = serde_json::to_value(s).map_err(|e| Error::new(Code::Corrupt, e.to_string()))?;
-            let what: &[&str] = if same.is_some() && asked.start.is_none() { &["hidden", "below_track", "blend", "start_on"] } else { &["hidden", "below_track", "blend"] };
-            let mut kept: serde_json::Map<String, Value> = what.iter().filter_map(|k| Some((k.to_string(), v.get(*k)?.clone()))).collect();
+            let hung = [("start_on", asked.start.is_none()), ("end_on", asked.duration.is_none())].into_iter().filter(|(_, left)| same.is_some() && *left).map(|(on, _)| on);
+            let mut kept: serde_json::Map<String, Value> = ["hidden", "below_track", "blend"].into_iter().chain(hung).filter_map(|k| Some((k.to_string(), v.get(k)?.clone()))).collect();
             if let Some(other) = s.group.as_ref().filter(|g| same.is_some() && Some(*g) != was_in.as_ref() && *g != group) {
                 kept.insert("group".into(), json!(other));
             }

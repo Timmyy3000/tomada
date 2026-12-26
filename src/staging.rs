@@ -25,6 +25,9 @@ pub struct Staging {
     /// How long it stays. Absent: to the end of the timeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<Time>,
+    /// The moment its end hangs on: `duration` is how long it stays until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_on: Option<crate::contract::Tie>,
     /// The point the layer scales and turns about. Absent: its middle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
@@ -82,6 +85,7 @@ impl Default for Staging {
             start: Time::ZERO,
             start_on: None,
             duration: None,
+            end_on: None,
             anchor: None,
             below_track: None,
             hidden: false,
@@ -154,7 +158,7 @@ const MAX_ANCHOR: f64 = 100.0;
 impl Staging {
     /// Whether the layer has a time of its own.
     pub fn timed(&self) -> bool {
-        !self.start.is_zero() || self.duration.is_some() || self.start_on.is_some()
+        !self.start.is_zero() || self.duration.is_some() || self.start_on.is_some() || self.end_on.is_some()
     }
 }
 
@@ -547,6 +551,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             start,
             start_on,
             duration,
+            end_on,
             anchor,
             below_track,
             hidden,
@@ -555,21 +560,24 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             blend,
             follow,
         } => {
-            if start.is_none() && start_on.is_none() && duration.is_none() && anchor.is_none() && below_track.is_none() && hidden.is_none() && locked.is_none() && group.is_none() && blend.is_none() && follow.is_none() {
+            if start.is_none() && start_on.is_none() && duration.is_none() && end_on.is_none() && anchor.is_none() && below_track.is_none() && hidden.is_none() && locked.is_none() && group.is_none() && blend.is_none() && follow.is_none() {
                 return Err(invalid("set_layer needs start, duration, anchor, below_track, group, hidden or locked, or blend or follow"));
             }
             let i = crate::state::find(state, id)?;
-            if start.is_some() || start_on.is_some() || duration.is_some() || below_track.is_some() {
+            if start.is_some() || start_on.is_some() || duration.is_some() || end_on.is_some() || below_track.is_some() {
                 on_timeline(state, "start, duration and below_track need")?;
             }
             let (old, _) = edit(state, id, check, |layer| {
-                if start.is_some() || duration.is_some() {
+                if start.is_some() || duration.is_some() || matches!(end_on, Some(Some(_))) {
                     let (from, stays) = layer.time().unwrap_or((Time::ZERO, None));
                     let now = (start.unwrap_or(from), duration.unwrap_or(stays));
                     retime(layer, now.0, now.1);
                 }
                 if let Some(on) = start_on {
                     layer.staging_mut().expect("not a title").start_on = on.clone();
+                }
+                if let Some(on) = end_on {
+                    layer.staging_mut().expect("not a title").end_on = on.clone();
                 }
                 if let Some(anchor) = anchor {
                     layer.staging_mut().expect("not a title").anchor = anchor.map(|a| Anchor { x: a.x + 0.0, y: a.y + 0.0 }).filter(|a| *a != Anchor::MIDDLE);

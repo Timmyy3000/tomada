@@ -142,7 +142,7 @@ impl Workspace {
 
     fn follow_one(&mut self, state: &State, library: &timeline::Library, op: &Op) -> Result<(Vec<Keyframe>, String)> {
         let (layer, group, asked) = match op {
-            Op::SetLayer { layer, start: None, start_on: None, duration: None, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: Some(Some(asked)) } => (Some(layer), None, asked),
+            Op::SetLayer { layer, start: None, start_on: None, duration: None, end_on: None, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: Some(Some(asked)) } => (Some(layer), None, asked),
             Op::SetGroup { group, hidden: None, locked: None, anchor: None, keyframes, follow: Some(Some(asked)) } if keyframes.is_empty() => (None, Some(group), asked),
             _ => return Err(invalid("follow goes alone: give the other fields in an edit before it")),
         };

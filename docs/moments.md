@@ -1,6 +1,6 @@
 # Moments
 
-**Contract 0.62.0.** A moment is a name for a time, with what it follows. Keyframes and the start of a layer can hang on it, and go along when it moves.
+**Contract 0.62.0.** A moment is a name for a time, with what it follows. Keyframes and the start and end of a layer can hang on it, and go along when it moves.
 
 A voice says "explosion". On that word a line of text appears, the picture shakes and the music dips. Then the take is replaced by one with a longer pause, and everything still lands on the word. One undo takes all of it back.
 
@@ -30,10 +30,13 @@ Wherever these take a time, `{ "moment": .., "offset": .. }` may stand instead. 
 
 - `at` of a key, in `set_keyframe`, `set_keyframes`, `set_group` and `add_effect`. `on` in `set_keyframes` hangs all its keys at once: each `at` then counts from the moment.
 - `start` of a layer, in `set_layer`, `add_text` and `add_vector`.
+- `end` of a layer, in the same three, in place of `duration`. New in contract 0.999.0. It takes only a moment: to end at a time, give `duration`.
 
-The state has both: the exact time where it always was, and beside it what it hangs on, as `on` in a key and `start_on` in a layer. When a key has both, `on` counts.
+The state has both: the exact time where it always was, and beside it what it hangs on, as `on` in a key, and `start_on` and `end_on` in a layer. The end is stored as the `duration` it comes to. When a key has both, `on` counts.
 
-**Changed by hand,** with `set_layer` or `move_keyframe`, a time stays on its moment at the new distance. `start_on: null` takes a layer off it. Keys come off it when `set_keyframes` sets them without `on`. `remove_moment` takes the name away, and everything stays where it is.
+**Changed by hand,** with `set_layer` or `move_keyframe`, a time stays on its moment at the new distance. `start_on: null` takes a layer off it, and `end_on: null` its end; it then stays as long as it does now. `duration: null`, to the end of the film, takes the end off too. Keys come off it when `set_keyframes` sets them without `on`. `remove_moment` takes the name away, and everything stays where it is.
+
+**An end that hangs stays there when only the start changes,** by hand or with a moment of its own: the layer gets longer or shorter. To move the layer whole, give `start` and `duration`; the end then hangs at the new distance. An edit that puts an end where the layer hasn't begun yet is refused.
 
 ## When it moves
 
@@ -46,6 +49,7 @@ At the end of every edit each moment is looked for once, and what hangs on it is
 - **A picture made again:** a place in a clip's file stays at the same second when that clip gets another picture, and the notes say so.
 - **Lost:** when the word was cut out, was not found, or fits at several places, the moment stays where it was, with `lost` in the state, and the edit's notes say why. It never guesses. It is found again when an edit brings the word back. A new file that was not transcribed yet is remembered: transcribe it, and the next edit finds the word.
 - **Time taken out** with `take_out` or `speech_tighten`: a moment that follows nothing moves up like the layers. When `push` or `move_group` moves everything that hangs on it, it goes along too, if one operation does it.
+- **An end that comes to its layer's start or before it:** the layer stays as long as it was, and the notes say so. It still hangs there, and ends on the moment again once that is after the start.
 - **Locked:** an edit that would move something in a locked layer, track or group is refused.
 - **Played backwards:** keys of a property that all hang on moments stay where they are in the film, with their eases.
 - **Keys that go past others** of the same property are put in order, and the notes say so. Two never share one time: the one that hangs steps aside by a millionth of a second.
@@ -53,6 +57,6 @@ At the end of every edit each moment is looked for once, and what hangs on it is
 
 A key's time is a fraction with a denominator of at most 1,000,000. A finer one is rounded to the nearest.
 
-An engine before 0.62.0 answers `newer_format` to a project that has used moments. One that hasn't is stored as before.
+An engine before 0.62.0 answers `newer_format` to a project that has used moments, and one before 0.999.0 to a project where the end of a layer has hung on one. A project that has used neither is stored as before.
 
-**Not yet:** the start of a clip, captions, the end of a layer, and the length of a held frame can't hang on a moment.
+**Not yet:** the start of a clip, captions, and the length of a held frame can't hang on a moment.
