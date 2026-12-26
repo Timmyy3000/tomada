@@ -136,14 +136,16 @@ What these do not show: with a full cache the remaining time is decoding the cac
 
 ## Who makes the colours
 
-A decoder gives a video's frames as a plane of brightness and two of colour, mostly at half the size. FFmpeg's scaler makes RGB8 of them in whole numbers. In a range the graphics card can do that instead: the planes, half as many bytes or fewer, go to the card as they are, and a shader does the scaler's sums. The result is the same to the last bit, so a frame has the same key and the same bytes whoever made its colours, and either finds what the other left in the cache.
+A decoder gives a video's frames as a plane of brightness and two of colour, mostly at half the size. FFmpeg's scaler makes RGB8 of them in whole numbers. In an export the graphics card can do that instead: the planes go to the card as they are, for most video half as many bytes, and a shader does the scaler's sums. The result is the same to the last bit, so a frame has the same key and the same bytes whoever made its colours, and either finds what the other left in the cache.
 
-The card does it when all of this holds; otherwise FFmpeg does, as it does for previews:
+The card does it when all of this holds; otherwise FFmpeg does, as it does for previews and sheets:
 
-- The range is more than one frame and draws at least 48 frames' worth of 1080p from the file.
+- The range draws at least 120 frames' worth of 1080p from the file.
 - Every frame read from the clip is drawn. One that goes out as it is needs its RGB8 here.
 - The samples are 4:2:0, 4:2:2 or 4:4:4 in 8 bits, 4:2:0 or 4:2:2 in 10, or 4:2:0 in 12, without transparency, and the file's matrix is known.
 - FFmpeg, asked once for each such kind of samples with a small trial picture, makes of it what the engine's own sums say.
-- The card, tried once in a process on a device of its own with trial pictures of every kind, gives those sums too, and is not a processor posing as one.
+- The card, tried once in a process on a device of its own with trial pictures of every kind, gives those sums too, takes at most 5 ms for a frame of 1080p, and is not a processor posing as one.
 
-Both answers are asked for beside the render, which waits for them two seconds at most, and only where a decoder is opened that could use them. `src/yuv.rs` has the sums, `src/yuv_pass.rs` the card's part.
+A file can change its form on the way, from limited to full range, say. FFmpeg says of each frame what it is. At the first that is not what the file began with, the clip is read once more from its start by the command that is used without the card, and the file is not tried again.
+
+The file, the trial frame and the card are asked beside the render, which waits for the answers two seconds at most, and only where a decoder is opened that could use them. `src/yuv.rs` has the sums, `src/yuv_pass.rs` the card's part.

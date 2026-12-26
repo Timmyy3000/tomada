@@ -1017,9 +1017,10 @@ impl Renderer {
         &self.adapter
     }
 
-    /// Begin to try out whether the card makes the colours of videos as FFmpeg does. See [`yuv_pass::trial`].
-    pub(crate) fn try_colours(&self) -> yuv_pass::Trial {
-        yuv_pass::trial(&self.card)
+    /// Begin to try out whether the card makes the colours of videos as FFmpeg does, and with
+    /// `timed` whether it is quick at it. See [`yuv_pass::trial`].
+    pub(crate) fn try_colours(&self, timed: bool) -> yuv_pass::Trial {
+        yuv_pass::trial(&self.card, timed)
     }
 
     /// Draw one frame. Returns packed RGB8, `width * height * 3` bytes.

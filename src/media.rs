@@ -101,14 +101,81 @@ fn to_rgb(matrix: Option<&str>, clear: bool) -> String {
     format!("scale={read_as}flags=accurate_rnd+full_chroma_int+bitexact,format={}", if clear { "rgba" } else { "rgb24" })
 }
 
-/// Frames of `kind` as the decoder gives them. Named all the same: should a
-/// file change its form half-way, they are made into that of its first frame.
+/// Frames of `kind` as the decoder gives them, each with a word on its own form
+/// among what the program says ([`said_of`]). A later frame can have another
+/// one: it is made into this one, so that all are as large, and then not used.
 fn as_it_is(kind: Kind) -> String {
-    let (name, range) = (kind.pix_fmt(), if kind.full() { "pc" } else { "tv" });
+    let name = kind.pix_fmt();
     // The older name of the same samples, which FFmpeg would convert from needlessly.
     let older = name.strip_prefix("yuv").filter(|_| kind.full() && kind.sample() == 1).map(|rest| format!("|yuvj{rest}")).unwrap_or_default();
-    format!("scale=out_range={range}:flags=accurate_rnd+full_chroma_int+bitexact,format={name}{older}")
+    format!("showinfo=checksum=0,format={name}{older}")
 }
+
+/// What [`as_it_is`] has the program say of each frame.
+#[derive(Clone, Debug, PartialEq)]
+struct Passed {
+    pix_fmt: String,
+    size: String,
+    full: bool,
+}
+
+/// Read what the program says, and give each frame's word on. Two lines are of
+/// one frame: the first has its format and size, the second its range.
+fn said_of(stderr: impl Read + Send + 'static) -> Receiver<Passed> {
+    let (give, passed) = channel();
+    // Without a thread nothing comes, and the reader goes on with RGB8.
+    let _ = std::thread::Builder::new().name("tomada-decoder-says".into()).spawn(move || {
+        let mut lines = std::io::BufReader::new(stderr);
+        let (mut line, mut first) = (Vec::new(), None);
+        // To the end, also when nobody listens any more: a program whose words are not read stops.
+        while std::io::BufRead::read_until(&mut lines, b'\n', { line.clear(); &mut line }).is_ok_and(|n| n > 0) {
+            let said = String::from_utf8_lossy(&line);
+            let Some((_, said)) = said.strip_prefix("[Parsed_showinfo").and_then(|s| s.split_once("] ")) else { continue };
+            let word = |key: &str| said.split_whitespace().find_map(|w| w.strip_prefix(key)).map(String::from);
+            if said.starts_with("n:") {
+                first = word("fmt:").zip(word("s:"));
+            } else if let Some(range) = said.starts_with("color_range:").then(|| word("color_range:")).flatten() {
+                if let Some((pix_fmt, size)) = first.take() {
+                    let _ = give.send(Passed { pix_fmt, size, full: range == "pc" });
+                }
+            }
+        }
+    });
+    passed
+}
+
+/// The output of a program, for which nobody waits longer than so long, or
+/// once `stop` says so. `None`: it failed, or it was ended.
+fn output_within(mut c: Command, input: Option<Vec<u8>>, longest: Duration, stop: &AtomicBool) -> Option<Vec<u8>> {
+    c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = spawn(c).ok()?;
+    let (stdin, mut stdout) = (child.stdin.take(), child.stdout.take()?);
+    let (give, made) = channel();
+    let begun = std::thread::Builder::new().spawn(move || {
+        // It reads all of it before it writes any. One that ends early is found out by what it gave.
+        if let Some((mut stdin, input)) = stdin.zip(input) {
+            let _ = stdin.write_all(&input);
+        }
+        let mut out = Vec::new();
+        let _ = give.send(stdout.read_to_end(&mut out).is_ok().then_some(out));
+    });
+    let until = std::time::Instant::now() + longest;
+    let out = loop {
+        match made.recv_timeout(Duration::from_millis(20)) {
+            Ok(out) => break out,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if begun.is_ok() && !stop.load(Ordering::SeqCst) && std::time::Instant::now() < until => {}
+            _ => break None,
+        }
+    };
+    if out.is_none() {
+        end(&mut child);
+        return None;
+    }
+    child.wait().is_ok_and(|status| status.success()).then_some(out).flatten()
+}
+
+/// The longest one program is waited for that is asked about a file or a form.
+const ASKED: Duration = Duration::from_secs(10);
 
 /// What a file's first frame says of its form and its colours. The words are
 /// FFmpeg's; one it does not say is not there.
@@ -126,15 +193,23 @@ struct Says {
 /// The form of the frames of `file`, when the engine can make RGB8 of it as
 /// the scaler would. `said` is what the file says of its matrix, and
 /// `width` x `height` the size it is known by. It decodes the first frame that shows.
-fn form(file: &Path, width: u32, height: u32, said: Option<&str>) -> Option<(Kind, Says)> {
+fn form(file: &Path, width: u32, height: u32, said: Option<&str>, stop: &AtomicBool) -> Option<(Kind, Says)> {
     let matrix = read_as(height, said)?;
-    // A file cut without encoding it again begins with packets that are not shown, up to a whole
-    // group of frames.
-    let frame = [1, 40, 600].into_iter().find_map(|packets| {
+    let first = |packets: usize| {
         let c = ffprobe(&["-select_streams", "v:0", "-read_intervals", &format!("%+#{packets}"), "-show_entries", "frame=width,height,pix_fmt,color_range,color_space,color_primaries,color_transfer,chroma_location", "-of", "json"], file);
-        let mut shown: Value = serde_json::from_slice(&output_of(c, "reading", Some(file)).ok()?).ok()?;
+        let mut shown: Value = serde_json::from_slice(&output_within(c, None, ASKED, stop)?).ok()?;
         shown["frames"].as_array_mut().filter(|frames| !frames.is_empty()).map(|frames| frames.swap_remove(0))
-    })?;
+    };
+    // A file cut without encoding it again begins with packets that are not shown, up to a whole
+    // group of frames. They say so themselves, which is known without decoding them.
+    let hidden = || {
+        let c = ffprobe(&["-select_streams", "v:0", "-read_intervals", "%+#1000", "-show_entries", "packet=flags", "-of", "csv=p=0"], file);
+        String::from_utf8(output_within(c, None, ASKED, stop)?).ok()?.lines().position(|flags| !flags.contains('D'))
+    };
+    let frame = match first(1) {
+        Some(frame) => frame,
+        None => first(hidden().filter(|n| *n > 0)? + 1)?,
+    };
     if (frame["width"].as_u64()?, frame["height"].as_u64()?) != (width as u64, height as u64) {
         return None;
     }
@@ -146,7 +221,7 @@ fn form(file: &Path, width: u32, height: u32, said: Option<&str>) -> Option<(Kin
 /// Whether the FFmpeg in use makes of frames that are `kind`, and say `says`,
 /// what [`Shape::rgb`] does: it is given a trial frame to convert. Versions
 /// may differ, and the engine runs with the one it finds.
-fn scales_alike(kind: Kind, says: &Says) -> bool {
+fn scales_alike(kind: Kind, says: &Says, stop: &AtomicBool) -> bool {
     let shape = Shape::new(kind, 162, 91);
     let frame = shape.trial();
     let mut c = ffmpeg();
@@ -154,15 +229,8 @@ fn scales_alike(kind: Kind, says: &Says) -> bool {
         word.iter().for_each(|word| _ = c.args([option, word]));
     }
     c.args(["-f", "rawvideo", "-pix_fmt", &says.pix_fmt, "-s", "162x91", "-protocol_whitelist", "pipe,fd", "-i", "-", "-vf", &to_rgb(Some(kind.matrix()), false), "-f", "rawvideo", "-"]);
-    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let made = || -> Option<Vec<u8>> {
-        let mut child = spawn(c).ok()?;
-        // It reads the whole frame before it writes any of its own. One that
-        // ends early is found out by what it gave.
-        let _ = child.stdin.take()?.write_all(&frame);
-        Some(child.wait_with_output().ok()?.stdout)
-    };
-    made().is_some_and(|made| made == shape.rgb(&frame))
+    let want = shape.rgb(&frame);
+    output_within(c, Some(frame), ASKED, stop).is_some_and(|made| made == want)
 }
 
 /// One file to be read as its decoder gives it, if it can be.
@@ -187,17 +255,23 @@ struct Answers {
     files: HashMap<String, Option<Option<Arc<Shape>>>>,
     /// What FFmpeg does with each form. `None` likewise.
     kinds: HashMap<(Kind, Says), Option<bool>>,
+    /// How often a decoder went over to RGB8 on its way.
+    refused: u64,
+    /// One of each, for all files that have it.
+    shapes: HashMap<(Kind, u32, u32), Arc<Shape>>,
 }
 
-/// Files being asked. Those whose turn has not come when it is let go are not
-/// opened any more: whoever wanted to know is done with them.
+/// Files being asked. When it is let go, whoever wanted to know is done with
+/// them: no other is opened, and the programs that read one are ended.
 pub struct Asking {
     forms: Forms,
     files: Arc<Mutex<Vec<Askable>>>,
+    stop: Arc<AtomicBool>,
 }
 
 impl Drop for Asking {
     fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
         let left = std::mem::take(&mut *held(&self.files));
         let mut known = held(&self.forms.0 .0);
         left.iter().for_each(|f| _ = known.files.remove(&f.media));
@@ -215,51 +289,77 @@ impl Forms {
         let hands = files.len().min(side_by_side());
         // The first is asked first: it is shown first.
         files.reverse();
-        let files = Arc::new(Mutex::new(files));
+        let (files, stop) = (Arc::new(Mutex::new(files)), Arc::<AtomicBool>::default());
         for _ in 0..hands {
-            let (own, files) = (self.clone(), files.clone());
+            let (own, files, stop) = (self.clone(), files.clone(), stop.clone());
             // Without a thread there is no answer, and FFmpeg goes on converting.
             let _ = std::thread::Builder::new().name("tomada-forms".into()).spawn(move || loop {
                 let Some(f) = held(&files).pop() else { break };
                 let clock = crate::timing::start();
-                let form = form(&f.file, f.width, f.height, f.matrix.as_deref()).filter(|(kind, says)| own.alike(*kind, says));
+                let kind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| form(&f.file, f.width, f.height, f.matrix.as_deref(), &stop).filter(|(kind, says)| own.alike(*kind, says, &stop))));
                 crate::timing::add("beside: ask a file for its form", clock);
-                held(&own.0 .0).files.insert(f.media, Some(form.map(|(kind, _)| Arc::new(Shape::new(kind, f.width, f.height)))));
+                let mut known = held(&own.0 .0);
+                match kind.unwrap_or_default() {
+                    // Ended before it could say: another time.
+                    None if stop.load(Ordering::SeqCst) => _ = known.files.remove(&f.media),
+                    kind => {
+                        let shape = kind.map(|(kind, _)| known.shapes.entry((kind, f.width, f.height)).or_insert_with(|| Arc::new(Shape::new(kind, f.width, f.height))).clone());
+                        known.files.insert(f.media, Some(shape));
+                    }
+                }
                 own.0 .1.notify_all();
             });
         }
-        Asking { forms: self.clone(), files }
+        Asking { forms: self.clone(), files, stop }
     }
 
     /// [`scales_alike`], each once.
-    fn alike(&self, kind: Kind, says: &Says) -> bool {
+    fn alike(&self, kind: Kind, says: &Says, stop: &AtomicBool) -> bool {
         let key = (kind, says.clone());
         let mut known = held(&self.0 .0);
         loop {
             match known.kinds.get(&key) {
                 Some(Some(alike)) => return *alike,
-                // Another thread is at it.
-                Some(None) => known = self.0 .1.wait(known).unwrap_or_else(|e| e.into_inner()),
+                // Another thread is at it, and answers or gives up.
+                Some(None) if !stop.load(Ordering::SeqCst) => known = self.0 .1.wait_timeout(known, Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner()).0,
+                Some(None) => return false,
                 None => break,
             }
         }
         known.kinds.insert(key.clone(), None);
         drop(known);
-        let alike = scales_alike(kind, says);
-        if !alike {
+        let alike = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scales_alike(kind, says, stop))).unwrap_or(false);
+        let ended = !alike && stop.load(Ordering::SeqCst);
+        if !alike && !ended {
             eprintln!("[tomada] FFmpeg goes on converting {}: it did not make the expected colours of a trial frame", kind.pix_fmt());
         }
-        held(&self.0 .0).kinds.insert(key, Some(alike));
+        let mut known = held(&self.0 .0);
+        match ended {
+            true => _ = known.kinds.remove(&key),
+            false => _ = known.kinds.insert(key, Some(alike)),
+        }
         self.0 .1.notify_all();
         alike
     }
 
-    /// The form of the frames of `media`. `None`: they are to be read as
-    /// RGB8, or it was never asked, or `within` this time there is no answer.
-    pub fn of(&self, media: &str, within: Duration) -> Option<Arc<Shape>> {
+    /// The form of the frames of `media`; within it `None` when they are to be
+    /// read as RGB8. `None`: `within` this time there is no answer.
+    pub fn of(&self, media: &str, within: Duration) -> Option<Option<Arc<Shape>>> {
         let known = held(&self.0 .0);
         let (known, _) = self.0 .1.wait_timeout_while(known, within, |known| matches!(known.files.get(media), Some(None))).unwrap_or_else(|e| e.into_inner());
-        known.files.get(media).cloned().flatten().flatten()
+        known.files.get(media).cloned().unwrap_or(Some(None))
+    }
+
+    /// Read `media` as RGB8 from now on: its form changes on the way.
+    pub fn refuse(&self, media: &str) {
+        let mut known = held(&self.0 .0);
+        known.files.insert(media.to_string(), Some(None));
+        known.refused += 1;
+    }
+
+    /// How often that was. For tests.
+    pub fn refused(&self) -> u64 {
+        held(&self.0 .0).refused
     }
 }
 
@@ -1340,6 +1440,10 @@ impl Run {
 
     fn command(&self, seek: Option<&Seek>) -> Command {
         let mut c = ffmpeg();
+        if self.planes.is_some() {
+            // It says what each frame is ([`as_it_is`]).
+            c.args(["-nostats", "-v", "info"]);
+        }
         if let Some(threads) = self.threads {
             c.args(["-filter_threads", &threads.max(2).to_string(), "-threads", &threads.to_string()]);
         }
@@ -1360,9 +1464,18 @@ impl Run {
             c.args(["-threads", "1", "-thread_queue_size", &budget::queue(threads).to_string()]);
         }
         c.args(["-f", "rawvideo", "-"]);
-        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(if self.planes.is_some() { Stdio::piped() } else { Stdio::null() });
         c
     }
+}
+
+/// What a decoder has besides that gives its frames as they are.
+struct AsTheyAre {
+    /// Its word on each frame.
+    passed: Receiver<Passed>,
+    seek: Option<Seek>,
+    /// Cleared when it goes over to RGB8.
+    still: Arc<AtomicBool>,
 }
 
 /// What a decoder of a live preview has besides.
@@ -1400,6 +1513,8 @@ pub struct FrameReader {
     sought: bool,
     /// Set for one of a live preview.
     aside: Option<Aside>,
+    /// Set for one that gives its frames as they are.
+    plain: Option<AsTheyAre>,
 }
 
 /// Start a decoder on a thread of its own, which also waits for its first frame to begin.
@@ -1506,7 +1621,7 @@ impl FrameReader {
         let run = Run { file: file.to_path_buf(), part: None, first, last, among: None, matrix: read_as(height, matrix), threads: Some(threads), clear: clear.map(String::from), planes: None };
         let (child, ended, note) = (Slot::default(), Arc::<AtomicBool>::default(), crate::stall::Decoder::new(media, file));
         let coming = start_aside(run.command(seek.as_ref()), child.clone(), ended.clone(), note.clone());
-        Ok(FrameReader { child, ended, stdout: None, coming: Some(coming), early: None, at: first - 1, frame: vec![0; width as usize * height as usize * bytes_of(clear.is_some())], run, sought: false, aside: Some(Aside { seek, again: 0, note }) })
+        Ok(FrameReader { child, ended, stdout: None, coming: Some(coming), early: None, at: first - 1, frame: vec![0; width as usize * height as usize * bytes_of(clear.is_some())], run, sought: false, aside: Some(Aside { seek, again: 0, note }), plain: None })
     }
 
     /// [`FrameReader::open`] for a part of a picture of `lines`: left, top,
@@ -1521,7 +1636,8 @@ impl FrameReader {
     fn start(run: Run, (width, height): (u32, u32), seek: Option<&Seek>) -> Result<FrameReader> {
         let mut child = spawn(run.command(seek))?;
         let stdout = child.stdout.take();
-        Ok(FrameReader { child: Arc::new(Mutex::new(Some(child))), ended: Arc::default(), stdout, coming: None, early: None, at: run.first - 1, frame: vec![0; run.bytes(width, height)], run, sought: seek.is_some(), aside: None })
+        let plain = child.stderr.take().map(|stderr| AsTheyAre { passed: said_of(stderr), seek: seek.cloned(), still: Arc::new(AtomicBool::new(true)) });
+        Ok(FrameReader { child: Arc::new(Mutex::new(Some(child))), ended: Arc::default(), stdout, coming: None, early: None, at: run.first - 1, frame: vec![0; run.bytes(width, height)], run, sought: seek.is_some(), aside: None, plain })
     }
 
     /// True when `index` can still be reached by reading forward.
@@ -1596,7 +1712,12 @@ impl FrameReader {
                 self.frame[0] = byte;
                 1
             });
-            if !self.stdout.as_mut().is_some_and(|from| from.read_exact(&mut self.frame[there..]).is_ok()) {
+            let read = self.stdout.as_mut().is_some_and(|from| from.read_exact(&mut self.frame[there..]).is_ok());
+            if self.run.planes.is_some() && !(read && self.as_before()) {
+                self.to_rgb()?;
+                continue;
+            }
+            if !read {
                 match self.aside.is_some() {
                     true => self.again_live(index)?,
                     false => self.again(index)?,
@@ -1634,14 +1755,36 @@ impl FrameReader {
         }
     }
 
-    /// A seek that did not arrive passes no frame at all. Count from the start instead.
-    fn again(&mut self, index: i64) -> Result<()> {
-        if !(std::mem::take(&mut self.sought) && self.at == self.run.first - 1) {
-            let ended = held(&self.child).as_mut().and_then(ends);
-            return Err(stopped(&self.run.file, index, ended));
-        }
-        eprintln!("[tomada] a decoder did not arrive at source frame {}: the file is read from its start", self.run.first);
-        let mut new = spawn(self.run.command(None))?;
+    /// For one that gives its frames as they are: whether it still does, asked of the frame last read.
+    pub fn plain(&self) -> Option<Arc<AtomicBool>> {
+        self.plain.as_ref().map(|p| p.still.clone())
+    }
+
+    /// Whether the frame just read has the form it was opened for.
+    fn as_before(&self) -> bool {
+        let (Some(shape), Some(plain)) = (&self.run.planes, &self.plain) else { return false };
+        let want = Kind::of;
+        // Said before the frame was given. One that does not say it is taken to have another form.
+        plain.passed.recv_timeout(Duration::from_secs(5)).is_ok_and(|p| want(&p.pix_fmt, shape.kind.matrix(), p.full) == Some(shape.kind) && p.size == format!("{}x{}", shape.width, shape.height))
+    }
+
+    /// The form of a frame is another, or none came: read the whole run once more
+    /// as RGB8, by the very command that would have been used from the first.
+    fn to_rgb(&mut self) -> Result<()> {
+        let seek = self.plain.take().and_then(|plain| {
+            plain.still.store(false, Ordering::SeqCst);
+            plain.seek
+        });
+        let shape = self.run.planes.take().expect("asked by the caller");
+        self.frame = vec![0; self.run.bytes(shape.width, shape.height)];
+        self.at = self.run.first - 1;
+        self.sought = seek.is_some();
+        self.instead(self.run.command(seek.as_ref()))
+    }
+
+    /// Read from another program from now on.
+    fn instead(&mut self, command: Command) -> Result<()> {
+        let mut new = spawn(command)?;
         let stdout = new.stdout.take();
         let mut child = held(&self.child);
         if self.ended.load(Ordering::SeqCst) {
@@ -1653,6 +1796,16 @@ impl FrameReader {
         }
         self.stdout = stdout;
         Ok(())
+    }
+
+    /// A seek that did not arrive passes no frame at all. Count from the start instead.
+    fn again(&mut self, index: i64) -> Result<()> {
+        if !(std::mem::take(&mut self.sought) && self.at == self.run.first - 1) {
+            let ended = held(&self.child).as_mut().and_then(ends);
+            return Err(stopped(&self.run.file, index, ended));
+        }
+        eprintln!("[tomada] a decoder did not arrive at source frame {}: the file is read from its start", self.run.first);
+        self.instead(self.run.command(None))
     }
 
     /// The same for a live preview: once more at the same place when the program
@@ -2053,10 +2206,17 @@ mod probe_tests {
         let file = |n: usize| Askable { media: format!("{n}"), file: "none.mp4".into(), width: 16, height: 16, matrix: Some("bt709".into()) };
         let asking = forms.ask((0..200).map(file).collect());
         // Not there, so read as RGB8.
-        assert!(forms.of("0", Duration::from_secs(60)).is_none());
+        assert!(forms.of("0", Duration::from_secs(60)).unwrap().is_none());
         drop(asking);
         let known = held(&forms.0 .0).files.len();
         assert!((1..200).contains(&known), "{known} were asked");
+        let begun = std::time::Instant::now();
+        let hangs = if cfg!(windows) { vec!["ping", "-n", "60", "127.0.0.1"] } else { vec!["sleep", "60"] };
+        let program = || { let mut c = Command::new(hangs[0]); c.args(&hangs[1..]); c };
+        assert!(output_within(program(), None, Duration::from_millis(100), &AtomicBool::new(false)).is_none());
+        assert!(output_within(program(), None, ASKED, &AtomicBool::new(true)).is_none());
+        assert!(begun.elapsed() < Duration::from_secs(5), "a program that hangs is ended");
+        assert!(forms.of("199", Duration::ZERO).unwrap().is_none(), "nobody is at it");
         // They can be asked again.
         let _asking = forms.ask((0..200).map(file).collect());
         assert_eq!(held(&forms.0 .0).files.len(), 200);

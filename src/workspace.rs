@@ -109,8 +109,8 @@ const FRAMES_AHEAD: usize = 3;
 const READ_AHEAD_BYTES: usize = 128 << 20;
 
 /// How many pixels of a file a range must draw for the file to be decoded as it is and the card to
-/// make its colours: 48 frames of 1080p. Below that, asking the file costs more than it saves.
-const PLANES_WORTH: u64 = 48 * 1920 * 1080;
+/// make its colours: 120 frames of 1080p. Below that, asking the file may cost more than it saves.
+const PLANES_WORTH: u64 = 120 * 1920 * 1080;
 /// The longest a render waits to be told whether a card and a file can do that.
 const FORM_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -2698,6 +2698,12 @@ impl Workspace {
         self.planes_starts
     }
 
+    /// How many of those went over to RGB8 on their way. For tests.
+    #[doc(hidden)]
+    pub fn planes_decoders_refused(&self) -> u64 {
+        self.forms.refused()
+    }
+
     /// Start the GPU now on another thread, so the first frame that needs it
     /// does not wait the few hundred milliseconds it takes. A server calls
     /// this as it starts; whatever needs the GPU first waits for it there.
@@ -3876,14 +3882,18 @@ impl Workspace {
             let clips: HashSet<usize> = shown.collect();
             self.ask_matrices(library, clips.iter().flat_map(|clip| files.get(clip).into_iter().chain(mattes.get(clip))))?;
         }
-        // Whether the card can make the colours of long stretches of video. Asked beside this, and
+        // Whether the card can make the colours of long stretches of video: not for the few frames
+        // of a sheet. Asked beside this, and
         // waited for where the first of them is opened.
         let mut colours = None;
-        if decodes && !preview && !one_by_one && self.view.is_none() && !self.warm.live {
-            // By file, those shown first asked first.
+        if decodes && !preview && !one_by_one && these.is_none() && self.view.is_none() && !self.warm.live {
+            // By file, those shown first asked first. Not of a clip with a frame that goes out as it is.
+            let drawn = |offset: usize| !expected[offset] && !direct[offset];
+            let mixed: HashSet<usize> = stacks.iter().enumerate().filter(|(offset, _)| !expected[*offset] && direct[*offset]).flat_map(|(_, stack)| stack.iter().map(|(clip, _)| *clip)).collect();
+            let suits = |clip: usize| !stills.contains(&clip) && !mixed.contains(&clip) && !tl.clips[clip].backwards() && files[&clip].clear.is_none();
             let mut read: Vec<(&Source, u64)> = Vec::new();
-            for (_, stack) in stacks.iter().enumerate().filter(|(offset, _)| !expected[*offset] && !direct[*offset]) {
-                for of in stack.iter().filter(|(clip, _)| !stills.contains(clip) && !tl.clips[*clip].backwards()).map(|(clip, _)| &files[clip]).filter(|of| of.clear.is_none()) {
+            for (_, stack) in stacks.iter().enumerate().filter(|(offset, _)| drawn(*offset)) {
+                for of in stack.iter().filter(|(clip, _)| suits(*clip)).map(|(clip, _)| &files[clip]) {
                     match read.iter_mut().find(|(known, _)| known.media == of.media) {
                         Some((_, pixels)) => *pixels += of.pixels(),
                         None => read.push((of, of.pixels())),
@@ -4189,22 +4199,38 @@ impl Workspace {
                         let drawn = shown.all(|at| (at != offset && expected[at]) || !direct[at]);
                         let left = || until.saturating_duration_since(std::time::Instant::now());
                         let clock = timing::start();
-                        let form = if drawn { self.forms.of(&files[&clip].media, left()).filter(|_| trial.passed(left())) } else { None };
+                        let form = loop {
+                            job.check()?;
+                            let step = left().min(std::time::Duration::from_millis(50));
+                            match (self.forms.of(&files[&clip].media, step), trial.passed(step)) {
+                                _ if !drawn => break None,
+                                (Some(None), _) | (_, Some(false)) => break None,
+                                (Some(form), Some(true)) => break form,
+                                _ if left().is_zero() => break None,
+                                _ => {}
+                            }
+                        };
                         timing::add("prepare: wait for a file's form", clock);
                         form
                     }
                     _ => None,
                 };
+                // How many frames wait for their turn, when they are kept in that form.
+                let ahead_of = |planes: Option<usize>| {
+                    // Four bytes to a pixel with transparency where there are three without.
+                    let pixels = |of: &Source| of.width as usize * of.height as usize * if of.clear.is_some() { 4 } else { 3 } / 3;
+                    let sharing = stacks[offset..].iter().zip(&passed[offset..]).filter(|(_, passed)| !**passed).map(|(s, _)| s).take_while(|s| s.iter().any(|(c, _)| *c == clip)).map(Vec::len).max().unwrap_or(1);
+                    frames_ahead(sharing, pixels(&files[&clip]), planes, mattes.get(&clip).map_or(0, pixels))
+                };
+                // Some forms are larger than RGB8. One that leaves no room to read ahead is not worth it.
+                let planes = planes.filter(|p| ahead_of(Some(p.bytes())) > 0 || ahead_of(None) == 0);
                 // Read on a thread beside this one, or here: a clip stays with what it began with.
                 let waiting = if preview || readers.contains_key(&clip) {
                     0
                 } else if ahead.get(&clip).is_some_and(|a| a.reaches(source)) {
                     1
                 } else {
-                    // Four bytes to a pixel with transparency where there are three without.
-                    let pixels = |of: &Source| of.width as usize * of.height as usize * if of.clear.is_some() { 4 } else { 3 } / 3;
-                    let sharing = stacks[offset..].iter().zip(&passed[offset..]).filter(|(_, passed)| !**passed).map(|(s, _)| s).take_while(|s| s.iter().any(|(c, _)| *c == clip)).map(Vec::len).max().unwrap_or(1);
-                    frames_ahead(sharing, pixels(&files[&clip]), planes.as_ref().map(|p| p.bytes()), mattes.get(&clip).map_or(0, pixels)).max(ahead.contains_key(&clip) as usize)
+                    ahead_of(planes.as_ref().map(|p| p.bytes())).max(ahead.contains_key(&clip) as usize)
                 };
                 // Of frames apart from each other only those are read, however large, on a thread that
                 // a cancel can end while it is still on its way to the next.
@@ -4236,8 +4262,14 @@ impl Workspace {
                             None => self.reader(of, &library[&of.media], source, last, false, among)?,
                         };
                         ahead.remove(&clip);
+                        let (plain, forms) = (reader.plain(), self.forms.clone());
+                        let told = std::cell::Cell::new(false);
                         ahead.insert(clip, Ahead::new(reader, frames, waiting, move |frame, read| {
-                            if let Some(shape) = &planes {
+                            let still = plain.as_ref().is_some_and(|still| still.load(std::sync::atomic::Ordering::SeqCst));
+                            if planes.is_some() && !still && !told.replace(true) {
+                                forms.refuse(&shape.media);
+                            }
+                            if let Some(shape) = planes.as_ref().filter(|_| still) {
                                 return Taken { rgb: None, drawn: Some(Pixels::Planes(yuv::Planes { shape: shape.clone(), data: Arc::new(read.to_vec()) })) };
                             }
                             let (whole, drawn) = uses.get(&frame).copied().unwrap_or((true, true));
@@ -4477,7 +4509,7 @@ impl Workspace {
         if renderer.adapter().software && said != "1" {
             return Ok(None);
         }
-        let trial = renderer.try_colours();
+        let trial = renderer.try_colours(said != "1");
         Ok(Some((trial, self.forms.ask(files))))
     }
 

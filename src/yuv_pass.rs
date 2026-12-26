@@ -1,7 +1,8 @@
 //! [`crate::yuv`] on the graphics card: a pass that makes of a decoder's
 //! planes the very texture that is uploaded otherwise. Whether a card and its
-//! driver do whole numbers as they should is tried before the first use, on a
-//! device of its own: nothing that goes wrong there touches a frame.
+//! driver do whole numbers as they should is tried before the first use. The
+//! trial opens the card for itself, so what is refused there is no frame's
+//! error. A driver that loses the card over it takes it from everyone.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
@@ -81,9 +82,13 @@ impl Pipe {
     }
 }
 
+/// The longest a frame of 1080p may take the card. FFmpeg's own conversion takes about 7 ms of it.
+const QUICK: Duration = Duration::from_millis(5);
+
 /// Convert a trial frame of every kind on `adapter` and hold it against what
-/// the processor makes of it. The error says what differs.
-fn try_out(adapter: &wgpu::Adapter, source: &str) -> Result<(), String> {
+/// the processor makes of it. The error says what differs. With `timed`, it is
+/// also one to take longer than [`QUICK`].
+fn try_out(adapter: &wgpu::Adapter, source: &str, timed: bool) -> Result<(), String> {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("tomada trial"), ..Default::default() }, None)).map_err(|e| e.to_string())?;
     let wrong: Arc<Mutex<Option<String>>> = Arc::default();
     let heard = wrong.clone();
@@ -144,7 +149,45 @@ fn try_out(adapter: &wgpu::Adapter, source: &str) -> Result<(), String> {
             return Err(format!("{off} of {} pixels of {}x{} {:?} differ", want.len() / 3, shape.width, shape.height, shape.kind));
         }
     }
+    if timed {
+        let took = time(&device, &queue, &pipe);
+        if took > QUICK {
+            return Err(format!("it takes {:.1} ms for a frame of 1080p", took.as_secs_f64() * 1000.0));
+        }
+    }
     Ok(())
+}
+
+/// How long the card takes for a frame of 1080p of the most usual kind.
+fn time(device: &wgpu::Device, queue: &wgpu::Queue, pipe: &Pipe) -> Duration {
+    let shape = Shape::new(Kind::of("yuv420p", "bt709", false).expect("one of them"), 1920, 1080);
+    let texture = |width, height, format, usage| {
+        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        device.create_texture(&wgpu::TextureDescriptor { label: Some("trial"), size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[] }).create_view(&Default::default())
+    };
+    let planes = shape.planes().map(|(_, w, h)| texture(w, h, format(shape.kind), wgpu::TextureUsages::TEXTURE_BINDING));
+    let given = Given::of(&shape);
+    let buffer = |bytes: &[u8], usage| {
+        let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some("trial"), size: bytes.len() as u64, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        queue.write_buffer(&b, 0, bytes);
+        b
+    };
+    let buffers = [buffer(&given.uniform, wgpu::BufferUsages::UNIFORM), buffer(&given.across, wgpu::BufferUsages::STORAGE), buffer(&given.down, wgpu::BufferUsages::STORAGE)];
+    let bind = pipe.bind(device, [&buffers[0], &buffers[1], &buffers[2]], [&planes[0], &planes[1], &planes[2]]);
+    let out = texture(shape.width, shape.height, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    let draw = |times: u32| {
+        let begun = std::time::Instant::now();
+        let mut enc = device.create_command_encoder(&Default::default());
+        (0..times).for_each(|_| pipe.draw(&mut enc, &bind, &out));
+        queue.submit([enc.finish()]);
+        let _ = device.poll(wgpu::Maintain::Wait);
+        begun.elapsed() / times
+    };
+    // The first wakes the card up and fills its memory. Far too slow already: no more of it.
+    match draw(1) {
+        first if first > QUICK * 20 => first,
+        _ => draw(8).min(draw(8)),
+    }
 }
 
 /// What is known of a card, once it is.
@@ -153,17 +196,17 @@ type Answer = Arc<(Mutex<Option<bool>>, Condvar)>;
 static TRIED: Mutex<Option<HashMap<String, Answer>>> = Mutex::new(None);
 
 /// Try `adapter` out on a thread of its own, once for each card in a process.
-/// Nobody waits for it but [`Trial::passed`].
-pub fn trial(adapter: &wgpu::Adapter) -> Trial {
+/// `timed`: it must also be quick. Nobody waits for it but [`Trial::passed`].
+pub fn trial(adapter: &wgpu::Adapter, timed: bool) -> Trial {
     let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
-    let answer = tried.get_or_insert_default().entry(format!("{:?}", adapter.get_info())).or_insert_with(|| {
+    let answer = tried.get_or_insert_default().entry(format!("{timed} {:?}", adapter.get_info())).or_insert_with(|| {
         let answer = Answer::default();
         let (given, adapter) = (answer.clone(), adapter.clone());
         // Without a thread the answer never comes, and is not waited for longer than others.
         let _ = std::thread::Builder::new().name("tomada-card-trial".into()).spawn(move || {
             let clock = crate::timing::start();
             // wgpu panics where it has no way to report.
-            let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| try_out(&adapter, SOURCE))).unwrap_or_else(|_| Err("the trial fell over".into()));
+            let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| try_out(&adapter, SOURCE, timed))).unwrap_or_else(|_| Err("the trial fell over".into()));
             crate::timing::add("beside: try the card's colours out", clock);
             if let Err(words) = &said {
                 eprintln!("[tomada] this graphics card does not make the colours of videos, FFmpeg does: {}", words.trim());
@@ -179,12 +222,11 @@ pub fn trial(adapter: &wgpu::Adapter) -> Trial {
 pub struct Trial(Answer);
 
 impl Trial {
-    /// Whether the card gives the right bytes. One that has not said so
-    /// `within` this time is taken not to, until it has.
-    pub fn passed(&self, within: Duration) -> bool {
+    /// Whether the card gives the right bytes. `None`: `within` this time it is not known.
+    pub fn passed(&self, within: Duration) -> Option<bool> {
         let known = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
         let (known, _) = self.0 .1.wait_timeout_while(known, within, |known| known.is_none()).unwrap_or_else(|e| e.into_inner());
-        *known == Some(true)
+        *known
     }
 }
 
@@ -200,10 +242,10 @@ mod tests {
     #[test]
     fn gpu_a_card_gives_what_the_processor_does() {
         let adapter = adapter();
-        try_out(&adapter, SOURCE).unwrap();
-        assert!(trial(&adapter).passed(Duration::from_secs(60)));
+        try_out(&adapter, SOURCE, false).unwrap();
+        assert_eq!(trial(&adapter, false).passed(Duration::from_secs(60)), Some(true));
         // Known by now.
-        assert!(trial(&adapter).passed(Duration::ZERO));
+        assert_eq!(trial(&adapter, false).passed(Duration::ZERO), Some(true));
     }
 
     #[test]
@@ -211,16 +253,16 @@ mod tests {
         let adapter = adapter();
         for (right, slightly) in [("(1 << 21)", "(1 << 21) - 4096"), ("s.across + i", "s.across + min(i, 2u)"), ("vec2i(32767)", "vec2i(16000)")] {
             assert!(SOURCE.contains(right), "{right}");
-            assert!(try_out(&adapter, &SOURCE.replace(right, slightly)).unwrap_err().contains("differ"), "{slightly}");
+            assert!(try_out(&adapter, &SOURCE.replace(right, slightly), false).unwrap_err().contains("differ"), "{slightly}");
         }
-        assert!(try_out(&adapter, "this is no shader").is_err());
+        assert!(try_out(&adapter, "this is no shader", false).is_err());
     }
 
     #[test]
     fn an_answer_that_does_not_come_is_not_waited_for() {
         let asked = Trial(Answer::default());
         let since = std::time::Instant::now();
-        assert!(!asked.passed(Duration::from_millis(50)));
+        assert_eq!(asked.passed(Duration::from_millis(50)), None);
         assert!(since.elapsed() < Duration::from_secs(5));
     }
 }

@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use serde_json::json;
 use tomada::yuv::{Kind, Shape};
 use tomada::{contract::*, Workspace};
 
@@ -19,6 +20,19 @@ fn ffmpeg() -> Command {
     let mut c = Command::new(std::env::var_os(FFMPEG).unwrap_or("ffmpeg".into()));
     c.args(["-v", "error", "-y"]);
     c
+}
+
+/// The way is chosen by a variable of the whole process: one test at a time.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn by(way: &str) {
+    std::env::set_var("TOMADA_PLANES", way);
+}
+
+/// `card` or not, all of the project as a file, with the hash of each frame.
+fn export(ws: &mut Workspace, card: bool, out: &str) -> RangeRender {
+    by(if card { "1" } else { "0" });
+    ws.render_range(P, out, None, None, None, true, true).unwrap()
 }
 
 struct Dir(PathBuf);
@@ -121,6 +135,7 @@ fn project(ws: &mut Workspace, names: &[&str]) {
 /// the frame cache the one finds what the other left there.
 #[test]
 fn a_film_is_the_same_whoever_makes_its_colours() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = Dir::new("film");
     let files: Vec<_> = files().into_iter().filter(|(name, _, size, args)| film(&dir.0.join(name), size, args)).collect();
     assert!(files.len() >= 10, "too few files could be made");
@@ -131,14 +146,10 @@ fn a_film_is_the_same_whoever_makes_its_colours() {
     assert!(ffmpeg().args(["-ss", "0.2", "-i"]).arg(dir.0.join("whole.mp4")).args(["-c", "copy"]).arg(dir.0.join("cut.mp4")).status().unwrap().success());
     names.push("cut.mp4");
     project(&mut Workspace::without_cache(&dir.0).unwrap(), &names);
-    let export = |ws: &mut Workspace, planes: &str, out: &str| {
-        std::env::set_var("TOMADA_PLANES", planes);
-        ws.render_range(P, out, None, None, None, true, true).unwrap()
-    };
     let mut clean = Workspace::without_cache(&dir.0).unwrap();
-    let before = export(&mut clean, "0", "before.mkv");
+    let before = export(&mut clean, false, "before.mkv");
     assert_eq!(clean.planes_decoders_started(), 0);
-    let after = export(&mut clean, "1", "after.mkv");
+    let after = export(&mut clean, true, "after.mkv");
     let frames = |r: &RangeRender| r.frame_hashes.clone().unwrap();
     for (i, name) in names.iter().enumerate() {
         let own = i * LONG as usize..(i + 1) * LONG as usize;
@@ -147,8 +158,9 @@ fn a_film_is_the_same_whoever_makes_its_colours() {
     assert_eq!((&before.frames_sha256, &before.file_sha256), (&after.frames_sha256, &after.file_sha256));
     let by_card = files.iter().filter(|f| f.1).count() as u64 + 1;
     assert_eq!(clean.planes_decoders_started(), 2 * by_card, "two clips of each file the card can do");
+    assert_eq!(clean.planes_decoders_refused(), 0, "and to their ends");
 
-    for (first, then) in [("1", "0"), ("0", "1")] {
+    for (first, then) in [(true, false), (false, true)] {
         let _ = std::fs::remove_dir_all(dir.0.join(".tomada-cache"));
         let one = export(&mut Workspace::new(&dir.0).unwrap(), first, "one.mkv");
         // Matroska counts milliseconds, so of those files some frames show twice.
@@ -169,14 +181,104 @@ fn a_film_is_the_same_whoever_makes_its_colours() {
         assert_eq!(mixed.frames_sha256, before.frames_sha256);
     }
 
-    // A stretch in which one frame goes out as it is, is read the old way.
-    let mut ws = Workspace::without_cache(&dir.0).unwrap();
-    let head = ws.project_status(P, None).unwrap().revision;
-    ws.edit_apply(P, head, &[Op::RemoveClip { id: "c0-1".into(), alone: false }], None, None).unwrap();
-    std::env::set_var("TOMADA_PLANES", "1");
-    ws.render_range(P, "direct.mkv", None, None, Some(Time::new(LONG, 30).unwrap()), true, false).unwrap();
-    assert_eq!((ws.frame_decoders_started(), ws.planes_decoders_started()), (1, 0));
-    std::env::remove_var("TOMADA_PLANES");
+    by("0");
+}
+
+/// An op as an agent sends it.
+fn op(value: serde_json::Value) -> Op {
+    serde_json::from_value(value).unwrap()
+}
+
+/// Films of one file, in every way a clip is read: from the middle of the
+/// file, faster, twice at once, with frames that go out as they are, and
+/// again after the card had too little memory.
+#[test]
+fn it_is_the_same_wherever_a_clip_begins() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Dir::new("ways");
+    let mut c = ffmpeg();
+    c.args(["-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=4", "-vf", "noise=alls=12:allf=t", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-g", "25", "-bf", "2"]);
+    assert!(c.arg(dir.0.join("long.mp4")).status().unwrap().success());
+    let small = |id: &str| op(json!({ "op": "set_transform", "clip": id, "scale": 0.5, "x": 40 }));
+    let clip = |id: &str, media: &str, track: u32, start: i64, from: i64, frames: i64| {
+        op(json!({ "op": "add_clip", "id": id, "media": media, "stream": "video", "track": track, "start": format!("{start}/30"), "source_in": format!("{from}/30"), "duration": format!("{frames}/30") }))
+    };
+    // What is made of the file, and how many decoders it takes: all, and those that give planes.
+    type Film = fn(&str, &dyn Fn(&str) -> Op, &dyn Fn(&str, &str, u32, i64, i64, i64) -> Op) -> Vec<Op>;
+    let films: [(&str, Film, (u64, u64)); 4] = [
+        ("from the middle", |m, small, clip| vec![clip("a", m, 0, 0, 61, 12), small("a"), clip("b", m, 0, 12, 7, 12), small("b")], (2, 2)),
+        ("three times as fast", |m, small, clip| vec![clip("a", m, 0, 0, 10, 36), small("a"), op(json!({ "op": "set_speed", "clip": "a", "speed": 3 }))], (1, 1)),
+        ("two shots of it at once", |m, small, clip| vec![clip("a", m, 0, 0, 0, 12), clip("b", m, 1, 0, 70, 12), small("b")], (2, 2)),
+        // Under the small one it is drawn, and after that it goes out as it is.
+        ("partly as it is", |m, small, clip| vec![clip("a", m, 0, 0, 5, 14), clip("b", m, 1, 0, 70, 6), small("b")], (2, 1)),
+    ];
+    for (name, ops, decoders) in films {
+        let _ = std::fs::remove_file(dir.0.join(P));
+        let mut ws = Workspace::without_cache(&dir.0).unwrap();
+        ws.project_create_timeline(P, 640, 360, Time::int(30), Some(48000)).unwrap();
+        let media = ws.media_import(P, "long.mp4").unwrap().hash;
+        ws.edit_apply(P, 0, &ops(&media, &small, &clip), None, None).unwrap();
+        let before = export(&mut ws, false, "before.mkv");
+        let started = ws.frame_decoders_started();
+        let after = export(&mut ws, true, "after.mkv");
+        assert_eq!(before.frame_hashes, after.frame_hashes, "{name}");
+        assert_eq!((ws.frame_decoders_started() - started, ws.planes_decoders_started(), ws.planes_decoders_refused()), (decoders.0, decoders.1, 0), "{name}");
+        ws.fail_gpu(5, tomada::render::GpuFault::Memory);
+        let again = export(&mut ws, true, "again.mkv");
+        assert_eq!(before.frame_hashes, again.frame_hashes, "{name}, after the card had too little memory");
+    }
+    by("0");
+}
+
+/// Files whose frames change their form on the way: from there on FFmpeg makes
+/// the colours, as it does without the card, and no other bytes get into the cache.
+#[test]
+fn a_file_that_changes_on_its_way_is_noticed() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Dir::new("changes");
+    let part = |name: &str, args: &[&str]| assert!(ffmpeg().args(["-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=0.5", "-vf", "noise=alls=12:allf=t"]).args(args).arg(dir.0.join(name)).status().unwrap().success());
+    let both = |a: &str, b: &str, out: &str| {
+        let joined = [std::fs::read(dir.0.join(a)).unwrap(), std::fs::read(dir.0.join(b)).unwrap()].concat();
+        let raw = dir.0.join(format!("both-{a}"));
+        std::fs::write(&raw, joined).unwrap();
+        assert!(ffmpeg().args(["-r", "30", "-i"]).arg(raw).args(["-c", "copy"]).arg(dir.0.join(out)).status().unwrap().success());
+    };
+    let x264 = ["-c:v", "libx264", "-preset", "ultrafast", "-g", "10"];
+    part("tv.h264", &[&x264[..], &["-pix_fmt", "yuv420p", "-color_range", "tv"]].concat());
+    part("pc.h264", &[&x264[..], &["-pix_fmt", "yuvj420p", "-color_range", "pc"]].concat());
+    part("small.mjpeg", &["-c:v", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj420p"]);
+    part("full.mjpeg", &["-c:v", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj444p"]);
+    both("tv.h264", "pc.h264", "range.mkv");
+    both("small.mjpeg", "full.mjpeg", "form.mkv");
+    for file in ["range.mkv", "form.mkv"] {
+        let _ = std::fs::remove_file(dir.0.join(P));
+        let _ = std::fs::remove_dir_all(dir.0.join(".tomada-cache"));
+        let mut clean = Workspace::without_cache(&dir.0).unwrap();
+        clean.project_create_timeline(P, 640, 360, Time::int(30), Some(48000)).unwrap();
+        let info = clean.media_import(P, file).unwrap();
+        assert_eq!(info.video.as_ref().unwrap().frames, 30, "{file}");
+        let ops = [
+            op(json!({ "op": "add_clip", "id": "a", "media": info.hash, "stream": "video", "track": 0, "start": 0, "source_in": 0, "duration": "9/10" })),
+            op(json!({ "op": "set_transform", "clip": "a", "scale": 0.8, "rotation": 5 })),
+        ];
+        clean.edit_apply(P, 0, &ops, None, None).unwrap();
+        let before = export(&mut clean, false, "before.mkv");
+        let mut ws = Workspace::new(&dir.0).unwrap();
+        let after = export(&mut ws, true, "after.mkv");
+        assert_eq!(before.frame_hashes, after.frame_hashes, "{file}");
+        assert_eq!((ws.planes_decoders_started(), ws.planes_decoders_refused()), (1, 1), "{file}");
+        // What the export left in the cache is what a preview draws. Each with a decoder of its own:
+        // one that goes across the change stops there.
+        for frame in [2, 20] {
+            let preview = |mut ws: Workspace| ws.render_frame_pixels(P, None, frame).unwrap().1;
+            assert!(preview(Workspace::new(&dir.0).unwrap()) == preview(Workspace::without_cache(&dir.0).unwrap()), "{file}, frame {frame}");
+        }
+        // It is known now, and read the old way from the start.
+        std::fs::remove_dir_all(dir.0.join(".tomada-cache")).unwrap();
+        assert_eq!(export(&mut ws, true, "later.mkv").frame_hashes, before.frame_hashes);
+        assert_eq!(ws.planes_decoders_started(), 1, "{file}");
+    }
+    by("0");
 }
 
 fn walk(at: &Path) -> Vec<PathBuf> {
