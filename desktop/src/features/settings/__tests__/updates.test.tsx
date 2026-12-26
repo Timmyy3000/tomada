@@ -94,7 +94,7 @@ describe("Settings > About", () => {
     await user.click(screen.getByRole("button", { name: "Update" }));
     expect(invoke).toHaveBeenCalledWith("open_download", { version: NEXT });
     expect(invoke).not.toHaveBeenCalledWith("open_release_page", expect.anything());
-    expect(screen.getByText(/Your browser downloads the installer\. .*choose Keep\. Then close Tomada/)).toBeInTheDocument();
+    expect(screen.getByText(/Your browser downloads the installer\. .*Keep anyway\. After that close Tomada/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "What’s new" }));
     expect(invoke).toHaveBeenCalledWith("open_release_page", { version: NEXT });
     view.unmount();
@@ -116,6 +116,8 @@ describe("Settings > About", () => {
 });
 
 describe("updating from inside the app", () => {
+  /** Longer than saving takes when there is nothing to save. */
+  const pause = () => act(() => new Promise((r) => setTimeout(r, 30)));
   /** What the native side answers, by command; a download waits until `done` or `fails`. */
   let done: () => void, fails: (why: string) => void, percent: (n: number) => void;
   const installs = vi.fn(async (): Promise<unknown> => undefined);
@@ -148,7 +150,7 @@ describe("updating from inside the app", () => {
     expect(box).toHaveTextContent("Then Tomada closes, installs it and opens again by itself, or asks you first if you go on working.");
     expect(installs).not.toHaveBeenCalled();
     await act(async () => done());
-    expect(installs).toHaveBeenCalledOnce();
+    await waitFor(() => expect(installs).toHaveBeenCalledOnce());
     expect(box).toHaveTextContent("Closing Tomada to install it");
   });
 
@@ -192,7 +194,7 @@ describe("updating from inside the app", () => {
     expect(useUpdates.getState().step).toEqual({ version: NEXT, at: "ready" });
     act(() => store.setState({ exporting: false }));
     await user.click(screen.getByRole("button", { name: "Restart now" }));
-    expect(installs).toHaveBeenCalledOnce();
+    await waitFor(() => expect(installs).toHaveBeenCalledOnce());
   });
 
   it("saves what is typed before it installs, but not while it has to wait, and stops at what can't be saved", async () => {
@@ -207,12 +209,12 @@ describe("updating from inside the app", () => {
     expect(commit).not.toHaveBeenCalled();
     act(() => store.setState({ exporting: false }));
     await user.click(screen.getByRole("button", { name: "Restart now" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Not installed yet. “12” can’t be saved as it is.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not installed yet. “12” can’t be saved as it is.");
     expect(installs).not.toHaveBeenCalled();
     text = null;
     await user.click(screen.getByRole("button", { name: "Restart now" }));
+    await waitFor(() => expect(installs).toHaveBeenCalledOnce());
     expect(commit).toHaveBeenCalledBefore(installs);
-    expect(installs).toHaveBeenCalledOnce();
   });
 
   it("asks someone who went on working, but not someone who only looks at the update", async () => {
@@ -221,13 +223,14 @@ describe("updating from inside the app", () => {
     await user.click(screen.getByRole("progressbar"));
     await user.keyboard("{Escape}");
     await act(async () => done());
-    expect(installs).toHaveBeenCalledOnce();
+    await waitFor(() => expect(installs).toHaveBeenCalledOnce());
     installs.mockClear();
     act(() => useUpdates.setState({ step: null }));
     act(() => store.getState().openSettings("about"));
     await user.click(await screen.findByRole("button", { name: "Update" }));
     await user.keyboard("a");
     await act(async () => done());
+    await pause();
     expect(installs).not.toHaveBeenCalled();
     expect(useUpdates.getState().step).toEqual({ version: NEXT, at: "ready" });
   });
@@ -238,10 +241,11 @@ describe("updating from inside the app", () => {
     act(() => store.getState().setDraft("Make the title"));
     await user.click(await screen.findByRole("button", { name: "Update" }));
     await act(async () => done());
+    await pause();
     expect(installs).not.toHaveBeenCalled();
     expect(screen.getByText(/You haven’t sent your message in the chat yet/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Restart now" }));
-    expect(installs).toHaveBeenCalledOnce();
+    await waitFor(() => expect(installs).toHaveBeenCalledOnce());
   });
 
   it("asks when the project's settings were typed and not saved, on another page of the same dialog", async () => {
@@ -252,6 +256,7 @@ describe("updating from inside the app", () => {
     act(() => store.getState().openSettings("about"));
     await user.click(await screen.findByRole("button", { name: "Update" }));
     await act(async () => done());
+    await pause();
     expect(installs).not.toHaveBeenCalled();
     expect(screen.getByText(/What you typed under Project isn’t saved yet/)).toBeInTheDocument();
   });
@@ -276,6 +281,7 @@ describe("updating from inside the app", () => {
     act(() => usePreview.setState({ small: {} as never }));
     await user.click(await screen.findByRole("button", { name: "Update" }));
     await act(async () => done());
+    await pause();
     expect(installs).not.toHaveBeenCalled();
     act(() => {
       usePreview.setState({ small: null });
@@ -284,6 +290,7 @@ describe("updating from inside the app", () => {
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
     await user.click(screen.getByRole("button", { name: "Update" }));
     await act(async () => done());
+    await pause();
     expect(installs).not.toHaveBeenCalled();
     hidden.mockRestore();
   });
@@ -340,7 +347,7 @@ describe("updating from inside the app", () => {
     expect(screen.getByRole("button", { name: "Download the installer" })).toBeInTheDocument();
     installs.mockResolvedValue(undefined);
     await user.click(screen.getByRole("button", { name: "Try again" }));
-    expect(installs).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(installs).toHaveBeenCalledTimes(2));
   });
 
   it("gets the version before this one as the way back, without a page", async () => {
