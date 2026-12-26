@@ -230,8 +230,7 @@ export class AgentLink {
         if (event.type === "turn.started") started = true;
         if (event.type === "approval.needed" && event.tries) this.tries.set(chatId, { approvalId: event.approvalId, release: event.tries });
         if (event.type === "turn.done" && event.rejected) {
-          // A session keeps the sign-in, gateway and key it opened with: every chat on this provider opens again for its next request.
-          for (const [id, o] of this.opened) if (o.key.startsWith(`${parsed.provider}|`)) this.opened.delete(id);
+          this.signedInAnew(parsed.provider);
           // A conversation that never got past the refusal has nothing to resume.
           if (before) this.sessions.set(chatId, before);
           else this.sessions.delete(chatId);
@@ -249,6 +248,11 @@ export class AgentLink {
     if (end.type === "error" && !started) return { delivered: false, reason: `Not sent. ${end.message}` };
     if (end.type === "error") onEvent({ type: "turn.done", turnId: "", status: "failed", error: end.message });
     return { delivered: true };
+  }
+
+  /** A session keeps the sign-in, gateway and key it opened with: every chat on this provider opens again for its next request. */
+  signedInAnew(provider: ProviderId): void {
+    for (const [id, o] of this.opened) if (o.key.startsWith(`${provider}|`)) this.opened.delete(id);
   }
 
   approve(chatId: string, approvalId: string, allow: boolean): void {

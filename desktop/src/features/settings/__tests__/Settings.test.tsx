@@ -358,7 +358,7 @@ describe("Settings > Providers (24B, C, M)", () => {
     expect(within(dialog()).getByRole("heading", { name: "Chat" })).toBeInTheDocument();
     expect(screen.getByText("The chat works with the ones connected here. Choose the model in the chat.")).toBeInTheDocument();
     expect(within(row("Codex")).getByText("Not installed")).toBeInTheDocument();
-    expect(within(row("Codex")).getByRole("button")).toHaveAccessibleName("Set up Codex");
+    expect(within(row("Codex")).queryByRole("button")).toBeNull();
     expect(within(row("Claude Code")).getByText("Not connected")).toBeInTheDocument();
     expect(within(row("Claude Code")).getByRole("button", { name: "Connect Claude Code" })).toHaveTextContent("Connect");
     expect(dialog().textContent).not.toMatch(/API key/i);
@@ -375,6 +375,29 @@ describe("Settings > Providers (24B, C, M)", () => {
     await user.click(disconnect);
     expect(within(row("Codex")).getByText("Not connected")).toBeInTheDocument();
     expect(JSON.parse(localStorage.getItem(PROVIDERS_KEY)!)).toEqual({ claude: false, codex: false });
+  });
+
+  it("has the way to the chat's setup at the top, always, and says what it is good for", async () => {
+    const user = openProviders({ claude: true, codex: true });
+    act(() => store.getState().openSettings("providers"));
+    const setUp = () => screen.getByRole("region", { name: "Setup" });
+    const is = (claude: boolean, codex: boolean, signedOut: boolean) => act(() => store.setState({ agentProviders: { claude: { connected: claude, signedOut }, codex: { connected: codex, signedOut: false } } }));
+    for (const [claude, codex, signedOut, says] of [
+      [false, false, false, /step by step/],
+      [true, false, false, "Add Codex, or sign in with another account."],
+      [false, true, false, "Add Claude Code, or sign in with another account."],
+      [true, true, false, "Sign in again, or with another account."],
+      [true, false, true, /step by step/],
+    ] as const) {
+      is(claude, codex, signedOut);
+      expect(setUp()).toHaveTextContent(says);
+      // Before what it leads to, and once.
+      expect(setUp().compareDocumentPosition(row("Claude Code")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(within(dialog()).getAllByRole("button", { name: /^Set up/ })).toHaveLength(1);
+    }
+    await user.click(screen.getByRole("button", { name: "Set up the chat" }));
+    expect(useChatSetup.getState().from).toEqual({});
+    act(closeChatSetup);
   });
 
   it("leads to the setup's sign-in for one that isn't signed in", async () => {
@@ -396,8 +419,7 @@ describe("Settings > Providers (24B, C, M)", () => {
     const programs = { claude: { installed: false, signedIn: null as boolean | null }, codex: { installed: true, signedIn: false as boolean | null } };
     const user = mount(Object.assign(new FixtureClient(), { chatProgram: async (p: "claude" | "codex") => ({ ...programs[p] }) }));
     act(() => store.getState().openSettings("providers"));
-    expect(await screen.findByRole("button", { name: "Set up Claude Code" })).toBeInTheDocument();
-    expect(within(row("Claude Code")).getByText("Not installed")).toBeInTheDocument();
+    expect(await within(row("Claude Code")).findByText("Not installed")).toBeInTheDocument();
     // Connected isn't signed in: said before the first request.
     await user.click(screen.getByRole("button", { name: "Connect Codex" }));
     expect(await screen.findByRole("button", { name: "Sign in to Codex" })).toBeInTheDocument();

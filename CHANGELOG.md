@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Find the chat's setup at the top of **Settings > Chat**, also when the chat works already: to add Claude or Codex, or to sign in with another account.
+- **Help** at Home says its name.
+
 ## 0.8.0 (26 December 2026)
 
 Tomada helps you get started, and your agent can zoom in on what you point at.

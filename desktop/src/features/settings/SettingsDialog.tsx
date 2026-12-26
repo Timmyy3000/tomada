@@ -459,6 +459,7 @@ const PROVIDERS: AgentProviderId[] = ["claude", "codex"];
 /**
  * Settings > Providers (24B, C, M): Tomada uses the providers installed and signed in on this PC, never a key of its
  * own, and never opens a login itself (decision 0041): the setup says how. Connecting only lets Tomada use one; disconnecting leaves its CLI signed in.
+ * The way to that setup is always at the top, the one button for it: for the first time, for the other one, and to sign in again.
  */
 function Providers() {
   const installed = useEditor((s) => s.connection?.installed);
@@ -475,8 +476,22 @@ function Providers() {
     window.addEventListener("focus", look);
     return () => window.removeEventListener("focus", look);
   }, [api]);
+  const works = PROVIDERS.filter((id) => providers[id].connected && !providers[id].signedOut && (programs[id]?.installed ?? installed?.[id]) !== false);
+  const other = PROVIDERS.find((id) => !works.includes(id));
   return (
     <>
+      <section className={styles.setUp} data-quiet={works.length > 0 || undefined} aria-label="Setup">
+        <p>
+          {works.length === 0
+            ? "Say what to change in your film, and the chat does it. Tomada shows you how to set it up, step by step."
+            : other
+              ? `Add ${PROVIDER_LABEL[other]}, or sign in with another account.`
+              : "Sign in again, or with another account."}
+        </p>
+        <Button variant={works.length ? "secondary" : "primary"} onClick={() => openChatSetup()}>
+          Set up the chat
+        </Button>
+      </section>
       <ul className={styles.providers}>
         {PROVIDERS.map((id) => {
           const label = PROVIDER_LABEL[id];
@@ -497,11 +512,7 @@ function Providers() {
                   {status}
                 </span>
               </span>
-              {looking ? null : missing ? (
-                <Button aria-label={`Set up ${label}`} onClick={() => openChatSetup({ provider: id })}>
-                  Set up
-                </Button>
-              ) : !connected ? (
+              {looking || missing ? null : !connected ? (
                 <Button aria-label={`Connect ${label}`} onClick={() => setConnected(id, true)}>
                   Connect
                 </Button>

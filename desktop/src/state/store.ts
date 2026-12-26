@@ -1221,6 +1221,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
       chatIsReady: (provider) => {
         connect(provider, true);
+        client.signedInAnew?.(provider);
         const saved = savedModel();
         if (!saved || providerOf(saved.id) !== provider) saveModel(ownDefault(provider), null);
         // The film's chat heard who is installed before this one was.

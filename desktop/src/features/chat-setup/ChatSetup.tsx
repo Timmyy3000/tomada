@@ -5,7 +5,7 @@ import { Button } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
 import { openPage, type Page } from "../../adapter/host/host";
 import { COMPUTER, isMac } from "../../platform";
-import { useEditorApi, type AgentProviderId } from "../../state/store";
+import { useEditor, useEditorApi, type AgentProviderId } from "../../state/store";
 import { closeChatSetup, useChatSetup, type SetupFrom } from "./store";
 import styles from "./ChatSetup.module.css";
 
@@ -67,14 +67,20 @@ const ENTER = isMac ? "Return" : "Enter";
 
 function ChatSetup({ from }: { from: SetupFrom }) {
   const api = useEditorApi();
-  const [who, setWho] = useState<AgentProviderId>(from.provider ?? "claude");
+  const providers = useEditor((s) => s.agentProviders);
+  const [who, setWho] = useState<AgentProviderId>(() => {
+    // With one that works, it's the other that there is something to do for.
+    const { programs } = api.getState();
+    const works = IDS.filter((id) => providers[id].connected && !providers[id].signedOut && programs[id]?.signedIn !== false);
+    return from.provider ?? (works.length === 1 ? IDS.find((id) => !works.includes(id))! : "claude");
+  });
   const [step, setStep] = useState<Step>(from.provider ? "sign" : "choose");
   const [found, setFound] = useState<Partial<Record<AgentProviderId, ChatProgram>>>({});
   /**
-   * Signed in by its own word, and yet refused: the plan doesn't include it, or the sign-in has run out. Nothing can be
-   * noticed then, so the person says when it's done.
+   * Signed in by its own word, and yet to be signed in to: refused, for the plan doesn't include it or the sign-in has
+   * run out, or once more by choice. Nothing can be noticed then, so the person says when it's done.
    */
-  const [refusal, setRefusal] = useState<{ who: AgentProviderId; why: "plan" | "stale" } | null>(from.provider && from.refused === "plan" ? { who: from.provider, why: "plan" } : null);
+  const [refusal, setRefusal] = useState<{ who: AgentProviderId; why: "plan" | "stale" | "again" } | null>(from.provider && from.refused === "plan" ? { who: from.provider, why: "plan" } : null);
   const refused = refusal?.who === who ? refusal.why : null;
   // Refused, or marked so while its own word was yes: then a "yes" now is no news.
   const [doubt] = useState(() => {
@@ -88,6 +94,9 @@ function ChatSetup({ from }: { from: SetupFrom }) {
   const maker = MAKERS[who];
   const here = found[who];
   const body = useRef<HTMLDivElement>(null);
+  /** The chat uses it already, as far as is known. */
+  const works = (id: AgentProviderId) => providers[id].connected && !providers[id].signedOut && !!found[id]?.signedIn;
+  const working = IDS.filter(works);
 
   const look = useCallback(
     async (id: AgentProviderId) => {
@@ -174,7 +183,13 @@ function ChatSetup({ from }: { from: SetupFrom }) {
     choose: {
       body: (
         <>
-          <p className={styles.fine}>The chat works with one of these two. Both do the same in Tomada, so take the one you have.</p>
+          <p className={styles.fine}>
+            {working.length === 0
+              ? "The chat works with one of these two. Both do the same in Tomada, so take the one you have."
+              : working.length === 1
+                ? `The chat works with ${MAKERS[working[0]!].name}. Add the other one, or choose ${MAKERS[working[0]!].name} to sign in with another account.`
+                : "The chat works with both. Choose one to sign in again, or with another account."}
+          </p>
           <div role="radiogroup" aria-label="Which one" className={styles.choices}>
             {IDS.map((id) => (
               <label key={id} className={styles.choice}>
@@ -183,7 +198,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
                   <strong>{MAKERS[id].name}</strong> <span className={styles.by}>{MAKERS[id].known}</span>
                   <span className={styles.needs}>{MAKERS[id].needs}</span>
                 </span>
-                {found[id]?.installed && refusal?.who !== id && <span className={styles.there}>{found[id].signedIn ? "Ready" : `On this ${COMPUTER}`}</span>}
+                {found[id]?.installed && (refusal?.who !== id || refusal.why === "again") && <span className={styles.there}>{works(id) ? "Connected" : found[id].signedIn ? "Ready" : `On this ${COMPUTER}`}</span>}
               </label>
             ))}
           </div>
@@ -198,7 +213,14 @@ function ChatSetup({ from }: { from: SetupFrom }) {
           <Button variant="quiet" onClick={closeChatSetup}>
             Cancel
           </Button>
-          <Button variant="primary" onClick={() => go(next(here))}>
+          <Button
+            variant="primary"
+            onClick={() => {
+              if (!works(who) || (refused && refused !== "again")) return go(next(here));
+              setRefusal({ who, why: "again" });
+              go("sign");
+            }}
+          >
             Continue
           </Button>
         </>
@@ -253,8 +275,8 @@ function ChatSetup({ from }: { from: SetupFrom }) {
     sign: {
       body: (
         <>
-          <h3 tabIndex={-1}>{here?.old ? `Update ${maker.program}` : `Sign in to ${maker.account}`}</h3>
-          <p className={styles.fine}>{here?.old ? "Yours is too old for this. One line brings it up to date, and then you sign in." : `You sign in with ${maker.by}, in your browser. Tomada never sees your password.`}</p>
+          <h3 tabIndex={-1}>{here?.old ? `Update ${maker.program}` : `Sign in to ${maker.account}${refused === "again" ? " again" : ""}`}</h3>
+          <p className={styles.fine}>{here?.old ? "Yours is too old for this. One line brings it up to date, and then you sign in." : refused === "again" ? `You’re signed in. To use another account, or if ${maker.program} gives you trouble, do these two steps, then press Done.` : `You sign in with ${maker.by}, in your browser. Tomada never sees your password.`}</p>
           <ol className={styles.todo}>
             <li>
               Copy this line, open <strong>{TERMINAL}</strong> anew, and paste it there. Press <kbd>{ENTER}</kbd>.
@@ -270,7 +292,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
             <Now kind="help">
               <strong>{maker.program} is signed in, but {maker.by} refused it.</strong> Sign in once more with the two steps above, then press Done.
             </Now>
-          ) : slow ? (
+          ) : refused === "again" ? null : slow ? (
             <Now kind="help">
               <strong>Not signed in yet.</strong> If no browser opened, close {TERMINAL}, open it anew and paste the line again. {link(`${who}-help`, "Help with errors")}
             </Now>

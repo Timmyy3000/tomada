@@ -82,6 +82,11 @@
 .problem { margin: var(--space-8) 0 0; color: var(--color-error); }
 
 /* Agent */
+.setUp { display: flex; align-items: center; justify-content: space-between; gap: var(--space-16); padding: 14px var(--space-16); border-radius: var(--radius-popover); background: var(--color-field); --control-fill: var(--color-raised); }
+.setUp p { margin: 0; color: var(--color-text); }
+/* It works: the way to the setup steps back. */
+.setUp[data-quiet] { padding: 0; background: none; --control-fill: var(--color-field); }
+.setUp[data-quiet] p { color: var(--color-text-dim); }
 .providers { margin: 0; padding: 0; list-style: none; }
 .provider { display: flex; align-items: center; gap: 14px; min-height: 76px; border-top: 1px solid var(--color-rule); }
 .mark { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 11px; background: var(--color-field); color: var(--color-text); }

@@ -26,6 +26,7 @@ function fake(folder: string) {
     enginePicture: say("enginePicture", (id: string) => `${folder}|${id}`),
     showing: say("showing", () => {}),
     stopAgent: say("stopAgent", () => {}),
+    signedInAnew: say("signedInAnew", () => {}),
     onEngineExit: (cb: () => void) => (exits.add(cb), () => exits.delete(cb)),
     revealPath: say("revealPath", async () => {}),
     restartEngine: async () => void calls.push(["restartEngine"]),
@@ -92,6 +93,13 @@ describe("projects anywhere", () => {
     // A refresh of the project shown isn't the user opening it again.
     await client.openProject(id);
     expect(host.openChosenProject).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the chats of every folder that the person signed in anew", async () => {
+    const { client, base, opened } = setup();
+    await client.openProject("D:\\films\\cut.toma");
+    client.signedInAnew!("codex");
+    for (const f of [base, opened.get("D:\\films")!]) expect(f.calls).toContainEqual(["signedInAnew", "codex"]);
   });
 
   it("opens nothing the native side refuses", async () => {
