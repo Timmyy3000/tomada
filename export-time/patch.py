@@ -44,12 +44,16 @@ s = sub(s, """        readback.unmap();
 """)
 # It counts as a graphics card, and takes the pictures in no time either: software uploads them slowly on Windows.
 s = sub(s, "software: info.device_type == wgpu::DeviceType::Cpu,", "software: info.device_type == wgpu::DeviceType::Cpu && stand_in().is_none(),")
-upload = "queue.write_texture(whole(&src), &img.data,"
-assert s.count(upload) == 2, s.count(upload)
-s = s.replace(upload, "if stand_in().is_none() { " + upload)
 import re
-s, n = re.subn(r"(if stand_in\(\)\.is_none\(\) \{ queue\.write_texture\(whole\(&src\).*?\);)\n", r"\1 }\n", s)
-assert n == 2, n
+if "yuv_pass" in s:
+    s = sub(s, "|to: &wgpu::Texture, bytes: &[u8], row: u32| queue.write_texture(", "|to: &wgpu::Texture, bytes: &[u8], row: u32| if stand_in().is_none() { queue.write_texture(")
+    s = sub(s, "layout(row, to.height()), to.size());", "layout(row, to.height()), to.size()) };")
+else:
+    upload = "queue.write_texture(whole(&src), &img.data,"
+    assert s.count(upload) == 2, s.count(upload)
+    s = s.replace(upload, "if stand_in().is_none() { " + upload)
+    s, n = re.subn(r"(if stand_in\(\)\.is_none\(\) \{ queue\.write_texture\(whole\(&src\).*?\);)\n", r"\1 }\n", s)
+    assert n == 2, n
 s = sub(s, """        let commands = enc.finish();
         self.sound()?;
         let submitted = queue.submit([commands]);

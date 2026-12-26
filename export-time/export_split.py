@@ -166,6 +166,30 @@ def show(r):
     for kind in ("beside", "card"):
         if r[kind]: say(f"   {kind}, at the same time: " + ", ".join(f"{k.split(': ')[1]} {1000 * v / n:.1f}" for k, v in r[kind].items()) + " ms a frame")
 
+# ---------------------------------------------------------------- who makes the colours
+
+def colours(path, root, ffmpeg, seconds, four):
+    """The same film with the colours made by the card and by FFmpeg: how long each takes, and that no frame differs."""
+    say("\nThe card makes the colours of videos, or FFmpeg does:")
+    out, films = {}, ["full"] + (["4k"] if four else [])
+    for who, value in (("the card", ""), ("FFmpeg", "0"), ("the card, again", ""), ("FFmpeg, again", "0")):
+        e = Engine(os.path.abspath(path), root, ffmpeg, TOMADA_PLANES=value); e.note = f"colours by {who}, "
+        for name in films:
+            if not os.path.exists(os.path.join(root, f"colours-{name}.toma")): film(e, f"colours-{name}.toma", 90, shots="four" if name == "4k" else "shot")
+            export(e, f"colours-{name}.toma", "warming up", seconds=2, clean=True)
+            del e.said[:]
+            r = e("render_range", project=f"colours-{name}.toma", output="colours.mkv", overwrite=True, start=0, end=seconds, clean=True); time.sleep(0.2)
+            told = "".join(e.said)
+            by_card = "start a decoder for the card" in told
+            out.setdefault(name, []).append({"who": who, "frames": r["frames_sha256"], "card did it": by_card, "adapter": (r.get("adapter") or {}).get("name"),
+                                             "refused": [l.strip() for l in e.said if "does not make the colours" in l or "in a way of its own" in l]})
+            out[name].append(export(e, f"colours-{name}.toma", f"{name}, .mp4", seconds=seconds, clean=True))
+        e.close()
+    for name, rows in out.items():
+        sums = {r["frames"] for r in rows if isinstance(r["frames"], str)}
+        say(f"   {name}: " + ("every frame the same" if len(sums) == 1 else "FRAMES DIFFER") + "; " + ", ".join(f"{r['who']}: {'on the card' if r['card did it'] else 'by FFmpeg'}{' ' + r['refused'][0] if r['refused'] else ''}" for r in rows if "who" in r))
+    return out
+
 # ---------------------------------------------------------------- each stage with the computer to itself
 
 SCALE = "scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_inp,format=yuv420p"
@@ -274,6 +298,7 @@ def main():
                     if only(label): rows.append(export(e, P(film_name), label, seconds=part, **more))
                 if only("whole film"): rows.append(export(e, P("full"), f"whole film, {a.seconds} s, .mp4"))
             e.close()
+            report.setdefault("colours", {})[name] = colours(path, root, ffmpeg, 10 if a.quick else a.part, not a.quick)
             # As fast as it goes when nobody asks for the time.
             q = Engine(os.path.abspath(path), root, ffmpeg, TOMADA_TIMING="0"); q.note = "unwatched, "
             rows.append(export(q, P("full"), ".mp4", seconds=part)); q.close()

@@ -17,8 +17,8 @@ jobs:
     timeout-minutes: 340
     env:
       CARGO_INCREMENTAL: 0
-      OLD: a625663f
-      NEW: 2f67478b
+      OLD: 7b867a58
+      NEW: dd079c77
     defaults:
       run:
         shell: bash
