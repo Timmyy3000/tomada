@@ -394,14 +394,18 @@ export interface EditorActions {
   edit(op: EditOp, label: string, undoLabel?: string, project?: Id): Promise<boolean>;
   /** The same for a field that says itself why it wasn't taken, and keeps what was typed: null once it is saved. `project`: the one it was typed in; it is saved into no other. */
   tryEdit(op: EditOp, label: string, undoLabel?: string, project?: Id): Promise<string | null>;
-  /** Keeps a field's typed text in mind until `release`: settle() saves it. `commit` says what it couldn't save, or null. */
-  holdDraft(commit: () => Promise<string | null>): () => void;
+  /** Keeps a field's typed text in mind until `release`: settle() saves it by `commit`. `left`: the text that is still there, or null. */
+  holdDraft(commit: () => Promise<void>, left: () => string | null): () => void;
+  /** Keeps a form in mind that saves nothing by itself: `says` what a restart would lose of it, or null. */
+  holdForm(says: () => string | null): () => void;
   /** Saves what is typed and waits for every edit under way: the app is closing. Says what can't be saved as it is, or null. */
   settle(): Promise<string | null>;
   /** What closing Tomada now would cut off, in a sentence; null when nothing. */
   busyWith(): string | null;
   /** What nobody could bring back after closing Tomada, in a sentence; null when nothing. */
   unsent(): string | null;
+  /** Whether any project opened this session has a chat: they end with Tomada. */
+  chatted(): boolean;
   /** Edits still on their way to the project file. */
   editsWaiting(): number;
   /** What puts these text and graphics layers back as they looked before the first change by hand since the project was opened; null when nothing does. */
@@ -612,13 +616,20 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     const solid = new Map<Id, number>();
     let waiting = 0;
     let choosing = false;
-    const drafts = new Set<() => Promise<string | null>>();
-    /** Imports under way: files being copied in, or being chosen. */
+    const drafts = new Set<{ commit: () => Promise<void>; left: () => string | null }>();
+    const forms = new Set<() => string | null>();
+    /** Files being copied in, or being chosen. */
     let adding = 0;
     const whileAdding = <T>(run: Promise<T>): Promise<T> => {
-      adding++;
-      return run.finally(() => adding--);
+      const count = (n: number) => {
+        adding += n;
+        // For who shows busyWith.
+        set({});
+      };
+      count(1);
+      return run.finally(() => count(-1));
     };
+    const everyChat = () => [...get().chats, ...[...rooms.values()].flatMap((r) => r.chats)];
     /** Stops the export running now, when the client can cancel one. */
     let exportAbort: AbortController | null = null;
     let captionAbort: AbortController | null = null;
@@ -1431,7 +1442,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // The relink is a commit the live refresh sees too; its "Updated" must not cover what happened here (L16).
         const say = (text: string, detail?: string) => set({ toast: { id: ++toastId, text, undoable: false, keep: true, ...(detail ? { detail } : {}) } });
         try {
-          const fixed = how === "copy" ? await client.copyMediaIn!(p.id, assetId) : await client.locateMedia!(p.id, assetId);
+          const fixed = await whileAdding(how === "copy" ? client.copyMediaIn!(p.id, assetId) : client.locateMedia!(p.id, assetId));
           if (!fixed) return false;
           if (fixed.id !== assetId) {
             // Other contents: the engine added it as new media (or had it already) and the original is unchanged.
@@ -1466,21 +1477,27 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         return why;
       },
       editsWaiting: () => waiting,
-      holdDraft: (commit) => {
-        drafts.add(commit);
-        return () => void drafts.delete(commit);
+      holdDraft: (commit, left) => {
+        const draft = { commit, left };
+        drafts.add(draft);
+        return () => void drafts.delete(draft);
+      },
+      holdForm: (says) => {
+        forms.add(says);
+        return () => void forms.delete(says);
       },
       settle: async () => {
-        const left = await Promise.all([...drafts].map((commit) => commit()));
+        await Promise.all([...drafts].map((d) => d.commit()));
         await serial(async () => {});
-        return left.find((text) => text !== null) ?? null;
+        // A field that was being saved already hears of it just after its edit is through.
+        await new Promise((r) => setTimeout(r));
+        return [...drafts].map((d) => d.left()).find((text) => text !== null) ?? null;
       },
       busyWith: () => {
         const s = get();
-        const chats = [...s.chats, ...[...rooms.values()].flatMap((r) => r.chats)];
         if (s.exporting) return "It waits until your export is done.";
         if (s.projectCopy?.status === "running") return "It waits until your project is copied.";
-        if (chats.some((c) => agentWorking(c.messages))) return "It waits until the chat is done.";
+        if (everyChat().some((c) => agentWorking(c.messages))) return "It waits until the chat is done.";
         if (s.captionJob?.status === "running") return "It waits until your captions are done.";
         // Home says itself what it does: a project being made from files, or opened.
         if (adding) return "It waits until your files are added.";
@@ -1488,9 +1505,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         return null;
       },
       unsent: () => {
-        const chats = [...get().chats, ...[...rooms.values()].flatMap((r) => r.chats)];
-        return chats.some((c) => c.draft.trim() || c.draftReferences.length) ? "You haven’t sent your message in the chat yet. A restart clears it." : null;
+        for (const says of forms) {
+          const lost = says();
+          if (lost) return lost;
+        }
+        return everyChat().some((c) => c.draft.trim() || c.draftReferences.length) ? "You haven’t sent your message in the chat yet. A restart clears it." : null;
       },
+      chatted: () => everyChat().some((c) => c.messages.length > 0),
       layersBack: (layers) => hand.back(layers),
       saveSettings: (patch) => {
         // Typed for the project on screen now: by the time its turn comes, another may have been opened.

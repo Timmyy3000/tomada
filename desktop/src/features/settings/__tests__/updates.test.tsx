@@ -7,7 +7,8 @@ import { createEditorStore, StoreContext } from "../../../state/store";
 import { SettingsHost } from "../SettingsDialog";
 import { Gear } from "../Gear";
 import { UpdateButton } from "../UpdateButton";
-import { inBrief, install, isNewer, later, look, newestOf, restartUpdates, setAuto, useUpdates } from "../updates";
+import { usePreview } from "../../preview/store";
+import { inBrief, install, isNewer, later, look, newestOf, restartUpdates, setAuto, update, useUpdates } from "../updates";
 
 const invoke = vi.hoisted(() => vi.fn(async (_command: string, _args?: object): Promise<unknown> => undefined));
 vi.mock("@tauri-apps/api/core", async (orig) => ({ ...(await orig<object>()), invoke, isTauri: () => true, Channel: class { onmessage = () => {}; } }));
@@ -197,8 +198,8 @@ describe("updating from inside the app", () => {
   it("saves what is typed before it installs, but not while it has to wait, and stops at what can't be saved", async () => {
     const { user, store } = await found();
     let text: string | null = "12";
-    const commit = vi.fn(async () => text);
-    store.getState().holdDraft(commit);
+    const commit = vi.fn(async () => {});
+    store.getState().holdDraft(commit, () => text);
     act(() => store.setState({ exporting: true }));
     await user.click(await screen.findByRole("button", { name: "Update" }));
     await act(async () => done());
@@ -243,10 +244,54 @@ describe("updating from inside the app", () => {
     expect(installs).toHaveBeenCalledOnce();
   });
 
+  it("asks when the project's settings were typed and not saved, on another page of the same dialog", async () => {
+    const { user, store } = await found();
+    await act(() => store.getState().openProject("p-walkthrough"));
+    act(() => store.getState().openSettings("project"));
+    await user.type(await screen.findByRole("textbox", { name: /name/i }), " two");
+    act(() => store.getState().openSettings("about"));
+    await user.click(await screen.findByRole("button", { name: "Update" }));
+    await act(async () => done());
+    expect(installs).not.toHaveBeenCalled();
+    expect(screen.getByText(/What you typed under Project isn’t saved yet/)).toBeInTheDocument();
+  });
+
+  it("waits for files being added, and hears of their end though nothing came of it", async () => {
+    const { user, store } = await found();
+    await act(() => store.getState().openProject("p-walkthrough"));
+    let end = () => {};
+    vi.spyOn(FixtureClient.prototype, "importFiles").mockImplementation(() => new Promise((_, no) => (end = () => no(new Error("cancelled")))));
+    act(() => void store.getState().importFiles([]).catch(() => {}));
+    await user.click(await screen.findByRole("button", { name: "Update" }));
+    await act(async () => done());
+    expect(screen.getByText(/It waits until your files are added/)).toBeInTheDocument();
+    expect(installs).not.toHaveBeenCalled();
+    await act(async () => end());
+    expect(screen.getByRole("button", { name: "Restart now" })).toBeEnabled();
+    vi.restoreAllMocks();
+  });
+
+  it("asks someone who watches the film in its small window, or left the editor", async () => {
+    const { user } = await found();
+    act(() => usePreview.setState({ small: {} as never }));
+    await user.click(await screen.findByRole("button", { name: "Update" }));
+    await act(async () => done());
+    expect(installs).not.toHaveBeenCalled();
+    act(() => {
+      usePreview.setState({ small: null });
+      useUpdates.setState({ step: null });
+    });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    await user.click(screen.getByRole("button", { name: "Update" }));
+    await act(async () => done());
+    expect(installs).not.toHaveBeenCalled();
+    hidden.mockRestore();
+  });
+
   it("goes back to asking when the last changes take too long to be saved", async () => {
     const { store } = await found();
     vi.useFakeTimers();
-    store.getState().holdDraft(() => new Promise(() => {}));
+    store.getState().holdDraft(() => new Promise(() => {}), () => null);
     act(() => useUpdates.setState({ step: { version: NEXT, at: "ready" } }));
     act(() => screen.getByRole("button", { name: "Restart now" }).click());
     await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
@@ -336,6 +381,8 @@ describe("the button in the top bar", () => {
     act(() => percent(43));
     expect(screen.getByRole("button", { name: "Updating 43%" })).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: `Update to Tomada ${NEXT}` })).toHaveTextContent("Downloading, 43%");
+    // The keyboard is on the card, so Stop is one Tab away.
+    expect(document.querySelector("[data-update-card]")).toHaveFocus();
     // Closed, it goes on.
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -365,6 +412,12 @@ describe("the button in the top bar", () => {
     vi.mocked(Date.now).mockRestore();
     act(() => later(NEXT));
     expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+    // Begun in Settings all the same: how it ends has its place here.
+    act(() => useUpdates.setState({ possible: true }));
+    invoke.mockRejectedValueOnce("offline");
+    await act(() => update(NEXT, { settle: async () => null, busy: () => null, unsent: () => null }));
+    expect(screen.getByRole("button", { name: "Not updated" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Not updated");
     answer(release("v99.2.0"));
     await act(() => look());
     expect(screen.getByRole("button", { name: "Update" })).toBeInTheDocument();

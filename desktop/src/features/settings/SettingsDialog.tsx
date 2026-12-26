@@ -76,6 +76,10 @@ export function SettingsDialog({ page, onPage, onClose }: { page: SettingsPage; 
     },
     onClose,
   });
+  // Saved only by its own button, and About is a page of the same dialog.
+  const unsaved = useRef(false);
+  unsaved.current = !!project && form.dirty;
+  useEffect(() => api.getState().holdForm(() => (unsaved.current ? "What you typed under Project isn’t saved yet. A restart clears it." : null)), [api]);
   const newer = useNewer();
   // Only the installed app can ask Windows, and only Windows is asked so far.
   const known = PAGES.filter((p) => p.id !== "monitoring" || isNativeWindows());
@@ -262,7 +266,7 @@ function NewVersion() {
               </p>
             )}
           </div>
-          <div className={styles.way} data-update="" tabIndex={-1} onClick={keepFocus}>
+          <div className={styles.way} data-update="" data-update-card="" tabIndex={-1} onClick={keepFocus}>
             <Updating version={newer.version} />
           </div>
         </section>

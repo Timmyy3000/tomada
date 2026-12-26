@@ -2,7 +2,7 @@ import { useState, type MouseEvent } from "react";
 import { Button } from "../../components/Button";
 import { isMac } from "../../platform";
 import { useEditor, useEditorApi } from "../../state/store";
-import { byHand, dropUpdate, install, later, update, useUpdates, type Way } from "./updates";
+import { byHand, dropUpdate, install, later as putAway, update, useUpdates, type Way } from "./updates";
 import styles from "./SettingsDialog.module.css";
 
 const TROUBLE = {
@@ -16,7 +16,7 @@ const TROUBLE = {
 /** Edge keeps back what few people have downloaded, and shows no button for it until the file is pointed at. */
 const NEXT = isMac
   ? "Your browser downloads Tomada. When it’s there, close Tomada, open the file and drag Tomada onto Applications, in place of the old one. If macOS stops it, allow it in System Settings > Privacy & Security."
-  : "Your browser downloads the installer. If it holds the file back, point at it, press … and choose Keep. Then close Tomada, open the installer and follow its steps. If Windows warns you too, choose More info, then Run anyway.";
+  : "Your browser downloads the installer. If it holds the file back, point at it, press … and choose Keep, then Show more and Keep anyway. After that close Tomada, open the installer and follow its steps. If Windows warns you too, choose More info, then Run anyway.";
 
 /** What the project's side has to say before Tomada closes. */
 export function useWay(): Way {
@@ -40,6 +40,14 @@ export function keepFocus(e: MouseEvent<HTMLElement>): void {
   setTimeout(() => card.isConnected && document.activeElement === document.body && card.focus());
 }
 
+/** Not now. The button goes with it: the keyboard goes on with what comes after it in the top bar, unless a dialog is there. */
+export function later(version: string): void {
+  const mine = document.querySelector("header [data-update]");
+  const next = [...(mine?.closest("header")?.querySelectorAll("button") ?? [])].find((b) => !b.disabled && !mine!.contains(b) && !!(mine!.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
+  putAway(version);
+  setTimeout(() => document.activeElement === document.body && !document.querySelector('[aria-modal="true"]') && next?.focus());
+}
+
 /** An update to a newer version, all the way. In Settings and under the button in the top bar. */
 export function Updating({ version }: { version: string }) {
   const step = useUpdates((s) => (s.step?.version === version ? s.step : null));
@@ -49,7 +57,7 @@ export function Updating({ version }: { version: string }) {
   // Said again when an export, an agent's turn or an import begins or ends.
   const waits = useEditor((s) => s.busyWith());
   const unsent = useEditor((s) => s.unsent());
-  const chats = useEditor((s) => s.chats.some((c) => c.messages.length > 0));
+  const chats = useEditor((s) => s.chatted());
   const download = (words: string, variant?: "primary") => (
     <Button
       variant={variant ?? "secondary"}

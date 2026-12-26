@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { version as own } from "../../../package.json";
 import { devApp } from "../../devApp";
 import { isMac } from "../../platform";
+import { usePreview } from "../preview/store";
 import { isTauri, openDownload, updateDownload, updateInstall, updatePossible, updateStop, type UpdateProblem } from "../../adapter/host/host";
 
 /*
@@ -239,27 +240,37 @@ export async function byHand(version: string): Promise<void> {
 /** Counts the downloads: one that was stopped has nothing more to say. */
 let attempt = 0;
 
-/** Whether the person does anything else in Tomada from now on, until `end`. What they press on the update itself, or closing its card, doesn't count. */
+/**
+ * Whether the person does anything else in Tomada from now on, until `end`. What they press while the update's card is
+ * there is on it or closes it, and doesn't count.
+ */
 function watchWork(): { worked: () => boolean; end: () => void } {
   let worked = false;
   const on = (e: Event) => {
     const { key } = e as KeyboardEvent;
+    const at = e.target instanceof Element ? e.target : null;
+    // A press without a pointer is a screen reader's or a key's, which was heard already.
+    if (e.type === "click" && (e as MouseEvent).detail > 0) return;
     // With the keyboard on the card, S still splits a clip.
-    const its = e.target instanceof Element && (key === undefined ? e.target.closest("[data-update]") : (key === "Enter" || key === " ") && e.target.closest("[data-update] button"));
-    if (!its && !["Escape", "Tab", "Shift"].includes(key)) worked = true;
+    const its = key === undefined ? document.querySelector("[data-update-card]") || at?.closest("[data-update]") : ["Escape", "Tab", "Shift"].includes(key) || ((key === "Enter" || key === " ") && at?.closest("[data-update] button"));
+    if (!its) worked = true;
   };
-  const kinds = ["pointerdown", "keydown", "drop"] as const;
+  const kinds = ["pointerdown", "keydown", "click", "drop"] as const;
   for (const kind of kinds) window.addEventListener(kind, on, true);
   return { worked: () => worked, end: () => kinds.forEach((kind) => window.removeEventListener(kind, on, true)) };
 }
 
 /**
  * All of an update, at the person's one word: downloads the installer of `version`, checks it and installs it. Someone
- * who went on working meanwhile is asked first, and so is someone with an unsent message.
+ * who went on working meanwhile is asked first, and so is someone with something unsent, or who has left the editor or
+ * watches the film in its small window.
  */
 export async function update(version: string, way: Way): Promise<void> {
   if (underWay(get().step)) return;
   const at = ++attempt;
+  // Wanted after all: what comes of it has its place in the top bar.
+  set({ later: null });
+  keep(KEYS.later, "");
   set({ step: { version, at: "loading", percent: 0 } });
   /** Whether it is still this one: stopped, it is nobody's. */
   const mine = () => at === attempt && get().step?.at === "loading";
@@ -275,7 +286,7 @@ export async function update(version: string, way: Way): Promise<void> {
   } finally {
     watch.end();
   }
-  if (!watch.worked() && !way.unsent()) await install(way);
+  if (!watch.worked() && !way.unsent() && !document.hidden && !usePreview.getState().small) await install(way);
 }
 
 /** Stops the download, or throws away what was downloaded. */
