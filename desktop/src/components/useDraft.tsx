@@ -62,7 +62,10 @@ export function useDraft<T, V>(shown: V, read: (text: string, shown: V) => Read<
   useEffect(() => {
     const now = live.current;
     now.here = true;
-    const release = api.getState().holdDraft(commit);
+    const release = api.getState().holdDraft(async () => {
+      await commit();
+      return now.draft?.text ?? null;
+    });
     return () => {
       now.here = false;
       release();

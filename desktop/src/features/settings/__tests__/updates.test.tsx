@@ -93,7 +93,7 @@ describe("Settings > About", () => {
     await user.click(screen.getByRole("button", { name: "Update" }));
     expect(invoke).toHaveBeenCalledWith("open_download", { version: NEXT });
     expect(invoke).not.toHaveBeenCalledWith("open_release_page", expect.anything());
-    expect(screen.getByText(/Your browser downloads the installer\. Open it when it’s there/)).toBeInTheDocument();
+    expect(screen.getByText(/Your browser downloads the installer\. When it’s there, close Tomada/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "What’s new" }));
     expect(invoke).toHaveBeenCalledWith("open_release_page", { version: NEXT });
     view.unmount();
@@ -144,7 +144,7 @@ describe("updating from inside the app", () => {
     expect(invoke).toHaveBeenCalledWith("update_download", { version: NEXT, on: expect.anything() });
     act(() => percent(43));
     expect(screen.getByRole("progressbar")).toHaveAttribute("value", "43");
-    expect(box).toHaveTextContent("Then Tomada closes, installs it and opens again by itself.");
+    expect(box).toHaveTextContent("Then Tomada closes, installs it and opens again by itself, or asks you first if you go on working.");
     expect(installs).not.toHaveBeenCalled();
     await act(async () => done());
     expect(installs).toHaveBeenCalledOnce();
@@ -182,12 +182,11 @@ describe("updating from inside the app", () => {
     await act(async () => done());
     expect(screen.getByRole("button", { name: "Restart now" })).toBeDisabled();
     expect(screen.getByText(/Downloaded. It waits until your export is done/)).toBeInTheDocument();
-    act(() => store.setState({ exporting: false, saveState: { kind: "failed", message: "x" } }));
-    expect(screen.getByText(/isn’t saved yet/)).toBeInTheDocument();
-    act(() => store.setState({ saveState: { kind: "saved", at: 1 } }));
+    act(() => store.setState({ exporting: false }));
     expect(installs).not.toHaveBeenCalled();
     // It begins only while the last edits are being saved: not installed after all.
-    await act(() => install({ settle: async () => store.setState({ exporting: true }), busy: () => store.getState().busyWith() }));
+    const settle = async () => (store.setState({ exporting: true }), null);
+    await act(() => install({ settle, busy: () => store.getState().busyWith(), unsent: () => null }));
     expect(installs).not.toHaveBeenCalled();
     expect(useUpdates.getState().step).toEqual({ version: NEXT, at: "ready" });
     act(() => store.setState({ exporting: false }));
@@ -195,14 +194,96 @@ describe("updating from inside the app", () => {
     expect(installs).toHaveBeenCalledOnce();
   });
 
-  it("saves what is typed before it installs, and a save under way holds nothing up", async () => {
+  it("saves what is typed before it installs, but not while it has to wait, and stops at what can't be saved", async () => {
     const { user, store } = await found();
-    const settle = vi.fn(async () => store.setState({ saveState: { kind: "saved", at: 1 } }));
-    store.setState({ settle, saveState: { kind: "saving" } });
+    let text: string | null = "12";
+    const commit = vi.fn(async () => text);
+    store.getState().holdDraft(commit);
+    act(() => store.setState({ exporting: true }));
     await user.click(await screen.findByRole("button", { name: "Update" }));
     await act(async () => done());
-    expect(settle).toHaveBeenCalledBefore(installs);
+    // Half a number, typed while the export runs, stays in its field.
+    expect(commit).not.toHaveBeenCalled();
+    act(() => store.setState({ exporting: false }));
+    await user.click(screen.getByRole("button", { name: "Restart now" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Not installed yet. “12” can’t be saved as it is.");
+    expect(installs).not.toHaveBeenCalled();
+    text = null;
+    await user.click(screen.getByRole("button", { name: "Restart now" }));
+    expect(commit).toHaveBeenCalledBefore(installs);
     expect(installs).toHaveBeenCalledOnce();
+  });
+
+  it("asks someone who went on working, but not someone who only looks at the update", async () => {
+    const { user, store } = await found();
+    await user.click(await screen.findByRole("button", { name: "Update" }));
+    await user.click(screen.getByRole("progressbar"));
+    await user.keyboard("{Escape}");
+    await act(async () => done());
+    expect(installs).toHaveBeenCalledOnce();
+    installs.mockClear();
+    act(() => useUpdates.setState({ step: null }));
+    act(() => store.getState().openSettings("about"));
+    await user.click(await screen.findByRole("button", { name: "Update" }));
+    await user.keyboard("a");
+    await act(async () => done());
+    expect(installs).not.toHaveBeenCalled();
+    expect(useUpdates.getState().step).toEqual({ version: NEXT, at: "ready" });
+  });
+
+  it("asks when a message in the chat isn't sent: nothing keeps it", async () => {
+    const { user, store } = await found();
+    await act(() => store.getState().openProject("p-walkthrough"));
+    act(() => store.getState().setDraft("Make the title"));
+    await user.click(await screen.findByRole("button", { name: "Update" }));
+    await act(async () => done());
+    expect(installs).not.toHaveBeenCalled();
+    expect(screen.getByText(/You haven’t sent your message in the chat yet/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Restart now" }));
+    expect(installs).toHaveBeenCalledOnce();
+  });
+
+  it("goes back to asking when the last changes take too long to be saved", async () => {
+    const { store } = await found();
+    vi.useFakeTimers();
+    store.getState().holdDraft(() => new Promise(() => {}));
+    act(() => useUpdates.setState({ step: { version: NEXT, at: "ready" } }));
+    act(() => screen.getByRole("button", { name: "Restart now" }).click());
+    await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
+    expect(screen.getByRole("alert")).toHaveTextContent("Your last change isn’t saved yet.");
+    expect(installs).not.toHaveBeenCalled();
+  });
+
+  it("isn't confused by a download that was stopped, when another began", async () => {
+    const { user } = await found();
+    await user.click(await screen.findByRole("button", { name: "Update" }));
+    const late = fails;
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+    await user.click(screen.getByRole("button", { name: "Update" }));
+    await act(async () => late("stopped"));
+    expect(useUpdates.getState().step?.at).toBe("loading");
+  });
+
+  it("goes on with the version it began with, and starts anew with the next one", async () => {
+    const { user } = await found();
+    await user.click(await screen.findByRole("button", { name: "Update" }));
+    act(() => useUpdates.setState({ step: { version: NEXT, at: "ready" } }));
+    answer(release("v99.2.0"));
+    await act(() => look());
+    expect(screen.getByRole("region", { name: `Tomada ${NEXT}` })).toHaveTextContent("Downloaded.");
+    act(() => useUpdates.setState({ step: { version: NEXT, at: "failed", why: "offline" } }));
+    const next = screen.getByRole("region", { name: "Tomada 99.2.0" });
+    expect(next).not.toHaveTextContent("broke off");
+    expect(screen.getByRole("button", { name: "Update" })).toBeInTheDocument();
+  });
+
+  it("tells a full disk from a refusal", async () => {
+    installs.mockRejectedValue("full");
+    const { user } = await found();
+    await user.click(await screen.findByRole("button", { name: "Update" }));
+    await act(async () => done());
+    expect(await screen.findByRole("alert")).toHaveTextContent("There isn’t enough room on the disk");
+    expect(screen.queryByRole("button", { name: "Download the installer" })).toBeNull();
   });
 
   it("says plainly when Windows doesn't start the installer, and keeps the download", async () => {
@@ -211,6 +292,7 @@ describe("updating from inside the app", () => {
     await user.click(await screen.findByRole("button", { name: "Update" }));
     await act(async () => done());
     expect(await screen.findByText(/Windows didn’t let Tomada install it/)).toHaveTextContent("Smart App Control");
+    expect(screen.getByRole("button", { name: "Download the installer" })).toBeInTheDocument();
     installs.mockResolvedValue(undefined);
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(installs).toHaveBeenCalledTimes(2);
@@ -274,6 +356,13 @@ describe("the button in the top bar", () => {
     act(restartUpdates);
     expect(screen.getByRole("button", { name: "Update" })).toBeInTheDocument();
     vi.mocked(Date.now).mockRestore();
+    // Also after the browser was sent for it, and the card says what to do.
+    await user.click(screen.getByRole("button", { name: "Update" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("close Tomada, open the installer");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: /^Not now/ }));
+    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+    expect(useUpdates.getState().step).toBeNull();
     act(() => later(NEXT));
     expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
     answer(release("v99.2.0"));

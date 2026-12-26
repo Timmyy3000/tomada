@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Update with one press.** When a newer Tomada is out, **Update** is in the top bar at Home and in your project. Tomada downloads it, checks that we made it, installs it and opens again with your project. It waits for an export, your agent or a change that isn't saved yet. Where Tomada can't do it itself, as on a Mac, your browser downloads the installer straight away and Tomada says what to do next. See [updates](docs/updates.md).
+- **Update with one press.** When a newer Tomada is out, **Update** is in the top bar at Home and in your project. Tomada downloads it, checks that we made it, installs it and opens again with your project. It waits for an export, your agent or files being added, and asks first if you go on working. Where Tomada can't do it itself, as on a Mac, your browser downloads the installer straight away and Tomada says what to do next. See [updates](docs/updates.md).
 
 ## 0.8.0 (26 December 2026)
 

@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useState, type MouseEvent } from "react";
 import { Button } from "../../components/Button";
 import { isMac } from "../../platform";
 import { useEditor, useEditorApi } from "../../state/store";
-import { byHand, dropUpdate, install, update, useUpdates, type Way } from "./updates";
+import { byHand, dropUpdate, install, later, update, useUpdates, type Way } from "./updates";
 import styles from "./SettingsDialog.module.css";
 
 const TROUBLE = {
@@ -10,34 +10,53 @@ const TROUBLE = {
   missing: "Tomada couldn’t get this version by itself. Nothing was changed. You can download the installer and open it yourself.",
   // Not by the browser either: what isn't ours here isn't ours there.
   wrong: "The download isn’t the file we made, so Tomada threw it away. Nothing was changed. Try again later. If it stays like this, please tell us with Help > Report a problem.",
+  refused: "Windows didn’t let Tomada install it. That can be Smart App Control, or a rule on this PC, because Tomada isn’t signed yet. Nothing was changed. You can keep using this version.",
+  full: "There isn’t enough room on the disk to install it. Nothing was changed. Make some room, then try again.",
 };
 const NEXT = isMac
-  ? "Your browser downloads Tomada. Open the file and drag Tomada onto Applications, in place of the old one. The first time you open it, allow it again in System Settings > Privacy & Security."
-  : "Your browser downloads the installer. Open it when it’s there and follow its steps. If Windows warns you, choose More info, then Run anyway.";
+  ? "Your browser downloads Tomada. When it’s there, close Tomada, open the file and drag Tomada onto Applications, in place of the old one. If macOS stops it, allow it in System Settings > Privacy & Security."
+  : "Your browser downloads the installer. When it’s there, close Tomada, open the installer and follow its steps. If Windows warns you, choose More info, then Run anyway.";
 
-/** What an update does before it closes the app, and has to ask first. */
+/** What the project's side has to say before Tomada closes. */
 export function useWay(): Way {
   const api = useEditorApi();
-  return { settle: () => api.getState().settle(), busy: () => api.getState().busyWith() };
+  return { settle: () => api.getState().settle(), busy: () => api.getState().busyWith(), unsent: () => api.getState().unsent() };
 }
 
-/** Begins an update to `version`: Tomada's own, or by the browser where it can't. `trouble` hears when that has none. */
-export function useBegin(version: string): (trouble: (words: string) => void) => void {
+/** Begins an update to `version`: Tomada's own, or by the browser where it can't. `trouble` hears why that has none, or null. */
+export function useBegin(version: string): (trouble: (words: string | null) => void) => void {
   const possible = useUpdates((s) => s.possible);
   const way = useWay();
-  return (trouble) => void (possible ? update(version, way) : byHand(version)).catch((e: Error) => trouble(e.message));
+  return (trouble) => {
+    trouble(null);
+    void (possible ? update(version, way) : byHand(version)).catch((e: Error) => trouble(e.message));
+  };
+}
+
+/** For what holds the card: a button that goes with its press leaves the keyboard here. On no button: the next key is nobody's yes. */
+export function keepFocus(e: MouseEvent<HTMLElement>): void {
+  const card = e.currentTarget;
+  setTimeout(() => card.isConnected && document.activeElement === document.body && card.focus());
 }
 
 /** An update to a newer version, all the way. In Settings and under the button in the top bar. */
 export function Updating({ version }: { version: string }) {
-  const step = useUpdates((s) => s.step);
+  const step = useUpdates((s) => (s.step?.version === version ? s.step : null));
   const way = useWay();
   const begin = useBegin(version);
   const [problem, setProblem] = useState<string | null>(null);
-  // Said again when an export, an agent's turn or a save begins or ends.
+  // Said again when an export, an agent's turn or an import begins or ends.
   const waits = useEditor((s) => s.busyWith());
+  const unsent = useEditor((s) => s.unsent());
+  const chats = useEditor((s) => s.chats.some((c) => c.messages.length > 0));
   const download = (words: string, variant?: "primary") => (
-    <Button variant={variant ?? "secondary"} onClick={() => void byHand(version).then(() => setProblem(null), (e: Error) => setProblem(e.message))}>
+    <Button
+      variant={variant ?? "secondary"}
+      onClick={() => {
+        setProblem(null);
+        void byHand(version).catch((e: Error) => setProblem(e.message));
+      }}
+    >
       {words}
     </Button>
   );
@@ -46,6 +65,7 @@ export function Updating({ version }: { version: string }) {
       {words}
     </p>
   );
+  const restart = `Tomada closes, installs it and opens again. Your projects and settings stay.${chats ? " Your chats start anew." : ""}`;
   if (problem)
     return (
       <>
@@ -56,9 +76,13 @@ export function Updating({ version }: { version: string }) {
   if (step?.at === "loading")
     return (
       <>
-        {said(`Downloading, ${step.percent}%`)}
+        {/* The number is the bar's to tell: read out as it changes, it would never stop. */}
+        <p>
+          <span role="status">Downloading</span>
+          <span aria-hidden>, {step.percent}%</span>
+        </p>
         <progress className={styles.progress} aria-label={`Downloading Tomada ${version}`} max={100} value={step.percent} />
-        <p>Then Tomada closes, installs it and opens again by itself.</p>
+        <p>Then Tomada closes, installs it and opens again by itself, or asks you first if you go on working.{chats ? " Your chats start anew." : ""}</p>
         <Button onClick={dropUpdate}>Stop</Button>
       </>
     );
@@ -66,19 +90,16 @@ export function Updating({ version }: { version: string }) {
   if (step?.at === "ready")
     return (
       <>
-        {said(
-          step.refused
-            ? "Windows didn’t let Tomada install it. That can be Smart App Control, or a rule on this PC, because Tomada isn’t signed yet. Nothing was changed. You can keep using this version."
-            : waits
-              ? `Downloaded. ${waits}`
-              : "Downloaded. Tomada closes, installs it and opens again. Your projects and settings stay.",
-        )}
+        {step.trouble && said(TROUBLE[step.trouble], true)}
+        {step.left && said(`Not installed yet. ${step.left}`, true)}
+        {waits ? said(`Downloaded. ${waits}`) : !step.trouble && !step.left && said(`Downloaded. ${unsent ?? restart}`)}
         <div className={styles.acts}>
           <Button variant="primary" disabled={!!waits} onClick={() => void install(way)}>
-            {step.refused ? "Try again" : "Restart now"}
+            {step.trouble ? "Try again" : "Restart now"}
           </Button>
-          <Button onClick={dropUpdate}>Not now</Button>
+          <Button onClick={() => later(version)}>Not now</Button>
         </div>
+        {step.trouble === "refused" && download("Download the installer")}
       </>
     );
   if (step?.at === "byhand")

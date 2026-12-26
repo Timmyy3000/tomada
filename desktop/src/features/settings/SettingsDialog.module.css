@@ -108,6 +108,7 @@
 .release p { margin: 0; color: var(--color-text-muted); }
 .release button { flex: none; }
 /* An update on its way: what it does now, and what the person can do. */
+.way:focus { outline: none; }
 .way { display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-8); max-width: 300px; }
 .way p { text-align: right; }
 .acts { display: flex; gap: var(--space-8); }

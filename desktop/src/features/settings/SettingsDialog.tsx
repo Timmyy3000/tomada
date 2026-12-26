@@ -23,8 +23,8 @@ import { relativeDay } from "../home/homeLogic";
 import { Monitoring } from "./Monitoring";
 import { PALETTES, SWATCHES, TILES } from "./palettes";
 import { openChatSetup } from "../chat-setup/store";
-import { look, setAuto, useDailyLook, useNewer, useUpdates } from "./updates";
-import { Updating } from "./Updating";
+import { look, setAuto, useDailyLook, useNewer, useShown, useUpdates } from "./updates";
+import { keepFocus, Updating } from "./Updating";
 import styles from "./SettingsDialog.module.css";
 
 /** Ctrl+, (Cmd+, on a Mac) opens Settings, unless another dialog is open. */
@@ -239,7 +239,7 @@ function LookButton() {
 
 /** The newer version that is out, and whether Tomada looks for one by itself. */
 function NewVersion() {
-  const newer = useNewer();
+  const newer = useShown();
   const before = useUpdates((s) => s.before);
   const open = (asked: Promise<void>) => void asked.then(() => setProblem(null), (e: Error) => setProblem(e.message));
   const auto = useUpdates((s) => s.auto);
@@ -262,7 +262,7 @@ function NewVersion() {
               </p>
             )}
           </div>
-          <div className={styles.way}>
+          <div className={styles.way} data-update="" tabIndex={-1} onClick={keepFocus}>
             <Updating version={newer.version} />
           </div>
         </section>

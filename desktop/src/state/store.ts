@@ -394,12 +394,14 @@ export interface EditorActions {
   edit(op: EditOp, label: string, undoLabel?: string, project?: Id): Promise<boolean>;
   /** The same for a field that says itself why it wasn't taken, and keeps what was typed: null once it is saved. `project`: the one it was typed in; it is saved into no other. */
   tryEdit(op: EditOp, label: string, undoLabel?: string, project?: Id): Promise<string | null>;
-  /** Keeps a field's typed text in mind until `release`: settle() saves it. */
-  holdDraft(commit: () => Promise<void>): () => void;
-  /** Saves what is typed and waits for every edit under way: the app is closing. */
-  settle(): Promise<void>;
+  /** Keeps a field's typed text in mind until `release`: settle() saves it. `commit` says what it couldn't save, or null. */
+  holdDraft(commit: () => Promise<string | null>): () => void;
+  /** Saves what is typed and waits for every edit under way: the app is closing. Says what can't be saved as it is, or null. */
+  settle(): Promise<string | null>;
   /** What closing Tomada now would cut off, in a sentence; null when nothing. */
   busyWith(): string | null;
+  /** What nobody could bring back after closing Tomada, in a sentence; null when nothing. */
+  unsent(): string | null;
   /** Edits still on their way to the project file. */
   editsWaiting(): number;
   /** What puts these text and graphics layers back as they looked before the first change by hand since the project was opened; null when nothing does. */
@@ -610,7 +612,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     const solid = new Map<Id, number>();
     let waiting = 0;
     let choosing = false;
-    const drafts = new Set<() => Promise<void>>();
+    const drafts = new Set<() => Promise<string | null>>();
+    /** Imports under way: files being copied in, or being chosen. */
+    let adding = 0;
+    const whileAdding = <T>(run: Promise<T>): Promise<T> => {
+      adding++;
+      return run.finally(() => adding--);
+    };
     /** Stops the export running now, when the client can cancel one. */
     let exportAbort: AbortController | null = null;
     let captionAbort: AbortController | null = null;
@@ -1373,7 +1381,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       importFiles: async (files) => {
         const p = get().project;
         if (!p) return null;
-        return mergeImport(p.id, await client.importFiles(p.id, files));
+        return mergeImport(p.id, await whileAdding(client.importFiles(p.id, files)));
       },
       nativeImport: () => client.pickAndImport !== undefined,
       importDroppedPaths: async (paths) => {
@@ -1384,7 +1392,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           return mergeImport(p.id, { imported: [], rejected: paths.map((path) => ({ name: path.split(/[\\/]/).pop() || path, reason })) });
         }
         try {
-          return mergeImport(p.id, await client.importDroppedPaths(p.id, paths));
+          return mergeImport(p.id, await whileAdding(client.importDroppedPaths(p.id, paths)));
         } catch (e) {
           return mergeImport(p.id, { imported: [], rejected: [{ name: "Import", reason: (e as Error).message }] });
         }
@@ -1446,7 +1454,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       pickAndImport: async () => {
         const p = get().project;
         if (!p || !client.pickAndImport) return null;
-        const result = await client.pickAndImport(p.id);
+        const result = await whileAdding(client.pickAndImport(p.id));
         return result && mergeImport(p.id, result);
       },
 
@@ -1463,8 +1471,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         return () => void drafts.delete(commit);
       },
       settle: async () => {
-        await Promise.all([...drafts].map((commit) => commit()));
+        const left = await Promise.all([...drafts].map((commit) => commit()));
         await serial(async () => {});
+        return left.find((text) => text !== null) ?? null;
       },
       busyWith: () => {
         const s = get();
@@ -1473,9 +1482,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (s.projectCopy?.status === "running") return "It waits until your project is copied.";
         if (chats.some((c) => agentWorking(c.messages))) return "It waits until the chat is done.";
         if (s.captionJob?.status === "running") return "It waits until your captions are done.";
-        if (s.saveState.kind === "saving") return "It waits until your last change is saved.";
-        if (s.saveState.kind === "failed") return "Your last change isn’t saved yet. Save it or undo it first.";
+        // Home says itself what it does: a project being made from files, or opened.
+        if (adding) return "It waits until your files are added.";
+        if (s.busy) return "It waits until your project is open.";
         return null;
+      },
+      unsent: () => {
+        const chats = [...get().chats, ...[...rooms.values()].flatMap((r) => r.chats)];
+        return chats.some((c) => c.draft.trim() || c.draftReferences.length) ? "You haven’t sent your message in the chat yet. A restart clears it." : null;
       },
       layersBack: (layers) => hand.back(layers),
       saveSettings: (patch) => {

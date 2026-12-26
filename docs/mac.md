@@ -33,7 +33,7 @@ On GitHub's test machines with macOS 26 and 27 the live preview showed no pictur
 
 ## Known not to work
 
-- Tomada can't install a new version by itself. **Update** in the top bar downloads it. Drag it onto **Applications**, in place of the old one, and allow it again.
+- Tomada can't install a new version by itself. **Update** in the top bar downloads it. Close Tomada, drag the new one onto **Applications**, in place of the old one, and allow it again.
 - There is no version for Intel Macs.
 - If dragging Tomada onto **Applications** does nothing, select Tomada in the window, press Command-C, open your Applications folder and press Command-V.
 - **Settings** has no **Monitoring** page.

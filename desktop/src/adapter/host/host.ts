@@ -154,7 +154,7 @@ export const openPage = (name: Page): Promise<void> => ask("open_page", { name }
 export const chatProgram = (provider: "claude" | "codex"): Promise<ChatProgram> => ask("chat_program", { provider });
 
 /** Why an update from inside the app didn't work (src-tauri/src/update.rs). */
-export type UpdateProblem = "offline" | "missing" | "wrong" | "refused" | "stopped";
+export type UpdateProblem = "offline" | "missing" | "wrong" | "refused" | "full" | "stopped";
 /** Whether this Tomada can update itself: an installed one that knows whose signature to ask for. */
 export const updatePossible = (): Promise<boolean> => (isTauri() ? invoke<boolean>("update_possible").catch(() => false) : Promise.resolve(false));
 /** Downloads the installer of a version and checks it. Rejects with an UpdateProblem. Nothing is installed yet. */

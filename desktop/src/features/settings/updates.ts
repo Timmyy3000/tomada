@@ -18,6 +18,8 @@ const AFTER_START = 15_000;
 /** A Tomada left open for days asks itself this often whether it is time. */
 const HOUR = 60 * 60 * 1000;
 const PATIENCE = 10_000;
+/** The last changes have this long to be saved before a restart (ms). */
+const SAVING = 10_000;
 /** Put off, a version is offered in the top bar again after this long (ms). Settings has it all the time. */
 const LATER = 7 * DAY;
 const KEYS = { auto: "tomada.updates.auto", last: "tomada.updates.last", later: "tomada.updates.later" };
@@ -47,17 +49,24 @@ interface Updates {
 }
 export type Step = { version: string } & (
   | { at: "loading"; percent: number }
-  /** Here and checked, but something is under way, or was: then the person says when. */
-  | { at: "ready"; refused?: true }
+  /**
+   * Here and checked, and the person says when: something is under way, or they went on working. `left`: what couldn't
+   * be saved. `trouble`: Windows didn't start it, or there is no room for it.
+   */
+  | { at: "ready"; left?: string; trouble?: "refused" | "full" }
   | { at: "installing" }
-  | { at: "failed"; why: Exclude<UpdateProblem, "refused" | "stopped"> }
+  | { at: "failed"; why: "offline" | "missing" | "wrong" }
   /** The browser downloads the installer, and the person opens it. */
   | { at: "byhand" }
 );
-/** `settle` saves what is typed and under way; `busy` says what must end first, asked again after it. */
+/** What the project's side has to say before Tomada closes (state/store.ts). */
 export interface Way {
-  settle: () => Promise<void>;
+  /** Saves what is typed and under way, and says what can't be saved. */
+  settle: () => Promise<string | null>;
+  /** What must end first. */
   busy: () => string | null;
+  /** What a restart would lose for good. */
+  unsent: () => string | null;
 }
 
 const read = (key: string): string | null => {
@@ -144,14 +153,26 @@ const { getState: get, setState: set } = useUpdates;
 /** The newer version that is out, or null. */
 export const useNewer = (): Release | null => useUpdates((s) => (s.newest && isNewer(s.newest.version, own) ? s.newest : null));
 
-/** The version the top bar offers: the newer one, unless it was put off. One on its way is always there. */
-export function useOffer(): Release | null {
+/** Downloading, or here to be installed: Tomada's own business until it is done or dropped. */
+const underWay = (step: Step | null): boolean => !!step && step.at !== "failed" && step.at !== "byhand";
+
+/** The version to show: the one on its way, whatever GitHub says since, or else the newer one that is out. */
+export function useShown(): Release | null {
   const newer = useNewer();
-  const away = useUpdates((s) => s.step === null && s.later?.version === newer?.version && Date.now() < (s.later?.until ?? 0));
-  return away ? null : newer;
+  const going = useUpdates((s) => (underWay(s.step) ? s.step!.version : null));
+  return going && going !== newer?.version ? { version: going, says: "" } : newer;
 }
 
+/** The version the top bar offers: the same, unless it was put off. */
+export function useOffer(): Release | null {
+  const shown = useShown();
+  const away = useUpdates((s) => !underWay(s.step) && s.later?.version === shown?.version && Date.now() < (s.later?.until ?? 0));
+  return away ? null : shown;
+}
+
+/** Not now: what was downloaded goes, and the top bar offers it again after a while. */
 export function later(version: string): void {
+  dropUpdate();
   const until = Date.now() + LATER;
   set({ later: { version, until } });
   keep(KEYS.later, JSON.stringify({ version, until }));
@@ -215,12 +236,31 @@ export async function byHand(version: string): Promise<void> {
   set({ step: { version, at: "byhand" } });
 }
 
-/** All of an update, at the person's one word: downloads the installer of `version`, checks it and installs it. */
+/** Counts the downloads: one that was stopped has nothing more to say. */
+let attempt = 0;
+
+/** Whether the person does anything else in Tomada from now on, until `end`. What they do with the update itself, or closing its card, doesn't count. */
+function watchWork(): { worked: () => boolean; end: () => void } {
+  let worked = false;
+  const on = (e: Event) => {
+    if ((e as KeyboardEvent).key !== "Escape" && !(e.target instanceof Element && e.target.closest("[data-update]"))) worked = true;
+  };
+  const kinds = ["pointerdown", "keydown", "drop"] as const;
+  for (const kind of kinds) window.addEventListener(kind, on, true);
+  return { worked: () => worked, end: () => kinds.forEach((kind) => window.removeEventListener(kind, on, true)) };
+}
+
+/**
+ * All of an update, at the person's one word: downloads the installer of `version`, checks it and installs it. Someone
+ * who went on working meanwhile is asked first, and so is someone with an unsent message.
+ */
 export async function update(version: string, way: Way): Promise<void> {
-  if (get().step && get().step!.at !== "failed") return;
+  if (underWay(get().step)) return;
+  const at = ++attempt;
   set({ step: { version, at: "loading", percent: 0 } });
   /** Whether it is still this one: stopped, it is nobody's. */
-  const mine = () => get().step?.version === version && get().step?.at === "loading";
+  const mine = () => at === attempt && get().step?.at === "loading";
+  const watch = watchWork();
   try {
     await updateDownload(version, (percent) => mine() && set({ step: { version, at: "loading", percent } }));
     if (!mine()) return;
@@ -229,12 +269,15 @@ export async function update(version: string, way: Way): Promise<void> {
     const why = e as UpdateProblem;
     if (mine()) set({ step: why === "stopped" ? null : { version, at: "failed", why: why === "offline" || why === "wrong" ? why : "missing" } });
     return;
+  } finally {
+    watch.end();
   }
-  await install(way);
+  if (!watch.worked() && !way.unsent()) await install(way);
 }
 
 /** Stops the download, or throws away what was downloaded. */
 export function dropUpdate(): void {
+  attempt++;
   set({ step: null });
   void updateStop().catch(() => {});
 }
@@ -242,14 +285,17 @@ export function dropUpdate(): void {
 /** Installs what was downloaded, which closes Tomada and opens it again. With something under way it stays "ready". */
 export async function install({ settle, busy }: Way): Promise<void> {
   const step = get().step;
+  // Asked before anything is saved: half a number typed while an export runs stays in its field.
   if (step?.at !== "ready") return;
+  if (busy()) return set({ step: { version: step.version, at: "ready" } });
   const { version } = step;
   set({ step: { version, at: "installing" } });
-  // What couldn't be saved is said by `busy`.
-  await settle().catch(() => {});
+  const slow = new Promise<"slow">((r) => setTimeout(() => r("slow"), SAVING));
+  const left = await Promise.race([settle(), slow]).catch(() => "slow" as const);
+  if (left !== null) return set({ step: { version, at: "ready", left: left === "slow" ? "Your last change isn’t saved yet." : `“${left}” can’t be saved as it is. Change it or clear it first.` } });
   if (busy()) return set({ step: { version, at: "ready" } });
-  // Still here afterwards: Windows didn't start it. The download is kept.
-  await updateInstall().catch(() => set({ step: { version, at: "ready", refused: true } }));
+  // Still here afterwards: it wasn't started. The download is kept.
+  await updateInstall().catch((why: UpdateProblem) => set({ step: { version, at: "ready", trouble: why === "full" ? "full" : "refused" } }));
 }
 
 /** For tests: as a new start would have it. */

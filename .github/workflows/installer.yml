@@ -212,6 +212,8 @@ jobs:
       # lzma (Tauri's default) 177 s and 126 MB.
       - name: Build the installer
         run: |
+          # That would have it ask somebody else's server for updates: for trials alone (src-tauri/src/update.rs).
+          if ($env:TOMADA_TEST_UPDATES) { throw "TOMADA_TEST_UPDATES is set: this build must not ship" }
           # An installer of another version may be in the restored cache.
           if (Test-Path src-tauri/target/release/bundle) { Remove-Item -Recurse -Force src-tauri/target/release/bundle }
           bunx tauri build --bundles nsis --config src-tauri/tauri.release.conf.json
@@ -328,7 +330,7 @@ jobs:
 
   # Signs the finished installer, so that installed Tomadas take it (docs/updates.md). The file itself stays as it is. The
   # key is in the environment "updates", where a person says yes first, and this is the only job that ever has it: it
-  # checks out two files, installs one pinned program and runs nothing else. Until UPDATES_SIGNED is set to "yes" in the
+  # checks out three files, installs one pinned program and runs nothing else. Until UPDATES_SIGNED is set to "yes" in the
   # repository's variables, releases go out without it.
   sign:
     needs: release-check
@@ -345,6 +347,7 @@ jobs:
           sparse-checkout: |
             /scripts/update_manifest.py
             /desktop/package.json
+            /desktop/src-tauri/tauri.conf.json
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
