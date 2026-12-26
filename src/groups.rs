@@ -788,7 +788,10 @@ pub(crate) fn judge(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<()
         Op::SetLayer {
             layer, group: Some(Some(_)), ..
         }
-        | Op::UpdatePath { layer, .. } => one(layer),
+        | Op::UpdatePath { layer, .. }
+        | Op::SetFigure { layer, .. }
+        | Op::SetKeyframes { layer: Some(layer), part: Some(_), .. }
+        | Op::SetKeyframes { layer: Some(layer), property: Animated::Pose, .. } => one(layer),
         Op::SetKeyframe {
             layer: Some(layer),
             property: Animated::Scale,
@@ -820,7 +823,7 @@ pub(crate) fn judge(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<()
             )));
         }
         if let Layer::Vector(v) = layer {
-            let same = serde_json::to_string(&(&v.svg, v.scale, &v.paths, own * outer)).expect("it serialises");
+            let same = serde_json::to_string(&(&v.svg, v.scale, &v.paths, own * outer, &v.figure)).expect("it serialises");
             if judged.insert(same) {
                 check
                     .place_vector(v, outer)

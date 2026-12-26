@@ -518,6 +518,8 @@ impl From<KeyValue> for ParamValue {
             KeyValue::Number(v) => ParamValue::Number(v),
             KeyValue::Point { x, y } => ParamValue::Point { x, y },
             KeyValue::Color(c) => ParamValue::Color(c),
+            // Refused where the key is read.
+            KeyValue::Name(_) => ParamValue::Number(f64::NAN),
         }
     }
 }
