@@ -11,6 +11,7 @@ const BIN = env("TOMADA_MCP");
 interface Fs {
   mkdtemp(prefix: string): Promise<string>;
   realpath(p: string): Promise<string>;
+  mkdir(p: string): Promise<void>;
 }
 
 describe.skipIf(!BIN)("made sounds in the engine (TOMADA_MCP)", { timeout: 60_000 }, () => {
@@ -21,6 +22,8 @@ describe.skipIf(!BIN)("made sounds in the engine (TOMADA_MCP)", { timeout: 60_00
     const fs = await nodeModule<Fs>("node:fs/promises");
     const os = await nodeModule<{ tmpdir(): string }>("node:os");
     const root = await fs.realpath(await fs.mkdtemp(`${os.tmpdir()}/tomada-sounds-`));
+    // As the app makes it before an export.
+    await fs.mkdir(`${root}/exports`);
     const t = await spawnEngine(BIN!, root);
     procs.push(t);
     const client = new EngineClient(t, root, { mediaPresent: async () => true, now: () => 1 });
