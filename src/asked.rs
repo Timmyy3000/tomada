@@ -37,10 +37,55 @@ pub(crate) fn own_names(mut op: Value) -> std::result::Result<Value, String> {
     Ok(op)
 }
 
+/// A moment written where a time goes, `{ "moment": .., "offset": .. }`, in the
+/// field that says what the time hangs on. The time itself is worked out later.
+fn moments(mut op: Value) -> std::result::Result<Value, String> {
+    let name = op.get("op").and_then(Value::as_str).unwrap_or_default().to_string();
+    let Some(fields) = op.as_object_mut() else { return Ok(op) };
+    match name.as_str() {
+        "set_keyframe" => hangs(fields, "at", "on"),
+        "set_layer" | "add_text" | "add_vector" => hangs(fields, "start", "start_on"),
+        "set_keyframes" => {
+            let whole = fields.remove("on").filter(|v| !v.is_null());
+            for key in fields.get_mut("keys").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+                hangs(key, "at", "on");
+                let Some(on) = &whole else { continue };
+                if key.contains_key("on") {
+                    return Err("set_keyframes has on for all its keys, so each key's at is seconds from that moment; leave on out to hang keys on moments of their own".into());
+                }
+                // Its keys count from the moment.
+                let time = |v: Option<&Value>| serde_json::from_value::<Time>(v.cloned().unwrap_or(Value::from(0))).map_err(|e| e.to_string());
+                let mut tie = on.clone();
+                let from = time(on.get("offset"))?.plus(time(Some(key.get("at").ok_or("each key needs at")?))?).map_err(|e| e.message)?;
+                tie.as_object_mut().ok_or("on is a moment: { \"moment\": .., \"offset\": .. }")?.insert("offset".into(), Value::from(from.to_string()));
+                key.insert("on".into(), tie);
+                key.insert("at".into(), Value::from(0));
+            }
+        }
+        "set_group" | "add_effect" => {
+            let lanes = fields.get_mut("keyframes").and_then(Value::as_array_mut).into_iter().flatten();
+            for key in lanes.filter_map(|l| l.get_mut("keys")?.as_array_mut()).flatten().filter_map(Value::as_object_mut) {
+                hangs(key, "at", "on");
+            }
+        }
+        _ => {}
+    }
+    Ok(op)
+}
+
+fn hangs(of: &mut serde_json::Map<String, Value>, time: &str, on: &str) {
+    if of.get(time).is_some_and(|v| v.get("moment").is_some()) {
+        let tie = of.insert(time.into(), Value::from(0)).unwrap_or_default();
+        of.insert(on.into(), tie);
+    } else if of.get(on).is_some_and(|v| !v.is_null()) {
+        of.entry(time).or_insert(Value::from(0));
+    }
+}
+
 /// The operations of a call.
 pub(crate) fn ops<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<Vec<Op>, D::Error> {
     use serde::de::Error as _;
-    let op = |v: Value| own_names(v).and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())).map_err(D::Error::custom);
+    let op = |v: Value| own_names(v).and_then(moments).and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())).map_err(D::Error::custom);
     Vec::<Value>::deserialize(from)?.into_iter().map(op).collect()
 }
 

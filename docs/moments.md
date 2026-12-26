@@ -1,0 +1,54 @@
+# Moments
+
+**Contract 0.62.0.** A moment is a name for a time, with what it follows. Keyframes and the start of a layer can hang on it, and go along when it moves.
+
+A voice says "explosion". On that word a line of text appears, the picture shakes and the music dips. Then the take is replaced by one with a longer pause, and everything still lands on the word. One undo takes all of it back.
+
+```json
+{ "op": "set_moment", "id": "boom", "word": "explosion", "clip": "voice" }
+{ "op": "set_layer", "layer": "title", "start": { "moment": "boom" } }
+{ "op": "set_keyframes", "clip": "shot", "property": "position", "on": { "moment": "boom" }, "keys": [
+  { "at": 0, "value": { "x": 960, "y": 540 } }, { "at": "1/25", "value": { "x": 990, "y": 540 } }, { "at": "2/25", "value": { "x": 960, "y": 540 } }] }
+{ "op": "set_keyframes", "clip": "music", "property": "gain", "keys": [
+  { "at": { "moment": "boom", "offset": "-1/10" }, "value": 0 }, { "at": { "moment": "boom" }, "value": -12 }] }
+```
+
+## What a moment follows
+
+| `set_moment` with | It is |
+| --- | --- |
+| `word`, and if needed `clip`, `nth` from 0, `edge` | the start of a word, or its end with `"edge": "end"`. [Transcribe](speech.md) the file first |
+| `clip` and `source` | a place in the clip's file, in seconds of the file |
+| `clip` and `edge` | where the clip starts or ends |
+| `at` | a time of the film. It follows nothing |
+
+A word that is said more than once is refused with all its places: say which with `nth`. The same `id` again gives the name to another time, and what hangs on it goes there.
+
+## What hangs on it
+
+Wherever these take a time, `{ "moment": .., "offset": .. }` may stand instead. `offset` is seconds after the moment, below zero before it.
+
+- `at` of a key, in `set_keyframe`, `set_keyframes`, `set_group` and `add_effect`. `on` in `set_keyframes` hangs all its keys at once: each `at` then counts from the moment.
+- `start` of a layer, in `set_layer`, `add_text` and `add_vector`.
+
+The state has both: the exact time where it always was, and beside it what it hangs on, as `on` in a key and `start_on` in a layer. When a key has both, `on` counts.
+
+**Changed by hand,** with `set_layer` or `move_keyframe`, a time stays on its moment at the new distance. `start_on: null` takes a layer off it. Keys come off it when `set_keyframes` sets them without `on`. `remove_moment` takes the name away, and everything stays where it is.
+
+## When it moves
+
+At the end of every edit each moment is looked for once, and what hangs on it is put where it says, in the same revision. What came of it is stored. Nothing is looked for while a frame is drawn, so a frame is the same in any order and after a restart, and undo brings back exactly what was.
+
+- **Moved, trimmed, split, slower, ramped:** the moment stays on its word or place, wherever that is played now.
+- **Another take:** when the file is no longer on the timeline, the word is looked for in the clip with the same id, or else on the same track. Of several, it is the one with the same words beside it.
+- **Lost:** when the word was cut out, was not found, or fits at several places, the moment stays where it was, with `lost` in the state, and the edit's notes say why. It never guesses. It is found again when an edit brings the word back, or after the new file was transcribed, with the next edit.
+- **Time taken out** with `take_out` or `speech_tighten`: a moment that follows nothing moves up like the layers.
+- **Locked:** an edit that would move a locked layer or clip key is refused.
+- **Keys that go past others** of the same property are put in order, and the notes say so. Two never share one time: the one that hangs steps aside by a millionth of a second.
+- **Groups:** a group moved without the voice in it doesn't take its hanging times along; they stay on the moment.
+
+A key's time is a fraction with a denominator of at most 1,000,000. A finer one is rounded to the nearest.
+
+An engine before 0.62.0 answers `newer_format` to a project that has used moments. One that hasn't is stored as before.
+
+**Not yet:** the start of a clip, captions, the end of a layer, and the length of a held frame can't hang on a moment.

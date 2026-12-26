@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{AssetKind, Captions, CaptionStyle, CaptionStyleField, Cue, CueStyle, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Animated, EffectParam, KeyValue, Keyframe, Keyframes, MAX_KEYS, Transition, TransitionKind};
+use crate::contract::{Tie, AssetKind, Captions, CaptionStyle, CaptionStyleField, Cue, CueStyle, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Animated, EffectParam, KeyValue, Keyframe, Keyframes, MAX_KEYS, Transition, TransitionKind};
 use crate::effects::file::Manifest;
 use crate::effects::stored;
 use crate::motion::rig;
@@ -428,8 +428,8 @@ fn validate_motion(state: &State, motion: &Option<Motion>, kind: LayerKind) -> R
 }
 
 /// The time of its own and the place a layer is added with.
-fn staged(state: &State, start: Time, duration: Option<Time>, below_track: Option<u32>, group: &Option<String>) -> Result<Staging> {
-    let staging = Staging { start, duration, below_track, group: group.clone(), ..Default::default() };
+fn staged(state: &State, (start, start_on): (Time, &Option<Tie>), duration: Option<Time>, below_track: Option<u32>, group: &Option<String>) -> Result<Staging> {
+    let staging = Staging { start, start_on: start_on.clone(), duration, below_track, group: group.clone(), ..Default::default() };
     if (staging.timed() || below_track.is_some()) && state.timeline.is_none() {
         return Err(invalid("a layer's start, duration and below_track need a timeline, and this project has none. Create the project with frame_rate"));
     }
@@ -456,6 +456,7 @@ fn add_text_op(t: &Text, index: usize) -> Op {
         ranges: t.ranges.clone(),
         motion: t.motion.clone(),
         start: t.staging.start,
+        start_on: t.staging.start_on.clone(),
         duration: t.staging.duration,
         below_track: t.staging.below_track,
         group: t.staging.group.clone(),
@@ -463,7 +464,7 @@ fn add_text_op(t: &Text, index: usize) -> Op {
 }
 
 fn add_vector_op(v: &Vector, index: usize) -> Op {
-    Op::AddVector { id: Some(v.id.clone()), index: Some(index), svg: v.svg.clone(), path: None, fill: None, x: v.x, y: v.y, scale: v.scale, opacity: v.opacity, paths: v.paths.clone(), motion: v.motion.clone(), start: v.staging.start, duration: v.staging.duration, below_track: v.staging.below_track, group: v.staging.group.clone() }
+    Op::AddVector { id: Some(v.id.clone()), index: Some(index), svg: v.svg.clone(), path: None, fill: None, x: v.x, y: v.y, scale: v.scale, opacity: v.opacity, paths: v.paths.clone(), motion: v.motion.clone(), start: v.staging.start, start_on: v.staging.start_on.clone(), duration: v.staging.duration, below_track: v.staging.below_track, group: v.staging.group.clone() }
 }
 
 pub const MAX_TRACK: u32 = 63;
@@ -1394,7 +1395,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             };
             Ok((op.clone(), inverse))
         }
-        Op::AddText { id, index, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges, number, word_times, motion, start, duration, below_track, group } => {
+        Op::AddText { id, index, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges, number, word_times, motion, start, start_on, duration, below_track, group } => {
             let (id, index) = new_layer_id(state, id, "text", rev, index_in_batch, index)?;
             validate_motion(state, motion, LayerKind::Text)?;
             let mut t = Text {
@@ -1415,7 +1416,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 motion: motion.clone(),
                 number: *number,
                 word_times: word_times.clone(),
-                staging: staged(state, *start, *duration, *below_track, group)?,
+                staging: staged(state, (*start, start_on), *duration, *below_track, group)?,
             };
             sort_ranges(&mut t.ranges);
             validate_text(&t, check)?;
@@ -1542,10 +1543,10 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             Ok((op.clone(), Op::SetRange { layer: layer.clone(), range: r.id, start: r.start, end: r.end }))
         }
         Op::AddVector { path, fill, .. } if path.is_some() || fill.is_some() => Err(invalid("a path is made into an SVG of the project before it is added")),
-        Op::AddVector { id, index, svg, path: _, fill: _, x, y, scale, opacity, paths, motion, start, duration, below_track, group } => {
+        Op::AddVector { id, index, svg, path: _, fill: _, x, y, scale, opacity, paths, motion, start, start_on, duration, below_track, group } => {
             let (id, index) = new_layer_id(state, id, "vector", rev, index_in_batch, index)?;
             validate_motion(state, motion, LayerKind::Vector)?;
-            let v = Vector { kind: VectorKind::Vector, id: id.clone(), svg: svg.clone(), x: *x, y: *y, scale: *scale, opacity: *opacity, paths: paths.clone(), motion: motion.clone(), staging: staged(state, *start, *duration, *below_track, group)? };
+            let v = Vector { kind: VectorKind::Vector, id: id.clone(), svg: svg.clone(), x: *x, y: *y, scale: *scale, opacity: *opacity, paths: paths.clone(), motion: motion.clone(), staging: staged(state, (*start, start_on), *duration, *below_track, group)? };
             validate_vector(&v, check)?;
             let stored = add_vector_op(&v, index);
             let layer = Layer::Vector(v);
@@ -2361,19 +2362,19 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             };
             Ok((done, inverse))
         }
-        Op::SetKeyframe { clip: Some(clip), layer: _, property, effect, param, at, value, ease } => {
+        Op::SetKeyframe { clip: Some(clip), layer: _, property, effect, param, at, value, ease, on } => {
             let tl = timeline(state)?;
             let i = find_clip(tl, clip)?;
             let c = &mut tl.clips[i];
             let lane = lane_of(c, *property, effect, param)?;
             let value = value.map(|v| valid_key_value(*property, lane.2, v)).transpose()?;
-            let existing = find_lane(c, &lane).and_then(|l| c.keyframes[l].keys.iter().find(|k| k.at == *at).copied());
-            let new = match existing {
+            let existing = find_lane(c, &lane).and_then(|l| c.keyframes[l].keys.iter().find(|k| k.at == *at).cloned());
+            let new = match &existing {
                 Some(k) => {
-                    if value.is_none() && ease.is_none() {
+                    if value.is_none() && ease.is_none() && on.is_none() {
                         return Err(invalid("set_keyframe on a key that exists needs value or ease"));
                     }
-                    Keyframe { at: *at, value: value.unwrap_or(k.value), ease: ease.unwrap_or(k.ease) }
+                    Keyframe { at: *at, value: value.unwrap_or(k.value), ease: ease.unwrap_or(k.ease), on: on.clone().or_else(|| k.on.clone()) }
                 }
                 None => {
                     let value = value.ok_or_else(|| invalid(format!("there is no key at {at} s; a new key needs a value")))?;
@@ -2383,10 +2384,10 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     if check.is_some() {
                         valid_key_time(*at)?;
                     }
-                    Keyframe { at: *at, value, ease: ease.unwrap_or_default() }
+                    Keyframe { at: *at, value, ease: ease.unwrap_or_default(), on: on.clone() }
                 }
             };
-            if existing == Some(new) {
+            if existing.as_ref() == Some(&new) {
                 return Err(invalid("set_keyframe changes nothing"));
             }
             let l = match find_lane(c, &lane) {
@@ -2398,12 +2399,12 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             };
             let keys = &mut c.keyframes[l].keys;
             keys.retain(|k| k.at != *at);
-            keys.push(new);
+            keys.push(new.clone());
             keys.sort_by(|a, b| a.at.cmp(&b.at));
             sort_lanes(c);
             valid_keyframes(c)?;
             valid_effects(c)?;
-            let whole = |k: Keyframe| Op::SetKeyframe { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1.clone(), param: lane.2, at: k.at, value: Some(k.value), ease: Some(k.ease) };
+            let whole = |k: Keyframe| Op::SetKeyframe { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1.clone(), param: lane.2, at: k.at, value: Some(k.value), ease: Some(k.ease), on: k.on };
             let inverse = match existing {
                 Some(k) => whole(k),
                 None => Op::RemoveKeyframe { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1.clone(), param: lane.2, at: *at },
@@ -2447,7 +2448,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if keys.is_empty() {
                 c.keyframes.remove(l);
             }
-            let inverse = Op::SetKeyframe { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1.clone(), param: lane.2, at: k.at, value: Some(k.value), ease: Some(k.ease) };
+            let inverse = Op::SetKeyframe { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1.clone(), param: lane.2, at: k.at, value: Some(k.value), ease: Some(k.ease), on: k.on };
             Ok((Op::RemoveKeyframe { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1, param: lane.2, at: *at }, inverse))
         }
         Op::ClearKeyframes { clip: Some(clip), layer: _, property, effect, param } => {
@@ -2468,7 +2469,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if check.is_some() {
                 keys.iter().try_for_each(|k| valid_key_time(k.at))?;
             }
-            let mut new = keys.iter().map(|k| Ok(Keyframe { value: valid_key_value(*property, lane.2, k.value)?, ..*k })).collect::<Result<Vec<_>>>()?;
+            let mut new = keys.iter().map(|k| Ok(Keyframe { value: valid_key_value(*property, lane.2, k.value)?, ..k.clone() })).collect::<Result<Vec<_>>>()?;
             new.sort_by(|a, b| a.at.cmp(&b.at));
             staging::apart(*property, &new)?;
             let before = match find_lane(c, &lane) {
@@ -2554,6 +2555,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
         Op::SetMask { .. } | Op::SetLayer { .. } | Op::RestoreLayer { .. } | Op::AddEffect { .. } | Op::UpdateEffect { .. } | Op::RemoveEffect { .. } | Op::SetKeyframe { .. } | Op::MoveKeyframe { .. } | Op::RemoveKeyframe { .. } | Op::ClearKeyframes { .. } | Op::SetKeyframes { .. } => unreachable!("mask::apply and staging::apply answer these first"),
         Op::SetShutter { .. } => unreachable!("shutter::apply answers it first"),
         Op::SetGroup { .. } | Op::MoveGroup { .. } | Op::TrimGroup { .. } | Op::RenameGroup { .. } | Op::RemoveGroup { .. } | Op::ShiftBeside { .. } | Op::GroupRange { .. } | Op::RestoreLayers { .. } => unreachable!("groups::apply answers these first"),
+        Op::SetMoment { .. } | Op::RemoveMoment { .. } | Op::FollowMoments { .. } => crate::moments::apply(state, op),
         Op::RestoreState { .. } => unreachable!("apply_whole answers it"),
     }
 }
@@ -2615,6 +2617,7 @@ mod tests {
         use crate::contract::{Direction, PathEdit, TextKind, TextRange, Title, VectorKind};
         use crate::staging::Anchor;
         let staging = || Staging {
+            start_on: Some(Tie { moment: "m".into(), offset: Time::int(1) }),
             start: Time::int(2),
             duration: Some(Time::int(3)),
             anchor: Some(Anchor { x: 0.0, y: 1.0 }),
@@ -2624,7 +2627,7 @@ mod tests {
             shutter: Some(90),
             group: Some("a/b".into()),
             effects: vec![serde_json::from_str(r#"{ "id": "e", "effect": "blur", "radius": 3 }"#).unwrap()],
-            keyframes: vec![crate::contract::Keyframes { property: Animated::Opacity, effect: None, param: None, keys: vec![Keyframe { at: Time::ZERO, value: KeyValue::Number(0.5), ease: Default::default() }] }],
+            keyframes: vec![crate::contract::Keyframes { property: Animated::Opacity, effect: None, param: None, keys: vec![Keyframe { at: Time::ZERO, value: KeyValue::Number(0.5), ease: Default::default(), on: None }] }],
         };
         let motion = || serde_json::from_str::<Option<Motion>>(r#"{ "blur": { "base": 3 } }"#).unwrap();
         let layers = [
@@ -2675,7 +2678,7 @@ mod tests {
             }).collect());
         }
         for layers in cases {
-            let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new() }), layer_groups: vec![] };
+            let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new() }), layer_groups: vec![], moments: Vec::new() };
             s.layers = layers;
             let whole = state_hash(&s);
             for id in ["a", "b", "c"] {
@@ -2700,7 +2703,7 @@ mod tests {
     #[test]
     fn stored_cue_times_past_the_bound_replay_and_only_live_edits_are_refused() {
         let tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: vec![], captions: None, around: Vec::new(), began: Vec::new() };
-        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(tl), layer_groups: vec![] };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(tl), layer_groups: vec![], moments: Vec::new() };
         let far = Time::new(9_000_000_000_000_000_000, 1).unwrap();
         let big = Cue { id: "big".into(), start: Time::ZERO, end: far, text: "Far".into(), heard: None, style: None, group: None };
         let stored = Op::SetCaptions { captions: Some(Captions { cues: vec![big], locked: true, ..Default::default() }) };
@@ -2724,7 +2727,7 @@ mod tests {
 
     #[test]
     fn every_op_is_undone_by_its_inverse() {
-        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![] };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![], moments: Vec::new() };
         let ops = [
             add("A"),
             add("B"),
@@ -2764,7 +2767,7 @@ mod tests {
 
     #[test]
     fn invalid_ops_are_refused() {
-        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![] };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![], moments: Vec::new() };
         assert!(apply(&mut s, &add(""), 1, 0, None).is_err());
         assert!(apply(&mut s, &add("two\nlines"), 1, 0, None).is_err());
         assert!(apply(&mut s, &Op::RemoveLayer { id: "nope".into() }, 1, 0, None).is_err());
@@ -2797,7 +2800,7 @@ mod tests {
     #[test]
     fn text_and_vector_ops_are_undone_by_their_inverses() {
         let r = |id: &str, start, end| TextRange { id: id.into(), start, end };
-        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![] };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![], moments: Vec::new() };
         let update = |text: Option<&str>, ranges: Option<Vec<TextRange>>, x: Option<f64>| Op::UpdateText { number: None, word_times: None, 
             id: "t".into(),
             text: text.map(str::to_string),
@@ -2815,7 +2818,7 @@ mod tests {
         };
         let path = |d: Option<Option<&str>>, fill: Option<Option<&str>>, opacity| Op::UpdatePath { layer: "v".into(), path: "p".into(), d: d.map(|v| v.map(str::to_string)), fill: fill.map(|v| v.map(str::to_string)), opacity };
         let ops = [
-            Op::AddText { number: None, word_times: Vec::new(), 
+            Op::AddText { start_on: None, number: None, word_times: Vec::new(), 
                 id: Some("t".into()),
                 index: None,
                 text: "one two".into(),
@@ -2842,7 +2845,7 @@ mod tests {
             Op::SetRange { layer: "t".into(), range: "x".into(), start: 0, end: 1 }, // changes nothing, refused
             Op::SetRange { layer: "t".into(), range: "y".into(), start: 0, end: 1 },
             Op::RemoveRange { layer: "t".into(), range: "x".into() },
-            Op::AddVector { id: Some("v".into()), index: Some(0), svg: "s".into(), path: None, fill: None, x: 0.0, y: 0.0, scale: 2.0, opacity: 1.0, paths: vec![], motion: None, start: Time::ZERO, duration: None, below_track: None, group: None },
+            Op::AddVector { start_on: None, id: Some("v".into()), index: Some(0), svg: "s".into(), path: None, fill: None, x: 0.0, y: 0.0, scale: 2.0, opacity: 1.0, paths: vec![], motion: None, start: Time::ZERO, duration: None, below_track: None, group: None },
             path(Some(Some("M0 0h1v1z")), Some(Some("#FF0000")), Some(Some(0.5))),
             path(Some(None), Some(Some("none")), None),
             path(None, Some(None), Some(None)),
@@ -2890,7 +2893,7 @@ mod tests {
     #[test]
     fn a_picture_cut_by_an_older_engine_keeps_its_clock_as_it_was() {
         let timeline = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new() };
-        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(timeline), layer_groups: Vec::new() };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(timeline), layer_groups: Vec::new(), moments: Vec::new() };
         let clocks = |s: &State| s.timeline.as_ref().unwrap().clips.iter().map(|c| c.source_in).collect::<Vec<_>>();
         let mut undo = Vec::new();
         for op in [
@@ -2917,6 +2920,7 @@ mod tests {
     fn a_move_keeps_the_source_and_is_undone_exactly() {
         let t = |n, d| Time::new(n, d).unwrap();
         let mut s = State {
+            moments: Vec::new(),
             name: None,
             canvas: Canvas { width: 64, height: 64 },
             background: None,
@@ -2942,7 +2946,7 @@ mod tests {
         assert!(apply(&mut copy, &Op::MoveClip { id: "next".into(), start: Some(t(12, 5)), delta_frames: None, track: None, alone: false }, 5, 0, None).is_err());
         assert!(apply(&mut s, &Op::MoveClip { id: "insert".into(), start: Some(t(-1, 2)), delta_frames: None, track: None, alone: false }, 5, 0, None).is_err());
         assert!(apply(&mut s.clone(), &Op::MoveClip { id: "next".into(), start: None, delta_frames: None, track: None, alone: false }, 5, 0, None).is_err());
-        let mut still = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![] };
+        let mut still = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![], moments: Vec::new() };
         assert!(apply(&mut still, &clip("x", Stream::Audio, 0, Time::ZERO, Time::ZERO, Time::int(1)), 1, 0, None).is_err(), "no timeline, no clips");
     }
 
@@ -2950,7 +2954,7 @@ mod tests {
     #[test]
     fn a_refused_split_leaves_the_state_as_it_was() {
         let tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: vec![], captions: None, around: Vec::new(), began: Vec::new() };
-        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(tl), layer_groups: vec![] };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(tl), layer_groups: vec![], moments: Vec::new() };
         let op = |json: &str| serde_json::from_str::<Op>(json).unwrap();
         for (k, json) in [
             r#"{ "op": "add_clip", "id": "a", "media": "m", "stream": "video", "track": 0, "start": 0, "duration": 4 }"#,

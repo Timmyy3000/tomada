@@ -86,6 +86,7 @@ pub(crate) fn changes(before: &State, after: &State) -> Changes {
         ("timeline", a.map(rates) != b.map(rates)),
         ("audio_tracks", a.map(|t| &t.audio_tracks) != b.map(|t| &t.audio_tracks)),
         ("video_tracks", a.map(|t| &t.video_tracks) != b.map(|t| &t.video_tracks)),
+        ("moments", before.moments != after.moments),
         ("caption_track", a.map(captions) != b.map(captions)),
     ];
     Changes {

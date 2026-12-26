@@ -192,7 +192,7 @@ fn keys(lane: &Keyframes, from: Time, gone: &Gone, rate: Time, held: &dyn Fn(Key
             let value = held(value_at(&lane.keys, p)?)?;
             let same = out.last().map_or(p < first.at, |l| l.value == value);
             if !(same && stands(&lane.keys, p)) {
-                out.push(Keyframe { at: local(p)?, value, ease: KeyEase::Hold });
+                out.push(Keyframe { at: local(p)?, value, ease: KeyEase::Hold, on: None });
             }
         }
         while let Some(k) = left.next_if(|k| until.is_none_or(|u| k.at < u)) {
@@ -212,7 +212,7 @@ fn keys(lane: &Keyframes, from: Time, gone: &Gone, rate: Time, held: &dyn Fn(Key
         if !stood && edge > goes_from {
             part(lane, goes_from, edge, gone, from, rate, held, &mut out)?;
         } else if !stood && out.is_empty() {
-            out.push(Keyframe { at: local(edge)?, value, ease: KeyEase::Linear });
+            out.push(Keyframe { at: local(edge)?, value, ease: KeyEase::Linear, on: None });
         }
         piece = Some(cuts[i][1].minus(from)?);
         // Those in the cut are gone.
@@ -245,7 +245,7 @@ fn part(lane: &Keyframes, p: Time, q: Time, gone: &Gone, from: Time, rate: Time,
     let raw = lane.keys.get(j).filter(|k| k.at == q).map_or_else(|| value_at(&lane.keys, q), |k| Ok(k.value))?;
     let value = held(raw)?;
     let (Some(a), Some(b)) = (j.checked_sub(1).map(|i| &lane.keys[i]), lane.keys.get(j)) else {
-        out.push(Keyframe { at: local(q)?, value, ease: KeyEase::Linear });
+        out.push(Keyframe { at: local(q)?, value, ease: KeyEase::Linear, on: None });
         return Ok(());
     };
     let span = b.at.minus(a.at)?.as_f64();
@@ -253,8 +253,8 @@ fn part(lane: &Keyframes, p: Time, q: Time, gone: &Gone, from: Time, rate: Time,
     let begins = value_at(&lane.keys, p)?;
     let kept = raw == value && begins == held(begins)?;
     match easing::part(b.ease, place(p)?, place(q)?).filter(|_| kept) {
-        Some(ease) => out.push(Keyframe { at: local(q)?, value, ease }),
-        None if begins == raw && a.value == b.value => out.push(Keyframe { at: local(q)?, value, ease: KeyEase::Linear }),
+        Some(ease) => out.push(Keyframe { at: local(q)?, value, ease, on: None }),
+        None if begins == raw && a.value == b.value => out.push(Keyframe { at: local(q)?, value, ease: KeyEase::Linear, on: None }),
         None => {
             let (first, last) = (from.plus(p)?, from.plus(q)?);
             let shift = first.minus(gone.now(first)?)?;
@@ -266,10 +266,10 @@ fn part(lane: &Keyframes, p: Time, q: Time, gone: &Gone, from: Time, rate: Time,
                     break;
                 }
                 let t = film.minus(from)?;
-                out.push(Keyframe { at: local(t)?, value: held(value_at(&lane.keys, t)?)?, ease: KeyEase::Linear });
+                out.push(Keyframe { at: local(t)?, value: held(value_at(&lane.keys, t)?)?, ease: KeyEase::Linear, on: None });
                 n += 1;
             }
-            out.push(Keyframe { at: local(q)?, value, ease: KeyEase::Linear });
+            out.push(Keyframe { at: local(q)?, value, ease: KeyEase::Linear, on: None });
         }
     }
     Ok(())
@@ -349,7 +349,7 @@ fn layer(l: &Layer, gone: &Gone, rate: Time, check: &dyn AssetCheck, out: &mut V
     let id = l.id().to_string();
     let retimed = (start, duration) != (from, lasts);
     if retimed {
-        out.push(Op::SetLayer { layer: id.clone(), start: Some(start), duration: lasts.map(|_| duration), anchor: None, below_track: None, hidden: None, locked: None, group: None });
+        out.push(Op::SetLayer { layer: id.clone(), start: Some(start), start_on: None, duration: lasts.map(|_| duration), anchor: None, below_track: None, hidden: None, locked: None, group: None });
     }
     if let Some(s) = l.staging() {
         for lane in &s.keyframes {
@@ -543,6 +543,7 @@ pub(crate) fn spread(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn A
     for l in &state.layers {
         layer(l, gone, tl.frame_rate, check, &mut ops)?;
     }
+    ops.extend(crate::moments::shortened(state, |at| gone.now(at))?);
     for g in &state.layer_groups {
         let new = g.keyframes.iter().map(|lane| keys(lane, Time::ZERO, gone, tl.frame_rate, &|v| held(&g.effects, lane, v, check))).collect::<Result<Vec<_>>>()?;
         if new != g.keyframes {

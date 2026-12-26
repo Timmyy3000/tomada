@@ -627,7 +627,7 @@ mod tests {
     #[test]
     fn values_between_far_or_close_keys_are_finite() {
         use crate::contract::{KeyEase, KeyValue, Keyframe};
-        let key = |at: Time, v: f64| Keyframe { at, value: KeyValue::Number(v), ease: KeyEase::Linear };
+        let key = |at: Time, v: f64| Keyframe { at, value: KeyValue::Number(v), ease: KeyEase::Linear, on: None };
         let number = |v: KeyValue| match v {
             KeyValue::Number(n) => n,
             _ => panic!("a number"),
@@ -686,7 +686,7 @@ mod tests {
     }
 
     fn state(tl: &Timeline) -> State {
-        State { name: None, canvas: CANVAS, background: None, layers: Vec::new(), timeline: Some(tl.clone()), layer_groups: Vec::new() }
+        State { name: None, canvas: CANVAS, background: None, layers: Vec::new(), timeline: Some(tl.clone()), layer_groups: Vec::new(), moments: Vec::new() }
     }
 
     #[test]

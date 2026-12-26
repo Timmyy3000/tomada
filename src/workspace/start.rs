@@ -75,6 +75,16 @@ impl Workspace {
                 "start": time.map(|t| t.0), "duration": time.map(|t| t.1), "group": groups::of(l), "hidden": order::hidden(state, l),
             }))
         }));
+        if !state.moments.is_empty() {
+            put(&mut out, "moments", listed(&state.moments, |m| {
+                let follows = m.follows.as_ref().map(|f| match f {
+                    Follows::Word { text, clip, edge, .. } => format!("the {} of the word {text:?} in clip {clip:?}", if *edge == Edge::Start { "start" } else { "end" }),
+                    Follows::Source { clip, source, .. } => format!("{source} s in the file of clip {clip:?}"),
+                    Follows::Cut { clip, edge } => format!("the {} of clip {clip:?}", if *edge == Edge::Start { "start" } else { "end" }),
+                });
+                tidy(json!({ "id": m.id, "at": m.at, "follows": follows, "hang_on_it": crate::moments::count(state, &m.id), "lost": m.lost }))
+            }));
+        }
         put(&mut out, "media", listed(media, |m| {
             let video = m.video.as_ref();
             let time = video.map(|v| (v.start, v.end)).or(m.audio.as_ref().map(|a| (a.start, a.end)));

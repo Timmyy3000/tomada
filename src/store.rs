@@ -83,7 +83,7 @@ pub fn create(path: &Path, canvas: Canvas, timeline: Option<Timeline>) -> Result
              ops TEXT NOT NULL, inverse TEXT NOT NULL, state_hash TEXT NOT NULL);"
     ))
     .map_err(db)?;
-    let initial = State { name: None, canvas, background: None, layers: Vec::new(), timeline, layer_groups: Vec::new() };
+    let initial = State { name: None, canvas, background: None, layers: Vec::new(), timeline, layer_groups: Vec::new(), moments: Vec::new() };
     tx.execute("INSERT INTO meta VALUES ('contract', ?1), ('canvas', ?2)", params![CONTRACT_VERSION, serde_json::to_string(&canvas).unwrap()])
         .map_err(db)?;
     if let Some(tl) = &initial.timeline {
@@ -317,7 +317,7 @@ fn initial(conn: &Connection) -> Result<State> {
         Some(s) => Some(json(&s, "timeline")?),
         None => None,
     };
-    Ok(State { name: None, canvas, background: None, layers: Vec::new(), timeline, layer_groups: Vec::new() })
+    Ok(State { name: None, canvas, background: None, layers: Vec::new(), timeline, layer_groups: Vec::new(), moments: Vec::new() })
 }
 
 pub fn revisions(conn: &Connection) -> Result<Vec<Revision>> {
@@ -1001,6 +1001,21 @@ fn kind_of(stored: &str) -> AssetKind {
 
 struct Check<'a>(&'a Connection);
 
+/// What was heard in a project's files.
+struct Listened<'a>(&'a Connection);
+
+impl crate::moments::Heard for Listened<'_> {
+    fn words(&self, media: &str) -> Result<Option<Vec<crate::moments::Said>>> {
+        let kept = transcripts::of(self.0, media, crate::speech::RECIPE);
+        let Some(audio) = Check(self.0).media(media)?.and_then(|m| m.audio).filter(|_| kept.done) else { return Ok(None) };
+        let at = |n: usize| audio.start.plus(Time::int(n as i64).over(Time::int(crate::speech::RATE as i64))?);
+        kept.words.into_iter().map(|w| Ok(crate::moments::Said { from: at(w.start)?, until: at(w.end)?, text: w.text })).collect::<Result<_>>().map(Some)
+    }
+    fn name(&self, media: &str) -> String {
+        Check(self.0).media(media).ok().flatten().map_or_else(|| media.to_string(), |m| m.name)
+    }
+}
+
 impl AssetCheck for Check<'_> {
     fn kind(&self, hash: &str) -> Result<Option<AssetKind>> {
         let k: Option<String> = self.0.query_row("SELECT kind FROM assets WHERE hash = ?1", [hash], |r| r.get(0)).optional().map_err(db)?;
@@ -1194,6 +1209,17 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], bat
             }
             None => op,
         };
+        if matches!(op, Op::FollowMoments { .. }) {
+            return Err(refused(Error::new(Code::InvalidOp, "follow_moments is what the engine stores; times that hang on a moment follow by themselves")));
+        }
+        let hung;
+        let op = match crate::moments::set(&state, op, &Listened(&tx)).and_then(|set| if set.is_some() { Ok(set) } else { crate::moments::timed(&state, op) }).map_err(refused)? {
+            Some(made) => {
+                hung = made;
+                &hung
+            }
+            None => op,
+        };
         let timed;
         let op = match crate::staging::motion_within(&state, op).map_err(refused)? {
             Some((made, note)) => {
@@ -1249,6 +1275,19 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], bat
             along.extend(step.told());
             stored.push(s);
             came_of.push(i);
+            inverse.push(inv);
+        }
+    }
+    // Last, when everything is where the edit puts it.
+    if !stored.is_empty() && (!state.moments.is_empty() || !base.state.moments.is_empty()) {
+        let refused = |e: Error| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message));
+        let (op, said) = crate::moments::follow(&base.state, &state, &Listened(&tx)).map_err(refused)?;
+        told |= !said.is_empty();
+        notes.extend(said);
+        if let Some(op) = op {
+            let (s, inv) = state::apply_new(&mut state, &op, revision, ops.len(), &Check(&tx), &mut held).map_err(refused)?;
+            stored.push(s);
+            came_of.push(ops.len() - 1);
             inverse.push(inv);
         }
     }

@@ -533,7 +533,7 @@ mod tests {
     #[test]
     fn a_level_moves_in_decibels_from_key_to_key() {
         let t = |n, d| Time::new(n, d).unwrap();
-        let key = |at, db, ease| Keyframe { at, value: KeyValue::Number(db), ease };
+        let key = |at, db, ease| Keyframe { at, value: KeyValue::Number(db), ease, on: None };
         let keys = [key(t(1, 100), -20.0, KeyEase::Linear), key(t(3, 100), 0.0, KeyEase::Linear), key(t(5, 100), -120.0, KeyEase::Spring)];
         let e = Envelope::new(&keys, Time::int(2), 1000).unwrap().unwrap();
         assert_eq!([2000, 2010, 2015, 2020, 2030, 2050, 9000].map(|n| e.db(n)), [-20.0, -20.0, -15.0, -10.0, 0.0, -120.0, -120.0]);

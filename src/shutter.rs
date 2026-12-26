@@ -265,7 +265,7 @@ mod tests {
     #[test]
     fn a_jump_is_not_crossed_and_a_movement_is() {
         let t = |n: i64, d: i64| Time::new(n, d).unwrap();
-        let lane = |keys: &[(i64, f64)]| -> Vec<Keyframe> { keys.iter().map(|(k, v)| Keyframe { at: t(*k, 30), value: KeyValue::Number(*v), ease: Default::default() }).collect() };
+        let lane = |keys: &[(i64, f64)]| -> Vec<Keyframe> { keys.iter().map(|(k, v)| Keyframe { at: t(*k, 30), value: KeyValue::Number(*v), ease: Default::default(), on: None }).collect() };
         let frame = t(1, 30);
         // It drifts, is somewhere else one frame later, and drifts on.
         let cut = lane(&[(0, 0.0), (10, 20.0), (11, 900.0), (30, 930.0)]);
@@ -304,7 +304,7 @@ mod tests {
         let t = |n: i64| Time::new(n, 60).unwrap();
         for ease in std::iter::successors(Some(Linear), |e| after(*e)) {
             // A second long, so that nothing but the ease can make a jump of it.
-            let keys = [(0, 0.0, Linear), (60, 100.0, ease), (120, 100.0, Linear)].map(|(k, v, ease)| Keyframe { at: t(k), value: KeyValue::Number(v), ease });
+            let keys = [(0, 0.0, Linear), (60, 100.0, ease), (120, 100.0, Linear)].map(|(k, v, ease)| Keyframe { at: t(k), value: KeyValue::Number(v), ease, on: None });
             let holds = value_at(&keys, t(59)).unwrap() == keys[0].value;
             // From the frame before the key past it, and from the key's own frame back.
             for (own, at) in [(58, 61), (60, 59), (62, 59)] {
@@ -323,7 +323,7 @@ mod tests {
     fn a_jump_after_a_key_is_a_cut() {
         let t = |n: i64| Time::new(n, 60).unwrap();
         // It moves to 100, is at 0 from there on, and moves away again.
-        let keys = [(0, 90.0, KeyEase::Linear), (60, 100.0, KeyEase::Linear), (120, 0.0, KeyEase::Jump), (180, 60.0, KeyEase::Linear)].map(|(k, v, ease)| Keyframe { at: t(k), value: KeyValue::Number(v), ease });
+        let keys = [(0, 90.0, KeyEase::Linear), (60, 100.0, KeyEase::Linear), (120, 0.0, KeyEase::Jump), (180, 60.0, KeyEase::Linear)].map(|(k, v, ease)| Keyframe { at: t(k), value: KeyValue::Number(v), ease, on: None });
         let seen = |own: i64, at: i64| match value_at(&keys, this_side(&keys, t(own), t(at), t(2))).unwrap() {
             KeyValue::Number(v) => v,
             _ => panic!("a number"),

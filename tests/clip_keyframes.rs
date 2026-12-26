@@ -205,7 +205,7 @@ fn keyframe_ops_change_one_key_and_refuse_what_they_cannot_do() {
     let white = ws.media_import(P, "white.mkv").unwrap().hash;
     let made = ws.edit_apply(P, 0, &[add("w", &white, 0), key("w", Animated::Opacity, Time::ZERO, Some(1.0), None), key("w", Animated::Opacity, Time::int(1), Some(0.5), Some(KeyEase::EaseOut))], None, None).unwrap();
     let keys = |ws: &mut Workspace| lanes(ws, "w")[0].keys.clone();
-    let k = |at: Time, value: f64, ease: KeyEase| Keyframe { at, value: KeyValue::Number(value), ease };
+    let k = |at: Time, value: f64, ease: KeyEase| Keyframe { at, value: KeyValue::Number(value), ease, on: None };
 
     // A value alone keeps the easing; an easing alone keeps the value.
     let r = ws.edit_apply(P, made.revision, &[key("w", Animated::Opacity, Time::int(1), Some(0.25), None)], None, None).unwrap();
@@ -276,7 +276,7 @@ fn key_times_are_bounded_so_every_frame_can_be_worked_out() {
     let white = ws.media_import(P, "white.mkv").unwrap().hash;
     let made = ws.edit_apply(P, 0, &[add("w", &white, 0), Op::AddEffect { clip: Some("w".into()), layer: None, group: None, effect: EffectKind::Blur, hash: None, radius: Some(0.0), params: None, id: Some("fx".into()), index: None, bypass: false, keyframes: vec![] }, key("w", Animated::Opacity, Time::ZERO, Some(1.0), None)], None, None).unwrap();
     let before = lanes(&mut ws, "w");
-    let k = |at: Time| Keyframe { at, value: KeyValue::Number(0.5), ease: KeyEase::Linear };
+    let k = |at: Time| Keyframe { at, value: KeyValue::Number(0.5), ease: KeyEase::Linear, on: None };
     let lane = |keys: Vec<Keyframe>| Op::SetKeyframes { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, keys };
     let far = Time::new(9_000_000_000_000_000_000, 1).unwrap();
     for (op, why) in [

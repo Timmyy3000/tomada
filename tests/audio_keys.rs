@@ -45,7 +45,7 @@ fn t(n: i64, d: i64) -> Time {
 }
 
 fn keys(list: &[(Time, f64, KeyEase)]) -> Op {
-    let keys = list.iter().map(|(at, db, ease)| Keyframe { at: *at, value: KeyValue::Number(*db), ease: *ease }).collect();
+    let keys = list.iter().map(|(at, db, ease)| Keyframe { at: *at, value: KeyValue::Number(*db), ease: *ease, on: None }).collect();
     Op::SetKeyframes { clip: Some("tone".into()), layer: None, property: Animated::Gain, effect: None, param: None, keys }
 }
 

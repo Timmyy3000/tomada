@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.61.0";
+pub const CONTRACT_VERSION: &str = "0.62.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -477,7 +477,12 @@ pub struct State {
     /// What is set on groups of layers, in order of path. See [`LayerGroup`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layer_groups: Vec<LayerGroup>,
+    /// Names for times, in order of name. See [`Moment`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moments: Vec<Moment>,
 }
+
+pub use crate::moments::{Follows, Moment, Tie};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -717,7 +722,7 @@ pub enum KeyValue {
 }
 
 /// One key of a lane.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Keyframe {
     /// Seconds on the clip from its first frame, like a gain's `offset`, so
@@ -731,6 +736,9 @@ pub struct Keyframe {
     /// and unused. Left out, it is `linear`.
     #[serde(default)]
     pub ease: KeyEase,
+    /// The moment it hangs on: `at` is where that puts it. See [`Tie`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Tie>,
 }
 
 /// The keys of one property of a clip, sorted by `at`, never two at one
@@ -1459,6 +1467,10 @@ pub enum Op {
         /// Timeline seconds at which the layer appears.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start: Option<Time>,
+        /// The moment its start hangs on, which then says `start`. `null`: none,
+        /// and the layer stays where it is. See [`Tie`].
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        start_on: Option<Option<Tie>>,
         /// How long it stays. `null`: to the end of the timeline.
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         duration: Option<Option<Time>>,
@@ -1850,6 +1862,10 @@ pub enum Op {
         value: Option<KeyValue>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ease: Option<KeyEase>,
+        /// The moment the key hangs on, which then says `at`. Left out, a key
+        /// that is there keeps its own. See [`Tie`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<Tie>,
     },
     /// Moves a key to another time on the clip, keeping its value and
     /// easing. Refused when `to` already has a key.
@@ -2422,6 +2438,9 @@ pub enum Op {
         /// When the layer is on screen, the same as a `set_layer` right after.
         #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
         start: Time,
+        /// The moment it hangs on, which then says `start`. See [`Tie`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_on: Option<Tie>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration: Option<Time>,
         /// The video track the layer is drawn below. See [`Staging::below_track`].
@@ -2526,6 +2545,9 @@ pub enum Op {
         /// When the layer is on screen, the same as a `set_layer` right after.
         #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
         start: Time,
+        /// The moment it hangs on, which then says `start`. See [`Tie`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_on: Option<Tie>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration: Option<Time>,
         /// The video track the layer is drawn below. See [`Staging::below_track`].
@@ -2566,6 +2588,42 @@ pub enum Op {
     SetMotion {
         layer: String,
         motion: Option<Motion>,
+    },
+    /// Gives a time a name, or an old name another: see [`Moment`]. It follows
+    /// a `word` said in the film, a place of a clip's file (`clip` and
+    /// `source`), an edge of a clip (`clip` and `edge`), or nothing (`at`).
+    /// Times that hang on it go along at the end of the edit.
+    ///
+    /// Stored with `found` alone, what the engine made of the rest.
+    SetMoment {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        word: Option<String>,
+        /// Which of several, from zero, by time. Only with `word`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nth: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        /// Of the clip, or with `word` of the word; a word's is its start when left out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edge: Option<Edge>,
+        /// Seconds of the clip's file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<Time>,
+        /// Timeline seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        found: Option<Box<Moment>>,
+    },
+    /// Takes the name away. What hangs on it stays where it is.
+    RemoveMoment {
+        id: String,
+    },
+    /// What moments did at the end of an edit, and what undoes it. The engine
+    /// stores it, so that nothing is looked for again; leave it to the engine.
+    FollowMoments {
+        patch: Box<crate::history::Patch>,
     },
 }
 

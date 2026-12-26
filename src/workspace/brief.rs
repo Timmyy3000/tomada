@@ -15,10 +15,14 @@ const NEW: usize = 20;
 /// The ops of a reply, with one row for each `take_out` that was asked for.
 /// `None`: none was, and they are told as they are stored.
 pub(super) fn ops(asked: &[Op], commit: &Commit, seen: Option<&Seen>) -> Option<Value> {
+    // What moments did is in the notes; its stored form is for the engine.
+    let row = |op: &Op| if matches!(op, Op::FollowMoments { .. }) { json!({ "op": "follow_moments" }) } else { json!(op) };
     if !asked.iter().any(|op| matches!(op, Op::TakeOut { .. })) {
+        if commit.ops.iter().any(|op| matches!(op, Op::FollowMoments { .. })) {
+            return Some(commit.ops.iter().map(row).collect());
+        }
         return None;
     }
-    let row = |op: &Op| json!(op);
     // A retry was answered in full the first time, and is only confirmed.
     let Some(((before, _), came_of)) = seen else { return Some(asked.iter().map(row).collect()) };
     let of = |c: &crate::contract::Captions| -> HashMap<String, Cue> { c.cues.iter().map(|q| (q.id.clone(), q.clone())).collect() };

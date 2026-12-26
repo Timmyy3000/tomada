@@ -10,6 +10,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Cutting with sound](#cutting-with-sound): cuts, pauses, J and L cuts, linked clips
 - [Zooming in](#zooming-in): closer to a face or a detail, and out again
 - [Speed](#speed): faster, slower, backwards, a held frame
+- [Moments](#moments): keep titles, shakes and level dips on a word, also after a new take
 - [Parts of a film](#parts-of-a-film): move, hide, trim or remove a whole stretch with everything in it
 - [Titles and motion](#titles-and-motion): text, keyframes, words on the beat, counters, shapes, groups
 - [Captions and speech](#captions-and-speech): what is said, cues, their look, .srt files
@@ -139,6 +140,37 @@ The hold is a clip of its own: `next`, `next-hold`, `next-after`.
 - Expecting slow motion to be smooth: no frames are made in between, so at half speed each one shows twice. Footage with more frames a second than the film looks better.
 - `"0.5"` as a speed: write `"1/2"`.
 - A longer photo with `set_speed`: use `trim_clip`, a picture has no end.
+
+## Moments
+
+A moment is a name for a time. Keys and the start of a layer hang on it, and follow when it moves.
+
+**When to use it:** whenever something has to land on a word, a cut or a place in a shot, and the film may still change. For a word, `transcribe` the file first.
+
+1. Name it with `set_moment`: `word` (with `clip`, and `nth` from 0 if it is said more than once), or `clip` and `source` for a place in its file, or `clip` and `edge`, or only `at`.
+2. Write `{"moment":"boom","offset":"-1/5"}` where a key's `at` or a layer's `start` goes. For a gesture of many keys give `on` once in `set_keyframes`; each `at` then counts from the moment.
+
+Here `film.toma` is at revision 4. `voice` says "explosion" once, `shot` is the picture, `music` lies under it.
+
+```
+edit_apply {"project":"film.toma","expected_revision":4,"label":"All on the word","ops":[
+  {"op":"set_moment","id":"boom","word":"explosion","clip":"voice"},
+  {"op":"add_text","id":"title","text":"BOOM","font":"DM Sans 700","size_px":120,"x":960,"y":540,"align":"center","start":{"moment":"boom"},"duration":1},
+  {"op":"set_keyframes","clip":"shot","property":"position","on":{"moment":"boom"},"keys":[
+    {"at":0,"value":{"x":960,"y":540}},{"at":"1/25","value":{"x":990,"y":540}},{"at":"2/25","value":{"x":960,"y":540}}]},
+  {"op":"set_keyframes","clip":"music","property":"gain","keys":[
+    {"at":{"moment":"boom","offset":"-1/10"},"value":0},{"at":{"moment":"boom"},"value":-12},
+    {"at":{"moment":"boom","offset":1},"value":-12},{"at":{"moment":"boom","offset":"3/2"},"value":0}]}]}
+```
+
+**A new take:** import it, `transcribe` it, then `remove_clip` and `add_clip` with the same id in one batch. Everything lands on the word again, and one undo takes it all back.
+
+**Check:** the notes say where each moment went. If one is lost, they say why, and everything stays where it was: name the word again with `set_moment`, or `transcribe` the new file and make the next edit. `project_status` with `detail` `start` lists the moments.
+
+**Usual mistakes**
+- Typing the word's time into keys: they stay behind when the cut changes.
+- A new take that nobody listened to: its words are not known yet.
+- A sound that should hit on the word: the start of a clip can't hang on a moment yet. Move the clip yourself.
 
 ## Parts of a film
 

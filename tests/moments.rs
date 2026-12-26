@@ -1,0 +1,362 @@
+//! Times with a name, and what hangs on them: a word, a place in a clip, a cut
+//! or a time of the film, through every edit that moves them. A stand-in hears
+//! the sounds made here. Needs ffmpeg.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use serde_json::{json, Value};
+use tomada::speech::{parakeet::Said, Ear};
+use tomada::{audio, Animated, Error, Keyframe, Layer, Moment, Op, Request, SpeechOrder, State, Time, Workspace};
+
+const P: &str = "talk.toma";
+const RATE: usize = 16000;
+
+struct Root(PathBuf);
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Says a word for each 80 ms frame that has a loud start: how loud says which.
+struct Reads(Vec<&'static str>);
+
+impl Ear for Reads {
+    fn voice(&mut self, audio: &[f32], _: &dyn Fn() -> bool) -> tomada::Result<Vec<f32>> {
+        Ok(audio.chunks(512).map(|c| if c.iter().any(|v| v.abs() > 0.05) { 0.9 } else { 0.0 }).collect())
+    }
+
+    fn words(&mut self, audio: &[f32], _: &dyn Fn() -> bool) -> tomada::Result<Vec<Said>> {
+        let mut out: Vec<Said> = Vec::new();
+        let mut last = usize::MAX;
+        for (i, c) in audio.chunks(1280).enumerate() {
+            let high = c.iter().fold(0f32, |m, v| m.max(v.abs()));
+            if high < 0.195 {
+                last = usize::MAX;
+                continue;
+            }
+            let n = ((high - 0.2) / 0.02).round() as usize;
+            match out.last_mut().filter(|_| n == last) {
+                Some(w) => w.end = i + 1,
+                None => out.push(Said { text: self.0[n].into(), first: i, end: i + 1, sure: 0.95 }),
+            }
+            last = n;
+        }
+        Ok(out)
+    }
+}
+
+/// What is said, 320 ms a word, and the quiet after each in milliseconds.
+type Line = [(&'static str, usize)];
+
+const FIRST: &Line = &[("the", 160), ("big", 480), ("Explosion!", 800), ("ends", 800)];
+/// The same with 800 ms more before the word.
+const SLOWER: &Line = &[("the", 160), ("big", 1280), ("Explosion!", 800), ("ends", 800)];
+
+struct Film {
+    root: Root,
+    ws: Workspace,
+    head: i64,
+}
+
+fn t(n: i64, d: i64) -> Time {
+    Time::new(n, d).unwrap()
+}
+
+/// The operations as a client writes them.
+fn asked(ops: Value) -> Vec<Op> {
+    match serde_json::from_value(json!({ "tool": "edit_apply", "args": { "project": P, "expected_revision": 0, "ops": ops } })).unwrap() {
+        Request::EditApply { ops, .. } => ops,
+        _ => unreachable!(),
+    }
+}
+
+impl Film {
+    fn new(name: &str) -> Film {
+        let dir = std::env::temp_dir().join(format!("tomada-moments-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = Root(dir.canonicalize().unwrap());
+        let ffmpeg = |args: &[&str]| assert!(Command::new("ffmpeg").current_dir(&root.0).args(["-hide_banner", "-nostdin", "-v", "error", "-y"]).args(args).status().expect("run ffmpeg").success());
+        ffmpeg(&["-f", "lavfi", "-i", "testsrc2=size=64x36:rate=25:duration=8", "-c:v", "ffv1", "shot.mkv"]);
+        ffmpeg(&["-f", "lavfi", "-i", "sine=frequency=330:sample_rate=16000:duration=8", "-c:a", "pcm_s16le", "music.wav"]);
+        let mut ws = Workspace::without_cache(&root.0).unwrap();
+        ws.project_create_timeline(P, 64, 36, Time::int(25), Some(RATE as u32)).unwrap();
+        Film { root, ws, head: 0 }
+    }
+
+    /// A take of a line, listened to or not.
+    fn take(&mut self, file: &str, line: &Line, listen: bool) -> String {
+        let mut pcm = Vec::new();
+        for (i, (_, quiet)) in line.iter().enumerate() {
+            let high = 0.2 + 0.02 * i as f32;
+            pcm.extend((0..5120).flat_map(|n| [if n % 2 == 0 { high } else { -high }; 2]));
+            pcm.extend(vec![0.0; quiet * RATE / 1000 * 2]);
+        }
+        std::fs::write(self.root.0.join(file), audio::wav(&pcm, RATE as u32)).unwrap();
+        let hash = self.import(file);
+        if listen {
+            self.listen(&hash, line);
+        }
+        hash
+    }
+
+    fn listen(&mut self, media: &str, line: &Line) {
+        let order = SpeechOrder { media: Some(media.into()), ..Default::default() };
+        self.ws.transcribe_with(P, &order, &mut Reads(line.iter().map(|w| w.0).collect())).unwrap();
+    }
+
+    fn import(&mut self, file: &str) -> String {
+        self.ws.media_import(P, file).unwrap().hash
+    }
+
+    fn try_edit(&mut self, ops: Value) -> Result<Vec<String>, Error> {
+        let made = self.ws.edit_apply(P, self.head, &asked(ops), None, None)?;
+        self.head = made.revision;
+        Ok(made.notes)
+    }
+
+    fn edit(&mut self, ops: Value) -> Vec<String> {
+        self.try_edit(ops).unwrap()
+    }
+
+    fn refused(&mut self, ops: Value, why: &str) {
+        let e = self.try_edit(ops).unwrap_err();
+        assert!(e.message.contains(why), "{}", e.message);
+    }
+
+    fn state(&mut self) -> State {
+        self.ws.project_status(P, None).unwrap().state
+    }
+
+    fn hash(&mut self) -> String {
+        self.ws.project_status(P, None).unwrap().state_hash
+    }
+
+    fn moment(&mut self, id: &str) -> Moment {
+        self.state().moments.into_iter().find(|m| m.id == id).unwrap()
+    }
+
+    /// When a layer appears, and its keys of opacity, all in seconds of the film.
+    fn layer(&mut self, id: &str) -> (Time, Vec<Time>) {
+        let state = self.state();
+        let s = state.layers.iter().find(|l| l.id() == id).and_then(Layer::staging).unwrap();
+        (s.start, s.keyframes.iter().flat_map(|l| &l.keys).map(|k| s.start.plus(k.at).unwrap()).collect())
+    }
+
+    /// The keys of a clip's property, in seconds of the film.
+    fn keys(&mut self, clip: &str, of: Animated) -> Vec<Time> {
+        let state = self.state();
+        let c = state.timeline.unwrap().clips.into_iter().find(|c| c.id == clip).unwrap();
+        let keys: Vec<Keyframe> = c.keyframes.into_iter().filter(|l| l.property == of).flat_map(|l| l.keys).collect();
+        keys.iter().map(|k| c.start.plus(k.at).unwrap()).collect()
+    }
+
+    /// Played again from its history it is the same.
+    fn replays(&mut self) {
+        self.ws.project_replay(P).unwrap();
+    }
+
+    fn frame(&mut self, k: i64) -> Vec<u8> {
+        self.ws.render_frame_pixels(P, None, k).unwrap().1
+    }
+
+    /// The voice, a shot, music, and all of it on the word: a line of text appears, the shot shakes, the music dips.
+    fn explosion(name: &str) -> Film {
+        let mut f = Film::new(name);
+        let (voice, shot, music) = (f.take("first.wav", FIRST, true), f.import("shot.mkv"), f.import("music.wav"));
+        f.edit(json!([
+            { "op": "add_clip", "id": "voice", "media": voice, "stream": "audio", "track": 0, "start": 1, "duration": 3 },
+            { "op": "add_clip", "id": "shot", "media": shot, "stream": "video", "track": 0, "start": 0, "duration": 8 },
+            { "op": "add_clip", "id": "music", "media": music, "stream": "audio", "track": 1, "start": "1/2", "duration": 7 },
+        ]));
+        let on = |offset: &str| json!({ "moment": "boom", "offset": offset });
+        f.edit(json!([
+            { "op": "set_moment", "id": "boom", "word": "explosion", "clip": "voice" },
+            { "op": "add_text", "id": "title", "text": "BOOM", "font": "DM Sans", "size_px": 20, "x": 4, "y": 30, "start": { "moment": "boom" }, "duration": 1 },
+            { "op": "set_keyframes", "layer": "title", "property": "opacity", "keys": [{ "at": 0, "value": 0 }, { "at": on("1/5"), "value": 1 }] },
+            { "op": "set_keyframes", "clip": "shot", "property": "position", "on": { "moment": "boom" }, "keys": [
+                { "at": 0, "value": { "x": 32, "y": 18 } }, { "at": "1/25", "value": { "x": 38, "y": 18 } }, { "at": "2/25", "value": { "x": 26, "y": 18 } }, { "at": "3/25", "value": { "x": 32, "y": 18 } }] },
+            { "op": "set_keyframes", "clip": "music", "property": "gain", "keys": [
+                { "at": on("-1/10"), "value": 0 }, { "at": on("0"), "value": -12 }, { "at": on("1"), "value": -12 }, { "at": on("3/2"), "value": 0 }] },
+        ]));
+        f
+    }
+
+    /// All that hangs on "boom" is where it says.
+    fn lands(&mut self, at: Time) {
+        let off = |n, d| at.plus(t(n, d)).unwrap();
+        assert_eq!((self.moment("boom").at, self.moment("boom").lost), (at, false));
+        assert_eq!(self.layer("title"), (at, vec![at, off(1, 5)]));
+        assert_eq!(self.keys("shot", Animated::Position), [at, off(1, 25), off(2, 25), off(3, 25)]);
+        assert_eq!(self.keys("music", Animated::Gain), [off(-1, 10), at, off(1, 1), off(3, 2)]);
+    }
+}
+
+/// Where the word is in the film with the first take, and with the slower one.
+const WORD: (i64, i64) = (57, 25);
+const LATER: (i64, i64) = (77, 25);
+
+#[test]
+fn a_new_take_with_a_longer_pause_takes_everything_along_and_one_undo_brings_it_back() {
+    let mut f = Film::explosion("take");
+    f.lands(t(WORD.0, WORD.1));
+    let (hash, revision) = (f.hash(), f.head);
+    let (before, resting) = (f.frame(58), f.frame(56));
+    assert!(before != resting, "it is seen from the word on");
+
+    let slower = f.take("slower.wav", SLOWER, true);
+    let notes = f.edit(json!([
+        { "op": "remove_clip", "id": "voice" },
+        { "op": "add_clip", "id": "voice-2", "media": slower, "stream": "audio", "track": 0, "start": 1, "duration": "19/5" },
+    ]));
+    f.lands(t(LATER.0, LATER.1));
+    assert!(notes.iter().any(|n| n.contains("moment \"boom\" went from 57/25 s to 77/25 s, and 10 times that hang on it")), "{notes:?}");
+    assert_eq!(f.head, revision + 1, "one revision");
+    f.replays();
+    // The picture comes from the state alone: a project opened anew draws the same.
+    let there = f.frame(78);
+    let mut anew = Workspace::without_cache(&f.root.0).unwrap();
+    assert!(anew.render_frame_pixels(P, None, 78).unwrap().1 == there);
+
+    f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
+    assert_eq!(f.hash(), hash);
+    f.lands(t(WORD.0, WORD.1));
+    assert!(f.frame(58) == before && f.frame(56) == resting);
+    f.head = f.ws.edit_redo(P, f.head).unwrap().revision;
+    f.lands(t(LATER.0, LATER.1));
+    f.replays();
+}
+
+#[test]
+fn a_take_nobody_listened_to_yet_says_so_and_is_found_after() {
+    let mut f = Film::explosion("unheard");
+    let slower = f.take("slower.wav", SLOWER, false);
+    let notes = f.edit(json!([
+        { "op": "remove_clip", "id": "voice" },
+        { "op": "add_clip", "id": "voice", "media": slower, "stream": "audio", "track": 0, "start": 1, "duration": "19/5" },
+    ]));
+    assert!(notes.iter().any(|n| n.contains("\"boom\" is lost") && n.contains("call transcribe") && n.contains(&slower)), "{notes:?}");
+    assert!(f.moment("boom").lost && f.moment("boom").at == t(WORD.0, WORD.1), "it stays where it was");
+    assert_eq!(f.layer("title").0, t(WORD.0, WORD.1));
+    // Said once, not with every edit.
+    assert!(!f.edit(json!([{ "op": "set_master_gain", "gain_db": -1 }])).iter().any(|n| n.contains("lost")));
+    f.listen(&slower, SLOWER);
+    f.edit(json!([{ "op": "set_master_gain", "gain_db": -2 }]));
+    f.lands(t(LATER.0, LATER.1));
+    f.replays();
+}
+
+#[test]
+fn it_stays_on_the_word_when_its_clip_is_moved_cut_and_slowed() {
+    let mut f = Film::explosion("edits");
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 2 }]));
+    f.lands(t(82, 25));
+    // The picture under it moves, and the shake stays on the word.
+    f.edit(json!([{ "op": "trim_clip", "id": "shot", "edge": "start", "to": 1 }, { "op": "move_clip", "id": "shot", "start": "3/2" }]));
+    f.lands(t(82, 25));
+    // Cut before the word it goes on with the second half.
+    f.edit(json!([{ "op": "split_clip", "id": "voice", "at": 3, "new_id": "rest" }, { "op": "move_clip", "id": "rest", "start": 4 }]));
+    f.lands(t(107, 25));
+    // Half as fast it comes later.
+    f.edit(json!([{ "op": "set_speed", "clip": "rest", "speed": "1/2", "pitch": "follow" }]));
+    f.lands(t(114, 25));
+    // Its end moves over the word: gone, and told.
+    let notes = f.edit(json!([{ "op": "trim_clip", "id": "rest", "edge": "end", "to": "21/5" }]));
+    assert!(notes.iter().any(|n| n.contains("is lost") && n.contains("cut out")), "{notes:?}");
+    assert_eq!(f.layer("title").0, t(114, 25));
+    f.edit(json!([{ "op": "trim_clip", "id": "rest", "edge": "end", "to": 6 }]));
+    f.lands(t(114, 25));
+    f.replays();
+}
+
+#[test]
+fn moved_by_hand_it_hangs_at_another_distance_and_without_the_moment_it_stays() {
+    let mut f = Film::explosion("hand");
+    f.edit(json!([{ "op": "set_layer", "layer": "title", "start": "5/2" }, { "op": "move_keyframe", "clip": "music", "property": "gain", "from": "139/50", "to": "14/5" }]));
+    assert_eq!(f.layer("title").0, t(5, 2));
+    assert_eq!(f.keys("music", Animated::Gain)[2..], [t(33, 10), t(189, 50)], "and the key beside it did not move");
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 2 }]));
+    assert_eq!(f.layer("title").0, t(7, 2), "0.22 s after the word, as it was put");
+    let there = (f.layer("title"), f.keys("shot", Animated::Position), f.keys("music", Animated::Gain));
+    f.edit(json!([{ "op": "remove_moment", "id": "boom" }]));
+    let state = f.state();
+    assert!(state.moments.is_empty() && !serde_json::to_string(&state).unwrap().contains("\"moment\""));
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 1 }]));
+    assert_eq!((f.layer("title"), f.keys("shot", Animated::Position), f.keys("music", Animated::Gain)), there);
+    for _ in 0..2 {
+        f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
+    }
+    assert_eq!(f.moment("boom").at, t(82, 25), "with its ties again");
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 1 }]));
+    assert_eq!(f.layer("title").0, t(5, 2));
+    // Untied it no longer goes along.
+    f.edit(json!([{ "op": "set_layer", "layer": "title", "start_on": null }, { "op": "move_clip", "id": "voice", "start": 3 }]));
+    assert_eq!(f.layer("title").0, t(5, 2));
+    f.replays();
+}
+
+#[test]
+fn a_place_a_cut_and_a_time_of_the_film_are_followed_too() {
+    let mut f = Film::explosion("points");
+    f.edit(json!([
+        { "op": "set_moment", "id": "flash", "clip": "shot", "source": 6 },
+        { "op": "set_moment", "id": "out", "clip": "shot", "edge": "end" },
+        { "op": "set_moment", "id": "mark", "at": 5 },
+        { "op": "set_moment", "id": "after", "word": "Explosion!", "edge": "end" },
+        { "op": "set_layer", "layer": "title", "start": { "moment": "mark", "offset": "-1/2" } },
+    ]));
+    let at = |f: &mut Film| ["flash", "out", "mark", "after"].map(|id| f.moment(id).at);
+    let end = t(WORD.0, WORD.1).plus(t(8, 25)).unwrap();
+    assert_eq!(at(&mut f), [Time::int(6), Time::int(8), Time::int(5), end]);
+    // A second is taken out before them: what follows nothing goes along too, once.
+    f.edit(json!([{ "op": "take_out", "stretches": [[0, 1]], "clips": ["shot", "music"] }]));
+    assert_eq!(at(&mut f), [Time::int(5), Time::int(7), Time::int(4), end.minus(Time::int(1)).unwrap()]);
+    assert_eq!(f.layer("title").0, t(7, 2));
+    f.replays();
+    let notes = f.edit(json!([{ "op": "trim_clip", "id": "shot", "edge": "end", "to": 3 }]));
+    assert!(notes.iter().any(|n| n.contains("\"flash\" is lost")), "{notes:?}");
+    assert_eq!((f.moment("out").at, f.moment("flash").at), (Time::int(3), Time::int(5)));
+}
+
+#[test]
+fn it_never_guesses() {
+    let mut f = Film::new("guess");
+    let twice: &Line = &[("go", 160), ("now", 480), ("go", 160), ("now", 800)];
+    let voice = f.take("twice.wav", twice, true);
+    f.edit(json!([{ "op": "add_clip", "id": "voice", "media": voice, "stream": "audio", "track": 0, "start": 0, "duration": 2 }]));
+    f.refused(json!([{ "op": "set_moment", "id": "go", "word": "go" }]), "is said 2 times");
+    f.refused(json!([{ "op": "set_moment", "id": "go", "word": "go", "nth": 2 }]), "from 0 to 1");
+    f.refused(json!([{ "op": "set_moment", "id": "go", "word": "stop" }]), "is not said there");
+    f.refused(json!([{ "op": "set_moment", "id": "go", "clip": "voice" }]), "follows one thing");
+    f.refused(json!([{ "op": "set_layer", "layer": "x", "start": { "moment": "go" } }]), "no moment \"go\"; there is none yet");
+    f.edit(json!([{ "op": "set_moment", "id": "go", "word": "go", "nth": 1 }]));
+    let was = f.moment("go").at;
+    assert_eq!(was, t(32, 25));
+    // Another take says it three times, and none of them is more like it.
+    let more: &Line = &[("go", 160), ("go", 160), ("go", 160)];
+    let other = f.take("more.wav", more, true);
+    let notes = f.edit(json!([{ "op": "remove_clip", "id": "voice" }, { "op": "add_clip", "id": "voice", "media": other, "stream": "audio", "track": 0, "start": 0, "duration": "7/5" }]));
+    assert!(notes.iter().any(|n| n.contains("fits at 3 places")), "{notes:?}");
+    assert_eq!(f.moment("go").at, was);
+}
+
+#[test]
+fn what_is_locked_does_not_go_along_and_keys_that_cross_are_told() {
+    let mut f = Film::explosion("locked");
+    f.edit(json!([{ "op": "set_layer", "layer": "title", "locked": true }]));
+    f.refused(json!([{ "op": "move_clip", "id": "voice", "start": 2 }]), "locked");
+    f.edit(json!([{ "op": "set_layer", "layer": "title", "locked": false }]));
+    // A free key at 3 s of the film, which the tied ones go past, and one at the very time of one.
+    f.edit(json!([{ "op": "set_keyframe", "clip": "shot", "property": "position", "at": "82/25", "value": { "x": 40, "y": 18 } }]));
+    let notes = f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 2 }]));
+    assert!(notes.iter().any(|n| n.contains("keys changed places in 1 lane")), "{notes:?}");
+    let keys = f.keys("shot", Animated::Position);
+    assert_eq!(keys[..2], [t(82, 25), t(3_280_001, 1_000_000)], "one steps aside, none is lost");
+    assert_eq!(keys.len(), 5);
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 1 }]));
+    assert_eq!(f.keys("shot", Animated::Position)[0], t(WORD.0, WORD.1), "and back at its place");
+    f.replays();
+}

@@ -419,7 +419,7 @@ fn rounded(t: Time) -> Result<Time> {
 }
 
 /// To the nearest microsecond, when it is finer than a key's time may be.
-fn key_time(t: Time) -> Result<Time> {
+pub(crate) fn key_time(t: Time) -> Result<Time> {
     if t.den() <= TICKS { Ok(t) } else { rounded(t.plus(Time::new(1, 2 * TICKS).expect("a time"))?) }
 }
 

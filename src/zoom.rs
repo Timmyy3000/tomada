@@ -208,7 +208,7 @@ fn edges(c: &Clip, at: Time, (w, h): (f64, f64), canvas: Canvas, check: &dyn Ass
 fn keyed(c: &Clip, old: &[Keyframe], before: KeyValue, after: KeyValue, (start, end): (Time, Time), ease: KeyEase) -> Result<Vec<Keyframe>> {
     let next = old.iter().position(|k| k.at >= start);
     let mut into = KeyEase::Linear;
-    if let Some([a, b]) = next.filter(|i| *i > 0 && old[*i].at > start).map(|i| [old[i - 1], old[i]]) {
+    if let Some([a, b]) = next.filter(|i| *i > 0 && old[*i].at > start).map(|i| [old[i - 1].clone(), old[i].clone()]) {
         match b.ease {
             KeyEase::Hold | KeyEase::Jump => into = b.ease,
             KeyEase::Linear => {}
@@ -217,12 +217,12 @@ fn keyed(c: &Clip, old: &[Keyframe], before: KeyValue, after: KeyValue, (start, 
             _ => return Err(invalid(format!("clip {:?} is on a curved move from {} to {} s, which a zoom that starts in it would bend: start the zoom at one of its ends", c.id, c.start.plus(a.at)?, c.start.plus(b.at)?))),
         }
     }
-    let mut keys: Vec<Keyframe> = old.iter().filter(|k| k.at <= start).copied().collect();
+    let mut keys: Vec<Keyframe> = old.iter().filter(|k| k.at <= start).cloned().collect();
     if keys.last().is_none_or(|k| k.at < start) {
         let value = if old.is_empty() { before } else { value_at(old, start)? };
-        keys.push(Keyframe { at: start, value, ease: into });
+        keys.push(Keyframe { at: start, value, ease: into, on: None });
     }
-    keys.push(Keyframe { at: end, value: after, ease });
-    keys.extend(old.iter().filter(|k| k.at > end));
+    keys.push(Keyframe { at: end, value: after, ease, on: None });
+    keys.extend(old.iter().filter(|k| k.at > end).cloned());
     Ok(keys)
 }
