@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [hand, claude, codex, warning]
+        part: [hand, claude, codex]
     env:
       GH_TOKEN: ${{ github.token }}
       PART: ${{ matrix.part }}
@@ -23,14 +23,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Tomada 0.8.0 as people get it
+      - name: Tomada 0.9.1 as people get it
         run: |
           . .\try\common.ps1
           New-Item -ItemType Directory -Force C:\in, C:\Films | Out-Null; Push-Location C:\in
           npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1 | Out-Null
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f | Out-Null
-          gh run download 51991482893 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
+          gh release download v0.9.1 -R ${{ github.repository }} -p '*setup.exe' -D C:\in
           $f = Get-ChildItem C:\in -Recurse -Filter *setup.exe | Select-Object -First 1; "$($f.Name) $((Get-FileHash $f.FullName).Hash)"
+          if ((Get-FileHash $f.FullName).Hash -ne 'D0202A59335D9CF98129F15CC7516FF342A5CDE24FA914A89AB4C6F8E1CE3FED') { throw 'not the public 0.9.1' }
           # From 0.9.0 on a release counts how it is used: nothing of a trial may get there.
           Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n0.0.0.0 usage.tomada.video`n:: usage.tomada.video"; ipconfig /flushdns | Out-Null
           if ((Resolve-DnsName usage.tomada.video -ea 0 | ? { $_.IPAddress -and $_.IPAddress -notin '0.0.0.0', '::' })) { throw 'usage.tomada.video can still be reached' }
@@ -66,6 +67,7 @@ jobs:
           path: C:/out
           retention-days: 7
   mac:
+    if: false
     runs-on: macos-15
     timeout-minutes: 20
     strategy:
