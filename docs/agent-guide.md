@@ -15,6 +15,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Titles and motion](#titles-and-motion): text, keyframes, words on the beat, counters, shapes, groups
 - [Effects and looks](#effects-and-looks): green screens, sparks, light, one look over a film
 - [3D](#3d): a product, a model, a word with depth or a cup, over footage
+- [Characters](#characters): a figure with joints, poses, walking, waving, blinking, a mouth that speaks
 - [Captions and speech](#captions-and-speech): what is said, cues, their look, .srt files
 - [Cutouts](#cutouts): a person cut out, soft backgrounds, words behind someone
 - [3D shots](#3d-shots): a cup that turns, a logo in space: made by Blender from a script
@@ -296,6 +297,38 @@ render_sheet {"project":"film.toma","of":"product"}
 - Several parts that belong together turn each round its own middle: turn the camera round them, or use one model.
 - A thin upright thing from the front looks flat: turn it 20 to 30 degrees.
 - People, liquids, real glass, full realism: topic shots, or any 3D program, and import the clip.
+
+## Characters
+
+One SVG holds the whole figure. Every element with an `id` is a part and takes along what is inside it: a hand goes in its arm's `<g>`.
+
+1. **Draw it**, what lies behind first, limbs hanging down. `asset_import` with `kind` `svg`, then `add_vector`.
+2. **`set_figure`:** `pivot` is a joint in viewBox units: the shoulder, the hip. A pose says how parts lie: `rotation` (degrees clockwise), `position` (a step from where it is drawn), `scale`, `opacity`, `shape`. `rest` is the drawing.
+3. **`set_keyframes` with `property` `pose`** blends from pose to pose. With `part` too, that part has its own: legs walk, an arm waves. `repeat` plays the keys again.
+4. **One value of a `part`:** `rotation`, `position`, `scale`, `opacity`, `trim` (of a stroke). They go before poses.
+
+- **Walk:** two poses, 0.4 s a step, and `position` keys without `part`.
+- **Blink:** `scale` `{"x":1,"y":0.1}` of the eyes for a tenth of a second.
+- **Mouth:** give its path `shapes`, and a key for each syllable, by `transcribe`. Hang them with `on` on a moment at the voice clip's start, and they go along when it moves.
+
+Here `film.toma` is at revision 1. `pip.svg` has the parts `arm-r`, `leg-l`, `leg-r`, `eyes` and `mouth`, in a viewBox of 200 by 300.
+
+```
+asset_import {"project":"film.toma","path":"pip.svg","kind":"svg"}
+edit_apply {"project":"film.toma","expected_revision":1,"label":"Pip walks in and waves","ops":[
+  {"op":"add_vector","id":"pip","svg":"<hash of pip.svg>","x":860,"y":500,"scale":1.5,"start":0,"duration":6},
+  {"op":"set_figure","layer":"pip","parts":{"arm-r":{"pivot":{"x":140,"y":130}},"leg-l":{"pivot":{"x":80,"y":200}},"leg-r":{"pivot":{"x":120,"y":200}},"mouth":{"shapes":{"open":"M85 90Q100 85 115 90Q100 120 85 90Z"}}},
+   "poses":{"left":{"leg-l":{"rotation":-25},"leg-r":{"rotation":25}},"right":{"leg-l":{"rotation":25},"leg-r":{"rotation":-25}},"up":{"arm-r":{"rotation":-150}},"out":{"arm-r":{"rotation":-110}}}},
+  {"op":"set_keyframes","layer":"pip","property":"position","keys":[{"at":0,"value":{"x":-320,"y":500}},{"at":"12/5","value":{"x":860,"y":500}}]},
+  {"op":"set_keyframes","layer":"pip","property":"pose","repeat":3,"keys":[{"at":0,"value":"rest"},{"at":"1/5","value":"left"},{"at":"3/5","value":"right"},{"at":"4/5","value":"rest"}]},
+  {"op":"set_keyframes","layer":"pip","part":"arm-r","property":"pose","keys":[{"at":3,"value":"rest"},{"at":"33/10","value":"up"},{"at":"36/10","value":"out"},{"at":"39/10","value":"up"},{"at":"42/10","value":"rest","ease":"smooth"}]},
+  {"op":"set_keyframes","layer":"pip","part":"eyes","property":"scale","keys":[{"at":2,"value":1},{"at":"21/10","value":{"x":1,"y":0.1}},{"at":"22/10","value":1}]},
+  {"op":"set_keyframes","layer":"pip","part":"mouth","property":"shape","keys":[{"at":3,"value":"rest"},{"at":"31/10","value":"open"},{"at":"33/10","value":"rest"}]}]}
+render_sheet {"project":"film.toma","frames":[6,18,63,99,108]}
+```
+
+**Usual mistakes**
+- No `pivot`: the part turns about its own middle, and the arm comes off.
 
 ## Captions and speech
 

@@ -160,7 +160,7 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
         if keys == old {
             continue;
         }
-        steps.push(Step { op: Op::SetKeyframes { clip: Some(clip.clone()), layer: None, property, effect: None, param: None, keys }, partner: None });
+        steps.push(Step { op: Op::SetKeyframes { clip: Some(clip.clone()), layer: None, property, effect: None, param: None, keys, part: None, repeat: None }, partner: None });
     }
     if steps.is_empty() {
         return Err(invalid("the zoom changes nothing: the point is in the middle already, as near as the picture's edge allows"));

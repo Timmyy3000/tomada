@@ -150,6 +150,7 @@ fn reach(op: &Op) -> Reach<'_> {
         | Op::RemoveRange { layer, .. }
         | Op::UpdatePath { layer, .. }
         | Op::SetScene { layer, .. }
+        | Op::SetFigure { layer, .. }
         | Op::SetMotion { layer, .. } => Reach::Layer(layer),
         Op::SetKeyframe { layer, .. }
         | Op::MoveKeyframe { layer, .. }
