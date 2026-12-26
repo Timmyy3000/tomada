@@ -539,7 +539,8 @@ pub(crate) fn follow(before: &State, after: &State, heard: &dyn Heard) -> Result
         let n = count(&now, &m.id);
         notes.push(format!("moment {:?} went from {} s to {} s, and {n} {} on it", m.id, old.at, m.at, if n == 1 { "time that hangs" } else { "times that hang" }));
     }
-    Ok((patch(after, &now), notes))
+    // Most edits move nothing: then there is nothing to compare in full.
+    Ok((if now == *after { None } else { patch(after, &now) }, notes))
 }
 
 fn hang(state: &mut State, notes: &mut Vec<String>) -> Result<()> {

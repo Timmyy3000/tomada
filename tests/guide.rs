@@ -5,7 +5,22 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use serde_json::{json, Value};
-use tomada::{Code, Request, Time, Workspace};
+use tomada::speech::{parakeet::Said, Ear};
+use tomada::{Code, Request, SpeechOrder, Time, Workspace};
+
+/// Hears one word, 2 s into the sound.
+struct OneWord(bool);
+
+impl Ear for OneWord {
+    fn voice(&mut self, audio: &[f32], _: &dyn Fn() -> bool) -> tomada::Result<Vec<f32>> {
+        Ok(vec![0.9; audio.chunks(512).len()])
+    }
+
+    fn words(&mut self, _: &[f32], _: &dyn Fn() -> bool) -> tomada::Result<Vec<Said>> {
+        let first = !std::mem::replace(&mut self.0, true);
+        Ok(first.then(|| Said { text: "explosion".into(), first: 25, end: 30, sure: 0.9 }).into_iter().collect())
+    }
+}
 
 struct Desk {
     ws: Workspace,
@@ -55,6 +70,9 @@ impl Desk {
             _ => {}
         }
         self.edit(p, 0, json!(ops));
+        if topic == "moments" {
+            self.ws.transcribe_with(p, &SpeechOrder { media: Some(talk.clone()), ..Default::default() }, &mut OneWord(false)).unwrap();
+        }
         if topic == "going back" {
             for (revision, y) in [(1, 600), (2, 640)] {
                 self.edit(p, revision, json!([{ "op": "update_text", "id": "title", "y": y }]));
@@ -128,6 +146,10 @@ fn try_out(topic: &str) {
     if topic == "speed" {
         assert_eq!((at("next"), at("next-hold"), at("next-after")), (Time::int(4), Time::int(6), Time::int(7)));
     }
+    if topic == "moments" {
+        let state = desk.ws.project_status("film.toma", None).unwrap().state;
+        assert_eq!((state.moments[0].at, state.layers[0].time().unwrap().0), (Time::int(2), Time::int(2)));
+    }
     if topic == "parts" {
         // The end of the first clip went along, and the rest of it stayed.
         assert_eq!((at("talk"), at("next"), at("next-sound"), clips.iter().filter(|c| c.group.is_some()).count()), (Time::ZERO, Time::int(10), Time::int(10), 4));
@@ -161,6 +183,7 @@ each! {
     cutting: "cutting",
     zoom: "zoom",
     speed: "speed",
+    moments: "moments",
     parts: "parts",
     titles: "titles",
     captions: "captions",

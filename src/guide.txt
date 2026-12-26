@@ -123,14 +123,15 @@ A moment is a name for a time. Keys and the start of a layer hang on it, and fol
 1. Name it with `set_moment`: `word` (with `clip`, and `nth` from 0 if it is said more than once), or `clip` and `source` for a place in its file, or `clip` and `edge`, or only `at`.
 2. Write `{"moment":"boom","offset":"-1/5"}` where a key's `at` or a layer's `start` goes. For a gesture of many keys give `on` once in `set_keyframes`; each `at` then counts from the moment.
 
-Here `film.toma` is at revision 4. `voice` says "explosion" once, `shot` is the picture, `music` lies under it.
+Here `film.toma` is at revision 1. The sound of `talk` says "explosion" once.
 
 ```
-edit_apply {"project":"film.toma","expected_revision":4,"label":"All on the word","ops":[
-  {"op":"set_moment","id":"boom","word":"explosion","clip":"voice"},
+edit_apply {"project":"film.toma","expected_revision":1,"label":"All on the word","ops":[
+  {"op":"add_clip","id":"music","media":"<hash of music.wav>","stream":"audio","track":1,"start":0,"duration":6},
+  {"op":"set_moment","id":"boom","word":"explosion","clip":"talk"},
   {"op":"add_text","id":"title","text":"BOOM","font":"DM Sans 700","size_px":120,"x":960,"y":540,"align":"center","start":{"moment":"boom"},"duration":1},
-  {"op":"set_keyframes","clip":"shot","property":"position","on":{"moment":"boom"},"keys":[
-    {"at":0,"value":{"x":960,"y":540}},{"at":"1/25","value":{"x":990,"y":540}},{"at":"2/25","value":{"x":960,"y":540}}]},
+  {"op":"set_keyframes","clip":"talk","property":"position","on":{"moment":"boom"},"keys":[
+    {"at":0,"value":{"x":0,"y":0}},{"at":"1/25","value":{"x":30,"y":0}},{"at":"2/25","value":{"x":0,"y":0}}]},
   {"op":"set_keyframes","clip":"music","property":"gain","keys":[
     {"at":{"moment":"boom","offset":"-1/10"},"value":0},{"at":{"moment":"boom"},"value":-12},
     {"at":{"moment":"boom","offset":1},"value":-12},{"at":{"moment":"boom","offset":"3/2"},"value":0}]}]}

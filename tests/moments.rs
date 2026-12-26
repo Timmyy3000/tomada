@@ -178,7 +178,7 @@ impl Film {
             { "op": "add_text", "id": "title", "text": "BOOM", "font": "DM Sans", "size_px": 20, "x": 4, "y": 30, "start": { "moment": "boom" }, "duration": 1 },
             { "op": "set_keyframes", "layer": "title", "property": "opacity", "keys": [{ "at": 0, "value": 0 }, { "at": on("1/5"), "value": 1 }] },
             { "op": "set_keyframes", "clip": "shot", "property": "position", "on": { "moment": "boom" }, "keys": [
-                { "at": 0, "value": { "x": 32, "y": 18 } }, { "at": "1/25", "value": { "x": 38, "y": 18 } }, { "at": "2/25", "value": { "x": 26, "y": 18 } }, { "at": "3/25", "value": { "x": 32, "y": 18 } }] },
+                { "at": 0, "value": { "x": 0, "y": 0 } }, { "at": "1/25", "value": { "x": 6, "y": 0 } }, { "at": "2/25", "value": { "x": -6, "y": 0 } }, { "at": "3/25", "value": { "x": 0, "y": 0 } }] },
             { "op": "set_keyframes", "clip": "music", "property": "gain", "keys": [
                 { "at": on("-1/10"), "value": 0 }, { "at": on("0"), "value": -12 }, { "at": on("1"), "value": -12 }, { "at": on("3/2"), "value": 0 }] },
         ]));
@@ -331,6 +331,7 @@ fn it_never_guesses() {
     f.refused(json!([{ "op": "set_moment", "id": "go", "word": "go", "nth": 2 }]), "from 0 to 1");
     f.refused(json!([{ "op": "set_moment", "id": "go", "word": "stop" }]), "is not said there");
     f.refused(json!([{ "op": "set_moment", "id": "go", "clip": "voice" }]), "follows one thing");
+    f.refused(json!([{ "op": "set_moment", "id": "go", "at": 1 }, { "op": "follow_moments", "patch": { "to": 1 } }]), "what the engine stores");
     f.refused(json!([{ "op": "set_layer", "layer": "x", "start": { "moment": "go" } }]), "no moment \"go\"; there is none yet");
     f.edit(json!([{ "op": "set_moment", "id": "go", "word": "go", "nth": 1 }]));
     let was = f.moment("go").at;
@@ -350,7 +351,7 @@ fn what_is_locked_does_not_go_along_and_keys_that_cross_are_told() {
     f.refused(json!([{ "op": "move_clip", "id": "voice", "start": 2 }]), "locked");
     f.edit(json!([{ "op": "set_layer", "layer": "title", "locked": false }]));
     // A free key at 3 s of the film, which the tied ones go past, and one at the very time of one.
-    f.edit(json!([{ "op": "set_keyframe", "clip": "shot", "property": "position", "at": "82/25", "value": { "x": 40, "y": 18 } }]));
+    f.edit(json!([{ "op": "set_keyframe", "clip": "shot", "property": "position", "at": "82/25", "value": { "x": 8, "y": 0 } }]));
     let notes = f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 2 }]));
     assert!(notes.iter().any(|n| n.contains("keys changed places in 1 lane")), "{notes:?}");
     let keys = f.keys("shot", Animated::Position);

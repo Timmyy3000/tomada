@@ -8,7 +8,7 @@ A voice says "explosion". On that word a line of text appears, the picture shake
 { "op": "set_moment", "id": "boom", "word": "explosion", "clip": "voice" }
 { "op": "set_layer", "layer": "title", "start": { "moment": "boom" } }
 { "op": "set_keyframes", "clip": "shot", "property": "position", "on": { "moment": "boom" }, "keys": [
-  { "at": 0, "value": { "x": 960, "y": 540 } }, { "at": "1/25", "value": { "x": 990, "y": 540 } }, { "at": "2/25", "value": { "x": 960, "y": 540 } }] }
+  { "at": 0, "value": { "x": 0, "y": 0 } }, { "at": "1/25", "value": { "x": 30, "y": 0 } }, { "at": "2/25", "value": { "x": 0, "y": 0 } }] }
 { "op": "set_keyframes", "clip": "music", "property": "gain", "keys": [
   { "at": { "moment": "boom", "offset": "-1/10" }, "value": 0 }, { "at": { "moment": "boom" }, "value": -12 }] }
 ```
