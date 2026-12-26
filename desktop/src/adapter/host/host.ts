@@ -115,10 +115,22 @@ export const useForNewProjects = (folder: string): Promise<void> => ask("use_for
 /** Why a project called `name` can't be made in `folder`; null when it can. */
 export const folderProblem = (folder: string, name: string): Promise<FolderProblem | null> => ask("folder_problem", { folder, name });
 
+/** A film an agent asked to be shown in the floating preview alone (src-tauri/src/watch.rs). */
+export interface Watch {
+  ask: string;
+  /** Seconds from its start. */
+  at: number | null;
+  /** The editor's window is out of sight: only the small one can say something. */
+  alone: boolean;
+}
+
+/** What became of it: the command that asked reads this. */
+export const answerWatch = (ask: string, shown: boolean, says: string): Promise<void> => invoke("watch_answer", { answer: { ask, shown, says } });
+
 /** Calls `open` with each project Windows hands to the app (a double-click, or "Open with") until `signal` aborts. */
-export async function onProjectFromSystem(open: (path: string) => void, signal: AbortSignal): Promise<void> {
+export async function onProjectFromSystem(open: (path: string, watch: Watch | null) => void, signal: AbortSignal): Promise<void> {
   // Taking one is final, so a listener that is over must leave it for the next.
-  const take = () => void (signal.aborted || ask<string | null>("take_opened_project").then((path) => path && open(path), () => {}));
+  const take = () => void (signal.aborted || ask<{ path: string; watch: Watch | null } | null>("take_opened_project").then((p) => p && open(p.path, p.watch), () => {}));
   const stop = await listen("tomada://open-project", take);
   if (signal.aborted) return stop();
   signal.addEventListener("abort", stop);

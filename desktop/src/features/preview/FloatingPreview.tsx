@@ -23,11 +23,50 @@ export function FloatingPreview() {
   const small = usePreview((s) => s.small);
   const shown = useEditor((s) => s.screen === "editor" && !!s.project);
   // It goes with the editor's film. The editor's window can be closed under it: its page goes on, unseen (src-tauri/src/preview.rs).
+  const nothing = usePreview((s) => s.nothing);
   useEffect(() => {
-    if (small && !shown) closePreview();
-  }, [small, shown]);
-  return small && shown ? createPortal(<Film small={small} />, small.window.document.body) : null;
+    if (small && !shown && !nothing) closePreview();
+  }, [small, shown, nothing]);
+  if (!small || !(shown || nothing)) return null;
+  return createPortal(shown ? <Film small={small} /> : <Nothing small={small} says={nothing!} />, small.window.document.body);
 }
+
+/** A film to watch that didn't open, with no editor's window to say so. */
+function Nothing({ small, says }: { small: SmallWindow; says: Says }) {
+  const page = small.window.document;
+  const ready = useStyles(page);
+  useEffect(() => installInputModality(page.documentElement), [page]);
+  useEffect(() => void (page.title = "Tomada"), [page]);
+  const onPointerDown = (e: PointerEvent) => {
+    if (e.button === 0 && !(e.target as Element).closest("button")) void grab(small, "move", e).catch((err: unknown) => console.error("Floating preview: moving failed", err));
+  };
+  if (!ready) return null;
+  return (
+    <main className={styles.film} aria-label="Floating preview" onPointerDown={onPointerDown}>
+      <Saying says={says} />
+      <div className={styles.shade} aria-hidden />
+      <Top />
+    </main>
+  );
+}
+
+const Saying = ({ says }: { says: Says }) => (
+  <div className={styles.says} role="status">
+    <strong>{says.title}</strong>
+    <span>{says.text}</span>
+  </div>
+);
+
+const Top = () => (
+  <div className={styles.top}>
+    <button type="button" className={styles.pill} onClick={backToEditor}>
+      Open editor
+    </button>
+    <button type="button" className={styles.pill} data-square aria-label="Close the preview" title="Close the preview" onClick={closePreview}>
+      <X size={15} aria-hidden />
+    </button>
+  </div>
+);
 
 /** The editor's styles, in the small window's page. */
 function useStyles(page: Document): boolean {
@@ -110,7 +149,9 @@ function Film({ small }: { small: SmallWindow }) {
   const frame = useEditor((s) => s.frame);
   const playing = useEditor((s) => s.playing);
   const { muted, captions, says: ofViewer } = usePreview();
-  const says = useComesBack() ?? ofViewer;
+  // Asked in the editor's window, which may be out of sight (AllowMedia).
+  const asks = project.media.some((m) => m.asks && !m.asks.refused);
+  const says = useComesBack() ?? (asks ? { title: "This film uses files outside its folder", text: "Open the editor to allow them or not." } : ofViewer);
   const { list, note } = useEdits();
   const goToEdit = useGoToEdit();
   // Where it works is known only once its edit is in, and of an agent in another app not even that it does.
@@ -155,12 +196,7 @@ function Film({ small }: { small: SmallWindow }) {
             <CaptionOverlay seq={project.sequence} frame={frame} />
           </div>
         )}
-        {says && (
-          <div className={styles.says} role="status">
-            <strong>{says.title}</strong>
-            <span>{says.text}</span>
-          </div>
-        )}
+        {says && <Saying says={says} />}
         <div className={styles.shade} aria-hidden />
         <div className={styles.note} role="status">
           {note && (
@@ -179,14 +215,7 @@ function Film({ small }: { small: SmallWindow }) {
             </div>
           )}
         </div>
-        <div className={styles.top}>
-          <button type="button" className={styles.pill} onClick={backToEditor}>
-            Open editor
-          </button>
-          <button type="button" className={styles.pill} data-square aria-label="Close the preview" title="Close the preview" onClick={closePreview}>
-            <X size={15} aria-hidden />
-          </button>
-        </div>
+        <Top />
         <div className={styles.track}>
           <span className={styles.rail} />
           <span className={styles.played} style={{ width: `${at}%` }} />

@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { ClientContext, type TomadaClient } from "../adapter";
 import { createEditorStore, StoreContext, useEditor, useEditorApi, type EditorState } from "../state/store";
-import { isTauri, onClosing, onProjectFromSystem } from "../adapter/host/host";
+import { answerWatch, isTauri, onClosing, onProjectFromSystem, type Watch } from "../adapter/host/host";
 import { Home } from "../features/home/Home";
 import { EditorShell } from "./EditorShell";
 import { ChatSetupHost } from "../features/chat-setup/ChatSetup";
 import { HelpFromMenuBar } from "../features/help/HelpMenu";
 import { SettingsHost } from "../features/settings/SettingsDialog";
 import { FloatingPreview } from "../features/preview/FloatingPreview";
+import { watchFilm } from "../features/preview/watch";
 import { ScreenBoundary } from "./Failure";
 import { EngineStopped } from "./EngineStopped";
 
@@ -68,17 +69,21 @@ function ProjectsFromSystem() {
   useEffect(() => {
     if (!isTauri()) return;
     const stop = new AbortController();
-    const open = async (path: string) => {
+    const open = async (path: string, watch: Watch | null) => {
       while (api.getState().busy && !stop.signal.aborted) await new Promise((r) => setTimeout(r, 100));
       const { client, screen, project, openProject } = api.getState();
       const id = client.projectAt?.(path) ?? null;
+      if (watch && !stop.signal.aborted) {
+        const { shown, says } = await watchFilm(api, id, watch).catch((e: unknown) => ({ shown: false, says: `Tomada couldn’t show it. ${e instanceof Error ? e.message : String(e)}` }));
+        return void answerWatch(watch.ask, shown, says).catch((e: unknown) => console.error("Answering who asked for the film failed", e));
+      }
       if (stop.signal.aborted || id === null || (screen === "editor" && project?.id === id)) return;
       await openProject(id);
       // Home shows why it didn't open; in the editor the project there stays, and the reason is said.
       const { homeError, screen: now, notify } = api.getState();
       if (homeError && now === "editor") notify(homeError);
     };
-    void onProjectFromSystem((path) => void open(path), stop.signal);
+    void onProjectFromSystem((path, watch) => void open(path, watch), stop.signal);
     return () => stop.abort();
   }, [api]);
   return null;

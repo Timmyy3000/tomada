@@ -8,6 +8,7 @@
 //! Kept in `projects.json` in the app's own data folder, written through a temporary file.
 
 use crate::sidecar::{home_folder, os_folders, plain, work_folder};
+use crate::watch::Watch;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -62,7 +63,7 @@ pub struct Projects {
     file: Option<PathBuf>,
     saved: Mutex<Saved>,
     /// Asked for by Windows before the webview was there to hear it.
-    waiting: Mutex<Option<String>>,
+    waiting: Mutex<Option<Handed>>,
     /// Removed from Recent in this run, for Undo: only these can be put back without choosing them again.
     removed: Mutex<Vec<Remembered>>,
     /// The last project dropped on the window. Opening it chooses it; a drop that was cancelled is never opened.
@@ -228,6 +229,13 @@ fn open_up<R: Runtime>(app: &AppHandle<R>, folder: &Path) -> Result<(), String> 
     app.asset_protocol_scope().allow_directory(folder, true).map_err(|e| e.to_string())
 }
 
+/// A project the system handed to the app, and whether it is only to be watched.
+#[derive(Serialize)]
+pub struct Handed {
+    path: String,
+    watch: Option<Watch>,
+}
+
 /// A project handed to the app by Windows (a double-click, "Open with"): remembered, and the webview told.
 pub fn opened_from_system(app: &AppHandle, args: &[String], cwd: Option<&Path>) {
     use tauri::Emitter;
@@ -236,7 +244,8 @@ pub fn opened_from_system(app: &AppHandle, args: &[String], cwd: Option<&Path>) 
     let state = app.state::<Projects>();
     // One that can't be opened is passed on too: opening it says why.
     let path = state.choose(&path).unwrap_or(path);
-    *state.waiting.lock().unwrap_or_else(|e| e.into_inner()) = path.to_str().map(str::to_owned);
+    let watch = Watch::of(args).map(|w| Watch { alone: crate::preview::asked_quietly(app), ..w });
+    *state.waiting.lock().unwrap_or_else(|e| e.into_inner()) = path.to_str().map(|p| Handed { path: p.to_owned(), watch });
     let _ = app.emit("tomada://open-project", ());
 }
 
@@ -250,7 +259,7 @@ pub fn dropped(app: &AppHandle, paths: &[PathBuf]) {
 
 /// The project Windows asked for since this was last called.
 #[tauri::command]
-pub fn take_opened_project(state: State<'_, Projects>) -> Option<String> {
+pub fn take_opened_project(state: State<'_, Projects>) -> Option<Handed> {
     state.waiting.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 

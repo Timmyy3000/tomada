@@ -28,6 +28,7 @@ mod sidecar;
 mod update;
 mod usage;
 mod video;
+mod watch;
 
 use session::{Project, Session};
 use std::sync::Arc;
@@ -254,13 +255,18 @@ pub fn run() {
         // Made in `setup`, which says what a window its page asks for is.
         window.create = false;
     }
+    let to_watch = watch::Watch::of(&std::env::args().collect::<Vec<_>>()).is_some();
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(!to_watch);
     #[cfg(target_os = "macos")]
     let builder = builder.menu(mac::menu).on_menu_event(mac::chosen);
     builder
         // First, so a second start hands over its project and ends before anything else is set up.
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-            preview::show_editor(app.clone());
+            if watch::Watch::of(&args).is_none() {
+                preview::show_editor(app.clone());
+            }
             projects::opened_from_system(app, &args, Some(Path::new(&cwd)));
         }))
         .plugin(video.tell_page())
@@ -277,7 +283,7 @@ pub fn run() {
         .manage(outside::Looks::default())
         .manage(usage::Meter::default())
         .manage(update::Updates::default())
-        .setup(|app| {
+        .setup(move |app| {
             log::start(app.handle());
             // The folder this was started in is the project's after a double-click on one. Nothing started from here works
             // in it: a program can take its settings or parts of itself from the folder it is in.
@@ -285,7 +291,11 @@ pub fn run() {
             if let Some(own) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
                 let _ = std::env::set_current_dir(own);
             }
+            if to_watch {
+                app.state::<preview::Alone>().begins();
+            }
             for window in &app.config().app.windows {
+                let window = &tauri::utils::config::WindowConfig { visible: !to_watch && window.visible, focus: !to_watch && window.focus, ..window.clone() };
                 let handle = app.handle().clone();
                 tauri::WebviewWindowBuilder::from_config(app, window)?.on_new_window(move |url, features| preview::asked_for(&handle, url, features)).build()?;
             }
@@ -296,6 +306,9 @@ pub fn run() {
             if let Some(s) = &session {
                 s.prune(std::time::SystemTime::now());
                 let _ = s.write();
+                if let Err(e) = std::env::current_exe().and_then(|exe| s.set_app(&exe)) {
+                    log::note(&format!("where the app is wasn't written down: {e}"));
+                }
                 let beat = Arc::clone(s);
                 std::thread::spawn(move || loop {
                     std::thread::sleep(session::HEARTBEAT);
@@ -328,6 +341,9 @@ pub fn run() {
                     let _ = app.fs_scope().allow_directory(dir, true);
                 }
             }
+            if to_watch {
+                preview::or_the_editor(app.handle());
+            }
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
                 set_big_icon(&window);
@@ -337,6 +353,7 @@ pub fn run() {
         })
         .manage(Closing::default())
         .manage(preview::Alone::default())
+        .manage(preview::Quiet::default())
         .manage(preview::Before::default())
         .on_window_event(|window, event| {
             // What follows is the editor's window: the floating preview has nothing to save, and takes no files.
@@ -375,6 +392,7 @@ pub fn run() {
             files_on_disk,
             ready_to_close,
             preview::show_editor,
+            preview::watch_answer,
             preview::preview_place,
             preview::place_preview,
             preview::preview_full,

@@ -29,6 +29,15 @@ pub struct Project {
     pub revision: u64,
 }
 
+/// What became of a film an agent asked to be watched (watch.rs).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Answer {
+    ask: String,
+    shown: bool,
+    /// In a sentence, for the agent and the person.
+    says: String,
+}
+
 #[derive(Serialize)]
 struct Record<'a> {
     version: u32,
@@ -37,6 +46,8 @@ struct Record<'a> {
     started: &'a str,
     updated: String,
     projects: &'a [Project],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watch: Option<Answer>,
 }
 
 pub struct Session {
@@ -47,6 +58,7 @@ pub struct Session {
     /// Held from reading the list until the file is renamed into place, so the heartbeat, a focus and a
     /// webview report never interleave: an older list can't land over a newer one.
     projects: Mutex<Vec<Project>>,
+    watch: Mutex<Option<Answer>>,
     /// Serialises roots.json writes the same way.
     roots_lock: Mutex<()>,
 }
@@ -102,7 +114,7 @@ fn plain(p: &str) -> String {
 
 impl Session {
     pub fn new(home: PathBuf, app_version: &str) -> Self {
-        Session { home, pid: std::process::id(), app_version: app_version.to_owned(), started: utc(SystemTime::now()), projects: Mutex::new(Vec::new()), roots_lock: Mutex::new(()) }
+        Session { home, pid: std::process::id(), app_version: app_version.to_owned(), started: utc(SystemTime::now()), projects: Mutex::new(Vec::new()), watch: Mutex::new(None), roots_lock: Mutex::new(()) }
     }
 
     fn record_path(&self) -> PathBuf {
@@ -117,8 +129,20 @@ impl Session {
 
     /// Write the record from `projects`, the list the caller holds locked until the rename.
     fn write_locked(&self, projects: &[Project]) -> std::io::Result<()> {
-        let record = Record { version: 1, pid: self.pid, app_version: &self.app_version, started: &self.started, updated: utc(SystemTime::now()), projects };
+        let record = Record { version: 1, pid: self.pid, app_version: &self.app_version, started: &self.started, updated: utc(SystemTime::now()), projects, watch: self.watch.lock().unwrap_or_else(|e| e.into_inner()).clone() };
         write_atomic(&self.record_path(), &serde_json::to_vec_pretty(&record).map_err(std::io::Error::other)?)
+    }
+
+    /// The answer to the last film asked for; written at once.
+    pub fn answer(&self, answer: Answer) -> std::io::Result<()> {
+        *self.watch.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
+        self.write()
+    }
+
+    /// Where the app is, for `tomada-mcp watch`, and that this one can be asked to only show a film.
+    pub fn set_app(&self, exe: &Path) -> std::io::Result<()> {
+        let exe = exe.to_str().map(plain).ok_or_else(|| std::io::Error::other("the app's path isn't valid text"))?;
+        write_atomic(&self.home.join("app.json"), &serde_json::to_vec_pretty(&serde_json::json!({ "version": 1, "app_version": self.app_version, "exe": exe, "watch": true })).map_err(std::io::Error::other)?)
     }
 
     /// The project the app shows, if any.
