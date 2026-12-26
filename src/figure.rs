@@ -40,8 +40,9 @@ impl std::fmt::Debug for Name {
 impl TryFrom<String> for Name {
     type Error = String;
     fn try_from(s: String) -> std::result::Result<Name, String> {
-        if s.is_empty() || s.len() > MAX_NAME {
-            return Err(format!("a name has 1 to {MAX_NAME} bytes"));
+        // One that begins with a digit is a number in quotes.
+        if s.len() > MAX_NAME || !s.starts_with(char::is_alphabetic) {
+            return Err(format!("a name begins with a letter and has at most {MAX_NAME} bytes"));
         }
         let mut out = [0; MAX_NAME];
         out[..s.len()].copy_from_slice(s.as_bytes());
@@ -273,11 +274,20 @@ fn repeated(keys: Vec<Keyframe>, times: u32) -> Result<Vec<Keyframe>> {
     if times > MAX_REPEAT || keys.len() * times as usize > MAX_KEYS {
         return Err(invalid(format!("repeat makes more than {MAX_KEYS} keys")));
     }
-    let (first, round) = (keys[0], keys[keys.len() - 1].at.minus(keys[0].at)?);
-    let mut out = vec![first];
+    let round = keys[keys.len() - 1].at.minus(keys[0].at)?;
+    if keys.iter().any(|k| k.on.as_ref().map(|t| &t.moment) != keys[0].on.as_ref().map(|t| &t.moment)) {
+        return Err(invalid("repeat plays keys that hang together: all of them on one moment, or none on any"));
+    }
+    let mut out = vec![keys[0].clone()];
     for n in 0..times {
+        let later = round.times(Time::int(n as i64))?;
         for k in &keys[1..] {
-            out.push(Keyframe { at: k.at.plus(round.times(Time::int(n as i64))?)?, ..*k });
+            let mut k = k.clone();
+            k.at = k.at.plus(later)?;
+            if let Some(tie) = &mut k.on {
+                tie.offset = tie.offset.plus(later)?;
+            }
+            out.push(k);
         }
     }
     Ok(out)
@@ -357,7 +367,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
             if !OF_PART.contains(property) {
                 return Err(invalid(format!("a part has no {property:?}: position, scale, rotation, opacity, trim, shape or pose").to_lowercase()));
             }
-            let mut all = keys.iter().map(|k| Ok(Keyframe { value: valid(*property, k.value)?, ..*k })).collect::<Result<Vec<_>>>()?;
+            let mut all = keys.iter().map(|k| Ok(Keyframe { value: valid(*property, k.value)?, ..k.clone() })).collect::<Result<Vec<_>>>()?;
             for k in &all {
                 crate::state::valid_key_time(k.at)?;
                 crate::easing::valid_ease(k.ease)?;

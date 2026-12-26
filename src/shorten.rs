@@ -350,7 +350,7 @@ fn by_name(keys: &[Keyframe], from: Time, gone: &Gone) -> Result<Vec<Keyframe>> 
     for k in keys {
         let at = gone.now(from.plus(k.at)?)?.minus(start)?;
         out.retain(|o| o.at != at);
-        out.push(Keyframe { at, ..*k });
+        out.push(Keyframe { at, ..k.clone() });
     }
     Ok(out)
 }

@@ -63,7 +63,7 @@ mod tests {
     fn it_speaks_only_of_what_there_is() {
         let listed = serde_json::to_string(&crate::mcp::tools()).unwrap();
         // What replies and refusals say, and values of fields.
-        let known = "hash audio length notes note revision source_start layers leaves bounds sheet mask did author shows cell_width normalization nothing_to_redo stale_revision newer_format effect_not_allowed not_found gpu_lost gpu_memory out_of_memory unsafe_path talk next title music voiceover dialogue all cuts keys spring back fit fill true false start position npx bunx npm";
+        let known = "hash audio length notes note revision source_start layers leaves bounds sheet mask did author shows cell_width normalization nothing_to_redo stale_revision newer_format effect_not_allowed not_found gpu_lost gpu_memory out_of_memory unsafe_path talk next title music voiceover dialogue all cuts keys spring back fit fill rest pivot shapes left right up open image kind svg true false start position npx bunx npm";
         for t in topics() {
             for (i, code) in t.text.replace("```", "").split('`').enumerate().filter(|(i, _)| i % 2 == 1) {
                 let word = code.split([' ', ':']).next().unwrap_or(code).trim_matches('"');

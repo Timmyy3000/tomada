@@ -551,6 +551,9 @@ fn lanes(state: &mut State, mut each: impl FnMut(&mut Keyframes, Time) -> Result
     for l in &mut state.layers {
         let from = l.time().map_or(Time::ZERO, |t| t.0);
         l.staging_mut().into_iter().flat_map(|s| &mut s.keyframes).try_for_each(|lane| each(lane, from))?;
+        if let Layer::Vector(crate::contract::Vector { figure: Some(f), .. }) = l {
+            f.keyframes.iter_mut().chain(f.parts.values_mut().flat_map(|p| &mut p.keyframes)).try_for_each(|lane| each(lane, from))?;
+        }
     }
     for c in state.timeline.iter_mut().flat_map(|t| &mut t.clips) {
         let from = c.start;
@@ -657,7 +660,7 @@ pub(crate) fn timed(was: &State, state: &State, done: &[Op], op: &Op, heard: &dy
             let mut keys = lane.keys.clone();
             let tie = moved(state, tie, to.plus(from(clip, of))?)?;
             keys.iter_mut().filter(|k| k.at == *old).for_each(|k| (k.at, k.on) = (*to, Some(tie.clone())));
-            made = Op::SetKeyframes { clip: clip.clone(), layer: of.clone(), property: *property, effect: effect.clone(), param: *param, keys };
+            made = Op::SetKeyframes { clip: clip.clone(), layer: of.clone(), property: *property, effect: effect.clone(), param: *param, keys, part: None, repeat: None };
         }
         _ => return Ok(None),
     }
@@ -681,6 +684,11 @@ pub(crate) fn shortened(state: &State, now: impl Fn(Time) -> Result<Time>) -> Re
     Ok(out)
 }
 
+/// The layers with parts that move.
+fn figures(state: &State) -> impl Iterator<Item = (&Layer, &crate::figure::Figure)> {
+    state.layers.iter().filter_map(|l| if let Layer::Vector(v) = l { Some((l, v.figure.as_ref()?)) } else { None })
+}
+
 /// How many times hang on a moment.
 pub(crate) fn count(state: &State, id: &str) -> usize {
     let this = |t: &Option<Tie>| t.as_ref().is_some_and(|t| t.moment == id);
@@ -688,7 +696,8 @@ pub(crate) fn count(state: &State, id: &str) -> usize {
     let starts = layers.clone().filter(|s| this(&s.start_on)).count();
     let clips = state.timeline.iter().flat_map(|t| &t.clips).flat_map(|c| &c.keyframes);
     let all = layers.flat_map(|s| &s.keyframes).chain(clips).chain(state.layer_groups.iter().flat_map(|g| &g.keyframes));
-    starts + all.flat_map(|l| &l.keys).filter(|k| this(&k.on)).count()
+    let of_parts: usize = figures(state).flat_map(|(_, f)| f.lanes()).map(|(_, l)| l.keys.iter().filter(|k| this(&k.on)).count()).sum();
+    starts + of_parts + all.flat_map(|l| &l.keys).filter(|k| this(&k.on)).count()
 }
 
 /// Where everything that hangs on each moment is in the film.
@@ -706,6 +715,12 @@ fn hanging(state: &State) -> BTreeMap<&str, Vec<(String, Time)>> {
         found
     };
     let mut all = Vec::new();
+    for (l, f) in figures(state) {
+        let from = l.time().map_or(Time::ZERO, |t| t.0);
+        for (part, keys) in f.lanes() {
+            all.extend(lane("part", &format!("{} {part:?}", l.id()), from, &[keys]));
+        }
+    }
     for l in &state.layers {
         let Some(s) = l.staging() else { continue };
         if let Some(tie) = &s.start_on {

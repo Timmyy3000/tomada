@@ -12,7 +12,7 @@ use crate::time::Time;
 /// Not those whose `id` is another thing: a level change or an effect.
 pub(crate) fn names(op: &str) -> &'static [&'static str] {
     match op {
-        "set_layer" | "set_range" | "remove_range" | "update_path" | "set_motion" => &["layer"],
+        "set_layer" | "set_range" | "remove_range" | "update_path" | "set_motion" | "set_figure" => &["layer"],
         "set_clip_gain" | "set_fade" | "set_transform" | "set_mask" | "set_speed" => &["clip"],
         "set_keyframe" | "set_keyframes" | "move_keyframe" | "remove_keyframe" | "clear_keyframes" | "set_shutter" => &["clip", "layer"],
         _ => &[],

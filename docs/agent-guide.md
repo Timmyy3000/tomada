@@ -241,13 +241,13 @@ render_sheet {"project":"film.toma","of":"card"}
 One SVG holds the whole figure. Every element with an `id` is a part and takes along what is inside it: a hand goes in its arm's `<g>`.
 
 1. **Draw it** with a viewBox, what lies behind first, limbs hanging down. `asset_import` with `kind` `svg`, then `add_vector`.
-2. **`set_figure`:** `pivot` is a joint in viewBox units: the shoulder, the hip. A pose says how parts lie: `rotation` (degrees clockwise), `position` (a step from where it is drawn), `scale`, `opacity`, `shape`. What it doesn't name is as drawn; `rest` is the drawing.
-3. **`set_keyframes` with `property` `pose`** blends from pose to pose. With `part` too, that part follows poses of its own: legs walk while an arm waves. `repeat` plays the keys so many times.
+2. **`set_figure`:** `pivot` is a joint in viewBox units: the shoulder, the hip. A pose says how parts lie: `rotation` (degrees clockwise), `position` (a step from where it is drawn), `scale`, `opacity`, `shape`. `rest` is the drawing.
+3. **`set_keyframes` with `property` `pose`** blends from pose to pose. With `part` too, that part has poses of its own: legs walk, an arm waves. `repeat` plays the keys so many times.
 4. **One value of a `part`:** `rotation`, `position`, `scale`, `opacity`, `trim` (of a stroke). They go before poses.
 
-- **Walk:** two poses, one leg ahead in each, about 0.4 s a step, and `position` keys without `part`.
+- **Walk:** two poses, about 0.4 s a step, and `position` keys without `part`.
 - **Blink:** `scale` `{"x":1,"y":0.1}` of the eyes for a tenth of a second.
-- **Mouth:** give its path `shapes`. `transcribe` says when each word is: a key for each syllable by its vowel, `rest` for m, b, p and pauses.
+- **Mouth:** give its path `shapes`, and one key for each syllable; `transcribe` says when each word is, and keys can hang on a moment.
 
 Here `film.toma` is at revision 1. `pip.svg` has the parts `arm-r`, `leg-l`, `leg-r`, `eyes` and `mouth`, in a viewBox of 200 by 300.
 
@@ -267,7 +267,6 @@ render_sheet {"project":"film.toma","frames":[6,18,63,99,108]}
 
 **Usual mistakes**
 - No `pivot`: the part turns about its own middle, and the arm comes off.
-- A layer for each limb: they don't hang together, and every change is to all of them.
 
 ## Maths graphics
 

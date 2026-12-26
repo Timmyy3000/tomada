@@ -198,3 +198,34 @@ fn what_is_not_there_is_refused_by_name() {
     let e = s.call("edit_apply", json!({ "expected_revision": s.head, "ops": [{ "op": "set_figure", "layer": "f", "parts": shoulder() }] })).unwrap_err();
     assert!(e.message.contains("locked"), "{e}");
 }
+
+#[test]
+fn keys_of_parts_hang_on_moments() {
+    let mut s = Stage::new("moments");
+    s.edit(json!([
+        { "op": "set_figure", "layer": "f", "parts": shoulder(), "poses": { "up": { "arm": { "rotation": -90 } } } },
+        { "op": "set_moment", "id": "hello", "at": 1 },
+        { "op": "set_layer", "layer": "f", "start": "1/2" },
+        { "op": "set_keyframes", "layer": "f", "part": "arm", "property": "pose", "repeat": 2, "on": { "moment": "hello" }, "keys": [{ "at": 0, "value": "rest" }, { "at": "1/5", "value": "up" }, { "at": "2/5", "value": "rest" }] },
+        { "op": "set_keyframes", "layer": "f", "property": "pose", "keys": [{ "at": { "moment": "hello", "offset": "-1/2" }, "value": "rest" }] },
+    ]));
+    let times = |s: &mut Stage| {
+        let f = s.state()["layers"][0]["figure"].clone();
+        let of = |l: &Value| l["keyframes"][0]["keys"].as_array().unwrap().iter().map(|k| k["at"].as_str().unwrap().to_string()).collect::<Vec<_>>().join(" ");
+        (of(&f["parts"]["arm"]), of(&f))
+    };
+    // They count from where the layer appears.
+    assert_eq!(times(&mut s), ("1/2 7/10 9/10 11/10 13/10".into(), "0".into()));
+    let (up, again) = (s.frame(12), s.frame(16));
+    assert!(up == again && at(&up, 60, 30) == 'r');
+    s.edit(json!([{ "op": "set_moment", "id": "hello", "at": 2 }]));
+    assert_eq!(times(&mut s), ("3/2 17/10 19/10 21/10 23/10".into(), "1".into()));
+    assert!(s.frame(22) == up && s.frame(12) != up);
+    s.step("edit_undo");
+    assert!(s.frame(12) == up);
+    // Rounds of keys on two moments would tear apart.
+    let said = s.refused(json!({ "op": "set_keyframes", "layer": "f", "part": "arm", "property": "pose", "repeat": 2, "keys": [{ "at": { "moment": "hello" }, "value": "rest" }, { "at": 3, "value": "up" }] }));
+    assert!(said.contains("all of them on one moment"), "{said}");
+    s.edit(json!([{ "op": "remove_moment", "id": "hello" }]));
+    assert!(s.frame(12) == up);
+}
