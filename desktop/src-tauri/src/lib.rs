@@ -263,6 +263,11 @@ pub fn run() {
     builder
         // First, so a second start hands over its project and ends before anything else is set up.
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            // On a Mac this comes on a thread of its own, from the first moment. A panic here would end it for good.
+            #[cfg(target_os = "macos")]
+            while app.try_state::<projects::Projects>().is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
             match watch::Watch::of(&args) {
                 None => preview::show_editor(app.clone()),
                 // Its page is saving, and opens nothing any more.
