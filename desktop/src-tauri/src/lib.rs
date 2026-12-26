@@ -307,13 +307,7 @@ pub fn run() {
             if to_watch {
                 app.state::<preview::Alone>().begins();
             }
-            for window in &app.config().app.windows {
-                let window = &tauri::utils::config::WindowConfig { visible: !to_watch && window.visible, focus: !to_watch && window.focus, ..window.clone() };
-                let handle = app.handle().clone();
-                tauri::WebviewWindowBuilder::from_config(app, window)?.on_new_window(move |url, features| preview::asked_for(&handle, url, features)).build()?;
-            }
-            #[cfg(target_os = "macos")]
-            log::note(&mac::about());
+            // Before the windows: while one is made, a second start can come in already and hand something over.
             // No per-user folder (no APPDATA/HOME): the app runs, agents just can't see it.
             let session = session::home().map(|h| Arc::new(Session::new(h, &app.package_info().version.to_string())));
             if let Some(s) = &session {
@@ -330,6 +324,13 @@ pub fn run() {
             }
             app.manage(session);
             app.manage(projects::Projects::load(app.path().app_config_dir().ok()));
+            for window in &app.config().app.windows {
+                let window = &tauri::utils::config::WindowConfig { visible: !to_watch && window.visible, focus: !to_watch && window.focus, ..window.clone() };
+                let handle = app.handle().clone();
+                tauri::WebviewWindowBuilder::from_config(app, window)?.on_new_window(move |url, features| preview::asked_for(&handle, url, features)).build()?;
+            }
+            #[cfg(target_os = "macos")]
+            log::note(&mac::about());
             #[cfg(feature = "dev-app")]
             projects::opened_from_system(app.handle(), &dev_app::project_to_open(), None);
             projects::opened_from_system(app.handle(), &args, started_in.as_deref());

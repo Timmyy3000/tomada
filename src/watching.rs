@@ -38,7 +38,8 @@ struct Answer {
 
 #[derive(Deserialize)]
 struct Record {
-    watch: Option<Answer>,
+    #[serde(default)]
+    watch: Vec<Answer>,
 }
 
 struct Order {
@@ -123,7 +124,7 @@ fn usual() -> Option<PathBuf> {
 
 fn answer(home: &Path, ask: &str) -> Option<Answer> {
     let records = std::fs::read_dir(home.join("sessions")).ok()?;
-    records.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).find_map(|p| serde_json::from_slice::<Record>(&std::fs::read(p).ok()?).ok()?.watch.filter(|a| a.ask == ask))
+    records.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).find_map(|p| serde_json::from_slice::<Record>(&std::fs::read(p).ok()?).ok()?.watch.into_iter().find(|a| a.ask == ask))
 }
 
 /// For the person's own terminal, as one word: PowerShell's on Windows, a Mac's elsewhere.
@@ -284,7 +285,7 @@ mod tests {
         assert!(app(&home).is_err());
 
         std::fs::write(home.join("sessions/1.json"), r#"{"version":1,"projects":[]}"#).unwrap();
-        std::fs::write(home.join("sessions/2.json"), r#"{"watch":{"ask":"7-1","shown":true,"says":"there"}}"#).unwrap();
+        std::fs::write(home.join("sessions/2.json"), r#"{"watch":[{"ask":"7-1","shown":true,"says":"there"},{"ask":"7-3","shown":false,"says":"no"}]}"#).unwrap();
         assert!(answer(&home, "7-2").is_none());
         assert!(answer(&home, "7-1").is_some_and(|a| a.shown && a.says == "there"));
         std::fs::remove_dir_all(&home).unwrap();

@@ -2,7 +2,7 @@
 //! `window.open` and draws in it itself (src/features/preview), so it runs no script of its own, has no capability, and
 //! the app's commands don't answer it (lib.rs, `for_the_editor`).
 
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use tauri::webview::{NewWindowFeatures, NewWindowResponse};
 use tauri::{AppHandle, Manager, PhysicalPosition, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
@@ -21,13 +21,14 @@ impl Alone {
     }
 }
 
-/// The next preview opens for an agent: it leaves the keyboard where the person is typing.
+/// How many films agents asked for and wait to hear of. A preview that opens meanwhile leaves the keyboard where the
+/// person is typing.
 #[derive(Default)]
-pub struct Quiet(AtomicBool);
+pub struct Quiet(AtomicUsize);
 
 /// A film is to be watched. Whether the editor is out of sight.
 pub fn asked_quietly(app: &AppHandle) -> bool {
-    app.state::<Quiet>().0.store(true, SeqCst);
+    app.state::<Quiet>().0.fetch_add(1, SeqCst);
     app.state::<Alone>().0.load(SeqCst)
 }
 
@@ -49,7 +50,7 @@ pub fn or_the_editor(app: &AppHandle) {
 /// The page's word on a film to watch, for the command that asked (watch.rs).
 #[tauri::command]
 pub fn watch_answer(app: AppHandle, session: tauri::State<'_, Option<std::sync::Arc<crate::session::Session>>>, answer: crate::session::Answer) -> Result<(), String> {
-    app.state::<Quiet>().0.store(false, SeqCst);
+    let _ = app.state::<Quiet>().0.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1));
     session.as_ref().map_or(Ok(()), |s| s.answer(answer).map_err(|e| e.to_string()))
 }
 
@@ -178,7 +179,7 @@ pub fn asked_for(app: &AppHandle, url: Url, features: NewWindowFeatures) -> NewW
 }
 
 fn open(app: &AppHandle, editor: &WebviewWindow, features: NewWindowFeatures) -> tauri::Result<WebviewWindow> {
-    let alone = app.state::<Alone>().0.load(SeqCst);
+    let alone = || app.state::<Alone>().0.load(SeqCst);
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External("about:blank".parse().expect("a fixed address")))
         // Both share the browser's processes, which takes the same arguments.
         .additional_browser_args(&app.state::<crate::video::Video>().browser_arguments())
@@ -189,8 +190,8 @@ fn open(app: &AppHandle, editor: &WebviewWindow, features: NewWindowFeatures) ->
         .resizable(false)
         .always_on_top(true)
         // The editor stands for both there, until this is all that is left.
-        .skip_taskbar(!alone)
-        .focused(!app.state::<Quiet>().0.swap(false, SeqCst))
+        .skip_taskbar(!alone())
+        .focused(app.state::<Quiet>().0.load(SeqCst) == 0)
         // A click on its place there would hide the one window there is.
         .minimizable(false)
         .shadow(false)
@@ -214,8 +215,11 @@ fn open(app: &AppHandle, editor: &WebviewWindow, features: NewWindowFeatures) ->
         window.set_position(PhysicalPosition::new(area.position.x + area.size.width as i32 - size.width as i32 - margin, area.position.y + area.size.height as i32 - size.height as i32 - margin))?;
     }
     // Its web view was awake until now, to make its page ready in a window nobody sees.
-    if alone {
+    // Asked anew: while the window was made, a double click can have brought the editor back.
+    if alone() {
         let _ = editor.as_ref().hide();
+    } else {
+        let _ = window.set_skip_taskbar(true);
     }
     Ok(window)
 }
