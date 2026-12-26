@@ -60,6 +60,10 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
         let mut items = Vec::new();
         let mut cursor = 0i64;
         for c in clips {
+            if let Some(made) = &c.sound {
+                note(&mut report.dropped, &c.id, format!("the sound {:?} is made by the engine and has no file, so its place is empty; render_audio with tracks writes it as one", made.name));
+                continue;
+            }
             let media = library.get(&c.media).ok_or_else(|| Error::new(Code::NotFound, format!("clip {:?} uses media {} which is not imported in this project", c.id, c.media)))?;
             // The frames this clip owns, as the engine renders them: start <= k / fps < end.
             let first = c.start.times(fps)?.ceil();

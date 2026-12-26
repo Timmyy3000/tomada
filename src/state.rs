@@ -33,6 +33,52 @@ pub trait AssetCheck {
     fn effect(&self, name: &str) -> Result<Option<(String, Manifest)>>;
     /// The bytes of an imported SVG.
     fn svg(&self, hash: &str) -> Result<Vec<u8>>;
+    /// A sound that is made, by its name or hash, with `given` over what `held` has of its
+    /// params: what a clip stores of it, and its media, which the project knows from then on.
+    fn sound(&self, name: &str, hash: Option<&str>, held: &crate::effects::EffectParams, given: &crate::effects::EffectParams) -> Result<crate::sounds::file::Ready>;
+}
+
+/// The effects there are for a clip's sound, which have names of their own: one for pictures
+/// that the project has under the same name is another.
+struct OnSound<'a>(&'a dyn AssetCheck);
+
+impl AssetCheck for OnSound<'_> {
+    fn effect(&self, name: &str) -> Result<Option<(String, Manifest)>> {
+        let known = crate::sounds::shape::find(name).ok_or_else(|| invalid(format!("{name:?} is no effect for sound; there are {}", crate::sounds::shape::names())))?;
+        Ok(Some((known.hash.clone(), known.manifest.clone())))
+    }
+    fn kind(&self, hash: &str) -> Result<Option<AssetKind>> {
+        self.0.kind(hash)
+    }
+    fn missing_glyphs(&self, font: &str, text: &str) -> Result<Vec<char>> {
+        self.0.missing_glyphs(font, text)
+    }
+    fn media(&self, hash: &str) -> Result<Option<MediaInfo>> {
+        self.0.media(hash)
+    }
+    fn shape_text(&self, text: &Text) -> Result<()> {
+        self.0.shape_text(text)
+    }
+    fn svg_paths(&self, hash: &str) -> Result<Vec<String>> {
+        self.0.svg_paths(hash)
+    }
+    fn place_vector(&self, vector: &Vector, outer: f64) -> Result<()> {
+        self.0.place_vector(vector, outer)
+    }
+    fn svg(&self, hash: &str) -> Result<Vec<u8>> {
+        self.0.svg(hash)
+    }
+    fn sound(&self, name: &str, hash: Option<&str>, held: &crate::effects::EffectParams, given: &crate::effects::EffectParams) -> Result<crate::sounds::file::Ready> {
+        self.0.sound(name, hash, held, given)
+    }
+}
+
+/// `check` for what is on this kind of clip.
+fn on_stream<T>(stream: Stream, check: &dyn AssetCheck, with: impl FnOnce(&dyn AssetCheck) -> T) -> T {
+    match stream {
+        Stream::Video => with(check),
+        Stream::Audio => with(&OnSound(check)),
+    }
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -595,7 +641,8 @@ fn valid_transform(clip: &Clip) -> Result<()> {
 fn lane_of(c: &Clip, property: Animated, effect: &Option<String>, param: &Option<EffectParam>) -> Result<(Animated, Option<String>, Option<EffectParam>)> {
     match (c.stream, property == Animated::Gain) {
         (Stream::Audio, true) | (Stream::Video, false) => {}
-        (Stream::Audio, false) => return Err(invalid(format!("clip {:?} is an audio clip: its keys set its level, property gain, in decibels", c.id))),
+        (Stream::Audio, false) if property == Animated::Effect => {}
+        (Stream::Audio, false) => return Err(invalid(format!("clip {:?} is an audio clip: its keys set its level, property gain, in decibels, or the amount of one of its effects, property effect", c.id))),
         (Stream::Video, true) => return Err(invalid(format!("clip {:?} is a video clip and has no level: put the gain keys on the clip of its sound", c.id))),
     }
     match (property, effect, param) {
@@ -643,7 +690,7 @@ pub(crate) fn valid_key_value(property: Animated, param: Option<EffectParam>, va
 /// A value of a lane of keys brought into the range [`valid_key_value`] and the effect's file hold it to.
 pub(crate) fn held_key_value(c: &Clip, lane: &Keyframes, value: KeyValue, check: &dyn AssetCheck) -> Result<KeyValue> {
     let (lo, hi) = match (lane.property, lane.param) {
-        (Animated::Effect, _) => return stored::held_key(&c.effects, lane, value, check),
+        (Animated::Effect, _) => return on_stream(c.stream, check, |check| stored::held_key(&c.effects, lane, value, check)),
         (Animated::Mask, Some(param)) => mask::range(param)?,
         (Animated::Position, _) => (-MAX_OFFSET, MAX_OFFSET),
         (Animated::Scale, _) => (MIN_SCALE, MAX_SCALE),
@@ -730,8 +777,8 @@ fn valid_effects(clip: &Clip) -> Result<()> {
     if clip.effects.is_empty() {
         return Ok(());
     }
-    if clip.stream != Stream::Video {
-        return Err(invalid(format!("clip {:?} is an audio clip; effects need a video clip", clip.id)));
+    if clip.stream == Stream::Audio {
+        crate::sounds::shape::valid(clip)?;
     }
     stored::valid(&format!("clip {:?}", clip.id), &clip.effects, &clip.keyframes)
 }
@@ -777,6 +824,21 @@ fn valid_fades(clip: &Clip) -> Result<()> {
 /// Validates every level change of a clip and puts them in order.
 /// The op that puts level change `g` back on `clip` as it is: set_gain for
 /// a whole change, restore_gain for part of a divided one.
+/// Fades and level changes of a clip that got shorter at its end, kept inside it.
+fn fit_to_end(clip: &mut Clip) -> Result<()> {
+    clip.gains.retain(|g| g.offset < clip.duration);
+    for g in &mut clip.gains {
+        if g.offset.plus(g.duration)? > clip.duration {
+            g.duration = clip.duration.minus(g.offset)?;
+            let half = g.duration.over(Time::int(2))?;
+            g.ramp = g.ramp.min(half);
+        }
+    }
+    clip.fade_out = clip.fade_out.min(clip.duration);
+    clip.fade_in = clip.fade_in.min(clip.duration.minus(clip.fade_out)?);
+    Ok(())
+}
+
 fn set_gain_op(clip: &str, g: Gain) -> Op {
     if g.cut_before.is_zero() && g.cut_after.is_zero() {
         Op::SetGain { clip: clip.to_string(), id: Some(g.id), start: None, end: None, offset: Some(g.offset), duration: Some(g.duration), gain_db: g.gain_db, ramp: g.ramp }
@@ -808,6 +870,14 @@ fn place_gains(clip: &mut Clip) -> Result<()> {
     Ok(())
 }
 
+/// Refuse what stands for a made sound where a file is asked for: the clip would not know what it was made of.
+pub(crate) fn no_recipe(media: &MediaInfo) -> Result<()> {
+    if crate::sounds::file::made(media) {
+        return Err(invalid(format!("that is the sound {:?} made by set_sound, and no file: set_sound with a new id makes another", media.name)));
+    }
+    Ok(())
+}
+
 /// Rules that need the media index. Skipped during replay. Fills in the
 /// clip's resampler: the engine's own when the source is at another rate.
 /// A clip marked `clear` stays so only where its media has transparency.
@@ -817,6 +887,9 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
         let asset = check.kind(&clip.media)?.map(|_| "that is an asset, and a clip plays media: ").unwrap_or_default();
         return Err(invalid(format!("media {:?} is not imported; {asset}call media_import with the file first, a video, a sound or a picture", clip.media)));
     };
+    if clip.sound.is_none() {
+        no_recipe(&media)?;
+    }
     let source_end = clip.source_at(clip.duration)?;
     let mut needs = None;
     let (what, end) = match clip.stream {
@@ -888,7 +961,7 @@ fn whole_clip(tl: &Timeline, clip: &Clip, check: Option<&dyn AssetCheck>) -> Res
     if let Some(check) = check {
         clip.keyframes.iter().flat_map(|l| &l.keys).try_for_each(|k| valid_key_time(k.at))?;
         check_media(tl, &mut clip, check)?;
-        stored::checked(&clip.effects, &clip.keyframes, check)?;
+        on_stream(clip.stream, check, |check| stored::checked(&clip.effects, &clip.keyframes, check))?;
         mask::settle(&mut clip);
     }
     Ok(clip)
@@ -956,7 +1029,7 @@ fn apply_whole(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, chec
         // Every value is one its effect file takes. Replay trusts what was stored.
         let tl = timeline(state)?;
         let c = &tl.clips[find_clip(tl, clip)?];
-        stored::checked(&c.effects, &c.keyframes, check)?;
+        on_stream(c.stream, check, |check| stored::checked(&c.effects, &c.keyframes, check))?;
     }
     if before.is_empty() || matches!(op, Op::AddTransition { .. } | Op::UpdateTransition { .. } | Op::RemoveTransition { .. } | Op::RestoreTransitions { .. }) {
         return Ok((stored, inverse));
@@ -1661,7 +1734,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if tl.clips.iter().any(|c| c.id == id) {
                 return Err(invalid(format!("a clip with id {id:?} already exists")));
             }
-            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new(), keyframes: Vec::new(), mask: None, still: *still, clear: *clear, link: link.clone(), speed: None, ramps: Vec::new(), shutter: None, group: None };
+            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new(), keyframes: Vec::new(), mask: None, still: *still, clear: *clear, link: link.clone(), speed: None, ramps: Vec::new(), shutter: None, group: None, sound: None };
             if framing.is_some() && *stream != Stream::Video {
                 return Err(invalid(format!("clip {id:?} is an audio clip; framing needs a video clip")));
             }
@@ -1693,6 +1766,96 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: *stream, track: Some(track), start: *start, source_in, duration: *duration, gains, resampler, framing, still, clear, sound: None, link: link.clone() };
             Ok((stored, Op::RemoveClip { id, alone: false }))
         }
+        Op::SetSound { id, made: Some(made), .. } => {
+            if check.is_some() {
+                return Err(invalid("made is set by the engine; leave it out"));
+            }
+            let tl = timeline(state)?;
+            let now = (**made).clone();
+            let was = tl.clips.iter().position(|c| c.id == now.id).map(|i| tl.clips.remove(i));
+            place_clip(tl, now)?;
+            let inverse = was.map_or(Op::RemoveClip { id: id.clone().unwrap_or_default(), alone: false }, |was| Op::ReplaceClips { clips: vec![was] });
+            Ok((op.clone(), inverse))
+        }
+        Op::SetSound { id, sound, hash, track, start, start_on, point, duration, params, made: None } => {
+            let check = check.ok_or_else(|| invalid("a stored sound has its clip in made"))?;
+            let tl = timeline(state)?;
+            let id = id.clone().unwrap_or_else(|| format!("sound-{rev}-{index_in_batch}"));
+            if !valid_id(&id) {
+                return Err(invalid("id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
+            }
+            let was = tl.clips.iter().find(|c| c.id == id).cloned();
+            let before = match &was {
+                Some(was) => Some(was.sound.clone().ok_or_else(|| invalid(format!("clip {id:?} plays a file; set_sound changes a clip that it made, or makes one with a new id")))?),
+                None => None,
+            };
+            let name = match (sound, &before) {
+                (Some(name), _) => name.as_str(),
+                (None, Some(before)) => &before.name,
+                (None, None) => return Err(invalid(format!("there is no sound {id:?} to change; a new one needs sound and start"))),
+            };
+            let none = Default::default();
+            // Without a word on it, the version it has.
+            let version = hash.as_deref().or(before.as_ref().filter(|_| sound.is_none()).map(|b| b.hash.as_str()));
+            let ready = |name: &str, version: Option<&str>, params: Option<&crate::effects::EffectParams>| check.sound(name, version, before.as_ref().map_or(&none, |b| &b.params), params.unwrap_or(&none));
+            let mut new = ready(name, version, params.as_ref())?;
+            new.made.point = point.clone().or(before.as_ref().and_then(|b| b.point.clone()));
+            let into = new.point()?;
+            let mut now = match (&was, &before) {
+                (Some(was), Some(before)) => {
+                    let mut old = ready(&before.name, Some(&before.hash), None)?;
+                    old.made.point = before.point.clone();
+                    let whole = was.source_in.is_zero() && was.speed.is_none() && !was.ramped() && old.length == was.duration;
+                    let mut now = Clip { media: new.media.hash.clone(), track: track.unwrap_or(was.track), resampler: None, ..was.clone() };
+                    // Its point stays where it was, however long the way there is now.
+                    let kept = if point.is_none() { old.point()? } else { into };
+                    let by = kept.minus(into)?;
+                    now.start = was.start.plus(by)?;
+                    new.made.start_on = before.start_on.clone();
+                    new.made.moved(by)?;
+                    let end = new.media.audio.as_ref().map_or(new.length, |a| a.end);
+                    if whole {
+                        now.duration = new.length;
+                    } else if !now.backwards() && now.source_at(now.duration)? > end && now.source_in < end {
+                        now.duration = now.shows_at(end)?.minus(now.start)?;
+                    }
+                    now
+                }
+                _ => {
+                    if start.is_none() {
+                        return Err(invalid(format!("a new sound needs start, and there is no {id:?} to change")));
+                    }
+                    Clip { id: id.clone(), media: new.media.hash.clone(), stream: Stream::Audio, track: track.unwrap_or(0), start: Time::ZERO, source_in: Time::ZERO, duration: new.length, gain_db: 0.0, gains: Vec::new(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: None, transform: None, framing: None, effects: Vec::new(), keyframes: Vec::new(), mask: None, still: false, clear: false, link: None, speed: None, ramps: Vec::new(), shutter: None, group: None, sound: None }
+                }
+            };
+            if let Some(start) = start {
+                now.start = start.minus(into)?;
+                new.made.start_on = start_on.clone();
+                new.made.moved(Time::ZERO.minus(into)?)?;
+            }
+            if now.start.is_negative() {
+                return Err(invalid(format!("the sound {id:?} would start at {} s, before the film: its point {:?} is {into} s into it", now.start, new.made.point.as_deref().unwrap_or("start"))));
+            }
+            if let Some(duration) = duration {
+                now.duration = *duration;
+            } else if let Some(next) = tl.clips.iter().filter(|c| c.id != id && c.stream == Stream::Audio && c.track == now.track && c.start > now.start).map(|c| c.start).min() {
+                // Up to the next clip on its track.
+                if was.is_some() && now.start.plus(now.duration)? > next {
+                    now.duration = next.minus(now.start)?;
+                }
+            }
+            now.sound = Some(new.made);
+            fit_to_end(&mut now)?;
+            check_media(tl, &mut now, check)?;
+            if was.as_ref() == Some(&now) {
+                return Err(invalid("set_sound changes nothing"));
+            }
+            tl.clips.retain(|c| c.id != id);
+            place_clip(tl, now.clone())?;
+            let of = now.sound.clone().expect("it was just set");
+            let stored = Op::SetSound { id: Some(id.clone()), sound: Some(of.name), hash: Some(of.hash), track: Some(now.track), start: Some(now.start), start_on: of.start_on, point: of.point, duration: Some(now.duration), params: Some(of.params), made: Some(Box::new(now)) };
+            Ok((stored, was.map_or(Op::RemoveClip { id, alone: false }, |was| Op::ReplaceClips { clips: vec![was] })))
+        }
         Op::MoveClip { id, start, delta_frames, track, alone: _ } => {
             let tl = timeline(state)?;
             let i = find_clip(tl, id)?;
@@ -1713,7 +1876,10 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             // The clip is taken out so that it is not in its own way, and put back if it cannot land.
             let was = tl.clips.remove(i);
-            let moved = Clip { start: new.0, track: new.1, ..was.clone() };
+            let mut moved = Clip { start: new.0, track: new.1, ..was.clone() };
+            if let Some(sound) = &mut moved.sound {
+                sound.moved(new.0.minus(old.0)?)?;
+            }
             if let Err(e) = place_clip(tl, moved) {
                 tl.clips.insert(i, was);
                 return Err(e);
@@ -1768,6 +1934,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     }
                     let by = new.minus(start)?;
                     clip.start = new;
+                    if let Some(sound) = &mut clip.sound {
+                        sound.moved(by)?;
+                    }
                     clip.source_in = clock_at(&was, by, *source_in, check.is_some())?;
                     clip.shift_ramps(by)?;
                     clip.duration = was.duration.minus(by)?;
@@ -1895,6 +2064,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             place_gains(&mut first)?;
             place_gains(&mut second)?;
+            if let Some(sound) = &mut second.sound {
+                sound.moved(by)?;
+            }
             second.shift_ramps(by)?;
             let goes_on = if check.is_some() { was.still.then_some(second.source_in) } else { *source_in };
             // Both halves keep every key, each on its own picture.
@@ -1929,6 +2101,10 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             if a.media != b.media || !(a.still && b.still) && b.source_in != a.source_at(a.duration)? {
                 return Err(apart(format!("{id:?} stops at {} s of its source and {next:?} does not go on from there in the same media", a.source_at(a.duration)?)));
+            }
+            let tie = |c: &Clip, by: Time| c.sound.as_ref().and_then(|s| s.start_on.as_ref()).map(|t| Ok::<_, Error>((t.moment.clone(), t.offset.plus(by)?))).transpose();
+            if tie(&a, a.duration)? != tie(&b, Time::ZERO)? {
+                return Err(apart("they hang on different moments, or at different distances from one".into()));
             }
             // An older history replays as it was written.
             let times = |hash: &String| match check.map(|c| c.effect(hash)) {
@@ -2344,12 +2520,16 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let tl = timeline(state)?;
             let at = find_clip(tl, clip)?;
             let c = &mut tl.clips[at];
-            if c.stream != Stream::Video {
-                return Err(invalid(format!("clip {clip:?} is an audio clip; effects need a video clip")));
-            }
             let (was, lanes) = (c.effects.clone(), c.keyframes.clone());
-            let done = stored::apply(&format!("clip {clip:?}"), &mut c.effects, &mut c.keyframes, op, format!("fx-{rev}-{index_in_batch}"), check)?;
+            let mut apply = |check: Option<&dyn AssetCheck>| stored::apply(&format!("clip {clip:?}"), &mut c.effects, &mut c.keyframes, op, format!("fx-{rev}-{index_in_batch}"), check);
+            let done = match (check, c.stream) {
+                (Some(check), Stream::Audio) => apply(Some(&OnSound(check))),
+                _ => apply(check),
+            }?;
             valid_keyframes(c)?;
+            if c.stream == Stream::Audio {
+                valid_effects(c)?;
+            }
             let on = (Some(clip.clone()), None);
             let held = |id: &String| was.iter().enumerate().find(|(_, e)| &e.id == id).map(|(i, e)| (i as u32, e.clone())).expect("it was found");
             let inverse = match &done {
@@ -2496,7 +2676,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let tl = timeline(state)?;
             let c = tl.clips.remove(find_clip(tl, id)?);
             // A clip that holds no more than add_clip can say is put back by add_clip, as it always was.
-            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 && c.effects.is_empty() && c.keyframes.is_empty() && c.mask.is_none() && c.speed.is_none() && !c.ramped() && c.shutter.is_none() && c.group.is_none() {
+            let inverse = if c.sound.is_none() && c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 && c.effects.is_empty() && c.keyframes.is_empty() && c.mask.is_none() && c.speed.is_none() && !c.ramped() && c.shutter.is_none() && c.group.is_none() {
                 Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: Some(c.track), start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains, resampler: c.resampler, framing: None, still: c.still, clear: c.clear, sound: None, link: c.link }
             } else {
                 Op::RestoreClip { clip: c }
@@ -2612,6 +2792,9 @@ mod tests {
         }
         fn svg(&self, _: &str) -> Result<Vec<u8>> {
             Ok(Vec::new())
+        }
+        fn sound(&self, _: &str, _: Option<&str>, _: &crate::effects::EffectParams, _: &crate::effects::EffectParams) -> Result<crate::sounds::file::Ready> {
+            Err(invalid("no sounds here"))
         }
     }
 

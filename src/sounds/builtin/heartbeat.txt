@@ -1,0 +1,23 @@
+/* tomada sound
+{
+  "name": "heartbeat",
+  "version": "1.0.0",
+  "description": "A heart: two soft thumps, again and again for as long as the clip lasts. every is the seconds from one beat to the next, the first is at the start of the clip.",
+  "length": 4,
+  "points": { "beat": 0 },
+  "params": [
+    { "name": "every", "description": "Seconds from beat to beat: 1 calm, 0.5 in fear", "min": 0.35, "max": 2, "default": 0.9 },
+    { "name": "deep", "description": "From near the ear to felt in the chest", "min": 0, "max": 1, "default": 0.5 }
+  ],
+  "layers": [
+    { "source": "sine", "every": { "param": "every", "low": 0.35, "high": 2 }, "gain_db": -2, "drive": 0.15,
+      "pitch": { "from": { "param": "deep", "low": 110, "high": 74 }, "to": { "param": "deep", "low": 62, "high": 40 }, "over": 0.07 }, "level": { "attack": 0.008, "hold": 0.02, "decay": 0.22 } },
+    { "source": "noise", "every": { "param": "every", "low": 0.35, "high": 2 }, "gain_db": -12,
+      "filter": { "type": "low", "at": 190 }, "level": { "attack": 0.006, "decay": 0.12 } },
+    { "source": "sine", "every": { "param": "every", "low": 0.35, "high": 2 }, "start": { "param": "every", "low": 0.13, "high": 0.36 }, "gain_db": -6, "drive": 0.1,
+      "pitch": { "from": { "param": "deep", "low": 125, "high": 86 }, "to": { "param": "deep", "low": 72, "high": 48 }, "over": 0.06 }, "level": { "attack": 0.006, "hold": 0.01, "decay": 0.17 } },
+    { "source": "noise", "every": { "param": "every", "low": 0.35, "high": 2 }, "start": { "param": "every", "low": 0.13, "high": 0.36 }, "gain_db": -15,
+      "filter": { "type": "low", "at": 230 }, "level": { "attack": 0.004, "decay": 0.09 } }
+  ]
+}
+*/

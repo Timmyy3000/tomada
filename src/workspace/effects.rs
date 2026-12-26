@@ -17,6 +17,7 @@ use crate::effects::{self, strip, File};
 use crate::image::{self, Rgba};
 use crate::render::{self, Frame, Group, Limit, Paint, Raw, Renderer};
 use crate::timeline::{self, Library, Stack};
+use crate::sounds::{self, Sound};
 use crate::{stall, store, text};
 
 /// Folder of the workspace whose `.wgsl` files are its library.
@@ -70,6 +71,21 @@ fn info(file: &File, origin: Origin) -> EffectInfo {
         used_by: Vec::new(),
         problem: None,
     }
+}
+
+fn sound_info(sound: &Sound, origin: Origin) -> EffectInfo {
+    EffectInfo { version: Some(sound.recipe.version.clone()), hash: Some(sound.hash.clone()), kind: Some(Kind::Sound), description: Some(sound.recipe.description.clone()), params: sound.told(), problem: None, ..broken(sound.recipe.name.clone(), origin, String::new()) }
+}
+
+fn shaper_info(s: &sounds::shape::Shaper) -> EffectInfo {
+    let m = &s.manifest;
+    EffectInfo { version: Some(m.version.clone()), hash: Some(s.hash.clone()), kind: Some(m.kind), description: Some(m.description.clone()), use_when: Some(m.use_when.clone()), fails_when: Some(m.fails_when.clone()), params: m.params.clone(), problem: None, ..broken(m.name.clone(), Origin::BuiltIn, String::new()) }
+}
+
+/// The clips whose sound is made, with the sound's name.
+fn sounds_used(state: &State) -> Vec<(String, EffectUse)> {
+    let clips = state.timeline.iter().flat_map(|tl| &tl.clips);
+    clips.filter_map(|c| c.sound.as_ref().map(|s| (s.name.clone(), EffectUse { clip: Some(c.id.clone()), layer: None, group: None, transition: None, id: c.id.clone(), hash: s.hash.clone() }))).collect()
 }
 
 fn broken(name: String, origin: Origin, why: String) -> EffectInfo {
@@ -457,6 +473,9 @@ impl Workspace {
             (None, Some(path)) => read_effect(&self.root.readable(path, "wgsl")?)?,
             _ => return Err(Error::new(Code::InvalidRequest, "give the effect as source or as path, and not both")),
         };
+        if sounds::file::is_sound(&source) {
+            return self.sound_create(&mut conn, &source);
+        }
         // Making is allowing, so the same text again must not stand in for the
         // person's word on a file that came with the project.
         let hash = crate::state::sha256_hex(effects::file::normal(&source).as_bytes());
@@ -498,11 +517,21 @@ impl Workspace {
         })
     }
 
+    /// [`Workspace::effect_create`] for a sound file. It holds no code, so nobody has to allow it.
+    fn sound_create(&mut self, conn: &mut Connection, source: &str) -> Result<EffectCreated> {
+        let sound = Sound::parse(source)?;
+        let already = store::effects::keep_sound(conn, &sound)?;
+        let older_in_use = sounds_used(&store::replay(conn, None)?.1).into_iter().filter(|(n, u)| *n == sound.recipe.name && u.hash != sound.hash).map(|(_, u)| u).collect();
+        Ok(EffectCreated { name: sound.recipe.name.clone(), version: sound.recipe.version.clone(), hash: sound.hash.clone(), already, work: 0, params: sound.told(), older_in_use, notes: Vec::new() })
+    }
+
     /// Every effect there is to use: the engine's own, those in the
     /// workspace's `effects` folder, and those in a project.
     pub fn effect_list(&mut self, project: Option<&str>) -> Result<EffectList> {
         let mut effects = vec![blur()];
         effects.extend(builtin::all().iter().map(|f| info(f, Origin::BuiltIn)));
+        effects.extend(sounds::file::builtin().iter().map(|s| sound_info(s, Origin::BuiltIn)));
+        effects.extend(sounds::shape::all().iter().map(shaper_info));
         for path in self.library_files() {
             self.job.check()?;
             let shown = self.root.short(&path);
@@ -522,6 +551,17 @@ impl Workspace {
                     .filter(|(_, u)| Some(&u.hash) == shown.hash.as_ref())
                     .map(|(_, u)| u.clone())
                     .collect();
+            }
+            let played = sounds_used(&store::replay(&conn, None)?.1);
+            for shown in effects.iter_mut().filter(|e| e.kind == Some(Kind::Sound)) {
+                shown.used_by = played.iter().filter(|(_, u)| Some(&u.hash) == shown.hash.as_ref()).map(|(_, u)| u.clone()).collect();
+            }
+            for row in store::effects::sounds(&conn)?.into_iter().filter(|r| sounds::file::own(&r.hash).is_none()) {
+                let found = match Sound::parse(&row.source) {
+                    Ok(sound) => sound_info(&sound, Origin::Project),
+                    Err(e) => EffectInfo { hash: Some(row.hash.clone()), ..broken(row.name.clone(), Origin::Project, store::effects::unread(&conn, e).message) },
+                };
+                effects.push(EffectInfo { used_by: played.iter().filter(|(_, u)| u.hash == row.hash).map(|(_, u)| u.clone()).collect(), ..found });
             }
             // The project's copy of a built-in one is not another effect.
             for row in store::effects::all(&conn)?.into_iter().filter(|r| builtin::find(&r.hash).is_none()) {
@@ -589,6 +629,19 @@ impl Workspace {
         }
         if let Some(file) = builtin::find(effect) {
             return Ok(with_source(&file, info(&file, Origin::BuiltIn)));
+        }
+        // Sounds after pictures: one of a picture that has the same name is the one that was meant before there were any.
+        let sound = |s: &Sound, origin| EffectSource { info: sound_info(s, origin), source: Some(s.source.clone()) };
+        if let Some(project) = project {
+            if let Some(row) = store::effects::find_sound(&self.open(project)?, effect)?.filter(|r| r.hash == effect || sounds::file::own(&r.hash).is_none()) {
+                return Ok(sound(&Sound::parse(&row.source)?, Origin::Project));
+            }
+        }
+        if let Some(own) = sounds::file::own(effect) {
+            return Ok(sound(&own, Origin::BuiltIn));
+        }
+        if let Some(shaper) = sounds::shape::find(effect) {
+            return Ok(EffectSource { info: shaper_info(shaper), source: None });
         }
         for path in self.library_files() {
             self.job.check()?;
@@ -682,6 +735,9 @@ impl Workspace {
         let conn = self.open(project)?;
         let (_, state, _) = store::replay(&conn, None)?;
         let library = self.library(&conn)?;
+        if store::effects::find(&conn, effect)?.is_none() && builtin::find(effect).is_none() && (sounds::shape::find(effect).is_some() || sounds::file::own(effect).is_some() || store::effects::find_sound(&conn, effect)?.is_some()) {
+            return Err(Error::new(Code::Unsupported, format!("effect_test draws pictures, and {effect:?} is sound: put it in the film and measure it with audio_measure, tracks naming its track alone")));
+        }
         let file = self.effect_file(&conn, effect)?;
         if !self.effect_allowed(&file.hash) {
             return Err(not_allowed(&format!("the effect {effect:?}"), ""));
@@ -1007,7 +1063,7 @@ fn read_effect(path: &Path) -> Result<String> {
 
 /// Every use of an effect file in a state, with the file's name.
 fn uses(state: &State) -> Vec<(String, EffectUse)> {
-    let clips = state.timeline.iter().flat_map(|tl| &tl.clips).map(|c| (Some(&c.id), None, &c.effects));
+    let clips = state.timeline.iter().flat_map(|tl| &tl.clips).filter(|c| c.stream == Stream::Video).map(|c| (Some(&c.id), None, &c.effects));
     let transitions = state.timeline.iter().flat_map(|tl| &tl.transitions).filter_map(|t| {
         let used = EffectUse {
             clip: None,

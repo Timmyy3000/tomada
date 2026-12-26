@@ -66,6 +66,7 @@ pub mod shape;
 pub mod shutter;
 pub mod small;
 mod shorten;
+pub mod sounds;
 mod speed;
 mod spelling;
 pub mod staging;

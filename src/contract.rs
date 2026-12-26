@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.64.0";
+pub const CONTRACT_VERSION: &str = "0.65.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -617,6 +617,10 @@ pub struct Clip {
     /// moved as one. See [`Op::GroupRange`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// Audio clips: the sound that is made for it, which `media` then stands for
+    /// instead of a file. See [`Op::AddSound`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<Made>,
 }
 
 /// A clip goes from the speed before it to another. In between the speed
@@ -634,6 +638,7 @@ pub struct Ramp {
 }
 
 pub use crate::mask::Mask;
+pub use crate::sounds::Made;
 
 /// A property of a clip, or of a text or vector layer, that keys can set.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -2159,6 +2164,43 @@ pub enum Op {
     /// what undoing `remove_clip` stores; `add_clip` is the way to make one.
     RestoreClip {
         clip: Clip,
+    },
+    /// Puts a sound on an audio track that is made from a recipe, or changes one:
+    /// one of Tomada's own (`impact`, `whoosh`, `rise`, `heartbeat`)
+    /// or a sound file of the project, by name for the version stored last or by
+    /// `hash`. It is an audio clip like any other.
+    ///
+    /// With a new `id`, or none, it needs `sound` and `start`; `params` left out
+    /// have their defaults, and `duration` is how long the sound is. With the id of
+    /// a clip that this made, only what is given changes, and its level, fades,
+    /// keys and effects stay. One that played its sound to the end does so after,
+    /// as far as there is room on its track.
+    ///
+    /// `start` can hang on a moment, as a layer's can, and `point` names the place
+    /// of the sound that comes at `start` instead of its beginning, such as the
+    /// `peak` of a rise. The stored form has the whole clip in `made`.
+    SetSound {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sound: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hash: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_on: Option<Tie>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        point: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        params: Option<EffectParams>,
+        /// Set by the engine; leave it out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        made: Option<Box<Clip>>,
     },
     /// Moves a clip in time, to another track of its own kind, or both at
     /// once. The clip stays the same clip: its id, source in-point,

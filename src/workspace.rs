@@ -30,6 +30,7 @@ use crate::small::Small;
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
+use crate::sounds::shape::Chain;
 use crate::{cutout, groups, locks, mask, order, audio, export, image, media, limiter, listen, peaks, take::{Take, BLOCK}, resample, shape, stall, store, svg, text, timing, whole};
 
 mod brief;
@@ -90,6 +91,8 @@ const PNG_MEMO_BYTES: usize = 64 << 20;
 const DECODER_NOTE: &str = "decoder.id";
 /// Samples in one cached piece of a media file's decoded sound.
 const SOUND_PIECE: i64 = 1 << 16;
+/// Blocks of sound with effects that are kept, each of a megabyte and a half at 48 kHz.
+const SHAPED: usize = 12;
 /// A player's first sound from deeper than this into a source, in seconds,
 /// starts from a seek rather than a decode from the start of the file,
 /// unless a decoder already going reaches it (decision 0047).
@@ -638,6 +641,8 @@ struct SoundJob {
     /// Where the stream's samples sit in its timestamps, its rate and its
     /// length: what a seek needs.
     seek: Option<(i64, u32, i64)>,
+    /// How it is made, for a sound that is.
+    plan: Option<Arc<crate::sounds::Plan>>,
     /// Whether decoding read anything new, rather than only kept samples.
     read_new: bool,
     /// Whether the samples are those of a decode from the start.
@@ -718,7 +723,7 @@ impl SoundJob {
         }
         self.read_new = true;
         let Some((source_rate, rate)) = self.resampled else {
-            return read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b);
+            return self.source(a, b);
         };
         // Some of the source at a time: a fast clip has up to a hundred times as much of it as of sound.
         let resampler = resample::shared(source_rate, rate);
@@ -732,16 +737,24 @@ impl SoundJob {
             raw.drain(..(a - from) as usize * 2);
             from = a;
             let have = from + (raw.len() / 2) as i64;
-            if self.reader.is_none() && at > self.first && have > 0 {
+            if self.plan.is_none() && self.reader.is_none() && at > self.first && have > 0 {
                 // The file is over.
                 raw.resize((b - from) as usize * 2, 0.0);
             } else if b > have {
-                raw.extend(read_source(&mut self.reader, &mut self.started, &self.file, self.channels, have, b)?);
+                raw.extend(self.source(have, b)?);
             }
             out.extend(resampler.run(&raw, from, at, to));
             at = to;
         }
         Ok(out)
+    }
+
+    /// Source samples `a .. b`, made or read from the file.
+    fn source(&mut self, a: i64, b: i64) -> Result<Vec<f32>> {
+        match &self.plan {
+            Some(plan) => Ok(plan.run(a, b)),
+            None => read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b),
+        }
     }
 
     /// Source samples `a .. b` from the play run: what it holds, then
@@ -1086,6 +1099,8 @@ pub struct Workspace {
     job: Job,
     /// The last peaks made or read, by cache key, so a call that follows
     /// on the same media reads no file, with or without a cache.
+    /// Blocks of clips with effects on their sound: which clip, where it begins, and its samples.
+    shaped: Vec<(String, i64, Arc<Vec<f32>>)>,
     peaks_memo: Option<(Key, Arc<Vec<i16>>)>,
     /// The cutout models, loaded, for [`MODELS_KEPT`] after their last use:
     /// a cutout is often corrected and made again.
@@ -2174,7 +2189,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2858,6 +2873,13 @@ impl Workspace {
             self.peaks_memo = Some((key, bins.clone()));
             return Ok((bins, true));
         }
+        if let Some((_, plan)) = crate::sounds::file::known(&info.hash) {
+            // What is made repeats: its first half minute tells how loud it is.
+            let count = plan.length().max(audio.samples.min(30 * audio.sample_rate as u64) as i64);
+            let mut binner = peaks::Binner::new(audio.sample_rate, audio.channels, peaks::bin_count(count as u64, audio.sample_rate));
+            binner.feed(&plan.run(0, count));
+            return Ok((Arc::new(binner.finish()), false));
+        }
         let file = self.locate(info)?;
         // About to decode: the decoder names itself, not a note of it.
         let key = Self::peaks_key(&info.hash, &self.decoder_id()?);
@@ -3050,6 +3072,9 @@ impl Workspace {
     /// anything kept of it is used. One that is allowed and gone passes: what
     /// was decoded of it is still its sound.
     fn may_read(&self, info: &MediaInfo) -> Result<()> {
+        if crate::sounds::file::made(info) {
+            return Ok(());
+        }
         if info.path.starts_with("./") {
             // It leads out of the project's folder: the same refusal as for reading it.
             return self.media_file(info).map(|_| ());
@@ -3081,6 +3106,17 @@ impl Workspace {
         let mut library = store::media_library(conn)?;
         library.values_mut().filter(|m| m.info.path.starts_with("./")).for_each(|m| self.place(conn, &mut Arc::make_mut(m).info));
         self.stamps = (conn.path().filter(|p| !p.is_empty()).map(PathBuf::from), store::media_stamps(conn)?);
+        // And the sounds that are made, which have no file.
+        for media in store::effects::all_made(conn)? {
+            let made = match crate::sounds::file::known(&media) {
+                Some((made, _)) => made,
+                None => {
+                    let Some((sound, params)) = store::effects::made(conn, &media)? else { continue };
+                    crate::sounds::file::learn(&sound, &params)?
+                }
+            };
+            library.insert(media, made);
+        }
         Ok(library)
     }
 
@@ -4749,11 +4785,11 @@ impl Workspace {
         self.may_read(info)?;
         let channels = info.audio.as_ref().map(|a| a.channels).unwrap_or(2);
         let resampled = rates(info.audio.as_ref().map_or(rate, |a| a.sample_rate), rate, speed);
-        let mut job = SoundJob { media: info.hash.clone(), file: PathBuf::new(), channels, resampled, first: from, end: from + length, from, length, first_piece: 0, pieces: Vec::new(), reader: None, started: false, run: None, seek: None, read_new: false, exact: true };
+        let mut job = SoundJob { media: info.hash.clone(), file: PathBuf::new(), channels, resampled, first: from, end: from + length, from, length, first_piece: 0, pieces: Vec::new(), reader: None, started: false, run: None, seek: None, read_new: false, exact: true, plan: crate::sounds::file::known(&info.hash).map(|(_, plan)| plan) };
         // A player's play run that reaches this range goes on, so its windows join.
         // Backwards each window lies before the last: such a run is read a good way before the place, and serves until there.
         let back = speed.is_some_and(Time::is_negative);
-        let seeking = self.seeking && !clean;
+        let seeking = self.seeking && !clean && job.plan.is_none();
         if seeking {
             let (a, _) = job.source_range();
             // Or starts a little past it: the run's decoder reads on over the gap.
@@ -4790,6 +4826,9 @@ impl Workspace {
             job.end = job.first + (b - a + 1) as i64 * SOUND_PIECE;
             job.first_piece = first_piece;
             job.pieces = pieces;
+        }
+        if job.plan.is_some() {
+            return Ok(Begun::Decode(job));
         }
         job.file = self.locate(info)?;
         let start = job.source_range().0.max(0);
@@ -4959,6 +4998,10 @@ impl Workspace {
     /// alone: nothing carries from one sample to the next, so any range of a
     /// mix equals the same samples of the whole.
     fn mix(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64, tracks: Option<&[u32]>, clean: bool) -> Result<Mixed> {
+        // The clips with effects on their sound come after the others, each worked out by itself.
+        let chains = tl.clips.iter().filter(|c| c.stream == Stream::Audio && !c.effects.is_empty());
+        let chains = chains.filter_map(|c| (|| Ok(timeline::clip_timing(tl, c).and_then(|t| Chain::new(c, tl.audio_rate, t.first, t.end_index))?.map(|chain| (c, chain))))().transpose()).collect::<Result<Vec<_>>>()?;
+        let shaped: HashSet<&str> = chains.iter().map(|(c, _)| c.id.as_str()).collect();
         let track_of: HashMap<&str, u32> = tl.clips.iter().map(|c| (c.id.as_str(), c.track)).collect();
         let clip_db: HashMap<&str, f64> = tl.clips.iter().map(|c| (c.id.as_str(), c.gain_db)).collect();
         let track_db: HashMap<u32, f64> = tl.audio_tracks.iter().map(|t| (t.track, t.gain_db)).collect();
@@ -4996,7 +5039,7 @@ impl Workspace {
         let mut ahead: HashMap<usize, (Vec<f32>, bool, bool)> = HashMap::new();
         let mut exact = true;
         let (mut heard, mut decoded_clips, mut traces) = (Vec::new(), Vec::new(), Vec::new());
-        for (done, span) in spans.iter().enumerate() {
+        for (done, span) in spans.iter().enumerate().filter(|(_, s)| !shaped.contains(s.clip.as_str())) {
             job.check()?;
             job.progress(done as f64 / spans.len() as f64, "mixing sound");
             let info = &library[&span.media].info;
@@ -5007,7 +5050,7 @@ impl Workspace {
             if !ahead.contains_key(&done) {
                 let short = |span: &AudioSpan| !ramped.contains_key(span.clip.as_str()) && reach(span).1 > 0 && reach(span).1 <= PARALLEL_SOUND_SECONDS * tl.audio_rate as i64;
                 // Not one that is read already and waits for its turn: read again it would be from the cache.
-                let mut batch: Vec<usize> = if short(span) { (done..spans.len()).filter(|i| short(&spans[*i]) && !ahead.contains_key(i)).take(PARALLEL_SOUNDS).collect() } else { vec![] };
+                let mut batch: Vec<usize> = if short(span) { (done..spans.len()).filter(|i| short(&spans[*i]) && !shaped.contains(spans[*i].clip.as_str()) && !ahead.contains_key(i)).take(PARALLEL_SOUNDS).collect() } else { vec![] };
                 if self.mixing.is_some() {
                     // Two clips of one long file one after the other are read by one decoder.
                     // What is there from the last batch is not read again.
@@ -5092,6 +5135,40 @@ impl Workspace {
                 }
             }
         }
+        let unheard: HashSet<u32> = if chains.is_empty() { HashSet::new() } else { timeline::tracks(tl).into_iter().filter(|t| !t.heard).map(|t| t.track).collect() };
+        for (clip, chain) in chains.iter().filter(|(c, _)| tracks.is_none_or(|t| t.contains(&c.track)) && !unheard.contains(&c.track)) {
+            let (from, until) = chain.heard();
+            let (a, b) = (from.max(first), until.min(end));
+            if a >= b {
+                continue;
+            }
+            job.check()?;
+            let mut pcm = self.shaped(tl, library, clip, chain, (a, b), clean)?;
+            exact &= pcm.1;
+            heard.push(clip.id.clone());
+            if pcm.2 {
+                decoded += 1;
+                decoded_clips.push(clip.id.clone());
+            } else {
+                reused += 1;
+            }
+            // Its own level and fades went in before the effects; those of the track come after.
+            let level = audio::amplitude(track_db.get(&clip.track).copied().unwrap_or(0.0));
+            let down: Vec<audio::Duck> = ducks.iter().filter(|d| d.track == clip.track).map(|d| audio::Duck { first: d.first_sample, end: d.end_sample, factor: audio::amplitude(d.depth_db), attack: d.attack_samples, recovery: d.recovery_samples }).collect();
+            if level != 1.0 || !down.is_empty() {
+                for (i, both) in pcm.0.chunks_exact_mut(2).enumerate() {
+                    let by = level * down.iter().map(|d| d.at(a + i as i64)).fold(1.0, f64::min);
+                    both.iter_mut().for_each(|v| *v = audio::scaled(*v, by));
+                }
+            }
+            traces.push(listen::Trace::new(&clip.id, clip.track, starts[clip.id.as_str()], &pcm.0, a, tl.audio_rate));
+            for (i, frame) in pcm.0.chunks_exact(2).enumerate() {
+                let o = (a - first) as usize + i;
+                out[o * 2] += frame[0];
+                out[o * 2 + 1] += frame[1];
+                written[o] = true;
+            }
+        }
         // The master fader multiplies the sum once.
         let master = audio::amplitude(tl.master_gain_db);
         if master != 1.0 {
@@ -5099,6 +5176,41 @@ impl Workspace {
         }
         let sources = AudioReuse { mode: self.mode(clean), reused, decoded };
         Ok(Mixed { pcm: out, spans, gains, fades, ducks, silent_tracks, sources, heard, decoded_clips, traces, exact })
+    }
+
+    /// Samples `.0 .. .1` of one clip with the effects on its sound, before its track's level: whether
+    /// they are those of a decode from the start, and whether any of them had to be decoded. They are
+    /// put together from whole blocks, a few of which are kept for whoever asks next.
+    fn shaped(&mut self, tl: &Timeline, library: &Library, clip: &Clip, chain: &Chain, (a, b): (i64, i64), clean: bool) -> Result<(Vec<f32>, bool, bool)> {
+        // The clip alone, as it is without them.
+        let alone = Timeline { clips: vec![Clip { effects: Vec::new(), keyframes: clip.keyframes.iter().filter(|l| l.property != Animated::Effect).cloned().collect(), ..clip.clone() }], audio_tracks: Vec::new(), master_gain_db: 0.0, ..tl.clone() };
+        let id = sha256_hex(&serde_json::to_vec(&(clip, tl.audio_rate)).expect("a clip serialises"));
+        let (mut out, mut exact, mut fresh) = (Vec::with_capacity((b - a) as usize * 2), true, false);
+        for block in chain.blocks(a, b).collect::<Vec<_>>() {
+            let kept = self.shaped.iter().position(|(of, at, _)| *at == block && *of == id).filter(|_| !clean);
+            let pcm = match kept {
+                Some(i) => self.shaped.remove(i).2,
+                None => {
+                    let (from, until) = chain.needs(block);
+                    let dry = self.mix(&alone, library, from, until, None, clean)?;
+                    exact &= dry.exact;
+                    fresh |= dry.sources.decoded > 0;
+                    Arc::new(chain.run(block, &dry.pcm))
+                }
+            };
+            let (from, until) = (a.max(block), b.min(block + (pcm.len() / 2) as i64));
+            if from < until {
+                out.extend_from_slice(&pcm[(from - block) as usize * 2..(until - block) as usize * 2]);
+            }
+            // From a seek they may differ a little: only for whoever asked.
+            if exact && !clean {
+                self.shaped.push((id.clone(), block, pcm));
+                let extra = self.shaped.len().saturating_sub(SHAPED);
+                self.shaped.drain(..extra);
+            }
+        }
+        out.resize((b - a) as usize * 2, 0.0);
+        Ok((out, exact, fresh))
     }
 
     /// The revision a render reads: the one given, or the tip of the branch
@@ -5968,7 +6080,7 @@ impl Workspace {
         };
         let name = Path::new(project).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let (doc, mut report) = export::otio(&format!("{name} r{revision}"), &state, &library, &url)?;
-        let mut used: Vec<&MediaInfo> = library.values().map(|m| &m.info).filter(|m| timeline::of(&state).is_ok_and(|tl| tl.clips.iter().any(|c| c.media == m.hash && !export::left_out(tl, c)))).collect();
+        let mut used: Vec<&MediaInfo> = library.values().map(|m| &m.info).filter(|m| timeline::of(&state).is_ok_and(|tl| tl.clips.iter().any(|c| c.media == m.hash && c.sound.is_none() && !export::left_out(tl, c)))).collect();
         used.sort_by(|a, b| a.hash.cmp(&b.hash));
         for m in used {
             if let Err(e) = self.locate(m) {

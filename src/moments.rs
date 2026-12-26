@@ -524,6 +524,11 @@ fn only_times(a: &State, b: &State) -> Result<()> {
         for l in s.layers.iter_mut().filter_map(Layer::staging_mut) {
             (l.start, l.start_on) = (Time::ZERO, None);
         }
+        for c in s.timeline.iter_mut().flat_map(|t| &mut t.clips) {
+            if let Some(sound) = c.sound.as_mut().filter(|s| s.start_on.is_some()) {
+                (c.start, sound.start_on) = (Time::ZERO, None);
+            }
+        }
         lanes(&mut s, |lane, _| {
             lane.keys.clear();
             Ok(())
@@ -550,6 +555,9 @@ fn only_times(a: &State, b: &State) -> Result<()> {
         }
     }
     b.layers.iter().try_for_each(crate::staging::check)?;
+    if b.timeline.iter().any(|t| t.clips.iter().any(|c| c.start.is_negative() || c.sound.as_ref().is_some_and(|s| s.start_on.is_some()) && !free(t, c, c.start))) {
+        return Err(unfit());
+    }
     if b.moments.len() > MOST || !b.moments.is_sorted_by(|x, y| x.id < y.id) || b.moments.iter().any(|m| m.at.is_negative()) {
         return Err(unfit());
     }
@@ -606,7 +614,7 @@ pub(crate) fn timed(was: &State, state: &State, done: &[Op], op: &Op, heard: &dy
     let keys = |l: &Keyframes| l.keys.iter().any(|k| k.on.is_some());
     let has = match op {
         Op::SetLayer { start, start_on, .. } => start.is_some() || start_on.is_some(),
-        Op::AddText { start_on, .. } | Op::AddVector { start_on, .. } => start_on.is_some(),
+        Op::AddText { start_on, .. } | Op::AddVector { start_on, .. } | Op::SetSound { start_on, .. } => start_on.is_some(),
         Op::SetKeyframe { on, .. } => on.is_some(),
         Op::SetKeyframes { keys, .. } => keys.iter().any(|k| k.on.is_some()),
         Op::SetGroup { keyframes, .. } | Op::AddEffect { keyframes, .. } => keyframes.iter().any(keys),
@@ -660,6 +668,7 @@ pub(crate) fn timed(was: &State, state: &State, done: &[Op], op: &Op, heard: &dy
             }
         }
         Op::AddText { start: at, start_on: Some(tie), .. } | Op::AddVector { start: at, start_on: Some(tie), .. } => *at = start(state, tie)?,
+        Op::SetSound { start: at, start_on: Some(tie), .. } => *at = Some(start(state, tie)?),
         Op::SetKeyframe { clip, layer, property, effect, param, at, on: Some(tie), .. } => {
             // One that hangs there already is the one that is meant.
             let there = lane(clip, layer, *property, effect, *param).and_then(|l| l.keys.iter().find(|k| k.on.as_ref() == Some(tie)));
@@ -709,7 +718,8 @@ pub(crate) fn count(state: &State, id: &str) -> usize {
     let starts = layers.clone().filter(|s| this(&s.start_on)).count();
     let clips = state.timeline.iter().flat_map(|t| &t.clips).flat_map(|c| &c.keyframes);
     let all = layers.flat_map(|s| &s.keyframes).chain(clips).chain(state.layer_groups.iter().flat_map(|g| &g.keyframes));
-    starts + all.flat_map(|l| &l.keys).filter(|k| this(&k.on)).count()
+    let sounds = state.timeline.iter().flat_map(|t| &t.clips).filter(|c| c.sound.as_ref().is_some_and(|s| this(&s.start_on))).count();
+    starts + sounds + all.flat_map(|l| &l.keys).filter(|k| this(&k.on)).count()
 }
 
 /// Where everything that hangs on each moment is in the film.
@@ -735,6 +745,9 @@ fn hanging(state: &State) -> BTreeMap<&str, Vec<(String, Time)>> {
         all.extend(lane("layer", l.id(), l.time().map_or(Time::ZERO, |t| t.0), &s.keyframes));
     }
     for c in state.timeline.iter().flat_map(|t| &t.clips) {
+        if let Some(tie) = c.sound.as_ref().and_then(|s| s.start_on.as_ref()) {
+            all.push((tie.moment.clone(), format!("clip {}", c.id), c.start));
+        }
         all.extend(lane("clip", &c.id, c.start, &c.keyframes));
     }
     for g in &state.layer_groups {
@@ -828,6 +841,12 @@ pub(crate) fn follow(before: &State, after: &State, done: &[Op], heard: &dyn Hea
     Ok((if there == *after { None } else { patch(after, &there) }, notes))
 }
 
+/// Whether no other clip is on the track of `c` while it lasts from `start` on.
+fn free(tl: &Timeline, c: &Clip, start: Time) -> bool {
+    let Ok(until) = end(&Clip { start, ..c.clone() }) else { return false };
+    tl.clips.iter().filter(|o| o.id != c.id && o.stream == c.stream && o.track == c.track).all(|o| o.start >= until || end(o).is_ok_and(|e| e <= start))
+}
+
 fn hang(state: &mut State, notes: &mut Vec<String>) -> Result<()> {
     // A tie to what there is not, as in a clip put back from elsewhere, is none.
     let names: BTreeSet<String> = state.moments.iter().map(|m| m.id.clone()).collect();
@@ -843,6 +862,26 @@ fn hang(state: &mut State, notes: &mut Vec<String>) -> Result<()> {
         let Some((s, tie)) = l.staging_mut().and_then(|s| s.start_on.clone().map(|t| (s, t))) else { continue };
         s.start = start(&moments, &tie)?;
         crate::staging::check(l).map_err(|e| Error::new(e.code, format!("layer {id:?}, which hangs on moment {:?}: {}", tie.moment, e.message)))?;
+    }
+    // The sounds that hang on one, together: one may go where another was.
+    if let Some(tl) = &mut state.timeline {
+        for s in tl.clips.iter_mut().filter_map(|c| c.sound.as_mut()).filter(|s| none(&s.start_on)) {
+            s.start_on = None;
+        }
+        let there = tl.clone();
+        let tied = |c: &Clip| c.sound.as_ref().and_then(|s| s.start_on.clone());
+        for c in tl.clips.iter_mut() {
+            if let Some(tie) = tied(c) {
+                c.start = start(&moments, &tie)?;
+            }
+        }
+        // One with no room there stays where it was.
+        while let Some(i) = (0..tl.clips.len()).find(|i| tied(&tl.clips[*i]).is_some() && tl.clips[*i].start != there.clips[*i].start && !free(tl, &tl.clips[*i], tl.clips[*i].start)) {
+            let c = &mut tl.clips[i];
+            notes.push(format!("the sound {:?} hangs on a moment and has no room at {} s on audio track {}, where another clip is: it stays at {} s. Give it a track of its own", c.id, c.start, c.track, there.clips[i].start));
+            c.start = there.clips[i].start;
+        }
+        tl.clips.sort_by(|a, b| (a.stream, a.track, a.start, &a.id).cmp(&(b.stream, b.track, b.start, &b.id)));
     }
     let mut crossed = 0;
     lanes(state, |lane, from| {

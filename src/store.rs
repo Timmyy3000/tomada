@@ -1083,8 +1083,25 @@ impl AssetCheck for Check<'_> {
     fn media(&self, hash: &str) -> Result<Option<MediaInfo>> {
         // Without its frame index, which is long and no edit asks for.
         let info: Option<String> = self.0.query_row("SELECT info FROM media WHERE hash = ?1", [hash], |r| r.get(0)).optional().map_err(db)?;
-        info.map(|info| media_info(&info)).transpose()
+        match info {
+            Some(info) => media_info(&info).map(Some),
+            None => effects::made(self.0, hash)?.map(|(sound, params)| sound.info(&params)).transpose(),
+        }
     }
+    fn sound(&self, name: &str, hash: Option<&str>, held: &crate::effects::EffectParams, given: &crate::effects::EffectParams) -> Result<crate::sounds::file::Ready> {
+        let sound = effects::sound(self.0, hash.unwrap_or(name))?;
+        if hash.is_some() && name != sound.recipe.name && name != sound.hash {
+            return Err(Error::new(Code::InvalidOp, format!("the sound {} is named {:?}, not {name:?}", sound.hash, sound.recipe.name)));
+        }
+        let params = sound.filled(held, given)?;
+        effects::put_made(self.0, &sound, &params)?;
+        sound.ready(params)
+    }
+}
+
+fn has_table(conn: &Connection, name: &str) -> Result<bool> {
+    let found: Option<i64> = conn.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", [name], |r| r.get(0)).optional().map_err(db)?;
+    Ok(found.is_some())
 }
 
 fn stale(branch: &str, expected: i64, head: i64) -> Error {

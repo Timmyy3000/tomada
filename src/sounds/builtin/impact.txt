@@ -1,0 +1,23 @@
+/* tomada sound
+{
+  "name": "impact",
+  "version": "1.0.0",
+  "description": "Something heavy lands: a tone that falls into the bass under a short crack. weight makes it lower, longer and fuller, hard gives the crack more edge.",
+  "length": { "param": "weight", "low": 0.9, "high": 2.6 },
+  "points": { "hit": 0 },
+  "params": [
+    { "name": "weight", "description": "From a box to a building", "min": 0, "max": 1, "default": 0.5 },
+    { "name": "hard", "description": "From earth to concrete", "min": 0, "max": 1, "default": 0.5 }
+  ],
+  "layers": [
+    { "source": "sine", "pitch": { "from": { "param": "weight", "low": 170, "high": 105 }, "to": { "param": "weight", "low": 58, "high": 38 }, "over": 0.14 },
+      "level": { "attack": 0.002, "hold": 0.03, "decay": { "param": "weight", "low": 0.6, "high": 2.3 } }, "gain_db": -5.5, "drive": { "param": "weight", "low": 0.1, "high": 0.5 } },
+    { "source": "sine", "pitch": { "from": 260, "to": { "param": "weight", "low": 110, "high": 64 }, "over": 0.08 },
+      "level": { "attack": 0.001, "decay": { "param": "weight", "low": 0.25, "high": 0.8 } }, "gain_db": -12 },
+    { "source": "noise", "filter": { "type": "low", "at": { "from": { "param": "hard", "low": 1200, "high": 9000 }, "to": 250, "over": 0.16 } },
+      "level": { "attack": 0.0005, "decay": 0.24 }, "gain_db": { "param": "hard", "low": -16, "high": -7 } },
+    { "source": "noise", "filter": { "type": "low", "at": 160 },
+      "level": { "attack": 0.02, "decay": { "param": "weight", "low": 0.5, "high": 2.4 } }, "gain_db": { "param": "weight", "low": -18, "high": -6 } }
+  ]
+}
+*/

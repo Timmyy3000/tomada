@@ -9,6 +9,8 @@
 - Let graphics add light to what is below them, or darken it. See [blends](docs/moving-graphics.md#how-it-lies-on-what-is-below).
 - Let a label stick to something that moves in a video. See [following a point](docs/moving-graphics.md#following-a-point).
 - An effect file can draw from nothing, as a `generator`. See [effect files](docs/effect-files.md#generators).
+- Let your agent make sounds: an impact, a whoosh, a rise or a heartbeat. They can be changed afterwards ("heavier", "half a second later") and stay on the moment they belong to when you cut. See [sounds](docs/sounds.md).
+- Let someone be heard through a phone, from behind a wall or in a room. Works on recordings too.
 - Stopping an export leaves no hidden file beside your films.
 - The chat's setup says what the last words of the installers mean, and when to close the old window.
 - **Export** says where the file really goes, such as **Documents > Tomada > exports**.

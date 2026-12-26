@@ -17,6 +17,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Captions and speech](#captions-and-speech): what is said, cues, their look, .srt files
 - [Cutouts](#cutouts): a person cut out, soft backgrounds, words behind someone
 - [Sound and loudness](#sound-and-loudness): music under a voice, levels, fades, -14 LUFS
+- [Sounds and effects on sound](#sounds-and-effects-on-sound): impacts, whooshes, rises, a heartbeat, a voice on the phone, a room
 - [Checking your work](#checking-your-work): what to look at before you say it's done
 - [Going back](#going-back): undo, redo, earlier steps, trying another version
 - [Trouble](#trouble): what people run into, and what to tell them
@@ -172,7 +173,7 @@ edit_apply {"project":"film.toma","expected_revision":1,"label":"All on the word
 **Usual mistakes**
 - Typing the word's time into keys: they stay behind when the cut changes.
 - A new take that nobody listened to: its words are not known yet.
-- A sound that should hit on the word: the start of a clip can't hang on a moment yet. Move the clip yourself.
+- A recorded sound that should hit on the word: the start of a clip can't hang on a moment yet. Move the clip yourself. One made with `set_sound` can.
 
 ## Parts of a film
 
@@ -360,6 +361,43 @@ render_range {"project":"film.toma","output":"film.mp4","loudness_target":-14,"l
 - Saying that it sounds good. You have measured it, not heard it. Say what you measured.
 - `set_duck` without a role on the voice's track: nothing is turned down.
 - Every sound on one track: clips on one track can't overlap.
+
+## Sounds and effects on sound
+
+`set_sound` makes a sound that stays a recipe: with the same id it changes later, in one step. It is an audio clip like any other. For a recording, or a sound you made with another program, use `media_import` and `add_clip`: both work side by side.
+
+| Sound | Params | Point |
+|---|---|---|
+| `impact` | weight (deeper and longer), hard | hit |
+| `whoosh` | duration, bright, pan (1 left to right) | peak |
+| `rise` | duration, bright | peak |
+| `heartbeat` | every (seconds from beat to beat), deep | beat |
+
+`heartbeat` goes on for as long as `duration` says.
+
+- **In time with the picture:** name the place in the shot with `set_moment` and give it as `start`. When the edit moves, the sound goes along.
+- **`point`** puts that point of the sound at `start`: with `peak` a rise ends there, also after you make it longer.
+- **Heavier, longer, brighter:** `set_sound` with the id and only what changes.
+
+**Effects** go on an audio clip with `add_effect`: `phone`, `filter` (low_cut, high_cut in Hz) and `room` (size; it rings on after the clip). Each has `amount`, 0 to 1, which keys can set. A voice that turns into a call: `split_clip` where the phone comes, then `phone` on the second part.
+
+Here `film.toma` is at revision 1, with clip `shot` from 0 and a spoken clip `voice` from 15 to 19 s. The block lands 3 s into the file of `shot`.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"Sounds","ops":[
+  {"op":"set_moment","id":"lands","clip":"shot","source":3},
+  {"op":"set_sound","id":"hit","sound":"impact","track":1,"start":{"moment":"lands"}},
+  {"op":"set_sound","id":"up","sound":"rise","track":2,"start":11,"point":"peak","params":{"duration":3}},
+  {"op":"set_sound","id":"heart","sound":"heartbeat","track":1,"start":"57/5","duration":4,"params":{"every":0.95}},
+  {"op":"split_clip","id":"voice","at":"35/2","new_id":"call"},
+  {"op":"add_effect","clip":"call","effect":"phone","id":"p"}]}
+edit_apply {"project":"film.toma","expected_revision":2,"label":"Heavier and later","ops":[
+  {"op":"set_sound","id":"hit","start":{"moment":"lands","offset":"1/2"},"params":{"weight":0.9}}]}
+```
+
+**One of your own:** read `effect_read` with `impact`, write a file like it and give it to `effect_create`. It is layers of sine, triangle, saw or noise, each with pitch, level, filter, drive, pan, start and every.
+
+**Check:** you can't hear it. `audio_measure` with `tracks` says how loud each one is and where its peak is. Say that nobody has listened yet.
 
 ## Checking your work
 
