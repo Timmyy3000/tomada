@@ -481,6 +481,7 @@ pub fn audio_spans(tl: &Timeline, library: &Library, first: i64, end: i64) -> Re
         // At another speed so is what comes of that.
         let heard = c.source_in.minus(info.start)?;
         let first = match c.backwards() {
+            _ if c.ramped() => c.source_at(Time::int(a).over(rate)?.minus(c.start)?)?.minus(info.start)?.times(Time::int(info.sample_rate as i64))?.floor(),
             false => a + heard.over(c.pace())?.minus(c.start)?.times(rate)?.floor(),
             // Its first sample is the last before `source_in`, and from there it goes down.
             true => heard.over(Time::ZERO.minus(c.pace())?)?.plus(c.start)?.times(rate)?.ceil() - 1 - a,
@@ -681,7 +682,7 @@ mod tests {
     }
 
     fn clip(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Clip {
-        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![], keyframes: vec![], mask: None, still: false, clear: false, link: None, speed: None, shutter: None, group: None }
+        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![], keyframes: vec![], mask: None, still: false, clear: false, link: None, speed: None, ramps: vec![], shutter: None, group: None }
     }
 
     fn state(tl: &Timeline) -> State {

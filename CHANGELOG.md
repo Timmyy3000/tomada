@@ -8,6 +8,10 @@
 - The engine uses programs and libraries of the system and those you name, never ones that lie in the folder it is started in. FFmpeg is found in the whole folders on `PATH`, or where `TOMADA_FFMPEG` says. What comes before the engine, such as `npx`, still reads the project it is started in. See [the engine process](docs/engine-process.md).
 - **Stopping the export of a film leaves no hidden file behind.** FFmpeg ends with the engine that started it, also when that is stopped by force. Before, it could still write a `.film.mp4.….tmp` beside your exports. What a stopped engine leaves is removed when the next one starts. Files that older versions left stay; you can delete them.
 
+## Unreleased, with contract 0.61.0
+
+- **Speed ramps.** `set_speed` with `at` goes over to another speed from that moment on, smoothly and with the sound: slow down at 3 s, back up at 6 s. Both times are those of the finished film. A clip can have many, and is cut, trimmed and moved like any other, with exactly the same frames and samples. See [speed ramps](docs/speed.md#speed-ramps).
+
 ## Unreleased, with contract 0.60.0
 
 - **Zoom on what you point at.** `set_transform` takes `zoom`: a point or a box in the picture as a frame shows it, how much and from when to when. The point ends in the middle, or as near as it comes without the picture's edge showing, also for a clip that is cropped, turned, at another speed or in a moving group. What comes of it is ordinary keyframes, and one undo takes it back. See [zoom to a point](docs/effects-keyframes-transitions.md#zoom-to-a-point).

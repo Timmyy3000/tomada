@@ -91,7 +91,7 @@ impl Workspace {
                 };
                 let clear = c.clear && !matte;
                 let pixels = budget::weight(u64::from(video.width) * u64::from(video.height), clear);
-                let rate = video.frame_rate.as_f64() * c.speed.map_or(1.0, |s| s.as_f64().abs());
+                let rate = video.frame_rate.as_f64() * if c.holds() { 0.0 } else { c.speeds()?.1.as_f64().abs() };
                 let load = budget::load(rate, pixels, media.info.bytes as f64 * 8.0 / video.frames.max(1) as f64);
                 let shown = Self::shown_at_most(tl, nth, library, state.canvas)? * smaller;
                 let copy = crate::small::size(video.width, video.height);

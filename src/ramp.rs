@@ -11,20 +11,8 @@
 
 use std::sync::OnceLock;
 
-use crate::contract::{Code, Error, Result, Time};
+use crate::contract::{Clip, Code, Error, Ramp, Result, Time};
 use crate::resample::{bessel_i0, sin_pi};
-
-/// From the speed before it to another.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Ramp {
-    /// Seconds after the clip's start. Below 0 where a cut took its beginning.
-    pub at: Time,
-    pub duration: Time,
-    /// The speed from its end on.
-    pub to: Time,
-    /// The source time it begins at.
-    pub from: Time,
-}
 
 /// Bits behind the point of a source time or place, and of the way through a ramp.
 pub const BITS: u32 = 60;
@@ -36,7 +24,18 @@ fn far() -> Error {
 
 /// `n / d` as a fixed number, rounded down.
 fn fixed(n: i128, d: i128) -> Result<i128> {
-    n.checked_mul(ONE).map(|n| n.div_euclid(d)).ok_or_else(far)
+    let (whole, mut rest) = (n.div_euclid(d), n.rem_euclid(d));
+    let behind = match rest.checked_mul(ONE) {
+        Some(rest) => rest / d,
+        // A bit at a time where the numbers are large.
+        None => (0..BITS).fold(0, |bits, _| {
+            // Twice the rest, which is less than d, without going past what a number can be.
+            let one = rest >= d - rest;
+            rest = if one { rest - (d - rest) } else { rest * 2 };
+            bits << 1 | i128::from(one)
+        }),
+    };
+    whole.checked_mul(ONE).and_then(|w| w.checked_add(behind)).ok_or_else(far)
 }
 
 /// `by` times a fixed number.
@@ -61,6 +60,8 @@ struct Leg {
     /// Where it begins and where it ends.
     from: i128,
     until: i128,
+    begins: Time,
+    ends: Time,
     /// What it would cover at the speed before it, and how much more at the other.
     even: Time,
     more: Time,
@@ -68,6 +69,11 @@ struct Leg {
 
 /// The way of a clip through its source.
 pub struct Way(Vec<Leg>);
+
+/// Inside a ramp a source time is a whole number of these to a second: a frame or a sample at any usual rate lasts many.
+const SOURCE_TICKS: i64 = 705_600_000;
+/// And the time at which a ramp comes to a place in the source, of these.
+pub const TICKS: i64 = 1_000_000;
 
 impl Way {
     /// Of a clip that begins at `speed`. It has one ramp at least.
@@ -77,11 +83,68 @@ impl Way {
             let (even, more) = (r.duration.times(before)?, r.duration.times(r.to.minus(before)?)?);
             let until = r.from.plus(even)?.plus(more.over(Time::int(2))?)?;
             let of = |t: Time| fixed(t.num() as i128, t.den() as i128);
-            let leg = Leg { at: r.at, duration: r.duration, before, to: r.to, from: of(r.from)?, until: of(until)?, even, more };
+            let leg = Leg { at: r.at, duration: r.duration, before, to: r.to, from: of(r.from)?, until: of(until)?, begins: r.from, ends: until, even, more };
             before = r.to;
             Ok(leg)
         });
         legs.collect::<Result<_>>().map(Way)
+    }
+
+    /// The source time `into` seconds after the clip's start: exactly where the speed stays the same, and
+    /// rounded down inside a ramp.
+    pub fn source(&self, into: Time) -> Result<Time> {
+        let r = self.0.iter().rfind(|r| r.at <= into).unwrap_or(&self.0[0]);
+        let straight = || {
+            let since = into.minus(r.at)?;
+            if since.is_negative() || since.is_zero() {
+                return r.begins.plus(since.times(r.before)?).map(Some);
+            }
+            let past = since.minus(r.duration)?;
+            if past.is_negative() { Ok(None) } else { r.ends.plus(past.times(r.to)?).map(Some) }
+        };
+        match straight() {
+            Ok(Some(at)) => Ok(at),
+            _ => {
+                let ticks = self.place(into)?.at.checked_mul(SOURCE_TICKS as i128).ok_or_else(far)? >> BITS;
+                Time::new(i64::try_from(ticks).map_err(|_| far())?, SOURCE_TICKS).ok_or_else(far)
+            }
+        }
+    }
+
+    /// When it comes to source time `at`, in seconds after the clip's start: rounded down inside a ramp.
+    pub fn when(&self, at: Time) -> Result<Time> {
+        let r = self.0.iter().rfind(|r| r.begins <= at).unwrap_or(&self.0[0]);
+        if at <= r.begins {
+            return r.at.plus(at.minus(r.begins)?.over(r.before)?);
+        }
+        if at >= r.ends {
+            return r.at.plus(r.duration)?.plus(at.minus(r.ends)?.over(r.to)?);
+        }
+        let wanted = fixed(at.num() as i128, at.den() as i128)?;
+        let then = |ticks: i64| r.at.plus(Time::new(ticks, TICKS).ok_or_else(far)?);
+        let (mut low, mut high) = (0, r.duration.times(Time::int(TICKS))?.ceil());
+        while high - low > 1 {
+            let middle = low + (high - low) / 2;
+            if self.place(then(middle)?)?.at <= wanted { low = middle } else { high = middle }
+        }
+        then(low)
+    }
+
+    /// The slowest and the fastest it goes from one time to another.
+    pub fn speeds(&self, from: Time, until: Time) -> Result<(Time, Time)> {
+        // It is one of these: a speed goes only up or only down over a ramp. Inside one, both its ends count.
+        let mut all = Vec::new();
+        for (i, r) in self.0.iter().enumerate() {
+            let next = self.0.get(i + 1).map(|n| n.at);
+            if i == 0 && from < r.at || r.at < until && from < r.at.plus(r.duration)? {
+                all.push(r.before);
+            }
+            if r.at < until && next.is_none_or(|n| from < n) {
+                all.push(r.to);
+            }
+        }
+        let first = all.first().copied().unwrap_or(self.0[0].before);
+        Ok(all.into_iter().fold((first, first), |(low, high), v| (low.min(v), high.max(v))))
     }
 
     /// The place `into` seconds after the clip's start.
@@ -107,6 +170,14 @@ impl Way {
         let gone = (3 * square - 2 * cube) as f64 / ONE as f64;
         Ok(Place { at, speed: r.before.as_f64() + (r.to.as_f64() - r.before.as_f64()) * gone })
     }
+}
+
+/// The filter the sound of a clip with ramps is made with, by name and version.
+pub const ID: &str = "tomada-ramp 1";
+
+/// What makes the sound of a clip from a file at `source` samples a second for a film at `rate`, when anything has to.
+pub fn resampler(c: &Clip, source: u32, rate: u32) -> Option<&'static str> {
+    if c.ramped() { Some(ID) } else { (source != rate || c.paced()).then_some(crate::resample::ID) }
 }
 
 /// Zero crossings to each side, and the cutoff, as in [`crate::resample`].
@@ -168,10 +239,15 @@ impl Reader<'_> {
         Ok(((p.at - start) * self.source_rate as i128, (p.speed * self.source_rate as f64 / self.rate as f64).max(1.0)))
     }
 
+    /// The most source samples from one output sample to the next, one at least.
+    pub fn fastest(&self) -> f64 {
+        let fastest = self.way.0.iter().map(|r| r.before.max(r.to)).fold(Time::ZERO, Time::max).as_f64();
+        (fastest * self.source_rate as f64 / self.rate as f64).max(1.0)
+    }
+
     /// The source samples that output samples from one time to another are made from. Those outside the source are silence.
     pub fn needs(&self, from: Time, until: Time) -> Result<(i64, i64)> {
-        let fastest = self.way.0.iter().map(|r| r.before.max(r.to)).fold(Time::ZERO, Time::max).as_f64() * self.source_rate as f64 / self.rate as f64;
-        let reach = (ZEROS as f64 * fastest.max(1.0)).ceil() as i64 + 2;
+        let reach = (ZEROS as f64 * self.fastest()).ceil() as i64 + 2;
         Ok(((self.sample(from)?.0 >> BITS) as i64 - reach, (self.sample(until)?.0 >> BITS) as i64 + reach))
     }
 

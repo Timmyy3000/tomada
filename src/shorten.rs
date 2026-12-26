@@ -69,7 +69,7 @@ fn crosses(c: &Clip, [a, b]: &[Time; 2]) -> bool {
 
 /// Whether two clips play one recording at the same moments, at least for a while.
 fn in_step(c: &Clip, o: &Clip) -> Result<bool> {
-    Ok(o.media == c.media && !o.still && o.speed == c.speed && o.start < end(c)? && c.start < end(o)? && o.shows_at(Time::ZERO)? == c.shows_at(Time::ZERO)?)
+    Ok(o.media == c.media && !o.still && o.start < end(c)? && c.start < end(o)? && o.in_step(c)?)
 }
 
 fn linked(c: &Clip, o: &Clip) -> bool {
@@ -133,6 +133,9 @@ pub(crate) fn in_the_way(state: &State, cut: &HashSet<String>, moving: &[(String
     for c in tl.clips.iter().filter(|c| crosses(c, gone)) {
         let until = end(c)?;
         if cut.contains(&c.id) {
+            if c.ramped() {
+                return Ok(Some(format!("clip {:?} has speed ramps, and taking a part out of it is not possible yet: do this first and give it its ramps after, or give it one speed with set_speed and no at", c.id)));
+            }
             if !c.fade_in.is_zero() && *a < c.start.plus(c.fade_in)? || !c.fade_out.is_zero() && *b > until.minus(c.fade_out)? {
                 return Ok(Some(format!("clip {:?} fades there", c.id)));
             }

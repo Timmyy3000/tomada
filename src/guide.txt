@@ -90,6 +90,7 @@ render_sheet {"project":"film.toma","moments":"keys","of":"talk"}
 
 - **Faster or slower:** `speed` 2 is twice as fast, `"1/2"` half. Or give `duration`, how long the clip is to last, and leave `speed` out. The clip keeps its start.
 - **The pitch follows:** sound gets higher when faster and lower when slower, like a tape. Keeping it isn't possible yet. Say so before you speed up someone who is speaking.
+- **A speed ramp:** `speed` with `at`, a time on the timeline: from there the clip goes over to that speed within `duration` seconds, half a second when left out. For slow motion from 3 s to 6 s give two in one batch, in order of time: `"speed":"1/4","at":3` and `"speed":1,"at":6`. Both are times of the finished film. The reply says how long the clip is now. The same `at` again replaces a ramp; `speed` without `at` removes all of them.
 - **Backwards:** below 0; `-1` is the same speed backwards. The sound plays backwards too. If that isn't wanted, remove the sound with `alone: true`.
 - **Hold a frame:** `speed` 0 with `at`, a time on the timeline, and `duration`. For the last frame, `at` is the clip's end, not the frame before it: that would leave a scrap of one frame, heard as a blip after the hold. No split is needed. With `sound` `on` (the default) the sound goes on and nothing moves. With `pause` it waits, and what comes after moves back.
 - **`push: true`** lets later clips on those tracks move along: back when more room is needed, up when the clip gets shorter. Without it the edit is refused if there's no room, and a shorter clip leaves a gap.

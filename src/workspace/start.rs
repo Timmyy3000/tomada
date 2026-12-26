@@ -56,7 +56,7 @@ impl Workspace {
             put(&mut out, "clips", listed(&clips, |c| {
                 let with: Vec<&String> = tl.clips.iter().filter(|o| c.link.is_some() && o.link == c.link && o.id != c.id).map(|o| &o.id).collect();
                 let linked = (!with.is_empty()).then_some(with);
-                tidy(json!({ "id": c.id, "stream": c.stream, "track": c.track, "start": c.start, "duration": c.duration, "source_in": c.source_in, "speed": c.speed, "file": file(&c.media), "linked": linked, "group": c.group }))
+                tidy(json!({ "id": c.id, "stream": c.stream, "track": c.track, "start": c.start, "duration": c.duration, "source_in": c.source_in, "speed": c.speed, "ramps": c.ramped().then(|| c.ramps.iter().map(|r| json!({ "at": c.start.plus(r.at).ok(), "duration": r.duration, "to": r.to })).collect::<Vec<_>>()), "file": file(&c.media), "linked": linked, "group": c.group }))
             }));
             if let Some(track) = tl.captions.as_ref().filter(|t| !t.cues.is_empty()) {
                 out["counts"]["cues"] = json!(track.cues.len());

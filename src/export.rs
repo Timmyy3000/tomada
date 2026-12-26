@@ -96,7 +96,12 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
             if c.holds() {
                 clip["effects"] = json!([{ "OTIO_SCHEMA": "FreezeFrame.1", "name": "", "effect_name": "FreezeFrame", "time_scalar": 0.0, "metadata": {} }]);
             }
-            if let Some(speed) = c.speed.filter(|_| !c.holds()) {
+            // One that changes is written with what comes to the same part of its source: the speed it has on average.
+            let even = match c.ramped() {
+                true => Some(c.source_at(c.duration)?.minus(c.source_in)?.over(c.duration)?),
+                false => c.speed,
+            };
+            if let Some(speed) = even.filter(|_| !c.holds()) {
                 clip["effects"] = json!([{ "OTIO_SCHEMA": "LinearTimeWarp.1", "name": "", "effect_name": "LinearTimeWarp", "time_scalar": speed.as_f64(), "metadata": {} }]);
             }
             clip["media_reference"] = json!({ "OTIO_SCHEMA": "ExternalReference.1", "name": media.info.name, "metadata": {}, "available_range": available, "target_url": url(&media.info) });
@@ -104,16 +109,17 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
             cursor = end;
 
             // How it goes through its source, which is said of every such clip.
-            let (goes, written) = match c.speed {
-                Some(_) if c.holds() => (", held".into(), "; it is written as a freeze frame, which not every editor reads"),
-                Some(speed) => (format!(", at speed {speed}"), "; the speed is written as a time warp, which not every editor reads"),
-                None => (String::new(), ""),
+            let (goes, written) = match even {
+                Some(speed) if c.ramped() => (format!(", with {} speed ramps", c.ramps.len()), format!("; its speed ramps are not in the file, which has the average speed instead, {:.3}, as a time warp, and not every editor reads that", speed.as_f64())),
+                Some(_) if c.holds() => (", held".into(), "; it is written as a freeze frame, which not every editor reads".into()),
+                Some(speed) => (format!(", at speed {speed}"), "; the speed is written as a time warp, which not every editor reads".into()),
+                None => (String::new(), String::new()),
             };
             let place = format!("{label} frames {first} .. {end}, source from {source_in} s{goes}");
             let mixed = *stream == Stream::Video && media.info.video.as_ref().is_some_and(|v| v.frame_rate != fps && v.still.is_none());
             if !exact {
                 note(&mut report.approximated, &c.id, format!("{place}; its exact times fall between timeline frames, so the cut is written on the frames the engine renders and the exact values are kept in metadata.tomada{written}"));
-            } else if c.speed.is_some() {
+            } else if even.is_some() {
                 note(&mut report.approximated, &c.id, format!("{place}; cut points are exact{written}"));
             } else if still {
                 note(&mut report.approximated, &c.id, format!("{label} frames {first} .. {end}, a picture that holds still; cut points are exact, and the receiving editor chooses how it holds a picture"));

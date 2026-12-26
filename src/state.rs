@@ -844,7 +844,7 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
                     media.name, a.sample_rate, tl.audio_rate
                 )));
             }
-            needs = (a.sample_rate != tl.audio_rate || clip.paced()).then(|| crate::resample::ID.to_string());
+            needs = crate::ramp::resampler(clip, a.sample_rate, tl.audio_rate).map(String::from);
             ("audio", a.end)
         }
     };
@@ -860,7 +860,7 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
             "source_in + duration is {source_end} s but the {what} of {:?} ends at {end} s ({:.6}); shorten the clip to at most {} s",
             media.name,
             end.as_f64(),
-            end.minus(clip.source_in)?.over(clip.pace())?
+            clip.shows_at(end)?.minus(clip.start)?
         )));
     }
     match (&clip.resampler, &needs) {
@@ -1659,7 +1659,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if tl.clips.iter().any(|c| c.id == id) {
                 return Err(invalid(format!("a clip with id {id:?} already exists")));
             }
-            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new(), keyframes: Vec::new(), mask: None, still: *still, clear: *clear, link: link.clone(), speed: None, shutter: None, group: None };
+            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new(), keyframes: Vec::new(), mask: None, still: *still, clear: *clear, link: link.clone(), speed: None, ramps: Vec::new(), shutter: None, group: None };
             if framing.is_some() && *stream != Stream::Video {
                 return Err(invalid(format!("clip {id:?} is an audio clip; framing needs a video clip")));
             }
@@ -1767,12 +1767,13 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     let by = new.minus(start)?;
                     clip.start = new;
                     clip.source_in = clock_at(&was, by, *source_in, check.is_some())?;
+                    clip.shift_ramps(by)?;
                     clip.duration = was.duration.minus(by)?;
                     if clip.source_in.is_negative() && !was.still {
                         return Err(invalid(format!(
                             "clip {id:?} plays its source from {} s, so its start can go back no further than {} s on the timeline; {new} s is before the source begins",
                             was.source_in,
-                            start.minus(was.source_in.over(was.pace())?)?
+                            was.shows_at(Time::ZERO)?
                         )));
                     }
                     for g in &mut clip.gains {
@@ -1892,6 +1893,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             place_gains(&mut first)?;
             place_gains(&mut second)?;
+            second.shift_ramps(by)?;
             let goes_on = if check.is_some() { was.still.then_some(second.source_in) } else { *source_in };
             // Both halves keep every key, each on its own picture.
             shift_keys(&mut second, Time::ZERO.minus(by)?)?;
@@ -1941,6 +1943,10 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             if a.speed != b.speed {
                 return Err(apart("they play at different speeds; give both the same with set_speed first".into()));
+            }
+            // A cut leaves both parts all the ramps.
+            if !a.alike(&b)? || a.ramps.iter().zip(&b.ramps).any(|(a, b)| a.from != b.from) {
+                return Err(apart("their speed ramps differ: one was changed after the cut. Give both one speed with set_speed and no at first".into()));
             }
             if a.clear != b.clear {
                 return Err(apart("one shows the transparency of its video and the other, from an older Tomada, the whole rectangle. Remove the older one and add it again first".into()));
@@ -2154,7 +2160,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                         if source != rate && !(low..=high).contains(&source) {
                             return Err(invalid(format!("clip {:?} has {source} Hz audio; at {rate} Hz it would need resampling, and only sound between {low} and {high} Hz can be resampled", c.id)));
                         }
-                        now.push(ClipResampler { clip: c.id.clone(), resampler: (source != rate || c.paced()).then(|| crate::resample::ID.to_string()) });
+                        now.push(ClipResampler { clip: c.id.clone(), resampler: crate::ramp::resampler(c, source, rate).map(String::from) });
                     }
                     now
                 }
@@ -2485,7 +2491,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let tl = timeline(state)?;
             let c = tl.clips.remove(find_clip(tl, id)?);
             // A clip that holds no more than add_clip can say is put back by add_clip, as it always was.
-            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 && c.effects.is_empty() && c.keyframes.is_empty() && c.mask.is_none() && c.speed.is_none() && c.shutter.is_none() && c.group.is_none() {
+            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 && c.effects.is_empty() && c.keyframes.is_empty() && c.mask.is_none() && c.speed.is_none() && !c.ramped() && c.shutter.is_none() && c.group.is_none() {
                 Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: Some(c.track), start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains, resampler: c.resampler, framing: None, still: c.still, clear: c.clear, sound: None, link: c.link }
             } else {
                 Op::RestoreClip { clip: c }
