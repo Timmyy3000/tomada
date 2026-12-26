@@ -13,6 +13,7 @@ import type { Clip, Frames, Id, Project, Track } from "../../domain/types";
 import { useItemDrag } from "../../app/dnd/itemDrag";
 import { leaveField } from "../../app/spaceKey";
 import { useEditor, useEditorApi } from "../../state/store";
+import { assetOf } from "../../domain/clips";
 import { clampTrim, rowKind, type DragContext } from "./editMath";
 import { DEFAULT_PANEL_WIDTH, MAX_ZOOM, RULER_HEIGHT, scrollForZoom, snapThresholdFrames, timelineScale, timeToX, mixerHeads, TRACK_AREA_LEFT, TRACK_AREA_RIGHT_INSET, xToTime, scrollTo, fitRows, tallRow } from "./timelineMath";
 import { CORNER_INSET, OverlayScroll } from "../../components/OverlayScroll";
@@ -250,7 +251,7 @@ function TimelineBody({ project }: { project: Project }) {
       } else start += drag.delta;
     } else if (drag?.kind === "part" && partIn(seq, c.group)?.path === drag.path) start += drag.by;
     else if (drag?.kind === "trim" && (drag.clipId === c.id || drag.partners.includes(c.id))) {
-      const asset = project.media.find((m) => m.id === c.assetId);
+      const asset = assetOf(project.media, c);
       const d = clampTrim(c, drag.edge, drag.delta, asset?.duration ?? Number.MAX_SAFE_INTEGER);
       // Made longer it grows; made shorter it stays, and what goes is drawn over it (DragMarks).
       if (drag.edge === "start" && d < 0) {
@@ -381,7 +382,7 @@ function TimelineBody({ project }: { project: Project }) {
   fitNow.current = fitRowsToView;
 
   const trimClip = drag?.kind === "trim" ? seq.clips.find((c) => c.id === drag.clipId) : undefined;
-  const trimAsset = trimClip ? project.media.find((m) => m.id === trimClip.assetId) : undefined;
+  const trimAsset = trimClip ? assetOf(project.media, trimClip) : undefined;
   const liveRange = drag?.kind === "range" ? { start: Math.min(drag.start, drag.end), end: Math.max(drag.start, drag.end) } : range;
 
   // Drawn wherever they are: rows and clips being dragged, focused or with their menu open.
@@ -534,7 +535,7 @@ function TimelineBody({ project }: { project: Project }) {
                         key={c.id}
                         clip={c}
                         track={t}
-                        asset={assets.get(c.assetId)}
+                        asset={assets.get(c.assetId) ?? c.made?.asset}
                         start={geom(c).start}
                         dur={geom(c).dur}
                         ppf={ppf}
@@ -612,7 +613,7 @@ function TimelineBody({ project }: { project: Project }) {
                       key={c.id}
                       clip={c}
                       track={t}
-                      asset={assets.get(c.assetId)}
+                      asset={assets.get(c.assetId) ?? c.made?.asset}
                       start={geom(c).start}
                       dur={geom(c).dur}
                       ppf={ppf}

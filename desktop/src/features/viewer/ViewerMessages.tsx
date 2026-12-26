@@ -121,7 +121,7 @@ export function FrameMessages({
   /** Picture layers and sounds the preview leaves out. */
   hiddenLayers: number;
   dropped: number;
-  /** A sound at another speed is here, which only the engine plays, and it isn't playing it. */
+  /** A sound is here that only the engine plays, and it isn't playing it. */
   unheard: boolean;
 }) {
   const api = useEditorApi();
@@ -162,7 +162,7 @@ export function FrameMessages({
       {!cantShow && !cantHear && !hiddenLayers && unheard && (
         <div className={styles.cantHear} role="status" data-unheard>
           <VolumeX size={14} aria-hidden />
-          <span>The sound of a clip at another speed can’t be played here. It is in the export.</span>
+          <span>The sound of a clip can’t be played here. It is in the export.</span>
         </div>
       )}
       {!cantShow && !cantHear && !hiddenLayers && !unheard && dropped > 0 && (

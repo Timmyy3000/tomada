@@ -16,6 +16,8 @@ export interface Layer {
   what?: string;
   /** What a 3D scene holds, or the poses of a character, by name. */
   parts?: { name: string; what: string }[];
+  /** The files of Media it shows, as a video on a part of a scene. */
+  shows?: Id[];
   /** What the app has no controls for, as it is stored: only to see that it changed. */
   inside?: string;
   /** Effects on it, by name. */

@@ -1,5 +1,6 @@
 import type { EditOp } from "../../domain/edits";
-import type { CaptionStyle, CaptionTrack, Clip, Cue, FrameSettings, Id, KeyTarget, KeyTrack, KeyValue, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
+import { UNKNOWN_LENGTH } from "../../domain/clips";
+import type { Made, CaptionStyle, CaptionTrack, Clip, Cue, FrameSettings, Id, KeyTarget, KeyTrack, KeyValue, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
 import type { ClipLevels } from "../../domain/mix";
 import { captionWords, DEFAULT_CAPTION_STYLE, guessedStarts } from "../../domain/captions";
 import { VARIES } from "../../domain/speed";
@@ -114,6 +115,25 @@ function tiedKeys(lanes: readonly { keys?: readonly { at: Time; on?: EngineTie }
   return seen.length ? { tied: seen } : {};
 }
 
+/** With the start of a sound that hangs on a moment. */
+const withStart = ({ tied = [] }: { tied?: Hangs[] }, on: EngineTie | undefined): { tied?: Hangs[] } => (on || tied.length ? { tied: [...(on ? [{ at: 0, moment: on.moment }] : []), ...tied] } : {});
+
+/** Levels come for so many seconds at a time (media_peaks): one that beats on and on has an hour of them. */
+const LEVELS_S = 30;
+export const madeUrl = (hash: string, seconds: number) => `tomada-sound:${hash}/${seconds}`;
+
+/** A sound that is made, as a file would be. Its length is not in the project: see assetOf. */
+function madeSound(c: EngineClip, s: NonNullable<EngineClip["sound"]>, fps: number): Made {
+  const fastest = Math.max(...[c.speed ?? "1", ...(c.ramps ?? []).map((r) => r.to)].map((v) => Math.abs(toNumber(parseTime(v)))));
+  const last = toNumber(parseTime(c.source_in)) + toNumber(parseTime(c.duration)) * fastest;
+  const say = (v: unknown) => (typeof v === "number" ? String(Math.round(v * 100) / 100) : typeof v === "boolean" ? (v ? "On" : "Off") : typeof v === "string" ? spoken(v) : null);
+  return {
+    asset: { id: c.media, name: spoken(s.name) || "Sound", kind: "audio", duration: UNKNOWN_LENGTH, hasAudio: true, url: madeUrl(c.media, Math.max(1, Math.ceil(last / LEVELS_S)) * LEVELS_S), status: "ready", addedAt: 0 },
+    fps,
+    params: Object.entries(s.params ?? {}).flatMap(([name, v]) => (say(v) === null ? [] : [{ name: spoken(name), value: say(v)! }])),
+  };
+}
+
 /** The state's moments as the ruler shows them. `fileOf` names what a clip plays. */
 export function momentsOf(moments: readonly EngineMoment[] | undefined, fps: Rational, fileOf: (clip: string) => string | undefined): Moment[] {
   const said = (f: EngineMoment["follows"]): string | undefined => {
@@ -182,14 +202,23 @@ function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; s
   }
   if (kind === "scene") {
     const parts = Object.entries(l.scene?.parts ?? {}).map(([name, p]) => ({ name: spoken(name), what: p?.word !== undefined ? `“${p.word}”` : p?.model !== undefined ? "Model" : typeof p?.shape === "string" ? spoken(p.shape) : "Shape" }));
-    return { kind: "scene", what: "3D scene", ...shared, inside: JSON.stringify([l.scene, l.effects, lanes]), ...(parts.length ? { parts } : {}) };
+    const shows = mediaInLayers([l]);
+    return { kind: "scene", what: "3D scene", ...shared, inside: JSON.stringify([l.scene, l.effects, lanes]), ...(parts.length ? { parts } : {}), ...(shows.length ? { shows } : {}) };
   }
   // One this version doesn't know yet is there too, under its own name.
   const { id: _i, start: _s, duration: _d, start_on: _o, keyframes: _k, hidden: _h, locked: _l, group: _g, blend: _b, below_track: _t, ...rest } = l as Record<string, unknown>;
   return { kind: "other", what: spoken(kind), ...shared, inside: JSON.stringify([rest, lanes]) };
 }
 interface RawScene {
-  parts?: Record<string, { word?: string; model?: string; shape?: unknown } | null>;
+  /** `video` shows a file of the project's media on a part (docs/scenes.md of the engine). */
+  parts?: Record<string, { word?: string; model?: string; shape?: unknown; video?: { media?: unknown } | null } | null>;
+}
+
+/** The files of the project's media that layers show: those on the parts of 3D scenes. By their hashes, each once. */
+export function mediaInLayers(layers: unknown): Id[] {
+  if (!Array.isArray(layers)) return [];
+  const all = (layers as ({ scene?: RawScene | null } | null)[]).flatMap((l) => Object.values(l?.scene?.parts ?? {}).map((p) => p?.video?.media));
+  return [...new Set(all.filter((m) => typeof m === "string"))];
 }
 
 type RawKeys = Parameters<typeof tiedKeys>[0];
@@ -302,10 +331,11 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       ...placement(c),
       ...(c.clear ? { clear: true as const } : {}),
       // A mask, or an effect file, can leave parts of the picture see-through.
-      ...(c.clear || c.mask || c.effects?.some((e) => !e.bypass && e.effect !== "blur") ? { seeThrough: true as const } : {}),
+      ...(c.stream === "video" && (c.clear || c.mask || c.effects?.some((e) => !e.bypass && e.effect !== "blur")) ? { seeThrough: true as const } : {}),
       ...(c.effects?.length ? { effects: c.effects.map(({ id, effect, radius, bypass }) => ({ id, effect, radius: radius ?? 0, ...(bypass ? { bypass: true as const } : {}) })) } : {}),
       ...(keyTracks(c, fps).length ? { keyframes: keyTracks(c, fps) } : {}),
-      ...tiedKeys(c.keyframes, (t) => keyFrame(c.start, t, fps)),
+      ...(c.sound ? { made: madeSound(c, c.sound, toNumber(fps)) } : {}),
+      ...withStart(tiedKeys(c.keyframes, (t) => keyFrame(c.start, t, fps)), c.sound?.start_on),
       ...(c.stream === "audio" ? { levels: levelsOf(c) } : {}),
     };
   });

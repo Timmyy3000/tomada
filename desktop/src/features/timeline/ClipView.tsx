@@ -1,5 +1,6 @@
 import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { beginItemDrag } from "../../app/dnd/itemDrag";
+import { UNKNOWN_LENGTH } from "../../domain/clips";
 import type { EditOp } from "../../domain/edits";
 import { Link2, Pause, Rewind, Spline } from "lucide-react";
 import { create } from "zustand";
@@ -299,7 +300,7 @@ function keyframeTimes(clip: Clip): Frames[] {
 
 /** The source left outside the clip on the edge being trimmed, while that makes the clip longer. */
 export function TrimGhost({ clip, asset, edge, delta, ppf }: { clip: Clip; asset: MediaAsset; edge: "start" | "end"; delta: Frames; ppf: number }) {
-  if (clip.still || holds(clip)) return null;
+  if (clip.still || holds(clip) || asset.duration === UNKNOWN_LENGTH) return null;
   const d = clampTrim(clip, edge, delta, asset.duration);
   if (edge === "start" ? d >= 0 : d <= 0) return null;
   // The part of the source left outside the clip on the edge being trimmed.

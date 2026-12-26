@@ -75,6 +75,7 @@ pub mod small;
 mod shorten;
 mod shots;
 pub mod solid;
+pub mod sounds;
 mod speed;
 mod spelling;
 pub mod staging;

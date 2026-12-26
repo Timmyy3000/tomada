@@ -60,6 +60,10 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
         let mut items = Vec::new();
         let mut cursor = 0i64;
         for c in clips {
+            if let Some(made) = &c.sound {
+                note(&mut report.dropped, &c.id, format!("the sound {:?} is made by the engine and has no file, so its place is empty; render_audio with tracks writes it as one", made.name));
+                continue;
+            }
             let media = library.get(&c.media).ok_or_else(|| Error::new(Code::NotFound, format!("clip {:?} uses media {} which is not imported in this project", c.id, c.media)))?;
             // The frames this clip owns, as the engine renders them: start <= k / fps < end.
             let first = c.start.times(fps)?.ceil();
@@ -160,7 +164,7 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     }
     for c in written.iter().filter(|c| !c.effects.is_empty()) {
         let names: Vec<String> = c.effects.iter().map(|e| format!("{} {:?}{}", serde_json::to_value(e.effect).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(), e.id, if e.bypass { " (bypassed)" } else { "" })).collect();
-        note(&mut report.dropped, &c.id, format!("the effects of this clip ({}) are not part of a cuts-only export; the receiving editor shows the picture without them", names.join(", ")));
+        note(&mut report.dropped, &c.id, format!("the effects of this clip ({}) are not part of a cuts-only export; the receiving editor {} without them", names.join(", "), if c.stream == Stream::Audio { "plays the sound" } else { "shows the picture" }));
     }
     for c in written.iter().filter(|c| c.stream == Stream::Audio && !c.keyframes.is_empty()) {
         note(&mut report.dropped, &c.id, "the level keys of this clip are not part of a cuts-only export; the clip plays at its source level in the receiving editor".to_string());

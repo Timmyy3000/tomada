@@ -106,10 +106,21 @@ export interface Ramp {
   from: number;
 }
 
+/** A sound the engine makes (docs/sounds.md of the engine). */
+export interface Made {
+  /** It as a file would be, called after the sound; `url` stands for its levels only, nothing plays it. */
+  asset: MediaAsset;
+  fps: number;
+  /** What it is set to, in words. */
+  params: { name: string; value: string }[];
+}
+
 export interface Clip {
   id: Id;
   trackId: Id;
   assetId: Id;
+  /** Engine only: no file, its sound is made from a recipe. Ask assetOf (domain/clips.ts) for what it plays. */
+  made?: Made;
   /** Position on the timeline. */
   start: Frames;
   /** Offset into the source. */

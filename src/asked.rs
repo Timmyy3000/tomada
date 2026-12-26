@@ -44,7 +44,7 @@ fn moments(mut op: Value) -> std::result::Result<Value, String> {
     let Some(fields) = op.as_object_mut() else { return Ok(op) };
     match name.as_str() {
         "set_keyframe" => hangs(fields, "at", "on"),
-        "set_layer" | "add_text" | "add_vector" => hangs(fields, "start", "start_on"),
+        "set_layer" | "add_text" | "add_vector" | "set_sound" => hangs(fields, "start", "start_on"),
         "set_keyframes" => {
             let whole = fields.remove("on").filter(|v| !v.is_null());
             for key in fields.get_mut("keys").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {

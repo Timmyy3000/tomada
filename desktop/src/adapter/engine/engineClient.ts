@@ -13,10 +13,11 @@ import { markParts } from "../../domain/parts";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportQuality, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient, FramePart, FrameParts } from "../client";
-import { CAPTION_FONT, CAPTION_LOOK, CLIP_GROUPS, CLIP_SPEED, exportOutsideRoot, graphicsEnd, HELD_KEYS, LAYER_STATE, LINKS, layerGroupsOf, layersOf, mergeLocal, momentsOf, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { CAPTION_FONT, CAPTION_LOOK, CLIP_GROUPS, CLIP_SPEED, exportOutsideRoot, graphicsEnd, HELD_KEYS, LAYER_STATE, LINKS, layerGroupsOf, layersOf, mediaInLayers, mergeLocal, momentsOf, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, toNumber, type Rational, framesToTime } from "./time";
+import { madeSeconds } from "../../domain/clips";
 import { enginePeaks } from "../peakSource";
 import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
@@ -614,14 +615,24 @@ export class EngineClient implements TomadaClient {
   }
 
   /**
-   * Whether a clip uses a file the user hasn't allowed, or one not heard of yet. The engine must not draw or play the timeline then: it looks for
+   * Whether a clip, the matte on one, or a video in a 3D scene uses a file the user hasn't allowed, or one not heard of yet. The engine must not draw or play the timeline then: it looks for
    * the file's folder before it refuses one outside its root.
    */
   private held(p: Open): boolean {
-    return p.timeline.clips.some((c) => {
-      const m = p.media.get(c.media);
+    const files = p.timeline.clips.filter((c) => !this.isMade(p, c)).map((c) => c.media);
+    const mattes = p.timeline.clips.map((c) => (c.mask as { matte?: unknown } | undefined)?.matte).filter((m) => typeof m === "string");
+    return [...files, ...mattes, ...mediaInLayers(p.state.layers)].some((hash) => {
+      const m = p.media.get(hash);
       return !m || this.unlooked(p, m);
     });
+  }
+
+  /**
+   * Whether a clip's sound is made, so that there is no file to look for. Only where its hash is none of a file's: else a film could call
+   * one so to get past `held`. Nor a file's name in its place, which media_peaks would look up, nor a picture.
+   */
+  private isMade(p: Open, c: EngineClip): boolean {
+    return !!c.sound && c.stream === "audio" && /^[0-9a-f]{64}$/.test(c.media) && !p.media.has(c.media);
   }
 
   /** By its path, not its hash: the same bytes can be relinked to a file somewhere else. */
@@ -1317,7 +1328,7 @@ export class EngineClient implements TomadaClient {
     if (sequenceDuration(p.seq) === 0) throw new EngineError("invalid_request", "There’s nothing on the timeline to export yet.");
     const revision = p.head;
     // A missing original is named before anything starts, as Media names it.
-    for (const hash of new Set(p.seq.clips.map((c) => c.assetId))) {
+    for (const hash of new Set([...p.seq.clips.map((c) => c.assetId), ...mediaInLayers(p.state.layers)])) {
       const m = p.media.get(hash);
       if (!m) continue;
       // Not "missing": the engine would refuse it as not found, though it is there (it's outside this app's root).
@@ -1533,11 +1544,17 @@ export class EngineClient implements TomadaClient {
     if (layers.length) p.seq.layers = layers;
     if (groups.length) p.seq.layerGroups = groups;
     const moments = momentsOf(p.state.moments as EngineMoment[] | undefined, p.fps, (clip) => {
+      const c = p.seq.clips.find((x) => x.id === clip);
+      if (c?.made) return c.made.asset.name;
       const path = p.media.get(p.clips.get(clip)?.media ?? "")?.path;
       return path && basename(path);
     });
     if (moments.length) p.seq.moments = moments;
     p.seq = markParts(p.seq);
+    for (const { id, assetId, made } of p.seq.clips) {
+      const [url, c] = [made?.asset.url, p.clips.get(id)];
+      if (url && c && this.isMade(p, c)) enginePeaks.set(url, () => this.mediaPeaks(p.rel, assetId, Number(url.split("/").at(-1))));
+    }
   }
 
   /* ------------------------------------------------------ live refresh */
@@ -1697,10 +1714,11 @@ export class EngineClient implements TomadaClient {
     };
   }
 
-  /** A media file's sound as 1000 peak levels a second, read by the engine (0.26 media_peaks): the whole file, cached there. */
-  async mediaPeaks(rel: string, hash: string): Promise<Peaks> {
+  /** A media file's sound as 1000 peak levels a second, read by the engine (0.26 media_peaks): the whole file, cached there. Of a sound that is made, the first `seconds`. */
+  async mediaPeaks(rel: string, hash: string, seconds?: number): Promise<Peaks> {
     const mcp = await this.peaksMcp();
-    const r = await mcp.callTool<EnginePeaks>("media_peaks", { project: rel, media: hash }, PEAKS_TIMEOUT_MS);
+    const r = await mcp.callTool<EnginePeaks>("media_peaks", { project: rel, media: hash, ...(seconds ? { end_s: seconds } : {}) }, PEAKS_TIMEOUT_MS);
+    if (seconds && r.duration_s) madeSeconds.set(hash, r.duration_s);
     if (!r.has_audio || !r.peaks) throw new EngineError("unsupported", r.note ?? "This file has no sound.");
     const bytes = Uint8Array.from(atob(r.peaks), (ch) => ch.charCodeAt(0));
     // Little-endian 16-bit, as every platform the app runs on stores them.

@@ -1,6 +1,6 @@
 import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
 import type { StoreApi } from "zustand";
-import { clipName } from "../../domain/clips";
+import { assetOf, clipName } from "../../domain/clips";
 import { clipEnd, withLinked } from "../../domain/edits";
 import { formatCompact } from "../../domain/time";
 import type { Clip, Frames, Id } from "../../domain/types";
@@ -142,7 +142,7 @@ export function useClipDrag(
     // An edge press selects the clip as a body press would, then trims; a click without movement just selects.
     if (e.altKey) api.getState().selectClips([clip.id]);
     else if (!api.getState().selectedClipIds.includes(clip.id)) api.getState().selectClips(withLinked(p.sequence, [clip.id]));
-    const asset = p.media.find((m) => m.id === clip.assetId);
+    const asset = assetOf(p.media, clip);
     // A clip without a file (a title) has no source to run out of, as in applyEdit.
     const assetDur = asset?.duration ?? Number.MAX_SAFE_INTEGER;
     // Linked picture and sound trim together unless Alt is held.

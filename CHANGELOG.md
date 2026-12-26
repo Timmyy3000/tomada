@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Let your agent make sounds: an impact, a whoosh, a rise or a heartbeat. They can be changed afterwards ("heavier", "half a second later") and stay on the moment they belong to when you cut. See [sounds](docs/sounds.md).
+- Let someone be heard through a phone, from behind a wall or in a room. Works on recordings too.
+
 ## 0.9.0 (26 December 2026)
 
 Ask your agent for 3D things in your film, characters that move, and captions that follow the voice. Also new: Tomada sends us anonymous usage counts and your agent's problem reports. You can turn off both.

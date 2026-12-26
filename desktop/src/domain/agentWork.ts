@@ -84,7 +84,7 @@ function thingsOf(seq: Sequence, media: readonly MediaAsset[], trackName: TrackN
     pairs.set(key, thing);
     of.set(c.id, thing);
     thing.ids.push(c.id);
-    if (!thing.name || !sounds.has(c.trackId)) thing.name = c.text ? c.text.words || "Title" : (names.get(c.assetId) ?? "a clip");
+    if (!thing.name || !sounds.has(c.trackId)) thing.name = c.text ? c.text.words || "Title" : (names.get(c.assetId) ?? c.made?.asset.name ?? "a clip");
     if (!sounds.has(c.trackId)) thing.noun = c.text ? "text" : "clip";
   }
   for (const bar of groupsOf(seq.layers ?? [], seq.fps)) {
