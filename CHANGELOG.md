@@ -5,6 +5,8 @@
 - Let your agent make sounds: an impact, a whoosh, a rise or a heartbeat. They can be changed afterwards ("heavier", "half a second later") and stay on the moment they belong to when you cut. See [sounds](docs/sounds.md).
 - Let someone be heard through a phone, from behind a wall or in a room. Works on recordings too.
 - A font made to keep Tomada busy for hours, in a film from somebody else, is refused at once, in titles, text, captions and 3D words.
+- Let sparks bounce on a floor: `sparks` has a `ground`.
+- Keep dark metal and glass whole before a green screen, where they mirror it: `green_screen` has a `shade`.
 
 ## 0.9.0 (26 December 2026)
 
