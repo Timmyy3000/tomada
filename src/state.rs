@@ -33,6 +33,8 @@ pub trait AssetCheck {
     fn effect(&self, name: &str) -> Result<Option<(String, Manifest)>>;
     /// The bytes of an imported SVG.
     fn svg(&self, hash: &str) -> Result<Vec<u8>>;
+    /// Make the shapes of a 3D scene from its files. An error names what cannot be made.
+    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<()>;
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -107,6 +109,7 @@ pub(crate) fn place_of(l: &Layer) -> LayerPlace {
         Layer::Title(t) => (t.x, t.y, None),
         Layer::Text(t) => (t.x, t.y, t.motion.as_ref().and_then(|m| m.projection).map(|p| (p.vanish_x, p.vanish_y))),
         Layer::Vector(v) => (v.x, v.y, None),
+        Layer::Scene(_) => (0.0, 0.0, None),
     };
     LayerPlace { layer: l.id().to_string(), x, y, vanish_x: vanish.map(|v| v.0), vanish_y: vanish.map(|v| v.1), positions: staging::positions(l) }
 }
@@ -121,6 +124,8 @@ pub(crate) fn shift_layer(layer: &mut Layer, dx: f64, dy: f64) {
             }
         }
         Layer::Vector(v) => (v.x, v.y) = (v.x + dx, v.y + dy),
+        // Its picture is always as large as the canvas.
+        Layer::Scene(_) => {}
     }
     staging::shift_positions(layer, dx, dy);
 }
@@ -135,6 +140,7 @@ pub(crate) fn put_layer(layer: &mut Layer, place: &LayerPlace) {
             }
         }
         Layer::Vector(v) => (v.x, v.y) = (place.x, place.y),
+        Layer::Scene(_) => {}
     }
     staging::put_positions(layer, &place.positions);
 }
@@ -630,12 +636,13 @@ pub(crate) fn valid_key_value(property: Animated, param: Option<EffectParam>, va
         (Animated::Effect, KeyValue::Number(v)) => KeyValue::Number(within("effect", v, f64::MIN, f64::MAX)?),
         (Animated::Effect, KeyValue::Point { x, y }) => KeyValue::Point { x: within("effect x", x, f64::MIN, f64::MAX)?, y: within("effect y", y, f64::MIN, f64::MAX)? },
         (Animated::Effect, KeyValue::Color(c)) => KeyValue::Color(c),
-        (_, KeyValue::Point { .. } | KeyValue::Color(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
+        (_, KeyValue::Point { .. } | KeyValue::Color(_) | KeyValue::Space(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
         (Animated::Scale, KeyValue::Number(v)) => KeyValue::Number(within("scale", v, MIN_SCALE, MAX_SCALE)?),
         (Animated::Rotation, KeyValue::Number(v)) => KeyValue::Number(within("rotation", v, -MAX_ROTATION, MAX_ROTATION)?),
         (Animated::Opacity, KeyValue::Number(v)) => KeyValue::Number(within("opacity", v, 0.0, 1.0)?),
         (Animated::Gain, KeyValue::Number(v)) => KeyValue::Number(within("gain", v, GAIN_DB.0, GAIN_DB.1)?),
         (Animated::Mask, _) => return Err(invalid("a mask lane needs param")),
+        (Animated::Scene, _) => return Err(invalid("a clip is no 3D scene: keys of property scene are for a layer made with set_scene")),
         (Animated::Number, _) => return Err(invalid("a clip has no number to count: keys of property number are for a text layer with number")),
     })
 }
@@ -650,7 +657,7 @@ pub(crate) fn held_key_value(c: &Clip, lane: &Keyframes, value: KeyValue, check:
         (Animated::Rotation, _) => (-MAX_ROTATION, MAX_ROTATION),
         (Animated::Opacity, _) => (0.0, 1.0),
         (Animated::Gain, _) => GAIN_DB,
-        (Animated::Mask, None) | (Animated::Number, _) => return Ok(value),
+        (Animated::Mask, None) | (Animated::Number | Animated::Scene, _) => return Ok(value),
     };
     Ok(match value {
         KeyValue::Number(v) => KeyValue::Number(v.clamp(lo, hi) + 0.0),
@@ -1542,6 +1549,46 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             state.layers[i] = Layer::Text(t);
             Ok((op.clone(), Op::SetRange { layer: layer.clone(), range: r.id, start: r.start, end: r.end }))
         }
+        Op::SetScene { layer: id, scene } => {
+            let checked = |new: crate::solid::Space| -> Result<crate::solid::Space> {
+                new.valid()?;
+                if let Some(check) = check {
+                    for (name, part) in &new.parts {
+                        for (hash, kind) in part.files() {
+                            if check.kind(hash)? != Some(kind) {
+                                return Err(invalid(format!("part {name:?}: {hash:?} is not an imported file of kind {}; call asset_import with that kind first", format!("{kind:?}").to_lowercase())));
+                            }
+                        }
+                    }
+                    check.lay_scene(&new)?;
+                }
+                Ok(new)
+            };
+            let Some(i) = state.layers.iter().position(|l| l.id() == id) else {
+                let (id, index) = new_layer_id(state, &Some(id.clone()), "scene", rev, index_in_batch, &None)?;
+                let made = checked(crate::solid::patched(&Default::default(), scene)?)?;
+                let layer = Layer::Scene(crate::contract::Scene { kind: crate::contract::SceneKind::Scene, id: id.clone(), scene: made, staging: Default::default() });
+                staging::check(&layer)?;
+                state.layers.insert(index, layer);
+                return Ok((op.clone(), Op::RemoveLayer { id }));
+            };
+            let Layer::Scene(old) = &state.layers[i] else {
+                return Err(invalid(format!("layer {id:?} is a {:?} layer, not a 3D scene; give the scene a name of its own", state.layers[i].kind())));
+            };
+            let (old, mut new) = (old.clone(), old.clone());
+            new.scene = checked(crate::solid::patched(&old.scene, scene)?)?;
+            // The keys of a part go with it.
+            let gone = |l: &Keyframes| l.param.as_ref().and_then(|p| p.as_str().split_once('.')).is_some_and(|(part, _)| old.scene.parts.contains_key(part) && !new.scene.parts.contains_key(part));
+            let keyframes = new.staging.keyframes.iter().filter(|l| l.property != Animated::Scene || !gone(l)).cloned().collect();
+            new.staging.keyframes = keyframes;
+            if new == old {
+                return Err(invalid("set_scene changes nothing"));
+            }
+            let layer = Layer::Scene(new);
+            staging::check(&layer)?;
+            state.layers[i] = layer;
+            Ok((op.clone(), Op::RestoreLayer { index: i, layer: Box::new(Layer::Scene(old)) }))
+        }
         Op::AddVector { path, fill, .. } if path.is_some() || fill.is_some() => Err(invalid("a path is made into an SVG of the project before it is added")),
         Op::AddVector { effect, params, .. } if effect.is_some() || params.is_some() => Err(invalid("a layer needs a timeline to have effects: create the project with frame_rate")),
         Op::AddVector { id, index, svg, path: _, fill: _, effect: _, params: _, x, y, scale, opacity, paths, motion, start, start_on, duration, below_track, group } => {
@@ -1646,7 +1693,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     before
                 }
                 // `validate_motion` refuses a motion on a title; this is `null` on a title.
-                Layer::Title(_) => return Err(invalid("set_motion changes nothing: a title has no motion")),
+                Layer::Title(_) | Layer::Scene(_) => return Err(invalid("set_motion changes nothing: the layer has no motion")),
             };
             staging::check(&state.layers[i])?;
             Ok((op.clone(), Op::SetMotion { layer: layer.clone(), motion: before }))
@@ -2612,6 +2659,9 @@ mod tests {
         }
         fn svg(&self, _: &str) -> Result<Vec<u8>> {
             Ok(Vec::new())
+        }
+        fn lay_scene(&self, _: &crate::solid::Space) -> Result<()> {
+            Ok(())
         }
     }
 

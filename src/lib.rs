@@ -72,6 +72,7 @@ pub mod shutter;
 pub mod small;
 mod shorten;
 mod shots;
+pub mod solid;
 mod speed;
 mod spelling;
 pub mod staging;

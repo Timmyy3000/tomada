@@ -165,6 +165,7 @@ impl Layer {
             Layer::Title(_) => None,
             Layer::Text(t) => Some(&t.staging),
             Layer::Vector(v) => Some(&v.staging),
+            Layer::Scene(s) => Some(&s.staging),
         }
     }
 
@@ -173,12 +174,13 @@ impl Layer {
             Layer::Title(_) => None,
             Layer::Text(t) => Some(&mut t.staging),
             Layer::Vector(v) => Some(&mut v.staging),
+            Layer::Scene(s) => Some(&mut s.staging),
         }
     }
 
     fn motion_mut(&mut self) -> Option<&mut crate::contract::Motion> {
         match self {
-            Layer::Title(_) => None,
+            Layer::Title(_) | Layer::Scene(_) => None,
             Layer::Text(t) => t.motion.as_mut(),
             Layer::Vector(v) => v.motion.as_mut(),
         }
@@ -186,7 +188,7 @@ impl Layer {
 
     pub fn motion(&self) -> Option<&crate::contract::Motion> {
         match self {
-            Layer::Title(_) => None,
+            Layer::Title(_) | Layer::Scene(_) => None,
             Layer::Text(t) => t.motion.as_ref(),
             Layer::Vector(v) => v.motion.as_ref(),
         }
@@ -232,9 +234,14 @@ pub(crate) fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValu
         (Animated::Mask, _) => return Err(no_mask()),
         (Animated::Number, KeyValue::Number(v)) => KeyValue::Number(within("number", v, -crate::telling::MAX_NUMBER, crate::telling::MAX_NUMBER)?),
         (Animated::Gain, _) => return Err(invalid("a layer makes no sound: keys of property gain are for an audio clip")),
+        // What each of its values can be is the scene's to say: see `check`.
+        (Animated::Scene, KeyValue::Number(v)) if v.is_finite() => KeyValue::Number(v + 0.0),
+        (Animated::Scene, KeyValue::Space(v)) if v.iter().all(|v| v.is_finite()) => KeyValue::Space(v.map(|v| v + 0.0)),
+        (Animated::Scene, KeyValue::Color(c)) => KeyValue::Color(c),
+        (Animated::Scene, _) => return Err(invalid("a scene key is a number, three of them as [x, y, z], or a colour")),
         // Its range is the effect's to say: see `stored::valid` and `stored::checked`.
         (Animated::Effect, _) => valid_key_value(property, None, value)?,
-        (_, KeyValue::Point { .. } | KeyValue::Color(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
+        (_, KeyValue::Point { .. } | KeyValue::Color(_) | KeyValue::Space(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
     })
 }
 
@@ -311,6 +318,13 @@ pub(crate) fn check(layer: &Layer) -> Result<()> {
     if !counts && s.keyframes.iter().any(|l| l.property == Animated::Number) {
         return Err(invalid(format!("layer {id:?} has no number for keys of property number to count: give a text layer number and {} in its text. To take the number away, clear those keys first", crate::telling::NUMBER)));
     }
+    if let Layer::Scene(l) = layer {
+        if s.keyframes.iter().map(|k| k.keys.len()).sum::<usize>() <= MAX_KEYS {
+            l.scene.valid_with(&s.keyframes)?;
+        }
+    } else if s.keyframes.iter().any(|l| l.property == Animated::Scene) {
+        return Err(invalid(format!("layer {id:?} is no 3D scene, and keys of property scene are for one")));
+    }
     if s.below_track.is_some_and(|t| t > crate::state::MAX_TRACK) {
         return Err(invalid(format!("below_track is a video track, 0 to {}", crate::state::MAX_TRACK)));
     }
@@ -367,6 +381,8 @@ impl Lane {
             (Animated::Effect, ..) => return Err(invalid("an effect lane needs effect (the effect's id) and param")),
             (Animated::Mask, ..) => return Err(no_mask()),
             (Animated::Gain, ..) => return Err(invalid("a layer makes no sound: keys of property gain are for an audio clip")),
+            (Animated::Scene, None, Some(_)) => {}
+            (Animated::Scene, ..) => return Err(invalid("a scene lane needs param, such as camera.eye or cup.turn, and no effect")),
             (_, None, None) => {}
             _ => {
                 return Err(invalid(
@@ -874,7 +890,7 @@ pub(crate) fn largest_of(lanes: &[Keyframes]) -> f64 {
     let both = |v: KeyValue| match v {
         KeyValue::Number(v) => (v, v),
         KeyValue::Point { x, y } => (x, y),
-        KeyValue::Color(_) => (1.0, 1.0),
+        KeyValue::Color(_) | KeyValue::Space(_) => (1.0, 1.0),
     };
     let mut most = 1.0f64;
     for lane in lanes.iter().filter(|l| l.property == Animated::Scale) {

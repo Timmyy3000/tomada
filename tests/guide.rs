@@ -192,6 +192,7 @@ each! {
     parts: "parts",
     titles: "titles",
     effects: "effects",
+    solid: "3d",
     captions: "captions",
     cutouts: "cutouts",
     shots: "shots",

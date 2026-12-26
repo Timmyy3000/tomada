@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.64.0";
+pub const CONTRACT_VERSION: &str = "0.68.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -406,12 +406,31 @@ pub struct Vector {
     pub staging: Staging,
 }
 
+/// A 3D scene, seen by its camera through the whole canvas. A layer's keys of
+/// position, scale, rotation and opacity move that picture as they do any other.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Scene {
+    /// Always `scene`.
+    pub kind: SceneKind,
+    pub id: String,
+    pub scene: crate::solid::Space,
+    #[serde(flatten)]
+    pub staging: Staging,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SceneKind {
+    Scene,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum LayerKind {
     Title,
     Text,
     Vector,
+    Scene,
 }
 
 /// One layer. In JSON a title has no `kind` field (as in every M0 and M1
@@ -422,6 +441,7 @@ pub enum Layer {
     Title(Title),
     Text(Text),
     Vector(Vector),
+    Scene(Scene),
 }
 
 impl Layer {
@@ -430,6 +450,7 @@ impl Layer {
             Layer::Title(t) => &t.id,
             Layer::Text(t) => &t.id,
             Layer::Vector(v) => &v.id,
+            Layer::Scene(s) => &s.id,
         }
     }
     pub fn kind(&self) -> LayerKind {
@@ -437,6 +458,7 @@ impl Layer {
             Layer::Title(_) => LayerKind::Title,
             Layer::Text(_) => LayerKind::Text,
             Layer::Vector(_) => LayerKind::Vector,
+            Layer::Scene(_) => LayerKind::Scene,
         }
     }
 }
@@ -452,6 +474,7 @@ impl<'de> Deserialize<'de> for Layer {
             None => serde_json::from_value(value).map(Layer::Title),
             Some("text") => serde_json::from_value(value).map(Layer::Text),
             Some("vector") => serde_json::from_value(value).map(Layer::Vector),
+            Some("scene") => serde_json::from_value(value).map(Layer::Scene),
             Some(other) => return Err(D::Error::custom(format!("unknown layer kind {other:?}"))),
         };
         layer.map_err(D::Error::custom)
@@ -654,6 +677,8 @@ pub enum Animated {
     /// [`Clip::gain_db`] is without keys. Between two keys it moves in
     /// decibels, and every sample takes the level at its own time.
     Gain,
+    /// A value of a 3D scene, named by `param`: `camera.eye`, `cup.turn`. See [`crate::solid::Space::set`].
+    Scene,
 }
 
 /// How a value changes on its way into a key, over the progress `p` from 0
@@ -719,6 +744,8 @@ pub enum KeyValue {
     Number(f64),
     Point { x: f64, y: f64 },
     Color(Rgb),
+    /// Three numbers, for a place or a turn in a 3D scene.
+    Space([f64; 3]),
 }
 
 /// One key of a lane.
@@ -753,7 +780,7 @@ pub struct Keyframes {
     /// The effect's id, for `property: "effect"` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect: Option<String>,
-    /// For `effect` and `mask`.
+    /// For `effect`, `mask` and `scene`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub param: Option<EffectParam>,
     pub keys: Vec<Keyframe>,
@@ -2528,6 +2555,10 @@ pub enum Op {
         layer: String,
         range: String,
     },
+    /// Makes a 3D scene as a layer named `layer`, or changes the one there is:
+    /// `scene` is laid over what it is now, `null` takes a thing away, and what
+    /// is not named stays. See [`crate::solid::Space`].
+    SetScene { layer: String, scene: serde_json::Value },
     /// Places an imported SVG. Its paths become selectable by id.
     AddVector {
         /// Assigned by the engine when omitted.
@@ -2661,6 +2692,8 @@ pub enum AssetKind {
     Image,
     Font,
     Svg,
+    /// A .glb, for a 3D scene.
+    Model,
 }
 
 /// Every call the engine accepts. The variant name in snake_case is the MCP

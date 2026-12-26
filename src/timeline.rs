@@ -223,6 +223,7 @@ pub fn value_at(keys: &[Keyframe], at: Time) -> Result<KeyValue> {
         (KeyValue::Number(from), KeyValue::Number(to)) => KeyValue::Number(mix(from, to)),
         (KeyValue::Point { x: x0, y: y0 }, KeyValue::Point { x: x1, y: y1 }) => KeyValue::Point { x: mix(x0, x1), y: mix(y0, y1) },
         (KeyValue::Color(Rgb(from)), KeyValue::Color(Rgb(to))) => KeyValue::Color(Rgb([0, 1, 2].map(|i| mix(from[i], to[i])))),
+        (KeyValue::Space(from), KeyValue::Space(to)) => KeyValue::Space([0, 1, 2].map(|i| mix(from[i], to[i]))),
         // A layer's scale: one number is the same both ways.
         (KeyValue::Number(from), KeyValue::Point { x, y }) => KeyValue::Point { x: mix(from, x), y: mix(from, y) },
         (KeyValue::Point { x, y }, KeyValue::Number(to)) => KeyValue::Point { x: mix(x, to), y: mix(y, to) },

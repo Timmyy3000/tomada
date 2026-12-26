@@ -14,6 +14,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Parts of a film](#parts-of-a-film): move, hide, trim or remove a whole stretch with everything in it
 - [Titles and motion](#titles-and-motion): text, keyframes, words on the beat, counters, shapes, groups
 - [Effects and looks](#effects-and-looks): green screens, sparks, light, one look over a film
+- [3D](#3d): a product, a model, a word with depth or a cup, over footage
 - [Captions and speech](#captions-and-speech): what is said, cues, their look, .srt files
 - [Cutouts](#cutouts): a person cut out, soft backgrounds, words behind someone
 - [3D shots](#3d-shots): a cup that turns, a logo in space: made by Blender from a script
@@ -262,6 +263,38 @@ render_png {"project":"film.toma","frame":112}
 **Usual mistakes**
 - Sparks put on a clip: there they begin with the clip's source, and are often over before the clip starts.
 - A strong grade on skin. Keep the midtones near grey.
+
+## 3D
+
+A 3D scene is a layer: a camera, studio light, and parts that stand on the ground. What is round them is clear, so the footage shows.
+
+- **One operation:** `set_scene` with `layer` and `scene`. The first makes the layer; later ones change only what they name, and `null` takes a part away. "Make the cup blue" is `{"parts":{"cup":{"color":"#1d4ed8"}}}`.
+- **A part** is one of: `model` (hash of a .glb from `asset_import` with `kind` `model`; its longest side is made 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup or vase), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
+- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat` (varnish), each of these three from 0 to 1, and `glow`. `round` and `corner` round the edges of a box; `depth` is that of a word or outline.
+- **A picture on it:** `picture`, the hash of a PNG. With `glow` 1 it is a lit screen. A video can't be on a part yet.
+- **`camera`:** `eye`, `at`, `fov`, and `blur` for a soft background (0.02). Leave `eye` and `at` out, and everything is in view.
+- **`ground`:** `kind` `none` (the default), `shadow` (only the shadow, on the footage) or `table` (a round white slab, with `size` and `color`). **`light`:** `strength`, `color`, `turn`.
+- **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `cup.turn`, `cup.color`. `set_shutter` 180 blurs what is fast.
+
+Here `film.toma` is at revision 1 and lasts at least 6 s.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"A cup that turns","ops":[
+  {"op":"set_scene","layer":"product","scene":{"ground":{"kind":"shadow"},"parts":{
+    "cup":{"profile":[[0,0],[0.4,0],[0.45,0.05],[0.5,1],[0.46,1],[0.42,0.08],[0,0.08]],"color":"#f3efe6","rough":0.3,"coat":1},
+    "handle":{"outline":"M0 0C60 0 60 70 0 70V56C40 56 40 14 0 14Z","depth":0.16,"round":0.05,"scale":0.6,"at":[0.68,0.2,0],"color":"#f3efe6","rough":0.3,"coat":1}}}},
+  {"op":"set_layer","layer":"product","start":1,"duration":4},
+  {"op":"set_keyframes","layer":"product","property":"scene","param":"light.turn","keys":[{"at":0,"value":-40},{"at":4,"value":40}]},
+  {"op":"set_keyframes","layer":"product","property":"scene","param":"camera.eye","keys":[{"at":0,"value":[0.8,1.6,5]},{"at":4,"value":[0.4,1.1,3],"ease":"smooth"}]}]}
+render_sheet {"project":"film.toma","of":"product"}
+```
+
+**Check:** look at a frame large with `render_png`. `layer_inspect` with `frame` says where the parts lie on the canvas (`outline_bounds`).
+
+**Usual mistakes**
+- Several parts that belong together turn each round its own middle: turn the camera round them, or use one model.
+- A thin upright thing from the front looks flat: turn it 20 to 30 degrees.
+- People, liquids, real glass, full realism: topic shots, or any 3D program, and import the clip.
 
 ## Captions and speech
 

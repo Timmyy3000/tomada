@@ -66,7 +66,7 @@ impl Workspace {
             let text = match l {
                 Layer::Title(t) => Some(&t.text),
                 Layer::Text(t) => Some(&t.text),
-                Layer::Vector(_) => None,
+                Layer::Vector(_) | Layer::Scene(_) => None,
             };
             let svg = if let Layer::Vector(v) = l { assets.iter().find(|a| a.hash == v.svg).map(|a| a.name.clone()) } else { None };
             let time = l.time();

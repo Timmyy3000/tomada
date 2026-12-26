@@ -902,6 +902,7 @@ impl Workspace {
             }
             Layer::Text(t) => t.opacity = 1.0,
             Layer::Vector(v) => v.opacity = 1.0,
+            Layer::Scene(_) => {}
         }
         let s = layer.staging_mut().expect("not a title");
         s.effects.clear();
@@ -982,6 +983,7 @@ impl Workspace {
                 over: 0,
                 looks: None,
                 smear: Vec::new(),
+                solid: None,
             }],
         )
     }
