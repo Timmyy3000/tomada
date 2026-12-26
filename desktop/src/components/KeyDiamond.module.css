@@ -1,6 +1,0 @@
-/* 24 px to press, 18 px of the row. */
-.key { display: grid; place-items: center; flex: none; width: 24px; height: 24px; margin: 0 -3px; border-radius: var(--radius-tag); }
-.shape { display: block; width: 8px; height: 8px; box-sizing: border-box; transform: rotate(45deg); border: 1.5px solid var(--color-key); border-radius: 1.5px; }
-.key[data-state] .shape { border-color: var(--color-accent); }
-.key[data-state="on"] .shape { background: var(--color-accent); }
-.key:disabled .shape { opacity: 0.5; }

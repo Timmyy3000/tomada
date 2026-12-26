@@ -1,6 +1,0 @@
-.text { color: var(--color-text-muted); font-size: 14px; line-height: 21px; }
-.files { max-height: 260px; overflow-y: auto; padding: var(--space-12); border-radius: var(--radius-control); background: var(--color-field); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); --focus-ring-offset: -2px; }
-.files p { margin: 0 0 var(--space-8); }
-.list { display: flex; flex-direction: column; gap: var(--space-4); margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
-.network { color: var(--color-warning); }
-.files .group { margin-top: var(--space-12); color: var(--color-text-muted); }

@@ -1,3 +1,0 @@
-# The engine is built with these texts inside, and looks things up in them: the same bytes on every system. Git for
-# Windows would otherwise check them out with its own line endings.
-*.wgsl text eol=lf

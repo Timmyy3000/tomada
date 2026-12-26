@@ -1,7 +1,0 @@
-/* No box of its own: the row it holds is an item of the menu. */
-.roles { display: contents; }
-.more { display: inline-flex; align-items: center; gap: var(--space-8); }
-.swatches { display: flex; gap: 10px; padding: 5px 10px var(--space-8); }
-.swatch { --focus-ring-offset: 2px; flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; }
-/* Selected: a thin ring 2 px out. box-shadow, so the swatch keeps its footprint; the keyboard's ring goes outside it. */
-.swatch[aria-checked="true"] { box-shadow: 0 0 0 2px var(--color-popover), 0 0 0 3.5px var(--color-text); --focus-ring-offset: 5px; }

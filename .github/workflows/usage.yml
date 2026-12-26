@@ -1,0 +1,50 @@
+name: What Tomada sends
+# Throwaway. The public installer on a machine that plays the server for usage counts itself. The real one is blocked and
+# its name leads here, so this trial counts as nobody.
+on:
+  push:
+    branches: [ci/usage-real]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The real server is out of reach
+        run: |
+          $ip = @((Resolve-DnsName usage.tomada.video -ea Stop) | ? IPAddress | % IPAddress); "blocked: $($ip.Count) addresses"; if (-not $ip) { throw "no address to block" }
+          New-NetFirewallRule -DisplayName "not the real one" -Direction Outbound -RemoteAddress $ip -Action Block | Out-Null
+          Add-Content "$env:windir\System32\drivers\etc\hosts" "`r`n127.0.0.1 usage.tomada.video"; ipconfig /flushdns | Out-Null
+          $now = [System.Net.Dns]::GetHostAddresses("usage.tomada.video") | % { "$_" }; "its name leads to $now"; if ("$now" -ne "127.0.0.1") { throw "the name still leads away" }
+      - name: The public 0.9.0
+        run: |
+          New-Item -ItemType Directory -Force C:\in, C:\out, C:\Films | Out-Null; Copy-Item trial\* C:\in
+          gh release download v0.9.0 -R $env:R -p "*setup.exe" -O C:\in\setup.exe
+          if ((Get-FileHash C:\in\setup.exe).Hash.ToLower() -ne "9d4f008d715a7305dad6d578386897a6ae566d83d3dfff87da5bb64803672cdf") { throw "not the public 0.9.0" }
+          7z x -y -bso0 -bsp0 -oC:\app C:\in\setup.exe
+          Copy-Item (Get-Command node).Source C:\in\node.exe; cd C:\in; npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f
+          python C:\in\installfilms.py C:\app C:\app "$env:USERPROFILE\Documents\Tomada" C:\Films
+          "INSTALLED $((Start-Process C:\in\setup.exe -ArgumentList '/S' -Wait -PassThru).ExitCode)"
+          if ((Get-FileHash "$env:LOCALAPPDATA\Tomada\tomada-mcp.exe").Hash -ne (Get-FileHash C:\app\tomada-mcp.exe).Hash) { throw "another engine" }
+      - name: What is sent, and when
+        run: C:\in\node.exe C:\in\usage.mjs 0.9.0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: out
+          path: |
+            C:/out/*.png
+            C:/out/*.txt
+            C:/out/*.jsonl
+          retention-days: 5
