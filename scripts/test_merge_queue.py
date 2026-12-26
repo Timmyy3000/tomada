@@ -404,9 +404,14 @@ class Trial(unittest.TestCase):
         w.branch("a", {"src/a.rs": "a"})
         w.queue().step()
         w.ci.how[w.ci.started[0]] = "runs"
+        (w.folder / "state.json").write_text("{")
+        with self.assertRaisesRegex(mq.Stop, "state.json can't be read"):
+            w.queue()
         (w.folder / "state.json").unlink()
-        w.queue().step()
-        w.queue().step()
+        # In the same second git would make the very same commit again, and its runs would do.
+        with unittest.mock.patch.dict(os.environ, GIT_COMMITTER_DATE="2030-01-01T00:00:00Z"):
+            w.queue().step()
+            w.queue().step()
         self.assertEqual(w.ci.cancelled[:1], w.ci.started[:1])
         w.ci.how.clear()
         w.run()
@@ -457,6 +462,33 @@ class Trial(unittest.TestCase):
         self.said(w, "LEFT OUT: link at", "symbolic link")
         self.assertIn("src/good.rs", w.names())
 
+    def test_an_odd_file_keeps_only_its_own_branch_out(self):
+        w = self.world()
+        w.git("checkout", "-q", "--detach", w.first)
+        (w.work / "src/contract.rs").write_bytes(FILES["src/contract.rs"].encode() + b"// \xff\n")
+        w.git("commit", "-qam", "odd"); w.git("push", "-q", "origin", "HEAD:refs/heads/odd")
+        mq.ready(w.repo, "odd", w.git("rev-parse", "HEAD"), "next")
+        topic = lambda name: lambda t: t.replace("cutting, trouble", f"{name}, cutting, trouble")
+        w.branch("topic", {"src/tools.json": topic("one"), "src/guide.txt": lambda t: "=== one | One\n" + t})
+        w.git("checkout", "-q", "--detach", w.first); w.git("rm", "-q", "src/guide.txt", "scripts/agent_guide.py")
+        w.write({"src/tools.json": topic("two")(w.read("src/tools.json"))}); w.git("commit", "-qm", "gone"); w.git("push", "-q", "origin", "HEAD:refs/heads/gone")
+        mq.ready(w.repo, "gone", w.git("rev-parse", "HEAD"), "next")
+        w.branch("good", {"src/good.rs": "x"})
+        w.run()
+        self.said(w, "LEFT OUT: odd at", "can't be merged")
+        self.said(w, "LEFT OUT: gone at")
+        self.assertLessEqual({"src/good.rs", "src/guide.txt"}, w.names())
+
+    def test_moved_by_hand_to_what_is_tried_is_not_green(self):
+        w = self.world()
+        w.branch("a", {"src/a.rs": "a"})
+        w.queue().step()
+        w.ci.how[w.ci.started[0]] = "runs"
+        w.git("fetch", "-q", "origin"); w.git("push", "-q", "origin", f"{w.ci.started[0]}:refs/heads/next")
+        w.run()
+        self.assertEqual([s for s in w.said if "GREEN" in s], [])
+        self.assertIsNone(json.loads((w.folder / "state.json").read_text())["green"])
+
     def test_no_program_of_a_branch_runs_here(self):
         w = self.world()
         w.branch("page", {"scripts/agent_guide.py": f"import pathlib; pathlib.Path({str(w.folder / 'ran')!r}).write_text('x')\n", "src/guide.txt": "=== other | Other\n", "docs/agent-guide.md": "its own\n"})
@@ -501,6 +533,29 @@ class Trial(unittest.TestCase):
             w.run()
             self.assertEqual("    B," in w.next("src/contract.rs"), inside, w.said)
         self.said(w, "LEFT OUT: b-0.73.0", "put", "back")
+        self.assertIn('"0.74.0"', w.next("src/contract.rs"))
+
+    def test_a_number_that_was_all_there_was_is_noticed_too(self):
+        w = self.world()
+        raised = {"src/contract.rs": lambda t: t.replace("0.72.0", mq.OPEN)}
+        w.branch("a", raised)
+        b = w.branch("b", {**raised, "docs/b.md": f"New in {mq.OPEN}.\n"}, ready=False)
+        w.run()
+        w.git("fetch", "-q", "origin"); w.git("checkout", "-q", "--detach", b)
+        subprocess.run(["git", "merge", "-q", "--no-commit", "origin/next"], cwd=w.work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        w.write({"src/contract.rs": w.next("src/contract.rs") + "\n", "docs/b.md": "New in 0.73.0.\n"}); w.git("commit", "-qm", "settled")
+        w.git("push", "-q", "origin", "HEAD:refs/heads/b")
+        mq.ready(w.repo, "b", w.git("rev-parse", "HEAD"), "next")
+        w.run()
+        self.said(w, "LEFT OUT: b at", f"put {mq.OPEN} back")
+
+    def test_a_branch_on_top_of_another_has_the_same_number(self):
+        w = self.world()
+        a = w.branch("a", {"src/contract.rs": lambda t: t.replace("0.72.0", mq.OPEN), "docs/a.md": mq.OPEN})
+        w.branch("b", {"docs/b.md": f"Also {mq.OPEN}.\n"}, since=a)
+        w.branch("c", {"src/contract.rs": lambda t: t.replace("enum Op {\n", "enum Op {\n    C,\n"), "docs/c.md": mq.OPEN}, since=a)
+        w.run()
+        self.assertEqual([w.next(f"docs/{n}.md") for n in "abc"], ["0.73.0", "Also 0.73.0.", "0.74.0"])
         self.assertIn('"0.74.0"', w.next("src/contract.rs"))
 
     def test_what_is_new_stays_unreleased_after_a_release(self):
@@ -557,6 +612,14 @@ class Changelog(unittest.TestCase):
         self.assertEqual(mq.changelog(self.BASE, self.BASE.replace("Two", "2"), other), other.replace("Two", "2"))
         self.assertEqual(mq.changelog(self.BASE, self.BASE.replace("- One.\n", ""), new), new.replace("- One.\n", ""))
         self.assertEqual(mq.changelog(self.BASE, self.BASE.replace("Eight", "8"), other), other.replace("Eight", "8"))
+
+    def test_a_line_like_another_stays_and_empty_lines_are_nothing(self):
+        base = self.BASE.replace("- One.\n", "- One.\n  See docs.\n")
+        new = base.replace("- Two.\n", "- Two.\n- New.\n  See docs.\n")
+        other = base.replace("- One.\n", "- Zero.\n- One.\n")
+        self.assertEqual(mq.changelog(base, new, other), other.replace("- Two.\n", "- Two.\n- New.\n  See docs.\n"))
+        self.assertEqual(mq.changelog(base, base.replace("Unreleased\n\n", "Unreleased\n"), other), other)
+        self.assertEqual(mq.changelog(base, base.replace("# Changelog\n", "# What changed\n"), other), other.replace("# Changelog\n", "# What changed\n"))
 
     def test_a_release_in_between(self):
         for title in ("## Unreleased\n\n", ""):

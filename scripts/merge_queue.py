@@ -126,7 +126,7 @@ def changelog(base, theirs, ours):
 
     def section(heading):
         """Where it begins and ends in ours."""
-        at = [i for i, line in enumerate(out) if line.strip() == heading] if heading else []
+        at = [i for i, line in enumerate(out) if line.strip() == heading] if heading else [0]
         if not at and heading == "## Unreleased":
             first = next((i for i, line in enumerate(out) if line.startswith("## ")), len(out))
             out[first:first] = ["## Unreleased\n", "\n"]
@@ -142,13 +142,19 @@ def changelog(base, theirs, ours):
         if any(line.startswith("## ") for line in old + new) or len({*heads[i1:i2], *news[j1:j2]}) != 1:
             raise Clash(f"it clashes in {CHANGES}: it changes its headings, and others changed it too")
         begin, end = section((heads[i1:i2] + news[j1:j2])[0])
+        if not "".join(old + new).strip():
+            # Empty lines are no reason to keep anything out.
+            continue
         if old:
             found = [i for i in range(begin, end - len(old) + 1) if out[i:i + len(old)] == old]
             if len(found) != 1:
                 raise Clash(f"it clashes in {CHANGES}: it changes a line that isn't there as it was")
             out[found[0]:found[0] + len(old)] = new
             continue
-        new = [line for line in new if not line.strip() or line not in out[begin:end]]
+        # The same on both sides is once. A line that is only like another one stays.
+        same = [line for line in new if line.strip()]
+        if not same or any(out[i:i + len(same)] == same for i in range(begin, end)):
+            continue
         # After the line it came after, or else at the end.
         before = next((line for line in reversed(theirs[:j1]) if line.strip()), None)
         found = [i for i in range(begin, end) if out[i] == before]
@@ -304,13 +310,17 @@ class Repo:
             return
         if theirs not in (was, OPEN):
             raise Clash(f"it raises the contract to {theirs}: the queue gives the number, so write {OPEN} there and wherever else it stands")
-        if theirs != OPEN and self.at(base, CONTRACT) != self.at(mark.commit, CONTRACT):
+        changed = self.at(base, CONTRACT) != self.at(mark.commit, CONTRACT)
+        if theirs != OPEN:
+            # Also when nothing else is left of the change: the number alone can have been it.
             earlier = self.git("rev-list", "--full-history", f"{onto}..{mark.commit}", "--", CONTRACT).split()
             if any(of(self.at(c, CONTRACT)) == OPEN for c in earlier):
-                raise Clash(f"it changes the contract and had {OPEN} for its number, which is {theirs} now: put {OPEN} back, as the queue gives the number")
-            self.notes.append(f"{mark.branch} changes {CONTRACT} and leaves the contract's number")
+                raise Clash(f"it had {OPEN} for the contract's number, which is {theirs} now: put {OPEN} back, as the queue gives the number. If it doesn't change the contract any more, make it a new branch without those commits")
+            if changed:
+                self.notes.append(f"{mark.branch} changes {CONTRACT} and leaves the contract's number")
         new = ours
-        if theirs == OPEN:
+        # On top of a branch that has its number by now, it means that one, unless it changes more.
+        if theirs == OPEN and (was != OPEN or changed):
             major, minor, _ = ours.split(".")
             new = f"{major}.{int(minor) + 1}.0"
         text, count = NUMBER.subn(rf"\g<1>{new}\g<3>", path.read_text(encoding="utf-8"))
@@ -348,11 +358,11 @@ class Repo:
                 inside.append(mark)
             except Clash as e:
                 out.append((mark, str(e)))
-            except subprocess.CalledProcessError as e:
+            except (subprocess.CalledProcessError, OSError, ValueError) as e:
                 # Of this branch, if the same clone can do the same without it.
                 self.git("checkout", "-q", "--force", "--detach", tip)
                 self.git("commit", "-q", "--no-verify", "--allow-empty", "-m", "nothing")
-                out.append((mark, f"git can't merge it: {(e.stderr or str(e)).strip()[-300:]}"))
+                out.append((mark, f"it can't be merged: {(getattr(e, 'stderr', None) or str(e)).strip()[-300:]}"))
         self.git("reset", "-q", "--hard")
         return tip, inside, out
 
@@ -458,7 +468,10 @@ class Queue:
         # `green`: the last commit that passed; `stale`: runs nobody needs any more.
         self.state = {"n": 0, "now": None, "red": None, "base": None, "alone": False, "green": None, "parts": [], "tests": [], "stale": []}
         if self.store.is_file():
-            self.state.update(json.loads(self.store.read_text(encoding="utf-8")))
+            try:
+                self.state.update(json.loads(self.store.read_text(encoding="utf-8")))
+            except ValueError as e:
+                raise Stop(f"{self.store} can't be read ({e}). Without it the queue begins again, so it may be deleted")
 
     def save(self):
         new = self.store.with_suffix(".new")
@@ -477,7 +490,7 @@ class Queue:
         if not now:
             return self.begin(head, marks)
         trying = [Mark(*m) for m in now["marks"]]
-        if head == now["tip"] != now["base"]:
+        if now["passed"] and head == now["tip"] != now["base"]:
             # Moved, and then this process ended.
             return self.done(now, trying)
         if head != now["base"] or any(m not in marks for m in trying):
@@ -548,7 +561,7 @@ class Queue:
         self.state["stale"] = [s for s in self.state["stale"] if s[0] != tip]
         self.state["n"] += 1
         branch = f"{TRIAL}{plain(self.target)}/{self.state['n']}"
-        self.state["now"] = {"branch": branch, "base": head, "tip": tip, "marks": [list(m) for m in inside], "tries": 1, "doubt": False, "after": {}, "wanted": [], "since": 0}
+        self.state["now"] = {"branch": branch, "base": head, "tip": tip, "marks": [list(m) for m in inside], "tries": 1, "doubt": False, "passed": False, "after": {}, "wanted": [], "since": 0}
         self.tell(f"tries {branch}: {', '.join(m.branch for m in inside) or self.target + ' alone'} on {head[:10]}")
         for note in self.repo.notes:
             self.tell(f"LOOK: {note}")
@@ -600,6 +613,8 @@ class Queue:
             if self.repo.now(f"refs/heads/{self.target}", *(m.ref for m in trying)) != [now["base"], *(m.commit for m in trying)]:
                 # Somebody moved it or withdrew a mark. The next look sees it and begins again.
                 return True
+            now["passed"] = True
+            self.save()
             # When this is refused, it comes back until somebody looks.
             self.repo.push(now["tip"], f"refs/heads/{self.target}", *(m.ref for m in trying))
         return self.done(now, trying)
