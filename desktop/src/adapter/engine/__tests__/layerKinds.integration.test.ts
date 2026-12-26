@@ -9,6 +9,7 @@ const BIN = env("TOMADA_MCP");
 
 interface Fs {
   mkdtemp(prefix: string): Promise<string>;
+  writeFile(path: string, text: string): Promise<void>;
   realpath(p: string): Promise<string>;
 }
 
@@ -165,5 +166,61 @@ describe.skipIf(!BIN)("new kinds of layers in the engine (TOMADA_MCP)", { timeou
     mcp.close();
     seq = (await client.applyEdit(id, { type: "removeLayers", ids: ["product"] })).sequence;
     expect(seq.layers).toBeUndefined();
+  });
+
+  it("knows a character, and leaves its joints and poses alone when a hand changes the whole of it", async () => {
+    const fs = await nodeModule<Fs>("node:fs/promises");
+    const os = await nodeModule<{ tmpdir(): string }>("node:os");
+    const root = await fs.realpath(await fs.mkdtemp(`${os.tmpdir()}/tomada-character-`));
+    await fs.writeFile(`${root}/pip.svg`, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 300"><path id="body" d="M60 80H140V220H60Z" fill="#e2703a"/><path id="arm" d="M135 90H155V170H135Z" fill="#b5532a"/><path id="mouth" d="M85 110H115V116H85Z" fill="#402010"/></svg>');
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const client = new EngineClient(t, root, { mediaPresent: async () => true, now: () => 1 });
+    await client.connect();
+    const { id } = await client.createProject({ name: "Character", folder: client.defaultFolder });
+    const t2 = await spawnEngine(BIN!, root);
+    procs.push(t2);
+    const mcp = new McpClient(t2);
+    await mcp.initialize();
+    const { hash } = await mcp.callTool<{ hash: string }>("asset_import", { project: id, path: "pip.svg", kind: "svg" });
+    const { head_revision } = await mcp.callTool<{ head_revision: number }>("project_status", { project: id });
+    await mcp.callTool("edit_apply", {
+      project: id,
+      expected_revision: head_revision,
+      batch_id: "pip",
+      ops: [
+        { op: "set_moment", id: "hello", at: "2" },
+        { op: "add_vector", id: "pip", svg: hash, x: 860, y: 500, scale: 1.5, start: "0", duration: "6" },
+        { op: "set_figure", layer: "pip", parts: { arm: { pivot: { x: 145, y: 95 } }, mouth: { shapes: { open: "M85 105H115V121H85Z" } } }, poses: { up: { arm: { rotation: -150 } } } },
+        { op: "set_keyframes", layer: "pip", part: "arm", property: "pose", keys: [{ at: "0", value: "rest" }, { at: "1/2", value: "up" }, { at: "1", value: "rest" }] },
+        { op: "set_keyframes", layer: "pip", part: "mouth", property: "shape", keys: [{ at: { moment: "hello" }, value: "open" }, { at: { moment: "hello", offset: "1/5" }, value: "rest" }] },
+        { op: "set_keyframes", layer: "pip", part: "mouth", property: "scale", keys: [{ at: "0", value: 1 }, { at: "1/10", value: 0.5 }, { at: "1/5", value: 1 }] },
+      ],
+    });
+    mcp.close();
+
+    let seq = (await client.openProject(id)).sequence;
+    const layer = () => seq.layers!.find((l) => l.id === "pip")!;
+    const edit = async (act: LayerAct) => void (seq = (await client.applyEdit(id, { type: "layers", ids: ["pip"], act })).sequence);
+    const fps = seq.fps;
+    const animation = () => layer().animation!.map((a) => `${a.what} from ${a.at / fps}`).sort();
+    const does = (by = 0) => [`Arm pose, 3 keyframes from ${by}`, `Mouth scale, 3 keyframes from ${by}`, `Mouth shape, 2 keyframes from ${by + 2}`];
+    const syllable = (by = 0) => [{ at: (by + 2) * fps, moment: "hello" }, { at: Math.round((by + 2.2) * fps), moment: "hello" }];
+    expect(layer()).toMatchObject({ what: "Character", x: 860, scale: 150, opacity: 100, parts: [{ name: "Up" }], tied: syllable() });
+    // The blink of a part isn't taken for the size of the whole.
+    expect(layer().keys).toBeUndefined();
+    expect(animation()).toEqual(does());
+
+    await edit({ do: "scale", to: 200 });
+    await edit({ do: "place", x: 300 });
+    await edit({ do: "opacity", to: 60 });
+    expect(layer()).toMatchObject({ x: 300, scale: 200, opacity: 60, tied: syllable() });
+    expect(animation()).toEqual(does());
+    await edit({ do: "shift", by: fps });
+    expect(layer()).toMatchObject({ start: fps, end: 7 * fps, tied: syllable(1) });
+    expect(animation()).toEqual(does(1));
+    await edit({ do: "trim", edge: "end", by: -fps });
+    expect(layer()).toMatchObject({ end: 6 * fps, tied: syllable(1) });
+    expect(animation()).toEqual(does(1));
   });
 });
