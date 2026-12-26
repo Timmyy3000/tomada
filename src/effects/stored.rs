@@ -520,6 +520,8 @@ impl From<KeyValue> for ParamValue {
             KeyValue::Color(c) => ParamValue::Color(c),
             // No effect takes three numbers, so what it is held to refuses this.
             KeyValue::Space(_) => ParamValue::Toggle(false),
+            // Refused where the key is read.
+            KeyValue::Name(_) => ParamValue::Number(f64::NAN),
         }
     }
 }
