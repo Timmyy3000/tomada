@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [graph]
+        part: [graphmove]
     env:
       GH_TOKEN: ${{ github.token }}
       PART: ${{ matrix.part }}

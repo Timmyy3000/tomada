@@ -122,6 +122,18 @@ if (part === "undo") {
     await tree.getByRole("treeitem", { name: /^Clips/ }).last().click(); await sleep(500); const start = btn("Go back here"); if (await start.count()) { await start.first().click(); await sleep(3000); check("going to the film as it was opened", (await hash()) === A[0], await hash()); check("and one Undo back", (await undo()) === H[2]); }
   });
 }
+if (part === "graphmove") {
+  const full = async () => (await outside(["project_status", { project: P, detail: "full" }]))[0], mine = (s) => Object.fromEntries(s.state.layers.filter((l) => l.group === "wave").map((l) => [l.id, [l.x ?? 0, l.y ?? 0, l.text ?? ""]]));
+  const plot = async (more) => { const [, r] = await outside(["project_status", { project: P }], ["edit_apply", (o) => ({ project: P, expected_revision: o[0].head_revision, label: "A graph", ops: [{ op: "set_plot", group: "wave", ...more }] })]); await sleep(2500); return r; };
+  await step("moved in the picture", async () => {
+    await plot({ y: "sin(x)", start: 2, draw: 4, duration: 10 }); const bar = p.locator('[data-layer-bar="stored:wave"]').first(); await bar.waitFor(); await at(5); await drawn("the graph"); await bar.click(); await p.getByRole("tab", { name: "Properties" }).first().click(); await sleep(1500);
+    const A = mine(await full()), v = await p.locator("[data-layer-picker]").first().boundingBox(); console.log("PAGE picture", JSON.stringify(v)); const x = v.x + v.width * 0.45, y = v.y + v.height * 0.5; await shot("before");
+    await p.mouse.move(x, y); await p.mouse.down(); for (let i = 1; i <= 12; i++) { await p.mouse.move(x + i * 6, y - i * 2); await sleep(40); } await sleep(600); await shot("in-hand"); await p.mouse.up(); await sleep(3500); await drawn("the graph at its new place"); await shot("let-go");
+    const B = mine(await full()), by = Object.keys(A).map((k) => [B[k][0] - A[k][0], B[k][1] - A[k][1]]); console.log("PAGE moved by", [...new Set(by.map((d) => d.map((n) => n.toFixed(2)).join(" ")))].join(" | ")); check("all of it moved by as much", by.every((d) => Math.abs(d[0] - by[0][0]) < 0.02 && Math.abs(d[1] - by[0][1]) < 0.02) && by[0][0] > 50 && by[0][1] < -10);
+    const r = await plot({ y: "cos(x)" }); await sleep(1000); await drawn("another formula there"); await shot("formula"); const C = mine(await full()); check("another formula stays there", !r.error && Math.abs(C["wave-formula"][0] - B["wave-formula"][0]) < 0.02 && Math.abs(C["wave-formula"][1] - B["wave-formula"][1]) < 0.02 && C["wave-formula"][2] !== B["wave-formula"][2], JSON.stringify([B["wave-formula"], C["wave-formula"]]));
+    await p.evaluate(() => document.activeElement?.blur()); await p.keyboard.press("Control+z"); await sleep(2500); await p.keyboard.press("Control+z"); await sleep(2500); check("two undos bring it back to where it was", JSON.stringify(mine(await full())) === JSON.stringify(A));
+  });
+}
 if (part === "graph") {
   const full = async () => (await outside(["project_status", { project: P, detail: "full" }]))[0], sec = (t) => { const [a, b = 1] = String(t ?? 0).split("/"); return +a / +b; };
   const mine = (s, g = "wave") => s.state.layers.filter((l) => l.group === g), of = (s, id) => s.state.layers.find((l) => l.id === id);
