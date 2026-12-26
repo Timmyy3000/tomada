@@ -1503,7 +1503,7 @@ impl CueDrawn {
             out.push(Group { paints: vec![Paint { shapes: vec![backing], color: [0.0, 0.0, 0.0, 0.6], even_odd: false, ..Default::default() }], blur: 0.0, over, looks: None, smear: Vec::new() });
         }
         if !shown.shadow.is_empty() {
-            let looks = Looks { steps: Vec::new(), place: look::Place::whole(0, 0), fade: 0.5 };
+            let looks = Looks { steps: Vec::new(), place: look::Place::whole(0, 0), fade: 0.5, blend: Default::default() };
             out.push(Group { paints: paints(&shown.shadow), blur: self.laid.softness(), over, looks: Some(looks), smear: Vec::new() });
         }
         if !shown.ink.is_empty() {

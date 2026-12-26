@@ -12,6 +12,10 @@ pub const HIGHLIGHT: [u8; 3] = [0xff, 0xd6, 0x0a];
 const POP: f64 = 0.2;
 const FADE: f64 = 0.08;
 
+fn part(n: i64, of: i64) -> Result<Time> {
+    Time::int(n).over(Time::int(of))
+}
+
 fn invalid(msg: impl Into<String>) -> Error {
     Error::new(Code::InvalidOp, msg)
 }
@@ -32,10 +36,10 @@ fn spread(words: &[&str], from: Time, until: Time) -> Result<Vec<Time>> {
     words
         .iter()
         .map(|w| {
-            let at = from.plus(until.minus(from)?.times(Time::new(gone, all.max(1))?)?)?;
+            let at = from.plus(until.minus(from)?.times(part(gone, all.max(1))?)?)?;
             gone += weight(w);
             // On a thousandth of a second: a guess needs no finer one, and its fraction stays small.
-            Time::new(at.times(Time::int(1000))?.floor(), 1000)
+            part(at.times(Time::int(1000))?.floor(), 1000)
         })
         .collect()
 }
@@ -89,7 +93,7 @@ pub fn reworded(cue: &mut Cue, text: &str) -> Result<()> {
         n if n < old.len() - back => cue.words[n],
         0 => Time::ZERO,
         // Nothing went, something came in: the word before it gives half of its time.
-        n => cue.words[n - 1].plus(until.minus(cue.words[n - 1])?.times(Time::new(1, 2)?)?)?,
+        n => cue.words[n - 1].plus(until.minus(cue.words[n - 1])?.times(part(1, 2)?)?)?,
     };
     let mut words = cue.words[..front].to_vec();
     words.extend(spread(&new[front..new.len() - back], from, until.max(from))?);
