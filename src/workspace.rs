@@ -39,6 +39,7 @@ mod live;
 mod parts;
 mod cueing;
 mod sheet;
+mod shots;
 mod speech;
 mod start;
 mod tightening;
@@ -6758,6 +6759,7 @@ impl Workspace {
             Request::MediaImportMany { project, paths } => out(self.media_import_many(&project, &paths)?),
             Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),
             Request::MediaPeaks { project, media, start_s, end_s, columns, format } => out(self.media_peaks(&project, &media, start_s, end_s, columns, format)?),
+            Request::ShotMake { project, name, script, settings, seconds, quality, minutes, download } => out(self.shot_make(&project, &ShotOrder { name, script, settings, seconds, quality, minutes, download })?),
             Request::MatteMake { project, clip, media, revision, start, end, person, points, download } => out(self.matte_make(&project, &MatteOrder { clip, media, revision, start, end, person, points, download })?),
             Request::Transcribe { project, media, clip, revision, start, end, download } => out(self.transcribe(&project, &SpeechOrder { media, clip, revision, start, end, download })?),
             Request::CaptionsMake { project, expected_revision, branch, clip, start, end, line, words, replace } => {

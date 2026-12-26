@@ -124,7 +124,7 @@ fn try_out(topic: &str) {
             }
         }
         let args: Value = serde_json::from_str(&args).unwrap_or_else(|e| panic!("{topic}, {tool}: {e}: {args}"));
-        if tool == "matte_make" || tool == "transcribe" || tool == "captions_make" {
+        if tool == "matte_make" || tool == "shot_make" || tool == "transcribe" || tool == "captions_make" {
             // Their models aren't here: that the call is one, is as far as this goes.
             serde_json::from_value::<Request>(json!({ "tool": tool, "args": args })).unwrap();
             continue;
@@ -188,6 +188,7 @@ each! {
     titles: "titles",
     captions: "captions",
     cutouts: "cutouts",
+    shots: "shots",
     sound: "sound",
     checking: "checking",
     going_back: "going back",
