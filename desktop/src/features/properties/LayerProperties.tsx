@@ -196,6 +196,8 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
   const holds = full ? "In the scene" : "Poses";
   const lost = lostSays(seq.moments, [...bar.layers.flatMap(momentsOn), ...(own?.tied ?? []).map((t) => t.moment)]);
   const begins = one ? bar.layers.find((l) => l.start === bar.start)?.startsOn : undefined;
+  const ends = one ? bar.layers.find((l) => l.end === bar.end)?.endsOn : undefined;
+  const hangs = (on: { moment: Id; by: number }) => `${on.moment}${on.by ? `, ${seconds(Math.abs(on.by), seq.fps)} ${on.by > 0 ? "after" : "before"}` : ""}`;
   /** In a line, the word that came on last. */
   const on = useEditor((s) => (line ? bar.items!.filter((b) => b.start <= s.frame && s.frame < b.end).sort((a, b) => b.start - a.start)[0]?.key : undefined));
   /** Why a row can't change, once for all rows it is true of, and only where nothing above has said it. */
@@ -393,7 +395,8 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
         )}
         <Fold id="time" title="Time" state={seconds(bar.end - bar.start, seq.fps)}>
           <Times start={bar.start} end={bar.end} fps={seq.fps} disabled={!!blocked} onTrim={trim}>
-            {begins && <Fact label="Starts on">{`${begins.moment}${begins.by ? `, ${seconds(Math.abs(begins.by), seq.fps)} ${begins.by > 0 ? "after" : "before"}` : ""}`}</Fact>}
+            {begins && <Fact label="Starts on">{hangs(begins)}</Fact>}
+            {ends && <Fact label="Ends on">{hangs(ends)}</Fact>}
           </Times>
         </Fold>
       </Held>

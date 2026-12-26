@@ -437,7 +437,7 @@ function TimelineBody({ project }: { project: Project }) {
     },
   };
   const partBy = drag?.kind === "part" ? { path: drag.path, by: drag.by } : null;
-  const layersBy = drag?.kind === "moments" ? { on: drag.ids, by: drag.by } : partBy;
+  const layersBy = drag?.kind === "moments" ? { on: drag.ids, at: drag.at, by: drag.by } : partBy;
   const opened = folded ? undefined : partNamed(seq, openedPart);
   const assets = useMemo(() => new Map(project.media.map((m) => [m.id, m])), [project.media]);
 

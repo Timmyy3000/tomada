@@ -23,4 +23,6 @@
 
 /* What hangs on one, in its colour. */
 .start { position: absolute; z-index: 1; top: 0; bottom: 0; width: 3px; background: var(--moment); pointer-events: none; --moment: var(--color-moment); }
+/* Bars end 2 px short of their time. */
+.end { margin-left: -5px; }
 .key { position: absolute; z-index: 1; bottom: 2px; width: 6px; height: 6px; margin-left: -3px; transform: rotate(45deg); border-radius: 1px; background: var(--moment); pointer-events: none; --moment: var(--color-moment); }

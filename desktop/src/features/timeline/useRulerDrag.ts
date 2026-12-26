@@ -1,6 +1,6 @@
 import { useRef, useState, type Dispatch, type PointerEvent as ReactPointerEvent, type SetStateAction } from "react";
 import type { StoreApi } from "zustand";
-import { freeAt } from "../../domain/moments";
+import { carried, freeAt } from "../../domain/moments";
 import type { Frames } from "../../domain/types";
 import type { EditorStore } from "../../state/store";
 import { moveLabel, nearestSnap, snapTargets, type DragContext } from "./editMath";
@@ -36,7 +36,11 @@ export function useRulerDrag(api: StoreApi<EditorStore>, fps: number, frameAtCli
         if (!now && Math.abs(ev.clientX - from) < 3) return;
         const raw = Math.max(0, start + frameAtClient(ev.clientX) - frameAtClient(from));
         const c = ctx();
-        const edges = (c.seq.layers ?? []).filter((l) => !l.startsOn || !ids.includes(l.startsOn.moment)).flatMap((l) => [l.start, l.end]);
+        // Not to what goes along.
+        const edges = (c.seq.layers ?? []).flatMap((l) => {
+          const next = carried(l, ids, start + 1, 1);
+          return [...(next.start === l.start ? [l.start] : []), ...(next.end === l.end ? [l.end] : [])];
+        });
         const targets = [...snapTargets(c.seq, c.media, [], c.playhead), ...[...edges, ...(c.seq.moments ?? []).map((m) => m.at)].map((frame) => ({ frame, label: "" }))];
         const snap = c.snapping ? nearestSnap([raw], targets.filter((t) => t.frame !== start), c.threshold) : null;
         const at = raw + (snap?.offset ?? 0);

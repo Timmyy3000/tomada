@@ -3,7 +3,7 @@ import { flagged, ownState, withGroups, within as inGroup } from "./layers";
 import { applyEffectOp, effectsOf } from "./effects";
 import { clearKeyframes, editValue, effectOfTarget, keyframeAt, moveKeyframe, patchClip, radiusTarget, removeKeyframe, resetSection, setKeyframe, shiftKeyframes, type ClipPatch } from "./properties";
 import type { LevelChange } from "./mix";
-import { movedMoments } from "./moments";
+import { carried, movedMoments } from "./moments";
 import { applyPartOp, layersOnly, layerTargets, markParts, type PartOp } from "./parts";
 import { applyHold, applySpeed, goingOn, holds, room, type HoldOp, type SpeedOp } from "./speed";
 import { settleTransitions, transitionProblem, transitionsOf } from "./transitions";
@@ -208,10 +208,9 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
     }
     case "moveMoments": {
       if (!seq.moments) return seq;
-      // ponytail: only the layers that start on one; the engine moves every key that hangs on it too.
+      // ponytail: only the layers that start or end on one; the engine moves every key that hangs on it too.
       const by = new Map(seq.moments.filter((m) => op.ids.includes(m.id)).map((m) => [m.id, op.at - m.at]));
-      const later = (on: Id | undefined) => (on === undefined ? 0 : (by.get(on) ?? 0));
-      const layers = seq.layers?.map((l) => (later(l.startsOn?.moment) ? { ...l, start: l.start + later(l.startsOn?.moment), end: l.end + later(l.startsOn?.moment) } : l));
+      const layers = seq.layers?.map((l) => [...by].reduce((now, [id, later]) => carried(now, [id], op.at, later), l));
       return { ...seq, moments: movedMoments(seq.moments, op.ids, op.at), ...(layers ? { layers } : {}) };
     }
     case "layerState": {
