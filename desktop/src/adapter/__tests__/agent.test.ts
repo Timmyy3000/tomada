@@ -295,6 +295,19 @@ describe("the app's link to the agent host", () => {
     expect(events).toContainEqual({ type: "tool.progress", turnId: "", name: "shot_make", percent: 42, stage: "drawing frames" });
   });
 
+  it("says no more of a call that was stopped", async () => {
+    const { transport } = hostMaking([{ name: "shot_make", arguments: { project: "cut.toma" } }], "m1");
+    const link = new AgentLink(async () => transport, async (_m, _params, signal, _provider, onProgress) => {
+      await new Promise((r) => setTimeout(r, 0));
+      expect(signal.aborted).toBe(true);
+      onProgress!({ percent: 42, stage: "drawing frames" });
+      return { content: [], isError: true };
+    });
+    const events: ProviderEvent[] = [];
+    await link.send("c1", "C:/work/cut.toma", "cut.toma", message("A cup"), { id: "codex:gpt-a" }, (e) => events.push(e));
+    expect(events.map((e) => e.type)).toEqual(["turn.started", "turn.done"]);
+  });
+
   it("refuses a Tomada call that names a project other than the chat's open one, without running it", async () => {
     const { sent, transport } = hostMaking([
       { name: "edit_apply", arguments: { project: "other/secret.toma", ops: [] } },

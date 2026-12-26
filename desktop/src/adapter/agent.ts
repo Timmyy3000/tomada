@@ -379,7 +379,8 @@ export class AgentLink {
       h.calls.set(c.callId, { chatId: c.chatId, stop });
       const name = String((c.params as { name?: unknown } | null)?.name);
       const far = (p: Progress) => {
-        const l = this.listeners.get(c.chatId);
+        // A stopped call can say something yet: by then the chat may be at its next turn.
+        const l = stop.signal.aborted ? undefined : this.listeners.get(c.chatId);
         if (l?.host === h) l.hear({ type: "tool.progress", chatId: c.chatId, turnId: "", name, ...p });
       };
       try {
