@@ -13,7 +13,7 @@ import { useProjectForm } from "../home/ProjectSettingsDialog";
 // Nightly while Tomada is in alpha, as tauri.release.conf.json packs it. The first Stable takes icons/128x128.png.
 import appIcon from "../../../src-tauri/icons/nightly/128x128.png";
 import { version } from "../../../package.json";
-import { useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type Theme } from "../../state/store";
+import { chatWorks, useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type Theme } from "../../state/store";
 import { PROVIDER_LABEL } from "../../adapter/agent";
 import { isTauri, openDownload, openLogFolder, openReleasePage, setVideoSetting, videoSetting } from "../../adapter/host/host";
 import { setLivePreview, useLivePreviewOn } from "../../live/setting";
@@ -420,7 +420,8 @@ function Providers() {
     window.addEventListener("focus", look);
     return () => window.removeEventListener("focus", look);
   }, [api]);
-  const works = PROVIDERS.filter((id) => providers[id].connected && !providers[id].signedOut && (programs[id]?.installed ?? installed?.[id]) !== false);
+  const working = { claude: useEditor((s) => chatWorks(s, "claude")), codex: useEditor((s) => chatWorks(s, "codex")) };
+  const works = PROVIDERS.filter((id) => working[id]);
   const other = PROVIDERS.find((id) => !works.includes(id));
   return (
     <>

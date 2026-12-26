@@ -113,6 +113,8 @@ export class AgentLink {
   private readonly sessions = new Map<string, { provider: ProviderId; id: string }>();
   /** Chats whose turn asks to try a newer Codex: which question that is, and the release. */
   private readonly tries = new Map<string, { approvalId: string; release: string }>();
+  /** How often the person signed in anew: a session that was opening then has the old sign-in, and is used once. */
+  private readonly signIns = { claude: 0, codex: 0 };
   /** Who each chat asks: the engine keeps it with the steps made for it. */
   private readonly providers = new Map<string, ProviderId>();
   /** Each chat's own project, as the engine names it: the only one its Tomada calls may name. */
@@ -198,6 +200,7 @@ export class AgentLink {
     const session = this.opened.get(chatId);
     if (session?.host !== h || session.key !== key) {
       const earlier = this.sessions.get(chatId);
+      const signIn = this.signIns[parsed.provider];
       const options = { ...(parsed.model ? { model: parsed.model } : {}), ...(effort ? { effort } : {}), ...(earlier?.provider === parsed.provider ? { resume: earlier.id } : {}), ...(parsed.provider === "codex" && tried() ? { tried: tried()! } : {}) };
       const opened = await this.next(h, chatId, () => this.write(t, { cmd: "open", chatId, provider: parsed.provider, options }), (o) => o.type === "opened" || o.type === "error");
       if (opened.type === "error" && options.resume && NOT_KEPT.test(opened.message) && more) {
@@ -205,7 +208,8 @@ export class AgentLink {
         return anew();
       }
       if (opened.type === "error") return { delivered: false, reason: `Not sent. ${opened.message}` };
-      this.opened.set(chatId, { host: h, key });
+      if (signIn === this.signIns[parsed.provider]) this.opened.set(chatId, { host: h, key });
+      else this.opened.delete(chatId);
     }
     // Stopped while the host started or the session opened: the request never goes out.
     if (this.stopped.delete(chatId)) {
@@ -252,6 +256,7 @@ export class AgentLink {
 
   /** A session keeps the sign-in, gateway and key it opened with: every chat on this provider opens again for its next request. */
   signedInAnew(provider: ProviderId): void {
+    this.signIns[provider]++;
     for (const [id, o] of this.opened) if (o.key.startsWith(`${provider}|`)) this.opened.delete(id);
   }
 

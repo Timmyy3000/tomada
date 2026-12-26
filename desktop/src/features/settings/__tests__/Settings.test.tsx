@@ -395,6 +395,10 @@ describe("Settings > Providers (24B, C, M)", () => {
       expect(setUp().compareDocumentPosition(row("Claude Code")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(within(dialog()).getAllByRole("button", { name: /^Set up/ })).toHaveLength(1);
     }
+    // One that isn't there has no button of its own for the same.
+    act(() => store.setState({ programs: { codex: { installed: false, signedIn: null } } }));
+    expect(within(row("Codex")).getByText("Not installed")).toBeInTheDocument();
+    expect(within(dialog()).getAllByRole("button", { name: /^Set up/ })).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "Set up the chat" }));
     expect(useChatSetup.getState().from).toEqual({});
     act(closeChatSetup);

@@ -25,7 +25,7 @@ Only do this with the file from [Tomada's releases](https://github.com/Timmyy300
 
 The first time, Tomada asks what you would like to do first: start with your videos, or set up the chat. **Skip** leads to Home.
 
-The chat uses your own Claude Code or Codex. Tomada shows you the line to install it and the line to sign in, and notices when each is done. You find these steps again in the menu bar under **Help > Set Up the Chat…**. If you have it already, from its own installer, Homebrew or npm, choose **Settings > Chat > Connect**. It works with Codex 0.178 to 0.180, and asks before it tries a newer one.
+The chat uses your own Claude Code or Codex. Tomada shows you the line to install it and the line to sign in, and notices when each is done. You find these steps again in the menu bar under **Help > Set Up the Chat…** and at the top of **Settings > Chat**. If you have it already, from its own installer, Homebrew or npm, choose **Settings > Chat > Connect**. It works with Codex 0.178 to 0.180, and asks before it tries a newer one.
 
 ## If the picture stays black
 

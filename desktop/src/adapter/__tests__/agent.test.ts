@@ -348,6 +348,15 @@ describe("the app's link to the agent host", () => {
     await say("c2", "codex");
     expect(claude.opened.map((o) => o.resume)).toEqual([undefined, "fake-session"]);
     expect(codex.opened).toHaveLength(1);
+    // While one is opening: that one has the old sign-in, so it is for this request alone.
+    const open = claude.open.bind(claude);
+    link.signedInAnew("claude");
+    claude.open = async (o) => (link.signedInAnew("claude"), open(o));
+    await say("c1", "claude");
+    claude.open = open;
+    await say("c1", "claude");
+    await say("c1", "claude");
+    expect(claude.opened).toHaveLength(4);
   });
 
   it.each(["signIn", "key"] as const)("opens every chat on a provider again after a refusal (%s), resuming only a conversation that had begun", async (rejected) => {
