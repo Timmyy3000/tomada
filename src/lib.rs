@@ -54,6 +54,8 @@ mod peaks;
 mod pose;
 pub mod picture;
 pub mod pictures;
+#[cfg(test)]
+mod ramp;
 pub mod render;
 pub mod resample;
 pub mod session;
