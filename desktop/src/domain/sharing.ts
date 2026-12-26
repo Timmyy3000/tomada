@@ -19,10 +19,12 @@ export interface FeedbackSent {
   file?: string;
 }
 
-/** A report as it was sent. */
+/** A report as it was sent, or will be. */
 export interface SentFeedback {
-  /** The day it was sent, in ms: its start, where the person is. */
+  /** When it was written, in ms. */
   at: number;
+  /** It hasn't gone yet, or we didn't take it. */
+  not?: "waits" | "refused";
   kind: "bug" | "problem" | "idea";
   text: string;
 }

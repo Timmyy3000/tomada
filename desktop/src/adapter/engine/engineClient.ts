@@ -584,7 +584,7 @@ export class EngineClient implements TomadaClient {
   }
 
   /** Everything about what is sent to us goes through one tool, which answers how things are (0.69.0, docs/telemetry.md). */
-  private async telemetry(set: { usage?: boolean; feedback?: boolean; notice_shown?: true; models?: readonly string[] } = {}): Promise<EngineTelemetry> {
+  private async telemetry(set: { usage?: boolean; feedback?: boolean; notice_shown?: true; models?: readonly string[]; recent?: number } = {}): Promise<EngineTelemetry> {
     return this.mcp.callTool<EngineTelemetry>("telemetry", set);
   }
 
@@ -597,9 +597,8 @@ export class EngineClient implements TomadaClient {
   }
 
   async feedbackSent(): Promise<FeedbackSent> {
-    const { feedback_sent: count, sent_file: file, sent } = await this.telemetry();
-    // A day without a time is midnight in Greenwich to Date.parse: yesterday to half the world.
-    return { count, file, ...(sent ? { reports: sent.map(({ day, kind, text }) => ({ at: Date.parse(`${day}T00:00`), kind, text })) } : {}) };
+    const { feedback_sent: count, sent_file: file, recent } = await this.telemetry({ recent: 50 });
+    return { count, file, ...(recent ? { reports: recent.map(({ at, status, message: { kind, text } }) => ({ at: Date.parse(at), kind, text, ...(status === "sent" ? {} : { not: status }) })) } : {}) };
   }
 
   modelsUsed(models: readonly string[]): void {

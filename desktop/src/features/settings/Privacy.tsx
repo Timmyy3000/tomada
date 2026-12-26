@@ -12,6 +12,8 @@ import styles from "./SettingsDialog.module.css";
 
 const KINDS: Record<SentFeedback["kind"], string> = { bug: "Bug", problem: "Problem", idea: "Idea" };
 
+const NOT = { waits: ", not sent yet", refused: ", not received" } as const;
+
 /** "Today" in the middle of a sentence; a date stays as it is. */
 const lower = (day: string) => (/^(Today|Yesterday)/.test(day) ? day.toLowerCase() : day);
 
@@ -50,7 +52,7 @@ export function Privacy() {
       </section>
       <section aria-labelledby="feedback-sent">
         <h3 id="feedback-sent" className={sharingCss.heading}>
-          Feedback sent from this {COMPUTER}
+          Feedback from this {COMPUTER}
         </h3>
         {sent === "failed" ? (
           <p className={styles.help}>Tomada couldn’t read this just now.</p>
@@ -60,6 +62,7 @@ export function Privacy() {
               <li key={i}>
                 <p className={sharingCss.meta}>
                   {KINDS[f.kind] ?? "Feedback"}, {lower(relativeDay(f.at))}
+                  {f.not && NOT[f.not]}
                 </p>
                 <p className="selectable">{f.text}</p>
               </li>

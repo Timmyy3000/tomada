@@ -168,8 +168,9 @@ it("says nothing where nothing is sent", async () => {
 });
 
 it("shows what agents sent, or how many and where to read them", async () => {
-  const listed = await start(engine(), { count: 1, reports: [{ at: Date.now(), kind: "bug", text: "It answered not_found." }] });
+  const listed = await start(engine(), { count: 1, reports: [{ at: Date.now(), kind: "idea", text: "One fade for all.", not: "waits" }, { at: Date.now(), kind: "bug", text: "It answered not_found." }] });
   expect(screen.getByText("Bug, today")).toBeInTheDocument();
+  expect(screen.getByText("Idea, today, not sent yet")).toBeInTheDocument();
   expect(screen.getByText("It answered not_found.")).toBeInTheDocument();
   listed.page.unmount();
   await start(engine(), { count: 3, file: "C:/x/telemetry/sent.jsonl" });

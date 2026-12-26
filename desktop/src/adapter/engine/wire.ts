@@ -217,8 +217,8 @@ export interface EngineTelemetry {
   notice_shown: boolean;
   feedback_sent: number;
   sent_file: string;
-  /** Feedback as it was sent, the newest first. */
-  sent?: { day: string; kind: SentFeedback["kind"]; text: string }[];
+  /** Feedback, the newest first, when it was asked for. */
+  recent?: { at: string; status: "sent" | "waits" | "refused"; message: { kind: SentFeedback["kind"]; text: string } }[];
 }
 
 export interface EngineStatus {
