@@ -1,8 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Tomada",
+  "productName": "Tomada Dev 0.8",
+  "mainBinaryName": "tomada-dev-08",
   "version": "0.8.0",
-  "identifier": "dev.tomada.desktop",
+  "identifier": "dev.tomada.dev08",
   "build": {
     "devUrl": "http://127.0.0.1:5173",
     "frontendDist": "../dist",
@@ -12,7 +13,7 @@
   "app": {
     "windows": [
       {
-        "title": "Tomada",
+        "title": "Tomada Dev 0.8",
         "width": 1440,
         "height": 900,
         "minWidth": 1100,
@@ -37,7 +38,7 @@
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "$DOCUMENT/Tomada/**"
+          "$DOCUMENT/Tomada Dev 0.8/**"
         ]
       }
     }

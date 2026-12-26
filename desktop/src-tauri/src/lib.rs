@@ -112,7 +112,7 @@ fn media_file(p: &Path) -> Result<std::path::PathBuf, String> {
 /// `src/adapter/host/host.ts` name it too; workspaceFolder.test.ts checks that they agree.
 #[cfg(not(feature = "dev-app"))]
 fn workspace<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<std::path::PathBuf, String> {
-    Ok(app.path().document_dir().map_err(|e| e.to_string())?.join("Tomada"))
+    Ok(app.path().document_dir().map_err(|e| e.to_string())?.join("Tomada Dev 0.8"))
 }
 
 #[cfg(feature = "dev-app")]
@@ -248,6 +248,12 @@ pub fn run() {
     // Before anything reads the environment or opens a window.
     #[cfg(feature = "dev-app")]
     dev_app::separate(&context.config().identifier);
+    // This copy's own records, models and small copies: those of the public Tomada beside it are never touched.
+    if std::env::var_os("TOMADA_HOME").is_none() {
+        if let Some(base) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            std::env::set_var("TOMADA_HOME", std::path::PathBuf::from(base).join("Tomada Dev 0.8"));
+        }
+    }
     let video = video::Video::load(&context.config().identifier);
     for window in &mut context.config_mut().app.windows {
         window.additional_browser_args = Some(video.browser_arguments());

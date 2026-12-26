@@ -69,7 +69,7 @@ const check = (what, ok, more = "") => (console.log(ok ? "ok   " : "FAIL ", what
 const shot = (name) => page.screenshot({ path: join(out, `${++pictures}-${name}.png`) });
 const env = { ...process.env, TOMADA_HOME: home, WEBVIEW2_USER_DATA_FOLDER: join(work, "profile"), PATH: `${bin};${process.env.PATH}` };
 async function start() {
-  spawn(join(app, "tomada-desktop.exe"), [join(films, "Card.toma")], { env, detached: true, stdio: "ignore" }).unref();
+  spawn(join(app, "tomada-dev-08.exe"), [join(films, "Card.toma")], { env, detached: true, stdio: "ignore" }).unref();
   browser = page = null;
   for (let i = 0; i < 150 && !browser; i++) browser = await chromium.connectOverCDP("http://127.0.0.1:9451").catch(() => sleep(400));
   for (let i = 0; i < 100 && !page; i++) (page = browser.contexts()[0].pages().find((p) => /tauri/.test(p.url()) && !/preview\.html/.test(p.url()))) ?? (await sleep(300));
@@ -79,9 +79,9 @@ async function start() {
 async function end() {
   await browser?.close().catch(() => {});
   // Asked to close first, so that what it keeps is written.
-  spawnSync("taskkill", ["/im", "tomada-desktop.exe"], { stdio: "ignore" });
+  spawnSync("taskkill", ["/im", "tomada-dev-08.exe"], { stdio: "ignore" });
   await sleep(4000);
-  spawnSync("taskkill", ["/im", "tomada-desktop.exe", "/f", "/t"], { stdio: "ignore" });
+  spawnSync("taskkill", ["/im", "tomada-dev-08.exe", "/f", "/t"], { stdio: "ignore" });
   await sleep(1500);
 }
 const button = (name) => page.getByRole("button", { name, exact: true });

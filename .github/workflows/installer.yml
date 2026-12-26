@@ -227,7 +227,7 @@ jobs:
           foreach ($f in "tomada-mcp.exe", "tomada-agent.exe", "ffmpeg.exe", "ffprobe.exe") {
             if (-not (Test-Path "src-tauri/target/release/$f")) { throw "$f wasn't staged beside the app" }
           }
-          $expected = "Tomada_${{ needs.plan.outputs.version }}_x64-setup.exe"
+          $expected = "Tomada Dev 0.8_${{ needs.plan.outputs.version }}_x64-setup.exe"
           if ($exe.Name -ne $expected) { throw "the installer is $($exe.Name), not $expected" }
           "$($exe.Name): $([math]::Round($exe.Length / 1MB)) MB"
           $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
@@ -237,7 +237,7 @@ jobs:
       - name: The five programs need nothing a fresh Windows doesn't have
         run: |
           $dir = "src-tauri/target/release"
-          ./scripts/check-imports.ps1 "$dir/tomada-desktop.exe", "$dir/tomada-mcp.exe", "$dir/tomada-agent.exe", "$dir/ffmpeg.exe", "$dir/ffprobe.exe"
+          ./scripts/check-imports.ps1 "$dir/tomada-dev-08.exe", "$dir/tomada-mcp.exe", "$dir/tomada-agent.exe", "$dir/ffmpeg.exe", "$dir/ffprobe.exe"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -277,7 +277,7 @@ jobs:
           7z x -y -bso0 -bsp0 -oapp (Get-ChildItem setup -Recurse -Filter *setup.exe).FullName
           if ($LASTEXITCODE) { throw "the installer couldn't be unpacked" }
           # Only for this app, on this machine: its page can be reached.
-          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9451 --mute-audio" /f
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-dev-08.exe /t REG_SZ /d "--remote-debugging-port=9451 --mute-audio" /f
           node desktop/scripts/try-codex.mjs app pictures
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}

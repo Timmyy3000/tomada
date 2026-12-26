@@ -21,7 +21,7 @@ import { baseName, joinNative, relativeToRoot, safeFileName, stripVerbatimPrefix
  */
 
 export const MEDIA_DIR = "media";
-export const DEFAULT_WORKSPACE_NAME = "Tomada";
+export const DEFAULT_WORKSPACE_NAME = "Tomada Dev 0.8";
 /** What the engine imports: the same list as its own (src/media.rs). */
 export const MEDIA_EXTENSIONS = ["mp4", "mov", "m4v", "mkv", "webm", "wav", "m4a", "mp3", "flac", "aac", "ogg", "png", "jpg", "jpeg", "webp"] as const;
 const LAST_WORKSPACE_KEY = "tomada.host.lastWorkspace";

@@ -28,10 +28,10 @@
       "identifier": "fs:scope",
       "allow": [
         {
-          "path": "$DOCUMENT/Tomada"
+          "path": "$DOCUMENT/Tomada Dev 0.8"
         },
         {
-          "path": "$DOCUMENT/Tomada/**"
+          "path": "$DOCUMENT/Tomada Dev 0.8/**"
         }
       ]
     }

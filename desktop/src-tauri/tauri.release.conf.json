@@ -2,18 +2,15 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "targets": ["nsis"],
-    "icon": ["icons/nightly/icon.ico"],
+    "icon": ["icons/dev/icon.ico"],
     "externalBin": [
       "binaries/tomada-mcp",
       "binaries/tomada-agent",
       "binaries/ffmpeg",
       "binaries/ffprobe"
     ],
-    "fileAssociations": [
-      { "ext": ["toma"], "name": "Tomada.Project", "description": "Tomada project", "role": "Editor" }
-    ],
     "resources": {
-      "icons/nightly/project.ico": "project.ico",
+      "icons/dev/project.ico": "project.ico",
       "binaries/ffmpeg-LICENSE.txt": "licenses/ffmpeg-LICENSE.txt",
       "binaries/ffmpeg-README.txt": "licenses/ffmpeg-README.txt",
       "../node_modules/@fontsource-variable/dm-sans/LICENSE": "licenses/DM-Sans-OFL.txt",
