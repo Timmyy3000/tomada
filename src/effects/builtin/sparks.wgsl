@@ -10,13 +10,13 @@
   "params": [
     { "name": "at", "type": "point", "label": "From", "unit": "fraction of the picture", "min": -0.5, "max": 1.5, "default": { "x": 0.5, "y": 0.5 } },
     { "name": "color", "type": "color", "label": "Colour", "default": "#ff9a2e" },
-    { "name": "count", "type": "number", "label": "Sparks", "unit": "how many", "min": 1, "max": 200, "default": 90 },
-    { "name": "speed", "type": "number", "label": "Speed", "unit": "picture heights a second", "min": 0, "max": 5, "default": 1.1 },
+    { "name": "count", "type": "number", "label": "Sparks", "unit": "how many", "min": 1, "max": 200, "default": 120 },
+    { "name": "speed", "type": "number", "label": "Speed", "unit": "picture heights a second", "min": 0, "max": 5, "default": 1.2 },
     { "name": "direction", "type": "number", "label": "Direction", "unit": "degrees clockwise from straight up", "min": -360, "max": 360, "default": 0 },
     { "name": "spread", "type": "number", "label": "Spread", "unit": "degrees: 360 is to all sides", "min": 0, "max": 360, "default": 360 },
     { "name": "gravity", "type": "number", "label": "Gravity", "unit": "heights a second, each second; below 0 they rise", "min": -5, "max": 5, "default": 0.9 },
-    { "name": "life", "type": "number", "label": "Life", "unit": "seconds the longest one glows", "min": 0.1, "max": 10, "default": 1.4 },
-    { "name": "thickness", "type": "number", "label": "Thickness", "unit": "thousandths of the picture's height", "min": 0.5, "max": 20, "default": 3 }
+    { "name": "life", "type": "number", "label": "Life", "unit": "seconds the longest one glows", "min": 0.1, "max": 10, "default": 1.6 },
+    { "name": "thickness", "type": "number", "label": "Thickness", "unit": "thousandths of the picture's height", "min": 0.5, "max": 20, "default": 5 }
   ]
 }
 */
@@ -72,7 +72,7 @@ fn effect(uv: vec2f) -> vec4f {
         let flicker = 1.0 - 0.6 * age * random(vec2f(f32(i) + 300.0, floor(time * 30.0)));
         light += (hot * core + params.color * halo) * (1.0 - age * age) * flicker;
     }
-    light = vec3f(1.0) - exp(-1.5 * light);
+    light = vec3f(1.0) - exp(-3.0 * light);
     let a = max(light.r, max(light.g, light.b));
     return vec4f(light / max(a, 0.0001), a);
 }

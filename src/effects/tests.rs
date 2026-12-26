@@ -51,8 +51,8 @@ fn built_in_files_keep_their_hashes() {
             ("glow", "64df6ac2b02a3a33"),
             ("soft_shadow", "3c285cffc5bbf174"),
             ("block_wipe", "76fe5281cc0f52cc"),
-            ("green_screen", "13cc2726cc6c4cce"),
-            ("sparks", "9a52a7b6a23573e5"),
+            ("green_screen", "f888a88a72546305"),
+            ("sparks", "3b20f46d9c9dd044"),
             ("grade", "1bf1e40420983785")
         ]
     );

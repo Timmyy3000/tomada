@@ -12,7 +12,7 @@
     { "name": "key", "type": "color", "label": "Screen colour", "default": "#00b140" },
     { "name": "tolerance", "type": "number", "label": "Tolerance", "unit": "raise it when some of the screen stays", "min": 0, "max": 0.9, "default": 0.4 },
     { "name": "softness", "type": "number", "label": "Softness", "unit": "of the edge: lower it when the subject is see-through", "min": 0.01, "max": 1, "default": 0.35 },
-    { "name": "spill", "type": "number", "label": "Spill removal", "unit": "fraction of the screen's light taken off the subject", "min": 0, "max": 1, "default": 1 },
+    { "name": "spill", "type": "number", "label": "Spill removal", "unit": "1 spares yellow; 2 also clears orange, skin and grey", "min": 0, "max": 2, "default": 1 },
     { "name": "view", "type": "choice", "label": "View", "choices": ["result", "matte"], "default": "result" }
   ]
 }
@@ -49,13 +49,16 @@ fn effect(uv: vec2f) -> vec4f {
     }
 
     // Light of the screen on the subject: as much of its channel as lies over
-    // the other two. A grey as light as that takes its place.
+    // the larger of the other two, or past 1 over their middle, which yellow
+    // does by itself. A grey as light as that takes its place.
+    let taken = min(params.spill, 1.0);
+    let strict = max(params.spill - 1.0, 0.0);
     var c = picture.rgb;
     if (params.key.g >= params.key.b) {
-        let over = max(c.g - max(c.r, c.b), 0.0) * params.spill;
+        let over = max(c.g - mix(max(c.r, c.b), 0.5 * (c.r + c.b), strict), 0.0) * taken;
         c = vec3f(c.r, c.g - over, c.b) + vec3f(0.35 * over * kept);
     } else {
-        let over = max(c.b - max(c.r, c.g), 0.0) * params.spill;
+        let over = max(c.b - mix(max(c.r, c.g), 0.5 * (c.r + c.g), strict), 0.0) * taken;
         c = vec3f(c.r, c.g, c.b - over) + vec3f(0.07 * over * kept);
     }
     return vec4f(c, picture.a * kept);
