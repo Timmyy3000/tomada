@@ -290,51 +290,16 @@ pub fn outline(cmds: &[Cmd]) -> Vec<Vec<P>> {
 
 /// The outlines of a word, one em high, in the middle of x with its line at y = 0.
 pub fn word(font: &[u8], text: &str) -> Option<Vec<Vec<P>>> {
-    let face = ttf_parser::Face::parse(font, 0).ok()?;
-    let mut known = std::collections::HashMap::new();
+    let face = crate::text::face(font).ok()?;
+    let mut letters = crate::letters::Letters::new();
     let mut pen = Pen { out: Vec::new(), at: [0.0; 2], x: 0.0, s: 1.0 / face.units_per_em() as f64, steps: 10, count: 0 };
     for g in text.chars().filter_map(|c| face.glyph_index(c)) {
-        if made_of(&face, g.0, 0, &mut known) > 1_000 {
-            return None;
-        }
-        face.outline_glyph(g, &mut pen);
+        letters.draw(&face, g, &mut pen).ok()?;
         pen.x += face.glyph_hor_advance(g).unwrap_or(0) as f64 * pen.s;
     }
     let half = pen.x / 2.0;
     pen.out.iter_mut().flatten().for_each(|p| p[0] -= half);
     Some(pen.out)
-}
-
-/// How many simple shapes a glyph is put together from. A font can name parts within parts so that
-/// a few of them are billions, and whoever draws it would draw them all.
-pub(super) fn made_of(face: &ttf_parser::Face, glyph: u16, depth: usize, known: &mut std::collections::HashMap<u16, u64>) -> u64 {
-    if let Some(count) = known.get(&glyph) {
-        return *count;
-    }
-    let table = |name: &[u8; 4]| face.raw_face().table(ttf_parser::Tag::from_bytes(name)).unwrap_or_default();
-    let (glyf, loca, long) = (table(b"glyf"), table(b"loca"), table(b"head").get(51) == Some(&1));
-    let word = |from: &[u8], at: usize| from.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
-    let start = |g: usize| if long { Some((word(loca, 4 * g)? as usize) << 16 | word(loca, 4 * g + 2)? as usize) } else { Some(2 * word(loca, 2 * g)? as usize) };
-    let mut parts = || -> Option<u64> {
-        let data = glyf.get(start(glyph as usize)?..start(glyph as usize + 1)?)?;
-        // Fewer than no outlines of its own: it is made of others.
-        if (word(data, 0)? as i16) >= 0 {
-            return None;
-        }
-        let (mut at, mut count) = (10, 0u64);
-        loop {
-            let (flags, part) = (word(data, at)?, word(data, at + 2)?);
-            count = count.saturating_add(if depth > 32 { u64::MAX } else { made_of(face, part, depth + 1, known) });
-            at += 4 + if flags & 1 != 0 { 4 } else { 2 };
-            at += if flags & 8 != 0 { 2 } else if flags & 0x40 != 0 { 4 } else if flags & 0x80 != 0 { 8 } else { 0 };
-            if flags & 0x20 == 0 {
-                return Some(count);
-            }
-        }
-    };
-    let count = parts().unwrap_or(1).max(1);
-    known.insert(glyph, count);
-    count
 }
 
 /// Most points an outline is taken up to: one more says that there are more.

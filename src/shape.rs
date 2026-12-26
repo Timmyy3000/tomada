@@ -174,6 +174,30 @@ impl Font {
     }
 }
 
+/// Most glyphs one line is shaped into. A font's rules can put many in the place of one.
+const MAX_GLYPHS: usize = 64 * MAX_CHARS;
+
+/// Marks that a font does not place itself are put over the ink of their
+/// letters, which is measured for each. An ordinary font takes microseconds;
+/// one that takes this long all together never ends, and the line is refused.
+struct Measuring {
+    spent: std::cell::Cell<std::time::Duration>,
+}
+
+const MEASURES: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl harfrust::FontFuncs for Measuring {
+    fn glyph_extents(&self, font: &harfrust::ShaperFont, glyph: harfrust::GlyphId) -> Option<harfrust::GlyphExtents> {
+        if self.spent.get() > MEASURES {
+            return None;
+        }
+        let began = std::time::Instant::now();
+        let extents = font.default_glyph_extents(glyph);
+        self.spent.set(self.spent.get() + began.elapsed());
+        extents
+    }
+}
+
 /// Shape `t` with the fonts of its chain, `fonts[0]` being `t.font`.
 pub fn layout(fonts: &[&[u8]], t: &Text) -> Result<Line> {
     let fonts = fonts.iter().map(|b| Font::new(std::sync::Arc::new(b.to_vec()))).collect::<Result<Vec<_>>>()?;
@@ -276,6 +300,7 @@ pub fn layout_with(fonts: &[Font], t: &Text) -> Result<Line> {
     let mut clusters: Vec<Cluster> = Vec::new();
     let mut runs: Vec<Run> = Vec::new();
     let mut pen = 0.0f64;
+    let measuring = Measuring { spent: Default::default() };
     for piece in &pieces {
         let font = &shapers[piece.font];
         let scale = t.size_px / font.units_per_em() as f64;
@@ -287,9 +312,12 @@ pub fn layout_with(fonts: &[Font], t: &Text) -> Result<Line> {
         buffer.set_post_context(&t.text[byte(piece.end)..]);
         buffer.set_direction(if piece.rtl { harfrust::Direction::RightToLeft } else { harfrust::Direction::LeftToRight });
         buffer.set_script(harfrust::Script::from_str(piece.script.short_name()).ok());
-        let shaper = harfrust::ShaperFont::new(font);
+        let shaper = harfrust::ShaperFont::new(font).with_font_funcs(Some(&measuring));
         harfrust::shape(&shaper, &mut buffer, harfrust::ShapeOptions::new().features(&features)).map_err(|e| Error::new(Code::Render, format!("shaping failed: {e:?}")))?;
         let (infos, positions) = (buffer.glyph_infos(), buffer.glyph_positions());
+        if measuring.spent.get() > MEASURES || placed.len() + infos.len() > MAX_GLYPHS {
+            return Err(Error::new(Code::InvalidRequest, "this font takes far too many steps to set this line, more than any ordinary font: use another one"));
+        }
         // A cluster's characters run from its own value to the next larger one.
         let mut starts: Vec<u32> = infos.iter().map(|i| i.cluster).collect();
         starts.sort_unstable();
@@ -343,15 +371,17 @@ pub fn layout_with(fonts: &[Font], t: &Text) -> Result<Line> {
         Align::Right => t.x - width,
     };
 
+    let mut letters = crate::letters::Letters::new();
     let mut glyphs: Vec<Glyph> = Vec::with_capacity(placed.len());
     let mut union: Option<Rect> = None;
     for p in &placed {
         let f = &faces[p.font];
         let scale = t.size_px / f.units_per_em() as f64;
         let mut outline = Outline(Vec::new());
-        f.outline_glyph(ttf_parser::GlyphId(p.id as u16), &mut outline);
+        letters.draw(f, ttf_parser::GlyphId(p.id as u16), &mut outline)?;
         let mut shape = Shape::new();
         shape.add_outline(&outline.0, Xf { sx: scale, sy: -scale, tx: left + p.x, ty: t.y - p.up });
+        letters.split(shape.segs.len())?;
         if !shape.is_empty() {
             let b = shape.bounds;
             union = Some(union.map_or(b, |u: Rect| Rect { x0: u.x0.min(b.x0), y0: u.y0.min(b.y0), x1: u.x1.max(b.x1), y1: u.y1.max(b.y1) }));

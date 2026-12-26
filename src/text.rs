@@ -176,7 +176,12 @@ impl Shape {
 }
 
 pub(crate) fn face(bytes: &[u8]) -> Result<ttf_parser::Face<'_>> {
-    ttf_parser::Face::parse(bytes, 0).map_err(|e| Error::new(Code::InvalidRequest, format!("not a usable OpenType font: {e}")))
+    let face = ttf_parser::Face::parse(bytes, 0).map_err(|e| Error::new(Code::InvalidRequest, format!("not a usable OpenType font: {e}")))?;
+    // Each is gone through for every character. A font has up to ten or so.
+    if face.tables().cmap.is_some_and(|cmap| cmap.subtables.len() > 64) {
+        return Err(Error::new(Code::InvalidRequest, "not a usable OpenType font: it has far more character maps than any font needs"));
+    }
+    Ok(face)
 }
 
 pub fn validate_font(bytes: &[u8]) -> Result<()> {
@@ -191,9 +196,9 @@ pub fn validate_font(bytes: &[u8]) -> Result<()> {
 
 pub fn missing_glyphs(font: &[u8], text: &str) -> Result<Vec<char>> {
     let f = face(font)?;
-    let mut missing: Vec<char> = text.chars().filter(|&c| f.glyph_index(c).is_none()).collect();
-    missing.dedup();
-    Ok(missing)
+    // Each character once: a film's captions have millions, of a few hundred.
+    let mut asked = std::collections::HashSet::new();
+    Ok(text.chars().filter(|c| asked.insert(*c) && f.glyph_index(*c).is_none()).collect())
 }
 
 pub struct Layout {
@@ -219,13 +224,15 @@ pub fn layout(font: &[u8], title: &Title) -> Result<Layout> {
         Align::Right => title.x - width,
     };
     let mut pen = left;
+    let mut letters = crate::letters::Letters::new();
     let mut shapes = Vec::new();
     let mut union: Option<Rect> = None;
     for (id, advance) in glyphs {
         let mut outline = Outline(Vec::new());
-        f.outline_glyph(id, &mut outline);
+        letters.draw(&f, id, &mut outline)?;
         let mut shape = Shape::new();
         shape.add_outline(&outline.0, Xf { sx: s, sy: -s, tx: pen, ty: title.y });
+        letters.split(shape.segs.len())?;
         pen += advance + title.tracking_px;
         if shape.is_empty() {
             continue;

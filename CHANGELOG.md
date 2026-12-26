@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A font made to keep Tomada busy for hours, in a film from somebody else, is refused at once, in titles, text, captions and 3D words.
 - Put 3D things into your film: ask your agent for a turning product, a word with depth or a cup on a table, or give it a `.glb` model. It lies between your footage and titles, and changes with a sentence. See [3D scenes](docs/scenes.md).
 - Watch the film while you talk with your agent: ask it to open the film for you, and Tomada shows it in the small window over your chat, without the editor. It follows every edit.
 - Put a new take in a clip: ask your agent to replace the file, also with one you made in another program. Trims, effects, movements, level, group and transitions stay, and what hangs on a word finds it in the new take.

@@ -657,7 +657,7 @@ impl Part {
         let mesh = match (&self.word, &self.outline, &self.profile, self.shape) {
             (Some(word), ..) => {
                 let font = self.font.as_ref().ok_or_else(|| invalid("a word needs a font"))?;
-                let lines = fits(mesh::word(&read(font)?, word).ok_or_else(|| invalid("the font cannot be read, or a letter of it is put together from too many parts"))?)?;
+                let lines = fits(mesh::word(&read(font)?, word).ok_or_else(|| invalid("the font cannot be read, or takes far too many steps to draw this word"))?)?;
                 mesh::extrude(&lines, self.depth, round(self.depth.min(0.1))).ok_or_else(detailed)?
             }
             (_, Some(d), ..) => {
