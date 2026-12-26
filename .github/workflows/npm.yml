@@ -84,10 +84,10 @@ jobs:
             engine/target/${{ matrix.target }}/release/${{ matrix.file }}
             engine/target/${{ matrix.target }}/release/THIRD-PARTY.txt
           key: ${{ steps.engine.outputs.cache-primary-key }}
-      - if: steps.pin.outputs.release == 'yes'
+      - name: A release's engine knows its version, and any other knows none
         shell: bash
         run: |
-          "$(command -v python3 || command -v python)" scripts/engine_release.py engine/target/${{ matrix.target }}/release/${{ matrix.file }} "${{ steps.pin.outputs.version }}" npm
+          "$(command -v python3 || command -v python)" scripts/engine_release.py engine/target/${{ matrix.target }}/release/${{ matrix.file }} "${{ steps.pin.outputs.release == 'yes' && steps.pin.outputs.version || 'none' }}" npm
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: npm-engine-${{ matrix.system }}
@@ -167,6 +167,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.5.0
+          no-cache: ${{ env.KEEPS_CACHES != 'true' }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: npm-packages

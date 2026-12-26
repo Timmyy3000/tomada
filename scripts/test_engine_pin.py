@@ -104,6 +104,7 @@ class Workflows(unittest.TestCase):
             text = self.read(name)
             self.assertIn("scripts/engine_pin.py", text, name)
             self.assertNotIn("engineCommit", text, name)
+            self.assertIn("|| 'none' }}", text, name)
             for line in re.findall(r"TOMADA_RELEASE: (.+)", text):
                 self.assertRegex(line, r"^\$\{\{ steps\.pin\.outputs\.release == 'yes' && format\('tomada-release:", name)
 
@@ -116,6 +117,8 @@ class Workflows(unittest.TestCase):
             for step in steps:
                 if "actions/cache/save@" in step:
                     self.assertIn("env.KEEPS_CACHES == 'true'", step, name)
+                if "oven-sh/setup-bun@" in step:
+                    self.assertIn("no-cache: ${{ env.KEEPS_CACHES != 'true' }}", step, name)
                 if "Swatinem/rust-cache@" in step:
                     self.assertIn("save-if: ${{ env.KEEPS_CACHES == 'true' }}", step, name)
 

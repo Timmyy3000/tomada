@@ -73,9 +73,8 @@ jobs:
         with:
           path: ~/tomada-engine/tomada-mcp
           key: ${{ steps.engine.outputs.cache-primary-key }}
-      - name: The engine knows its version
-        if: steps.pin.outputs.release == 'yes'
-        run: python3 ../scripts/engine_release.py ~/tomada-engine/tomada-mcp "${{ steps.pin.outputs.version }}" app
+      - name: A release's engine knows its version, and any other knows none
+        run: python3 ../scripts/engine_release.py ~/tomada-engine/tomada-mcp "${{ steps.pin.outputs.release == 'yes' && steps.pin.outputs.version || 'none' }}" app
       - name: The programs beside the app
         run: |
           mkdir -p src-tauri/binaries
@@ -88,6 +87,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.5.0
+          no-cache: ${{ env.KEEPS_CACHES != 'true' }}
       - run: bun install --frozen-lockfile
       - name: Install the app's Rust toolchain
         run: |
