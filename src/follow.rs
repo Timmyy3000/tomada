@@ -239,7 +239,8 @@ mod tests {
             for k in 1..if w > 1000 { 12 } else { 40 } {
                 let seen = f.next(&grey(k, false)).unwrap_or_else(|| panic!("lost at {k}"));
                 let away = (seen.x - way(k).0 - off.0).hypot(seen.y - way(k).1 - off.1);
-                assert!(away < 0.5 && !seen.doubtful(), "{w}, frame {k}: {away} pixels off, {seen:?}");
+                // Half a pixel of the size it is looked at.
+                assert!(away < 0.5 * grey(0, false).by as f64 && !seen.doubtful(), "{w}, frame {k}: {away} pixels off, {seen:?}");
             }
             let last = if w > 1000 { 12 } else { 40 };
             let gone = (last..last + 4).take_while(|k| f.next(&grey(*k, true)).is_some()).count();

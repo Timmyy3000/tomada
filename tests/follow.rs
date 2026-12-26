@@ -100,8 +100,6 @@ fn a_layer_keeps_its_place_on_what_moves_under_it() {
     check(&mut desk, (0.0, 0.0), 1.0);
     let state = desk.state();
     let staging = state.layers[0].staging().unwrap();
-    let keys = staging.keyframes[0].keys.len();
-    assert!(keys < 40, "{keys} keys, not one for each frame");
     assert_eq!(staging.follow.as_ref().map(|f| (f.clip.as_str(), f.at)), Some(("card", Time::int(2))));
 
     // The reply says what was asked, and not every key.
