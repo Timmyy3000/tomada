@@ -84,6 +84,35 @@ if (part === "shot") {
     check("it showed how far it was, on the way up", seen.length > 5 && seen.every((x, i) => !i || x > seen[i - 1])); check("nothing of it stays", !/\d%/.test(end)); check("a refused step says why in a sentence", /Blender is not here yet/.test(end) && !/\{"error"/.test(end)); check("the shot is there", fs.existsSync(`${T}\\shots`), fs.existsSync(`${T}\\shots`) ? fs.readdirSync(`${T}\\shots`).join(" ") : "");
   });
 }
+/** A model of one triangle in two materials, the second without a name. */
+function model() {
+  const part = (material) => ({ attributes: { POSITION: 0 }, material }), json = JSON.stringify({ asset: { version: "2.0" }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }], meshes: [{ primitives: [part(0), part(1)] }], materials: [{ name: "Body", doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [1, 0, 0, 1], metallicFactor: 0 } }, { doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [0, 0, 1, 1], metallicFactor: 0 } }], accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0] }], bufferViews: [{ buffer: 0, byteLength: 36 }], buffers: [{ byteLength: 36 }] });
+  const text = Buffer.from(json.padEnd(Math.ceil(json.length / 4) * 4)), head = Buffer.alloc(20), mid = Buffer.alloc(8), bin = Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer);
+  [0x46546c67, 2, 28 + text.length + 36, text.length, 0x4e4f534a].forEach((v, i) => head.writeUInt32LE(v, i * 4)); mid.writeUInt32LE(36, 0); mid.writeUInt32LE(0x004e4942, 4); return Buffer.concat([head, text, mid, bin]);
+}
+if (part === "scene") {
+  const now = async () => { const [s] = await outside(["project_status", { project: P, detail: "full" }]); return s.state.layers.find((l) => l.id === "ad").scene.parts; };
+  let media;
+  await step("made", async () => {
+    fs.writeFileSync(`${T}\\thing.glb`, model());
+    const [s] = await outside(["project_status", { project: P, detail: "full" }], ["asset_import", { project: P, path: "thing.glb", kind: "model" }], ["edit_apply", (o) => ({ project: P, expected_revision: o[0].head_revision, label: "A screen in a scene", ops: [
+      { op: "set_scene", layer: "ad", scene: { camera: { eye: [0.6, 0.7, 3.2], at: [0, 0.45, 0] }, ground: { kind: "table" }, parts: { screen: { shape: "box", size: [1.6, 0.9, 0.12], glow: 1, video: { media: o[0].media.find((m) => m.name === "Pier.mp4").hash } }, cup: { shape: "cylinder", size: [0.3, 0.4, 0.3], at: [1.1, 0, 0.4], color: "#1d4ed8" }, thing: { model: o[1].hash, at: [-1.1, 0, 0.3], scale: 0.6 } } } },
+      { op: "set_layer", layer: "ad", start: 0, duration: 6 }] })]);
+    media = Object.fromEntries(s.media.map((m) => [m.name, m.hash]));
+    const bar = p.locator('[data-layer-bar][data-name="Ad"]').first(); await bar.waitFor(); await sleep(20000); await bar.click(); await p.getByRole("tab", { name: "Properties" }).first().click(); await sleep(1500); await shot("closed");
+    console.log("PROPERTIES", (await words(p.locator("aside[aria-label='Right panels']"))).slice(0, 700));
+  });
+  const list = p.getByRole("list", { name: "In the scene" }), line = (n) => list.getByRole("button", { name: n, exact: false }).first();
+  await step("video", async () => {
+    await line("Screen").click(); await sleep(500); await shot("screen"); await list.getByRole("button", { name: /Video on Screen/ }).click(); await sleep(500); await shot("choose");
+    await p.getByRole("option", { name: "Sunset.mp4" }).click(); await sleep(20000); await shot("other-video"); const v = (await now()).screen.video; console.log("PAGE video", JSON.stringify(v)); check("the other video is on the screen", v.media === media["Sunset.mp4"]);
+  });
+  await step("colours", async () => {
+    await line("Cup").click(); const cup = list.getByRole("textbox", { name: "Colour of Cup" }); await cup.fill("ff8800"); await cup.press("Enter"); await sleep(4000); check("the cup is orange", (await now()).cup.color === "#ff8800");
+    await line("Thing").click(); const one = list.getByRole("textbox", { name: "Colour of Material 1" }); await one.waitFor(); await shot("model"); await one.fill("00ff00"); await one.press("Enter"); await sleep(15000); await shot("coloured"); const t = (await now()).thing; console.log("PAGE thing", JSON.stringify(t.materials)); check("one material is green, and only that", t.materials["material-1"].color === "#00ff00" && !t.color && !t.materials.Body);
+    await p.evaluate(() => document.activeElement?.blur()); await p.keyboard.press("Control+z"); await sleep(4000); check("one undo takes it back", !(await now()).thing.materials?.["material-1"]);
+  });
+}
 if (part === "settings") {
   const nav = () => p.getByRole("navigation", { name: "Settings pages" });
   for (const theme of ["Dark", "Light"]) {
