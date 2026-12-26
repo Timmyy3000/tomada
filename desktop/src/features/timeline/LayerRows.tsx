@@ -345,7 +345,7 @@ const Bar = memo(function Bar({ bar, keys, tied, by, part, opened, ppf, fps, hea
       () => setHeld(null),
     );
   };
-  const what = `${picking ? "Pick " : ""}${bar.label}, ${bar.layers.length === 1 ? said(whatMainly(bar.layers)) : `${bar.layers.length} layers`}, ${formatCompact(bar.start, fps)} to ${formatCompact(bar.end, fps)}${hidden === true ? ", hidden" : ""}${locked === true ? ", locked" : ""}${keys ? ", animated" : ""}${tiedTo(bar.layers, lost)}`;
+  const what = `${picking ? "Pick " : ""}${bar.label}, ${bar.layers.length === 1 ? said(whatMainly(bar.layers)) : `${bar.layers.length} layers`}, ${formatCompact(bar.start, fps)} to ${formatCompact(bar.end, fps)}${hidden === true ? ", hidden" : ""}${locked === true ? ", locked" : ""}${keys ? ", animated" : ""}${tiedTo(bar.layers, tied, lost)}`;
   return (
     <div
       className={css.bar}

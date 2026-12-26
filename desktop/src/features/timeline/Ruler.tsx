@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useSyncExternalStore, type CSSProperties, type HTMLAttributes, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { beginItemDrag } from "../../app/dnd/itemDrag";
 import { formatCompact, formatRuler } from "../../domain/time";
-import { useEditor, useEditorApi } from "../../state/store";
+import { useEditor } from "../../state/store";
 import { RULER_HEIGHT, rulerSteps, tickLabelLeft, timeToX } from "./timelineMath";
 import type { Moment } from "../../domain/moments";
 import { covered, MomentList, MomentMarks, momentPlaces } from "./Moments";
@@ -93,7 +93,6 @@ export function RulerBand({
   onPlayheadPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
   children: ReactNode;
 }) {
-  const api = useEditorApi();
   const steps = rulerSteps(ppf * fps, fps);
   const majorTicks: number[] = [];
   // One path for all the small marks: a view can have hundreds, and each on a whole pixel, as the browser puts a box.
@@ -111,13 +110,6 @@ export function RulerBand({
   const says = (sec: number) => (steps.major < 1 ? clock(Math.round(sec * fps), fps) : formatRuler(Math.round(sec * fps), fps));
   const labelWidth = Math.ceil(says(endSec).length * 6.4);
   const named = useMemo(() => (empty ? [] : momentPlaces(moments ?? [], ppf, steps.major * perSec, labelWidth)), [empty, moments, ppf, steps.major, perSec, labelWidth]);
-  /** On a name it goes to that time exactly; the drag goes on from there. */
-  const press = (e: ReactPointerEvent<HTMLDivElement>) => {
-    onRulerPointerDown(e);
-    const id = (e.target as Element).closest<HTMLElement>("[data-moment]")?.dataset.moment;
-    const at = moments?.find((m) => m.id === id)?.at;
-    if (at !== undefined && e.button === 0 && !e.shiftKey && !api.getState().picking) api.getState().seek(at);
-  };
   return (
     <div className={styles.rulerBand} data-ruler-band data-empty={empty || undefined}>
       <div className={styles.rulerCover} style={{ width: heads }} aria-hidden />
@@ -125,7 +117,7 @@ export function RulerBand({
         className={styles.ruler}
         data-time-area
         style={{ left: heads, width }}
-        onPointerDown={press}
+        onPointerDown={onRulerPointerDown}
         aria-hidden
       >
         <svg className={styles.minor} width={width} height={24}>

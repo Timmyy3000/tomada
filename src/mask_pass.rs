@@ -3,6 +3,7 @@
 
 use wgpu::{BindGroup, BindGroupLayout, Buffer, RenderPipeline, TextureFormat, TextureView};
 
+use crate::contract::Blend;
 use crate::mask::Image;
 use crate::render::{blur_radius, gaussian};
 
@@ -158,6 +159,29 @@ impl Onto {
             Onto::Alone => (TextureFormat::Rgba16Float, None),
             Onto::Group => (TextureFormat::Rgba16Float, Some(wgpu::BlendState { color: part(One, OneMinusSrcAlpha), alpha: part(One, OneMinusSrcAlpha) })),
         };
+        laid(device, layout, shader, (vertex, entry), format, blend)
+    }
+}
+
+/// How a finished layer with a blend of its own is laid down: on the picture,
+/// or on the `deep` canvas of a group, which keeps an alpha.
+pub fn blended(how: Blend, deep: bool, device: &wgpu::Device, layout: &BindGroupLayout, shader: &wgpu::ShaderModule, entry: &str) -> RenderPipeline {
+    use wgpu::BlendFactor::{Dst, One, OneMinusSrc, OneMinusSrcAlpha, Zero};
+    let part = |src_factor, dst_factor| wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add };
+    // The layer's colour comes multiplied by its alpha.
+    let color = match how {
+        Blend::Normal => part(One, OneMinusSrcAlpha),
+        Blend::Add => part(One, One),
+        Blend::Screen => part(One, OneMinusSrc),
+        Blend::Multiply => part(Dst, OneMinusSrcAlpha),
+    };
+    // Light over an empty part of a group's canvas is there; ink that darkens nothing is not.
+    let alpha = if deep && how != Blend::Multiply { part(One, OneMinusSrcAlpha) } else { part(Zero, One) };
+    let format = if deep { TextureFormat::Rgba16Float } else { TextureFormat::Rgba8Unorm };
+    laid(device, layout, shader, ("vs_full", entry), format, Some(wgpu::BlendState { color, alpha }))
+}
+
+fn laid(device: &wgpu::Device, layout: &BindGroupLayout, shader: &wgpu::ShaderModule, (vertex, entry): (&str, &str), format: TextureFormat, blend: Option<wgpu::BlendState>) -> RenderPipeline {
         let whole = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(entry), bind_group_layouts: &[layout], push_constant_ranges: &[] });
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(entry),
@@ -175,7 +199,6 @@ impl Onto {
             multiview: None,
             cache: None,
         })
-    }
 }
 
 /// What a frame lends the passes: its textures and buffers.

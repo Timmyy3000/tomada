@@ -1093,6 +1093,12 @@ it("puts moments on the ruler, says when one is lost, and goes to one on a press
   expect(screen.getByText(/has lost the word “today”/, { selector: "p" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /^Today, text/ })).toHaveAccessibleName(/tied to sale, which is lost/);
   expect(within(screen.getByRole("list", { name: "Moments" })).getAllByRole("listitem")).toHaveLength(2);
-  fireEvent.pointerDown(mark("boom"), { button: 0 });
+  fireEvent.pointerDown(mark("boom"), { button: 0, clientX: 300 });
   expect(store.getState().frame).toBe(30);
+  // A hand that trembles stays there; a drag goes on.
+  fireEvent.pointerMove(window, { clientX: 301 });
+  expect(store.getState().frame).toBe(30);
+  fireEvent.pointerMove(window, { clientX: 400 });
+  expect(store.getState().frame).not.toBe(30);
+  fireEvent.pointerUp(window);
 });

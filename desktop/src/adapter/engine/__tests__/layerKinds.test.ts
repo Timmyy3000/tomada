@@ -118,6 +118,47 @@ it("shows an agent's work on what is in a scene, and says what became of a momen
 });
 
 it("opens a film with values of a shape it doesn't know", () => {
-  for (const raw of [{ ...scene, scene: { parts: { a: null, b: { shape: { box: 1 } } } } }, { ...sparks, effects: [{ id: "x" }] }, { id: "k", kind: null, text: "Hi" }, { ...scene, scene: null }, { ...sparks, blend: "soft_light" }]) expect(() => one(raw)).not.toThrow();
-  expect(momentsOf([{ id: "a", at: "1", follows: "beat" }, { id: "b" }] as never, FPS, () => undefined)).toEqual([{ id: "a", at: 30 }]);
+  for (const raw of [{ ...scene, scene: { parts: { a: null, b: { shape: { box: 1 } } } } }, { ...sparks, effects: [{ id: "x" }] }, { id: "k", kind: null, text: "Hi" }, { ...scene, scene: null }, { ...sparks, blend: "soft_light" }, { ...sparks, effects: [null] }, { ...scene, keyframes: [{ keys: [] }, { property: "scene", param: { a: 1 }, keys: [{ at: "0" }, { at: "1" }] }] }]) expect(() => one(raw)).not.toThrow();
+  expect(momentsOf([{ id: "a", at: "1", follows: "beat" }, { id: "b" }, { id: "c", at: null }, { id: "a", at: "1", follows: { word: null } }] as never, FPS, () => undefined)).toEqual([{ id: "a", at: 30 }, { id: "a", at: 30 }]);
+});
+
+const ctxOf = (raws: object[], groups: Parameters<typeof layerGroupsOf>[0], more: Partial<Sequence>) => {
+  const layerGroups = layerGroupsOf(groups, FPS);
+  return { seq: film(raws, { layerGroups, layers: layersOf(raws, FPS, 900, layerGroups), ...more }), fps: FPS, groupsClips: true, clips: new Map([["voice", { id: "voice", start: "0", duration: "9", source_in: "0", stream: "audio", track: 0 }]]), state: { layers: raws, layer_groups: groups } } as unknown as Parameters<typeof toEngineOps>[1];
+};
+const plan = () => ({ taken: new Set<string>(), local: new Map(), pictureFor: new Map(), rows: new Map() });
+const voice = (group?: string) => ({ id: "voice", trackId: "A1", start: 0, duration: 270, sourceIn: 0, ...(group ? { group } : {}) }) as unknown as Sequence["clips"][number];
+const said = [{ id: "boom", at: 60, follows: "the word “go”", clip: "voice" }];
+const headline = (group?: string) => ({ id: "t", kind: "text", text: "Hi", x: 0, y: 0, start: "2", duration: "3", start_on: on, ...(group ? { group } : {}), keyframes: [{ property: "opacity", keys: [{ at: "0", value: 0 }, { at: "1/2", value: 1, on: { moment: "boom", offset: "1/2" } }] }] });
+
+it("leaves the distance alone where the clip of the moment moves as far in the same edit", () => {
+  const ctx = ctxOf([headline()], [], { clips: [voice()], moments: said });
+  const shift = { type: "layers" as const, ids: ["t"], act: { do: "shift" as const, by: 30 } };
+  const both = toEngineOps({ type: "batch", ops: [{ type: "move", clipIds: ["voice"], delta: 30 }, shift] }, ctx, plan());
+  expect(both.filter((o) => o.op === "set_keyframes")).toEqual([]);
+  // The layer alone, or a clip that goes elsewhere: at the new distance.
+  expect(toEngineOps(shift, ctx, plan()).at(-1)).toMatchObject({ op: "set_keyframes", keys: [{}, { on: { offset: "3/2" } }] });
+  expect(toEngineOps({ type: "batch", ops: [{ type: "move", clipIds: ["voice"], delta: 60 }, shift] }, ctx, plan()).at(-1)).toMatchObject({ op: "set_keyframes", keys: [{}, { on: { offset: "3/2" } }] });
+});
+
+it("moves a group with clips, its own keys too, and only once when it goes round others", () => {
+  const groups = [{ group: "g", keyframes: [{ property: "opacity" as const, keys: [{ at: "2", value: 0, on }, { at: "3", value: 1 }] }] }];
+  const own = { op: "set_group", group: "g", keyframes: [{ property: "opacity", keys: [{ at: "3", value: 0, on: { moment: "boom", offset: "1" } }, { at: "4", value: 1 }] }] };
+  const outside = ctxOf([headline("g")], groups, { clips: [voice()], moments: said });
+  const moved = [{ op: "move_group", group: "g", delta_frames: 30 }, { op: "set_layer", layer: "t", start: "3" }, { op: "set_keyframes", layer: "t" }, own];
+  expect(toEngineOps({ type: "moveGroup", path: "g", delta: 30 }, outside, plan())).toMatchObject(moved);
+  const round = toEngineOps({ type: "batch", ops: [{ type: "moveGroup", path: "g", delta: 900 }, { type: "moveGroup", path: "g", delta: -870 }] }, outside, plan());
+  expect(round).toMatchObject([{ op: "move_group", delta_frames: 900 }, { op: "move_group", delta_frames: -870 }, ...moved.slice(1)]);
+  // The voice is in it: the word goes along, and all that hangs on it.
+  expect(toEngineOps({ type: "moveGroup", path: "g", delta: 30 }, ctxOf([headline("g")], groups, { clips: [voice("g")], moments: said }), plan())).toEqual([{ op: "move_group", group: "g", delta_frames: 30 }]);
+});
+
+it("trims a group's start with the keys that hang on a moment", () => {
+  const ctx = ctxOf([headline("g")], [{ group: "g" }], { moments: said });
+  expect(toEngineOps({ type: "layers", ids: ["t"], group: "g", act: { do: "trim", edge: "start", by: 30 } }, ctx, plan())).toMatchObject([{ op: "trim_group", edge: "start", to: "3" }, { op: "set_keyframes", keys: [{ at: "0" }, { at: "1/2", on: { offset: "3/2" } }] }]);
+});
+
+it("counts from the film's start for a layer that can go no further", () => {
+  const raw: RawLayer = { id: "t", kind: "vector", x: 0, y: 0, scale: 1, start: "41/100", duration: "3", keyframes: [{ property: "opacity", keys: [{ at: "1", value: 1, on }] }] };
+  expect(layerOps({ id: "t", patch: { shift: -13 } }, raw, FPS)).toMatchObject([{ op: "set_layer", start: "0" }, { op: "set_keyframes", keys: [{ at: "1", on: { offset: "-41/100" } }] }]);
 });

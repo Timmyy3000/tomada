@@ -43,6 +43,35 @@ A counter that ticks from 001 to 003 is three text layers in one place, one afte
 - A layer has one time on screen. A motion can still carry `start` and `duration`, and the layer then follows those. `set_layer` with `start` or `duration` makes that time the layer's own; from then on the motion's clock is the layer's. A motion given with a `start` all the same begins that long after the layer appears, a `start` that is the layer's own changes nothing, and a `duration` of its own is left out; `notes` in the reply say which it was.
 - The timeline ends with its last clip or its last layer that has a duration of its own, whichever is later. A film can be graphics alone. A layer without a duration, or with one only in its motion, does not make the timeline longer.
 
+## Following a point
+
+`follow` in `set_layer` makes a layer stick to a point of a clip's picture (contract 0.63.0):
+
+```json
+{ "op": "set_layer", "layer": "label", "follow": { "clip": "train", "x": 910, "y": 420, "at": 3 } }
+```
+
+- `x` and `y` are canvas pixels from the top left, as in the frame at `at`, in timeline seconds. The layer keeps the distance to the point that it has there, so place it first, in an edit before. `follow` goes in an edit of its own.
+- **Take a point with something to go by:** a corner, an edge, a pattern, writing. What is followed is the piece of picture round it, about 40 pixels where the picture is 960 wide. A larger video is looked at in that size, so in one 1920 wide the place is right to about a pixel. Of something smaller than that piece, what lies behind it counts too, and can hold the point back. A plain place is refused. On a pattern that repeats evenly, such as a fence or stripes, it can jump to the next one: take a point beside it.
+- **It is measured once,** on the processor, for the time both are on screen, and stored as `position` keys, as few as keep within a third of a pixel. Preview and export draw them like any keys, they can be corrected by hand, and one undo takes them back. `follow` in the state says what they were measured from.
+- **The note in the reply says** from when to when it held, when the point was lost, from where on the layer stands still, and from when it no longer looks as it did at first: look at frames from there on. Things that turn, change shape or go behind others are lost sooner.
+- **It does not follow the edit.** When the clip is later moved, trimmed, sped up or framed anew, or the layer's own `start` changes, the keys stay as they are. Then take them off with `clear_keyframes`, put the layer where it belongs in one frame, and send `follow` again. With keys still there, it keeps the distance they give it at `at`.
+- The place is followed, not the turn or the size.
+- At most 3600 frames of the video.
+
+## How it lies on what is below
+
+`blend` in `set_layer` says how a text or vector layer and the picture below it come together, once the layer is drawn whole, with its effects and its opacity (contract 0.63.0):
+
+| `blend` | |
+| --- | --- |
+| `normal` | It covers what is below. The default. |
+| `add` | Its light is added: sparks, fire, glow. Black is nothing. |
+| `screen` | Added without ever passing white: softer, for haze and light over a bright picture. |
+| `multiply` | It darkens what is below, as ink does: shadows, paper, stains. White is nothing. |
+
+It works on the colours as they are stored, as in other editors. In a group with an effect, a layer blends with what is below it in that group, and not with the film under the group: `multiply` over an empty part of it shows nothing. So does one in a group with a `shutter`, while keys move the group. When a group with a blended layer fades, each thing in it fades by itself, and goes on blending with the film. Clips and groups have no blend of their own yet.
+
 ## Between the clips
 
 Text and vector layers are drawn over every clip. `below_track` puts one lower: below the clips on that video track and every track above it, and over the clips on the tracks under it. Large words over the background and behind a clip:

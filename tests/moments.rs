@@ -577,6 +577,38 @@ fn a_place_stays_with_its_clip_when_another_plays_it_too_and_a_later_clip_needs_
     assert_eq!(f.layer("title").0, t(WORD.0, WORD.1));
 }
 
+#[test]
+fn a_take_in_one_piece_is_found_there_while_another_plays_the_old_one() {
+    let mut f = Film::explosion("pieces");
+    // The word is in the second piece, and the first goes on playing the old file.
+    f.edit(json!([{ "op": "split_clip", "id": "voice", "at": "3/2", "new_id": "rest" }]));
+    f.lands(t(WORD.0, WORD.1));
+    let slower = f.take("slower.wav", SLOWER, true);
+    let place = |duration: &str| json!([{ "op": "remove_clip", "id": "rest" }, { "op": "add_clip", "id": "rest", "media": slower, "stream": "audio", "track": 0, "start": "3/2", "source_in": "1/2", "duration": duration }]);
+    // As long as a shorter take was, it ends before the word: that is said, and where the word is.
+    let notes = f.edit(place("1"));
+    assert!(notes.iter().any(|n| n.contains("is lost") && n.contains("is said at 2.080 s") && n.contains("trim_clip")), "{notes:?}");
+    f.edit(json!([{ "op": "trim_clip", "id": "rest", "edge": "end", "to": 5 }]));
+    f.lands(t(LATER.0, LATER.1));
+    f.replays();
+}
+
+#[test]
+fn a_place_in_a_picture_that_is_made_again_stays() {
+    let mut f = Film::explosion("again");
+    assert!(Command::new("ffmpeg").current_dir(&f.root.0).args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=64x36:rate=25:duration=5", "-c:v", "ffv1", "blue.mkv"]).status().unwrap().success());
+    let blue = f.import("blue.mkv");
+    f.edit(json!([{ "op": "set_moment", "id": "turn", "clip": "shot", "source": 4 }, { "op": "set_moment", "id": "late", "clip": "shot", "source": 6 }]));
+    let hash = f.hash();
+    let notes = f.edit(json!([{ "op": "remove_clip", "id": "shot" }, { "op": "add_clip", "id": "shot", "media": blue, "stream": "video", "track": 0, "start": 1, "duration": 5 }]));
+    assert!(notes.iter().any(|n| n.contains("\"turn\" stays at 4 s of clip \"shot\"")), "{notes:?}");
+    assert_eq!((f.moment("turn").at, f.moment("turn").lost), (Time::int(5), false));
+    assert!(f.moment("late").lost && notes.iter().any(|n| n.contains("\"late\" is lost")), "{notes:?}");
+    f.replays();
+    f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
+    assert_eq!(f.hash(), hash);
+}
+
 /// `replace_media` is a take in the place of another: what hangs on the word finds it there.
 #[test]
 fn another_take_in_the_same_clip_takes_everything_along() {
