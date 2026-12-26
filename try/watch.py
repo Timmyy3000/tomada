@@ -201,7 +201,7 @@ for name in ("Moves", "Other"):
     f = name + ".toma"
     e.call("project_create", f, width=1280, height=720, frame_rate="30")
     m = e.call("media_import", f, path="media/moves.mp4")["hash"]
-    e.edit(f, {"op": "add_clip", "id": "moves", "media": m, "track": "V1", "start": 0, "source_start": 0, "duration": 40})
+    e.edit(f, {"op": "add_clip", "id": "moves", "media": m, "stream": "video", "track": 0, "start": 0, "source_in": 0, "duration": 40, "sound": True})
 FILM, OTHER = f"{FILMS}/Moves.toma", f"{FILMS}/Other.toma"
 say("films made")
 
