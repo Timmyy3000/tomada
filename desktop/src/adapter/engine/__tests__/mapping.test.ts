@@ -275,6 +275,26 @@ describe("UI edits -> engine ops", () => {
     expect(whole({ outline: 6 })).toEqual({ weight: 600, size: 72, position: "bottom", background: "none", outline_width: 6 });
   });
 
+  it("keeps a look, a place of its own and the words' times, which the app doesn't write itself", () => {
+    const own = { size: 90, position: { x: 960, y: 800 }, look: "pop" as const, highlight: "#ff8800" };
+    const c = { ...ctx([], { captions: { cues: [{ id: "q1", start: "1/3", end: "2", text: "Here we go", words: ["0", "1/5", "13/25"], style: { look: "box" } }], style: own } }), spokenWord: true };
+    const track = c.seq.captions!;
+    expect(track.style).toMatchObject(own);
+    // From the first frame that begins when it is spoken: at 10, 16 and 25.6 of them.
+    expect(track.cues[0]).toMatchObject({ start: 10, words: [0, 6, 16], style: { look: "box" } });
+    // Sent back whole: the engine has the times of a cue it knows, finer than here.
+    const back = (toEngineOps({ type: "setCaptions", captions: { ...track, cues: [...track.cues, { id: "new", start: 90, end: 120, text: "And stop", words: [0, 40] }] } }, { ...c, cues: [{ id: "q1", start: "1/3", end: "2", text: "Here we go" }] })[0] as unknown as { captions: { cues: object[]; style: object } }).captions;
+    expect(back.style).toMatchObject(own);
+    expect(back.cues[0]).toEqual({ id: "q1", start: "1/3", end: "2", text: "Here we go", style: { look: "box" } });
+    // One made here from speech brings its own, each while it is there.
+    expect(back.cues[1]).toMatchObject({ id: "new", words: ["0", "29/30"] });
+    expect(toEngineOps({ type: "captionStyle", patch: { look: "color", highlight: "#00ff00" } }, c)).toEqual([{ op: "set_caption_style", look: "color", highlight: "#00ff00" }]);
+    // Off for all is as it began; off for one says so over the others.
+    expect(toEngineOps({ type: "captionStyle", patch: { look: "none" } }, c)).toEqual([{ op: "set_caption_style", look: null }]);
+    expect(toEngineOps({ type: "captionStyle", cueId: "q1", patch: { look: "none" } }, c)).toEqual([{ op: "set_caption_style", cue: "q1", look: "none" }]);
+    expect(toEngineOps({ type: "captionStyle", patch: { position: "top" } }, c)).toEqual([{ op: "set_caption_style", position: "top" }]);
+  });
+
   it("leaves out a cue style with no field left in set_captions, which the engine refuses", () => {
     const captions = { id: "cc", style: { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none", color: "#ffffff", outlineColor: "#000000", outline: 0 }, cues: [{ id: "q1", start: 0, end: 30, text: "Hi.", style: { font: "DM Sans" } }] } as const;
     const [op] = toEngineOps({ type: "setCaptions", captions: { ...captions, cues: [...captions.cues] } }, ctx([]));
@@ -297,8 +317,8 @@ describe("UI edits -> engine ops", () => {
     expect(seq.captions).toEqual({
       id: "cc",
       cues: [
-        { id: "q1", start: 30, end: 74, text: "Welcome back.", heard: "Welcome back" },
-        { id: "q2", start: 76, end: 120, text: "Two", style: { position: "top", font: M } },
+        { id: "q1", start: 30, end: 74, text: "Welcome back.", heard: "Welcome back", words: [0, 27] },
+        { id: "q2", start: 76, end: 120, text: "Two", words: [0], style: { position: "top", font: M } },
       ],
       style: { font: "DM Sans", weight: 600, size: 64, position: "bottom", background: "box", color: "#ffffff", outlineColor: "#000000", outline: 0 },
       hidden: true,

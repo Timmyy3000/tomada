@@ -18,6 +18,8 @@
 .place[data-position="bottom"] { align-items: flex-end; }
 .place[data-position="middle"] { align-items: center; }
 .place[data-position="top"] { align-items: flex-start; }
+/* From the top, and moved from there to its own place once it is measured. */
+.place[data-position="free"] { inset: 0 5%; align-items: flex-start; }
 .text {
   /* The engine's baseline is 0.925 × size below a line's top; DM Sans in a 1.25 line box has it at 0.966. */
   --cap-rise: 0.041em;

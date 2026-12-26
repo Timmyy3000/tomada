@@ -154,12 +154,16 @@ export interface EngineCaptionStyle {
   font?: string;
   weight?: 400 | 500 | 600 | 700;
   size?: number;
-  position?: "bottom" | "middle" | "top";
+  /** Or its middle in canvas pixels (0.72.0). */
+  position?: "bottom" | "middle" | "top" | { x: number; y: number };
   background?: "none" | "box";
   /** #rrggbb, and how far the outline reaches past the letters, in pixels (0.50.0). */
   color?: string;
   outline_color?: string;
   outline_width?: number;
+  /** How the spoken word shows, and its colour (0.72.0). */
+  look?: "none" | "color" | "box" | "pop";
+  highlight?: string;
 }
 
 /** set_caption_style's fields: null clears one, so the next level shows (0.36.1). */
@@ -175,6 +179,8 @@ export interface EngineCue {
   style?: EngineCaptionStyle;
   /** The group it is in, as a clip's (0.52.0). */
   group?: string;
+  /** When each word is spoken, in seconds from the start (0.72.0). */
+  words?: Time[];
 }
 
 export interface EngineCaptions {

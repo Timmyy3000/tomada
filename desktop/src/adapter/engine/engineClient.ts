@@ -631,6 +631,8 @@ export class EngineClient implements TomadaClient {
         return CAPTION_FONT;
       case "captionLook":
         return this.olderThan("0.50.0") ? CAPTION_LOOK : null;
+      case "spokenWord":
+        return this.olderThan("0.72.0") ? CAPTION_LOOK : null;
       case "layers":
       case "removeLayers":
         return this.layersTooOld();
@@ -900,7 +902,7 @@ export class EngineClient implements TomadaClient {
   private async applyEditNow(projectId: Id, op: EditOp, label?: string): Promise<EditResult> {
     const p = await this.require(projectId);
     const plan = newPlan(p);
-    const ops = toEngineOps(op, { ...p, cues: p.timeline.captions?.cues ?? [], keepsState: this.keepsState, keepsLinks: this.keepsLinks, setsSpeed: this.setsSpeed, groupsClips: this.groupsClips }, plan);
+    const ops = toEngineOps(op, { ...p, cues: p.timeline.captions?.cues ?? [], keepsState: this.keepsState, keepsLinks: this.keepsLinks, setsSpeed: this.setsSpeed, groupsClips: this.groupsClips, spokenWord: this.unsupported("spokenWord") === null }, plan);
     if (ops.length === 0) {
       if (plan.local.size === 0) return { sequence: structuredClone(p.seq), ...this.historyOf(p), changed: false };
       // Only session-held track settings changed: no engine revision, no undo step.

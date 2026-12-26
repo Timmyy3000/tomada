@@ -1,7 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { captionTrack } from "../../../domain/captions";
-import type { Sequence } from "../../../domain/types";
+import type { CaptionStyle, Sequence } from "../../../domain/types";
 import { CaptionOverlay, lineWidths } from "../CaptionOverlay";
 
 const seq = (captions: Sequence["captions"]) => ({ fps: 30, frame: { width: 1920, height: 1080 }, tracks: [], clips: [], captions }) as unknown as Sequence;
@@ -46,6 +46,58 @@ describe("Viewer caption (18C, 18F)", () => {
     rerender(<CaptionOverlay seq={seq(outlined)} frame={45} />);
     expect(text()).not.toHaveAttribute("data-outlined");
     expect(text().style.color).toBe("rgb(255, 212, 0)");
+  });
+
+  /** "One two" on one line, 10 px a character, in type of 100 px: the frame is as large as the page here. */
+  const laid = () => {
+    let at = 0;
+    vi.spyOn(window, "getComputedStyle").mockReturnValue({ lineHeight: "125px", fontSize: "100px", font: "" } as CSSStyleDeclaration);
+    vi.spyOn(document, "createRange").mockReturnValue({
+      selectNodeContents: () => (at = 0),
+      setStart: (_: Node, i: number) => (at = i),
+      setEnd() {},
+      getClientRects: () => [{ left: at * 10, right: at * 10 + 10, top: 0, bottom: 125 }],
+    } as unknown as Range);
+  };
+  const spoken = (style: Partial<CaptionStyle>) => seq({ ...track, style: { ...track.style, size: 100, ...style }, cues: [{ id: "q", start: 30, end: 90, text: "One two", words: [0, 30] }] });
+  const svg = () => screen.getByTestId("viewer-caption").querySelector("svg")!;
+  const said = (of: Element) => [...of.querySelectorAll("text")].map((t) => [t.textContent, t.closest("g[fill]")!.getAttribute("fill"), t.getAttribute("x")]);
+
+  it("shows the word that is spoken in its colour, and moves no other", () => {
+    laid();
+    const { rerender } = render(<CaptionOverlay seq={spoken({ look: "color" })} frame={30} />);
+    expect(said(svg())).toEqual([["two", "#ffffff", "40"], ["One", "#ffd60a", "0"]]);
+    rerender(<CaptionOverlay seq={spoken({ look: "color", highlight: "#00ff00" })} frame={60} />);
+    expect(said(svg())).toEqual([["One", "#ffffff", "0"], ["two", "#00ff00", "40"]]);
+    // Read out whole.
+    expect(screen.getByTestId("viewer-caption").firstElementChild!.firstChild!.textContent).toBe("One two");
+  });
+
+  it("puts a box behind the spoken word, with letters that can be read on it and no outline", () => {
+    laid();
+    render(<CaptionOverlay seq={spoken({ look: "box", outline: 5 })} frame={60} />);
+    const box = svg().querySelector("rect")!;
+    const got = ["x", "width", "height", "rx"].map((k) => Number(box.getAttribute(k)!));
+    [28, 54, 116, 16].forEach((v, i) => expect(got[i]).toBeCloseTo(v, 6));
+    expect(box).toHaveAttribute("fill", "#ffd60a");
+    expect(said(svg())).toEqual([["One", "#000000", "0"], ["One", "#ffffff", "0"], ["two", "#111111", "40"]]);
+  });
+
+  it("lets each word pop in as it is spoken, a little too large on its way", () => {
+    laid();
+    const { rerender } = render(<CaptionOverlay seq={spoken({ look: "pop" })} frame={59} />);
+    expect(said(svg())).toEqual([["One", "#ffffff", "0"]]);
+    const at = (frame: number) => {
+      rerender(<CaptionOverlay seq={spoken({ look: "pop" })} frame={frame} />);
+      const g = [...svg().querySelectorAll("g[transform]")].at(-1);
+      return g ? [Number(g.getAttribute("opacity")), Number(/scale\(([\d.]+)\)/.exec(g.getAttribute("transform")!)![1])] : null;
+    };
+    // As src/spoken.rs: the frame it comes on counts, a thirtieth of a second old.
+    expect(at(60)![0]).toBeCloseTo(1 / 30 / 0.08, 6);
+    expect(at(60)![1]).toBeCloseTo(0.5 + 0.5 * (1 + 3.2 * (-5 / 6) ** 3 + 2.2 * (5 / 6) ** 2), 6);
+    expect(at(62)![1]).toBeGreaterThan(1);
+    expect(at(65)).toBeNull();
+    expect(said(svg())).toEqual([["One", "#ffffff", "0"], ["two", "#ffffff", "40"]]);
   });
 
   it("uses a cue's own style over the track's, and nothing between cues or when hidden", () => {

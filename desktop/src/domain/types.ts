@@ -271,12 +271,16 @@ export interface Sequence {
   captions?: CaptionTrack;
 }
 
+/** How the word that is spoken shows: as all others, in a colour, on a box, or each word coming as it is spoken. */
+export type CaptionLook = "none" | "color" | "box" | "pop";
+
 /** How captions look; the track's style, and a cue's overrides of it (18F). Sizes in project pixels. */
 export interface CaptionStyle {
   font: string;
   weight: 400 | 500 | 600 | 700;
   size: number;
-  position: "bottom" | "middle" | "top";
+  /** A point is the caption's middle in the frame, kept away from its edges (domain/captions.ts). */
+  position: "bottom" | "middle" | "top" | Point;
   /** None draws the text with a shadow; Box puts it on a contrast backing. */
   background: "none" | "box";
   /** #rrggbb, as is the outline's. */
@@ -284,6 +288,10 @@ export interface CaptionStyle {
   outlineColor: string;
   /** How far the outline reaches out from the letters; 0 is none. */
   outline: number;
+  /** Absent is none. */
+  look?: CaptionLook;
+  /** #rrggbb: the spoken word, or the box behind it. Absent: see litOf. */
+  highlight?: string;
 }
 
 /** One caption: start inclusive, end exclusive, in project frames. */
@@ -298,6 +306,8 @@ export interface Cue {
   style?: Partial<CaptionStyle>;
   /** The group of the project it is in, as a clip's. */
   group?: string;
+  /** The frame each of its words is spoken from, counted from its start: as it was heard, or a guess by their length. */
+  words?: Frames[];
 }
 
 export interface CaptionTrack {
