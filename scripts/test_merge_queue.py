@@ -77,6 +77,9 @@ class World:
     def write(self, files):
         for name, text in files.items():
             path = self.work / name
+            if text is None:
+                path.unlink()
+                continue
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
         self.git("add", "-A")
@@ -279,6 +282,27 @@ class Trial(unittest.TestCase):
         self.assertEqual(w.next("docs/agent-guide.md"), "# Guide\n- effects\n- cutting\n- trouble\n- shots")
         changes = w.next("CHANGELOG.md").split("\n")
         self.assertEqual(sorted(l for l in changes if l.startswith("- ")), ["- An old line.", "- New: effects.", "- New: shots."])
+
+    def test_a_line_from_before_a_release_is_not_in_it(self):
+        w = self.world()
+        new = lambda t: t.replace("## Unreleased\n\n", "## Unreleased\n\n- New.\n")
+        double = lambda t: t.replace("## Unreleased\n\n", "## Unreleased\n\n- Newer.\n\n## Unreleased\n\n")
+        w.branch("before", {"CHANGELOG.md": new})
+        w.branch("double", {"CHANGELOG.md": double})
+        w.git("checkout", "-q", "--detach", "origin/next")
+        released = w.git("show", "HEAD:CHANGELOG.md").replace("## Unreleased", "## 0.9.0")
+        w.write({"CHANGELOG.md": released + "\n"}); w.git("commit", "-qm", "0.9.0"); w.git("push", "-q", "origin", "HEAD:refs/heads/next")
+        after = w.git("rev-parse", "HEAD")
+        w.branch("into", {"CHANGELOG.md": lambda t: t.replace("- An old line.", "- An old line.\n- Slipped in.")}, since=after)
+        w.branch("gone", {"CHANGELOG.md": None}, since=after)
+        w.run()
+        self.said(w, "LEFT OUT: into", "changes a released version")
+        self.said(w, "LEFT OUT: gone", "takes CHANGELOG.md away")
+        now = w.next("CHANGELOG.md")
+        top, below = now.split("## 0.9.0")
+        self.assertEqual(sorted(l for l in top.split("\n") if l.startswith("- ")), ["- New.", "- Newer."])
+        self.assertEqual(top.count("## Unreleased"), 1)
+        self.assertEqual(below.strip(), released.split("## 0.9.0")[1].strip())
 
     def test_only_what_was_read_goes_in(self):
         w = self.world()
@@ -642,7 +666,6 @@ class Changelog(unittest.TestCase):
         # A line that was changed or taken away, while it is still there.
         self.assertEqual(mq.changelog(self.BASE, self.BASE.replace("Two", "2"), other), other.replace("Two", "2"))
         self.assertEqual(mq.changelog(self.BASE, self.BASE.replace("- One.\n", ""), new), new.replace("- One.\n", ""))
-        self.assertEqual(mq.changelog(self.BASE, self.BASE.replace("Eight", "8"), other), other.replace("Eight", "8"))
 
     def test_a_line_like_another_stays_and_empty_lines_are_nothing(self):
         base = self.BASE.replace("- One.\n", "- One.\n  See docs.\n")
@@ -660,11 +683,58 @@ class Changelog(unittest.TestCase):
             with self.assertRaises(mq.Clash):
                 mq.changelog(self.BASE, self.BASE.replace("Two", "2"), after)
 
+    # `next` right after a release, and a line that is new on a branch.
+    RELEASED = "# Changelog\n\n## 0.9.0 (today)\n\nWhat it is.\n\n- One.\n- Two.\n\n## 0.8.0\n\n- Eight.\n"
+    NEW = "# Changelog\n\n## Unreleased\n\n- New.\n\n" + RELEASED[len("# Changelog\n\n"):]
+
+    def test_a_branch_with_a_heading_of_its_own(self):
+        # Put above the one that was there, before the release.
+        double = self.BASE.replace("## Unreleased\n\n", "## Unreleased\n\n- New.\n\n## Unreleased\n\n")
+        self.assertEqual(mq.changelog(self.BASE, double, self.RELEASED), self.NEW)
+        # The same when nobody else changed anything: one heading.
+        self.assertEqual(mq.changelog(self.BASE, double, self.BASE), self.BASE.replace("- One.", "- New.\n- One."))
+        # Below everything.
+        self.assertEqual(mq.changelog(self.RELEASED, self.RELEASED + "\n## Unreleased\n\n- New.\n", self.RELEASED), self.NEW)
+        # In the middle of a released version, where git puts it when it merges a release: which lines are whose, nobody knows.
+        with self.assertRaisesRegex(mq.Clash, "changes a released version"):
+            mq.changelog(self.RELEASED, self.RELEASED.replace("- One.\n", "## Unreleased\n\n- New.\n\n- One.\n"), self.RELEASED)
+
+    def test_a_branch_that_sits_right_already(self):
+        self.assertEqual(mq.changelog(self.RELEASED, self.NEW, self.RELEASED), self.NEW)
+        # Two of them, each with the heading, as `next` has none after a release.
+        both = mq.changelog(self.RELEASED, self.NEW.replace("New", "Newer"), self.NEW)
+        self.assertEqual(both.count("## Unreleased"), 1)
+        self.assertEqual(sorted(mq.parted(both)[1]), ["- New.", "- Newer."])
+        self.assertTrue(both.endswith(self.RELEASED[len("# Changelog\n\n"):]))
+        # A heading with nothing under it stays, and isn't one more.
+        empty = self.RELEASED.replace("## 0.9.0", "## Unreleased\n\n## 0.9.0")
+        self.assertEqual(mq.changelog(empty, self.NEW, empty), self.NEW)
+        self.assertEqual(mq.changelog(self.RELEASED, empty, self.RELEASED), self.RELEASED)
+        self.assertEqual(mq.changelog(empty, empty.replace("# Changelog", "# Changes"), empty), empty.replace("# Changelog", "# Changes"))
+
+    def test_a_released_version_stays_as_it_is(self):
+        moved = self.RELEASED.replace("Eight", "Eighth")
+        changes = {
+            "a line more": self.RELEASED.replace("- Two.\n", "- Two.\n- New.\n"),
+            "another word": self.RELEASED.replace("Eight", "8"),
+            "a line less": self.RELEASED.replace("- One.\n", ""),
+            "a version less": self.RELEASED[:self.RELEASED.index("## 0.8.0")],
+            "a version more": self.RELEASED.replace("## 0.9.0", "## 0.9.1\n\n- New.\n\n## 0.9.0"),
+            "another day": self.RELEASED.replace("today", "tomorrow"),
+        }
+        for what, text in changes.items():
+            # Also when nobody else changed the file, and git would take it as it is.
+            for ours in (self.RELEASED, self.NEW, moved):
+                with self.subTest(what), self.assertRaisesRegex(mq.Clash, "changes a released version"):
+                    mq.changelog(self.RELEASED, text, ours)
+        # What `next` did to one is kept, to the letter.
+        self.assertEqual(mq.changelog(self.RELEASED, self.NEW, moved + "\n\n"), self.NEW.replace("Eight", "Eighth") + "\n\n")
+
     def test_a_release_on_the_branch_itself(self):
         released = self.BASE.replace("## Unreleased\n\n", "## Unreleased\n\n## 0.9.0\n\n")
-        self.assertEqual(mq.changelog(self.BASE, released, self.BASE), released)
-        with self.assertRaises(mq.Clash):
-            mq.changelog(self.BASE, released, self.BASE.replace("One", "1"))
+        for ours in (self.BASE, self.BASE.replace("One", "1")):
+            with self.assertRaisesRegex(mq.Clash, "changes a released version"):
+                mq.changelog(self.BASE, released, ours)
 
 
 class Answers(unittest.TestCase):

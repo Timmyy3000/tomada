@@ -43,6 +43,7 @@ TOPICS = re.compile(r'"How-tos and trouble\. Topics: [^"]*"')
 # Made by a script from other files: whatever a branch has there is made anew.
 MADE = {"docs/agent-guide.md": "scripts/agent_guide.py"}
 CHANGES = "CHANGELOG.md"
+UNRELEASED = "## Unreleased"
 # Whose the merges are. Said here, so that no setting of the computer counts: everyone can read what is in a commit.
 NAME, ADDRESS = "Timmyy3000", "59262737+Timmyy3000@users.noreply.github.com"
 WHO = {"GIT_AUTHOR_NAME": NAME, "GIT_AUTHOR_EMAIL": ADDRESS, "GIT_COMMITTER_NAME": NAME, "GIT_COMMITTER_EMAIL": ADDRESS}
@@ -111,73 +112,64 @@ def open_in(folder, *commit):
     return [name.removeprefix(f"{commit[0]}:" if commit else "") for name in done.stdout.split("\0")[:-1]]
 
 
-def under(lines):
-    """Of each line of a changelog the heading it is under."""
-    out, heading = [], ""
-    for line in lines:
-        heading = line.strip() if line.startswith("## ") else heading
-        out.append(heading)
-    return out
+def parted(text):
+    """A changelog as its title, the lines that aren't released, wherever and under however many headings, and the released
+    versions as they are."""
+    title, news, released = [], [], []
+    at = title
+    for line in text.splitlines(keepends=True):
+        if line.startswith("## "):
+            at = released
+            if line.strip() == UNRELEASED:
+                news.append([])
+                at = news[-1]
+                continue
+        at.append(line)
+    news = [part for part in ("".join(lines).strip("\n") for lines in news) if part.strip()]
+    return "".join(title).strip("\n"), "\n".join(news).splitlines(), "".join(released)
 
 
 def changelog(base, theirs, ours):
-    """What a branch did to the changelog, done to ours. Its lines stay under the heading they were written under: "Unreleased"
-    can have become a version meanwhile, and what is new isn't in that one."""
-    if ours == base:
-        return theirs
-    base, theirs, out = (text.splitlines(keepends=True) for text in (base, theirs, ours))
-    heads, news = under(base), under(theirs)
+    """What a branch did to the changelog, done to ours. What it adds is unreleased, whatever was released meanwhile: it goes
+    under one heading, above the newest version. The released ones stay as they are in ours."""
+    (title_was, was, old), (title_theirs, wanted, theirs_old), (title, news, released) = map(parted, (base, theirs, ours))
+    if theirs_old.rstrip() != old.rstrip():
+        raise Clash(f"it changes a released version in {CHANGES}: those stay as they are, and what is new goes under \"{UNRELEASED}\" at the top")
+    if title_theirs != title_was:
+        if title != title_was:
+            raise Clash(f"it clashes in {CHANGES}, in its title")
+        title = title_theirs
+    news = wanted if news == was else added(was, wanted, news)
+    heading = news or any(line.strip() == UNRELEASED for line in ours.splitlines())
+    top = [title, *([UNRELEASED] if heading else []), *(["\n".join(news)] if news else [])]
+    return "\n\n".join(top) + ("\n\n" + released if released else "\n")
 
-    def section(heading):
-        """Where it begins and ends in ours."""
-        at = [i for i, line in enumerate(out) if line.strip() == heading] if heading else [0]
-        if not at and heading == "## Unreleased":
-            first = next((i for i, line in enumerate(out) if line.startswith("## ")), len(out))
-            out[first:first] = ["## Unreleased\n", "\n"]
-            at = [first]
-        if len(at) != 1:
-            raise Clash(f"it clashes in {CHANGES}, under {heading or 'its title'}")
-        return at[0], next((i for i in range(at[0] + 1, len(out)) if out[i].startswith("## ")), len(out))
 
-    for what, i1, i2, j1, j2 in difflib.SequenceMatcher(None, base, theirs, autojunk=False).get_opcodes():
-        old, new = base[i1:i2], theirs[j1:j2]
-        if what == "equal":
-            continue
-        if any(line.startswith("## ") for line in old + new) or len({*heads[i1:i2], *news[j1:j2]}) != 1:
-            raise Clash(f"it clashes in {CHANGES}: it changes its headings, and others changed it too")
-        begin, end = section((heads[i1:i2] + news[j1:j2])[0])
-        if not "".join(old + new).strip():
-            # Empty lines are no reason to keep anything out.
+def added(was, wanted, news):
+    """The unreleased lines of ours with what a branch did to them."""
+    out = list(news)
+    for what, i1, i2, j1, j2 in difflib.SequenceMatcher(None, was, wanted, autojunk=False).get_opcodes():
+        old, new = was[i1:i2], wanted[j1:j2]
+        # Empty lines are no reason to keep anything out.
+        if what == "equal" or not "".join(old + new).strip():
             continue
         if old:
-            found = [i for i in range(begin, end - len(old) + 1) if out[i:i + len(old)] == old]
+            found = [i for i in range(len(out) - len(old) + 1) if out[i:i + len(old)] == old]
             if len(found) != 1:
-                raise Clash(f"it clashes in {CHANGES}: it changes a line that isn't there as it was")
+                raise Clash(f"it clashes in {CHANGES}: it changes a line that isn't there as it was, or is released by now")
             out[found[0]:found[0] + len(old)] = new
             continue
         # The same on both sides is once. A line that is only like another one stays.
         same = [line for line in new if line.strip()]
-        if not same or any(out[i:i + len(same)] == same for i in range(begin, end)):
+        if any(out[i:i + len(same)] == same for i in range(len(out))):
             continue
         # After the line it came after, or else at the end.
-        before = next((line for line in reversed(theirs[:j1]) if line.strip()), None)
-        found = [i for i in range(begin, end) if out[i] == before]
-        if found:
-            at = found[0] + 1
-            if theirs[j1 - 1].strip() == "" and at < end and not out[at].strip():
-                at += 1
-        else:
-            at = end
-            while at > begin + 1 and not out[at - 1].strip():
-                at -= 1
-            new = "".join(new).strip("\n").splitlines(keepends=True)
-            new = [line if line.endswith("\n") else line + "\n" for line in new]
-            if at == begin + 1:
-                new = ["\n", *new]
-        if new and new[-1].strip() and at < len(out) and out[at].startswith("## "):
-            new = [*new, "\n"]
+        before = next((line for line in reversed(wanted[:j1]) if line.strip()), None)
+        at = 0 if before is None else out.index(before) + 1 if before in out else len(out)
+        if j1 and not wanted[j1 - 1].strip() and at < len(out) and not out[at].strip():
+            at += 1
         out[at:at] = new
-    return "".join(out)
+    return "\n".join(out).strip("\n").splitlines()
 
 
 class Repo:
@@ -259,6 +251,8 @@ class Repo:
         self.git("merge", "-q", "--no-ff", "--no-commit", mark.commit, ok=(0, 1))
         clashed = self.git("diff", "--name-only", "--diff-filter=U", "-z").split("\0")[:-1]
         was, theirs, ours = (self.at(c, CHANGES) for c in (base, mark.commit, onto))
+        if was and ours and not theirs:
+            raise Clash(f"it takes {CHANGES} away")
         if was and theirs and ours and theirs != was:
             (self.folder / CHANGES).write_bytes(changelog(was, theirs, ours).encode("utf-8", "surrogateescape"))
             clashed = [file for file in clashed if file != CHANGES]
