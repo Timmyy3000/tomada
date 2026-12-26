@@ -26,9 +26,12 @@ const at = async (s) => { await p.locator('[role=slider][aria-label="Playhead"]'
 const heading = (name, timeout = 60000) => p.getByRole("heading", { name }).waitFor({ timeout });
 const clip = (i) => p.locator("[data-clip-id]").nth(i);
 await sleep(5000);
+// What Tomada counts, said at the foot of its first page until OK.
+const band = p.getByRole("complementary", { name: /Tomada counts/ }), read = async () => { if (await band.count()) { console.log("BAND", await words(band)); await band.getByRole("button", { name: "OK" }).click(); await sleep(600); } else console.log("NO BAND"); };
+if (part !== "hand") await read();
 
 if (part === "hand") {
-  await sharp(); await sleep(1500); await shot("first", { files: btn("Choose files"), setup: btn("Set up"), help: btn("Help") }); console.log(await words());
+  await sharp(); await sleep(1500); await shot("first", { files: btn("Choose files"), setup: btn("Set up"), help: btn("Help"), band }); console.log(await words()); await read(); await shot("first-read", { files: btn("Choose files"), setup: btn("Set up") });
   await c.send("Emulation.clearDeviceMetricsOverride");
   await step("drag", async () => { file("try/drag.ps1"); await sleep(7000); });
   await sharp(); await sleep(2000); await shot("editor", { setup: btn("Set up the chat") }); console.log(await words());
