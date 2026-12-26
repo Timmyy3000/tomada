@@ -74,6 +74,29 @@ describe("Setting up the chat", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it.each([
+    ["claude", /^Claude/, "You can ignore its note about the PATH.", true],
+    ["codex", /^Codex/, "“Start Codex now?” needs no answer.", false],
+  ] as const)("says what the installer's last words mean, only to who just installed %s", async (who, name, last, code) => {
+    setup();
+    await wait();
+    fireEvent.click(screen.getByRole("radio", { name }));
+    await press("Continue");
+    expect(screen.queryByText(/the old window/)).toBeNull();
+    programs[who] = HERE;
+    await wait(2000 + 1200);
+    expect(screen.getByText(/the old window/)).toHaveTextContent(`Once the old window is done, close it. ${last}`);
+    expect(screen.queryByText(/Paste code here/) !== null).toBe(code);
+
+    // Later, or for one that was there before, there is no such window.
+    act(closeChatSetup);
+    act(() => openChatSetup({ provider: who }));
+    await wait();
+    expect(step()).toMatch(/Sign in$/);
+    expect(screen.queryByText(/the old window/)).toBeNull();
+    expect(screen.queryByText(/Paste code here/) !== null).toBe(code);
+  });
+
   it("passes over what is there already", async () => {
     programs.claude = READY;
     const store = setup();

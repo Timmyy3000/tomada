@@ -30,6 +30,8 @@ interface Maker {
   install: string;
   /** What it takes after its name to sign in. */
   signIn: string;
+  /** What the window it was installed in says at its end, that looks like something to do and isn't. */
+  leaves: string;
 }
 export const MAKERS: Record<AgentProviderId, Maker> = {
   claude: {
@@ -41,6 +43,7 @@ export const MAKERS: Record<AgentProviderId, Maker> = {
     account: "Claude",
     install: isMac ? "curl -fsSL https://claude.ai/install.sh | bash" : "irm https://claude.ai/install.ps1 | iex",
     signIn: "auth login",
+    leaves: "You can ignore its note about the PATH.",
   },
   codex: {
     name: "Codex",
@@ -51,6 +54,7 @@ export const MAKERS: Record<AgentProviderId, Maker> = {
     account: "ChatGPT",
     install: isMac ? "curl -fsSL https://chatgpt.com/codex/install.sh | sh" : 'powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"',
     signIn: "login",
+    leaves: "“Start Codex now?” needs no answer.",
   },
 };
 const IDS = ["claude", "codex"] as const;
@@ -84,6 +88,8 @@ function ChatSetup({ from }: { from: SetupFrom }) {
   });
   const doubted = useRef(doubt);
   const [slow, setSlow] = useState(false);
+  /** Installed just now: the window it was done in is still open, with its last words. */
+  const [fresh, setFresh] = useState<AgentProviderId | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const maker = MAKERS[who];
   const here = found[who];
@@ -143,6 +149,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
       if (step === "install" ? p?.installed : p?.signedIn) {
         const on = () => latest.current(next(p ?? undefined));
         if (step === "sign") return on();
+        setFresh(who);
         timer = setTimeout(on, SEEN_MS);
         return;
       }
@@ -256,11 +263,19 @@ function ChatSetup({ from }: { from: SetupFrom }) {
           <h3 tabIndex={-1}>{here?.old ? `Update ${maker.program}` : `Sign in to ${maker.account}`}</h3>
           <p className={styles.fine}>{here?.old ? "Yours is too old for this. One line brings it up to date, and then you sign in." : `You sign in with ${maker.by}, in your browser. Tomada never sees your password.`}</p>
           <ol className={styles.todo}>
+            {fresh === who && !here?.old && (
+              <li>
+                Once the old window is done, close it. {maker.leaves}
+              </li>
+            )}
             <li>
               Copy this line, open <strong>{TERMINAL}</strong> anew, and paste it there. Press <kbd>{ENTER}</kbd>.
               <Line text={`${here?.run ?? who} ${here?.old ? "update" : maker.signIn}`} />
             </li>
-            <li>{here?.old ? "Wait until it’s done, then come back here." : "Your browser opens. Sign in there, then come back here."}</li>
+            <li>
+              {here?.old ? "Wait until it’s done, then come back here." : "Your browser opens. Sign in there, then come back here."}
+              {who === "claude" && !here?.old && ` ${TERMINAL} may say “Paste code here”. Do that only if the browser shows you a code.`}
+            </li>
           </ol>
           {refused === "plan" ? (
             <Now kind="help">
@@ -268,7 +283,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
             </Now>
           ) : refused === "stale" ? (
             <Now kind="help">
-              <strong>{maker.program} is signed in, but {maker.by} refused it.</strong> Sign in once more with the two steps above, then press Done.
+              <strong>{maker.program} is signed in, but {maker.by} refused it.</strong> Sign in once more with the steps above, then press Done.
             </Now>
           ) : slow ? (
             <Now kind="help">
