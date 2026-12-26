@@ -16,6 +16,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Effects and looks](#effects-and-looks): green screens, sparks, light, one look over a film
 - [3D](#3d): a product, a model, a logo, a word with depth or a cup, over footage
 - [Characters](#characters): a figure with joints, poses, walking, waving, blinking, a mouth that speaks
+- [Maths graphics](#maths-graphics): a formula as a graph that draws itself, a running value, one shape into another
 - [Captions and speech](#captions-and-speech): what is said, cues, their look, .srt files
 - [Cutouts](#cutouts): a person cut out, soft backgrounds, words behind someone
 - [3D shots](#3d-shots): glass, liquids, full realism: made by Blender from a script
@@ -332,6 +333,33 @@ render_sheet {"project":"film.toma","frames":[6,18,63,99,108]}
 
 **Usual mistakes**
 - No `pivot`: the part turns about its own middle, and the arm comes off.
+
+## Maths graphics
+
+**A graph** is one operation: `set_plot` with a `group`, a name for it, and `y`, the formula. It makes layers of that group: axes with their numbers, the formula in words, the curve, a point that runs along it and its value.
+
+- **The formula** has `x`, numbers, pi, e, + - * / ^, brackets, sin, cos, tan, asin, acos, atan, exp, ln, log, sqrt and abs. Where it has no value the curve has a gap.
+- **What it takes:** `x` from where to where, such as `["-pi","pi"]` (at first 0 to 2 pi); `range`, the lowest and highest value shown; `start` and `duration`, and `draw`, the seconds the curve takes; the axes come in the second before it. `frame` with `x`, `y`, `width`, `height` is where the axes lie; `color` is the curve's, `ink` that of axes and words: dark on a light film.
+- **Changing it:** the same `group` with only what changes. The rest stays as it was, layers of your own in the group too. What you changed on its layers by hand is made anew.
+- **Move, fade or hide** all of it with `set_group`.
+- **Words beside it** are layers of your own, `add_text`: 0 to 1 s for the axes, then with the curve.
+
+**One shape into another:** an SVG path with `shapes` in `set_figure`, then keys of `shape`: see the topic characters. **Something that draws itself:** a stroke with keys of `trim`.
+
+Here `film.toma` is at revision 1 and lasts at least 6 s.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"A sine wave","ops":[
+  {"op":"add_vector","id":"board","path":"M0 0H1920V1080H0Z","fill":"#0f1b2d"},
+  {"op":"set_plot","group":"wave","y":"sin(x)","x":[0,"2*pi"],"start":0,"draw":4}]}
+edit_apply {"project":"film.toma","expected_revision":2,"label":"Twice the frequency","ops":[
+  {"op":"set_plot","group":"wave","y":"sin(2*x)"}]}
+render_sheet {"project":"film.toma","frames":[15,60,100,150]}
+```
+
+**Usual mistakes**
+- A formula that grows without end, such as 1/x, needs `range`.
+- Fractions and roots over several lines aren't set: a formula is one line.
 
 ## Captions and speech
 

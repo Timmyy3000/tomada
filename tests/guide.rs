@@ -198,6 +198,7 @@ each! {
     effects: "effects",
     solid: "3d",
     characters: "characters",
+    maths: "maths",
     captions: "captions",
     cutouts: "cutouts",
     shots: "shots",

@@ -2582,6 +2582,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             };
             Ok((Op::RemoveClip { id: id.clone(), alone: false }, inverse))
         }
+        Op::SetPlot { .. } => Err(invalid("set_plot comes to other edits; it is not one itself")),
         Op::TakeOut { .. } => Err(invalid("take_out comes to other edits; it is not one itself")),
         Op::ReplaceMedia { .. } => Err(invalid("replace_media comes to another edit; it is not one itself")),
         Op::SetSpeed { .. } => Err(invalid("set_speed comes to other edits; it is not one itself")),
