@@ -215,9 +215,9 @@ export function Item({ icon, name, detail, now, onClick }: { icon?: ReactNode; n
 }
 
 /** Why something can't change here. */
-export function Why({ children, onUnlock }: { children: string | null | undefined; onUnlock?: (() => void) | undefined }) {
+export function Why({ children, warns, onUnlock }: { children: string | null | undefined; /** Something is to be put right. */ warns?: boolean; onUnlock?: (() => void) | undefined }) {
   if (!children) return null;
-  if (!onUnlock) return <p className={styles.why}>{children}</p>;
+  if (!onUnlock) return <p className={styles.why} data-warns={warns || undefined}>{children}</p>;
   return (
     <p className={styles.unlock}>
       <span>{children}</span>

@@ -8,6 +8,7 @@ import { backwards, holds, pace, percent, room, sourceSpan, speedRange, speedWor
 import { formatCompact } from "../../domain/time";
 import type { Clip, Frames, MediaAsset, Track } from "../../domain/types";
 import { clampTrim } from "./editMath";
+import { TiedKeys } from "./Moments";
 import { timeToX, trimZoneWidth } from "./timelineMath";
 import { clipColor, clipTone, colorVar, isAudioTrack } from "./trackStyle";
 import styles from "./Timeline.module.css";
@@ -262,6 +263,7 @@ export const ClipView = memo(function ClipView({
           ))}
         </>
       )}
+      <TiedKeys of={clip.tied?.filter((t) => t.at >= 0 && t.at <= clip.duration)} start={0} ppf={ppf} />
       {/* Trim zones on every unlocked clip: no visible handle, the resize cursor on hover (item 29). */}
       {!t.locked && !picking && !closed && edgeZone > 0 && (
         <>

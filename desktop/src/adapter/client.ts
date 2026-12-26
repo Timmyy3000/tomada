@@ -65,7 +65,7 @@ export interface EditResult {
  * Things a client may or may not do. Edit ops are named by their type. The UI
  * keeps unsupported ones visible but unavailable, with the client's reason.
  */
-export type Capability = EditOp["type"] | "redo" | "importFiles" | "createFromFiles" | "importPaths" | "export" | "transcribe" | "exportSettings" | "exportProject" | "captionFont" | "captionLook" | "heldKeys";
+export type Capability = EditOp["type"] | "blend" | "redo" | "importFiles" | "createFromFiles" | "importPaths" | "export" | "transcribe" | "exportSettings" | "exportProject" | "captionFont" | "captionLook" | "heldKeys";
 
 /** What this device can transcribe with (18B): languages, whether it can detect one, and its local speech model. */
 export interface CaptionSetup {

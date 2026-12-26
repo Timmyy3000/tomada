@@ -48,6 +48,7 @@ const STEP_LABEL: Record<string, string> = {
   effect_create: "Write an effect",
   effect_test: "Try an effect",
   matte_make: "Cut out a person",
+  shot_make: "Make a 3D shot",
   transcribe: "Listen to what is said",
   guide: "Read the guide",
   captions_make: "Make captions",
