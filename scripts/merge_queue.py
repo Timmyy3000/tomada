@@ -462,8 +462,9 @@ class GitHub:
         return set(runs) == set(WORKFLOWS) and all(r["status"] == "completed" for r in runs.values())
 
     def releases(self, short=False):
-        """The runs of releases that aren't done. `short`: only those with a job that waits for a machine. One that waits for a
-        person's yes isn't among them, as that can take days."""
+        """The runs of releases with a job that waits for a machine or has one. `short`: only those with one that waits. The jobs
+        for a Mac don't count: the queue uses none, so it takes none away, and they can wait for long. Neither does one that
+        waits for a person's yes."""
         found = {}
         for status in ("queued", "in_progress", "pending"):
             for run in json.loads(self.gh("api", f"repos/{{owner}}/{{repo}}/actions/runs?status={status}&per_page=100"))["workflow_runs"]:
@@ -471,11 +472,16 @@ class GitHub:
                 own = (run["head_repository"] or {}).get("full_name") == run["repository"]["full_name"]
                 if own and run["event"] != "pull_request" and RELEASE.fullmatch(run["head_branch"] or ""):
                     found[run["id"]] = f"{run['name']} of {run['head_branch']}"
-        return sorted({name for run, name in found.items() if not short or self.short(run)})
+        return sorted({name for run, name in found.items() if self.needs(run, short)})
 
-    def short(self, run):
+    def needs(self, run, short):
+        jobs = json.loads(self.gh("api", f"repos/{{owner}}/{{repo}}/actions/runs/{run}/jobs?per_page=100"))["jobs"]
+        here = [job for job in jobs if job["status"] in ("queued", "in_progress") and not any(label.lower().startswith("macos") for label in job["labels"])]
         made = lambda job: datetime.datetime.fromisoformat(job["created_at"].replace("Z", "+00:00")).timestamp()
-        return any(job["status"] == "queued" and time.time() - made(job) > SHORT for job in json.loads(self.gh("api", f"repos/{{owner}}/{{repo}}/actions/runs/{run}/jobs?per_page=100"))["jobs"])
+        if short:
+            return any(job["status"] == "queued" and time.time() - made(job) > SHORT for job in here)
+        # One without any jobs has only just begun.
+        return bool(here or not jobs)
 
     def passed(self, commit):
         """Whether everything ran on a commit and passed, whoever started it."""

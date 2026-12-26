@@ -873,16 +873,22 @@ class Answers(unittest.TestCase):
         def run(i, branch, status="in_progress", event="push", of="x/y"):
             return {"id": i, "name": "Installer", "head_branch": branch, "status": status, "event": event, "head_repository": of and {"full_name": of}, "repository": {"full_name": "x/y"}}
         runs = [run(1, "v0.9.1"), run(2, "release/0.9.1", "queued"), run(3, "next"), run(4, "voice"), run(5, "feat/release"), run(6, None),
-                run(7, "v6.6.6", of="stranger/y"), run(8, "release/x", event="pull_request"), run(9, "v7.7.7", of=None), run(10, "v0.8.0", "waiting"), run(11, "v0.9.2", "pending")]
-        jobs = {1: [("completed", 900), ("in_progress", 900), ("queued", 5)], 2: [("queued", 300)], 11: []}
+                run(7, "v6.6.6", of="stranger/y"), run(8, "release/x", event="pull_request"), run(9, "v7.7.7", of=None), run(10, "v0.8.0", "waiting"), run(11, "v0.9.2", "pending"),
+                run(12, "v1.0.0"), run(13, "v1.0.1"), run(14, "v1.0.2")]
+        win, mac = ["windows-latest"], ["macos-26"]
+        jobs = {1: [("completed", 900, win), ("in_progress", 900, win), ("queued", 5, win)], 2: [("queued", 300, win), ("queued", 300, mac)], 11: [],
+                # Only a Mac is left, waiting or at work, or a person's yes.
+                12: [("completed", 900, win), ("queued", 2000, mac)], 13: [("in_progress", 900, mac), ("waiting", 900, win)],
+                # A Mac that is waited for makes nobody short while the others are at work.
+                14: [("in_progress", 900, win), ("queued", 2000, mac)]}
         github = mq.GitHub(None)
         def gh(*args, check=True):
             if found := re.search(r"/runs/(\d+)/jobs", args[1]):
-                return json.dumps({"jobs": [{"status": s, "created_at": ago(t)} for s, t in jobs[int(found[1])]]})
+                return json.dumps({"jobs": [{"status": s, "created_at": ago(t), "labels": on} for s, t, on in jobs[int(found[1])]]})
             status = re.search(r"[?&]status=(\w+)", args[1])[1]
             return json.dumps({"workflow_runs": [r for r in runs if r["status"] == status]})
         github.gh = gh
-        self.assertEqual(github.releases(), ["Installer of release/0.9.1", "Installer of v0.9.1", "Installer of v0.9.2"])
+        self.assertEqual(github.releases(), ["Installer of release/0.9.1", "Installer of v0.9.1", "Installer of v0.9.2", "Installer of v1.0.2"])
         # One that began to wait just now isn't short of machines.
         self.assertEqual(github.releases(short=True), ["Installer of release/0.9.1"])
 
