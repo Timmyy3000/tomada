@@ -12,6 +12,8 @@ import { Tabs } from "../../components/Tabs";
 import type { Began } from "../../components/useDraft";
 import { carriedReason, filledReason, keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
 import { arrivalsOf, spread, wordsIn } from "../../domain/arrivals";
+import { clipName } from "../../domain/clips";
+import { withLinked } from "../../domain/edits";
 import { MOST, readNumber, written, type Count, type Separator } from "../../domain/count";
 import { barsFor, BLENDS, groupsOf, type Blend, type Layer, type LayerBar } from "../../domain/layers";
 import { lostSays, momentsOn } from "../../domain/moments";
@@ -73,7 +75,7 @@ export function LayerProperties({ project, ids }: { project: Project; ids: Id[] 
     );
   }
   // A word and its group can begin with the same layer, but their keys differ: what is typed for one is that one's.
-  return <BarProperties key={bar.key} seq={seq} bar={bar} parent={path!.at(-2)} />;
+  return <BarProperties key={bar.key} seq={seq} media={project.media} bar={bar} parent={path!.at(-2)} />;
 }
 
 /** The eye and lock of these layers. */
@@ -146,7 +148,7 @@ function CountSection({ count: c, fps, most, disabled, set }: { count: Count; fp
 }
 
 /** One bar's. A group's change is one to everything in it, as one undo. */
-function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; parent: LayerBar | undefined }) {
+function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Project["media"]; bar: LayerBar; parent: LayerBar | undefined }) {
   const api = useEditorApi();
   const select = (b: LayerBar) => api.getState().selectLayers(b.layers.map((l) => l.id), b.key);
   const settled = settledOf(bar);
@@ -189,6 +191,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   const kind = line ? `${bar.items!.length} words` : bar.items ? `${bar.layers.length} layers` : count ? "Number" : whatMainly(bar.layers);
   /** A 3D scene and the like: no place or size of its own. */
   const full = one && filledReason(bar);
+  const followed = one ? seq.clips.find((c) => c.id === last.follows) : undefined;
   const lost = lostSays(seq.moments, [...bar.layers.flatMap(momentsOn), ...(seq.layerGroups?.find((g) => g.path === bar.group)?.tied ?? []).map((t) => t.moment)]);
   const begins = one ? bar.layers.find((l) => l.start === bar.start)?.startsOn : undefined;
   /** In a line, the word that came on last. */
@@ -302,6 +305,13 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
           {!wordy && blendRow}
           {groupRow}
           {reasons(...(wordy ? [noMove] : [noOpacity, noScale, noMove]))}
+          {followed && (
+            <PropertyRow label="Follows">
+              <Button variant="quiet" className={css.parent} title={`Select ${clipName(media, followed, "the clip")}. Ask the chat to follow it again after you move or cut it.`} onClick={() => api.getState().selectClips(withLinked(seq, [followed.id]))}>
+                <span>{clipName(media, followed, "A clip")}</span>
+              </Button>
+            </PropertyRow>
+          )}
           {parent && (
             <PropertyRow label="Group">
               <Button variant="quiet" className={css.parent} title={`Select the group ${parent.label}`} onClick={() => select(parent)}>
