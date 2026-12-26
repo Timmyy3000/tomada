@@ -98,7 +98,7 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
             }
             // One that changes is written with what comes to the same part of its source: the speed it has on average.
             let even = match c.ramped() {
-                true => Some(c.source_at(c.duration)?.minus(c.source_in)?.over(c.duration)?),
+                true => Some(c.source_at(c.duration)?.minus(c.source_in)?.over(c.duration)?).filter(|s| c.ramps_inside() || *s != Time::int(1)),
                 false => c.speed,
             };
             if let Some(speed) = even.filter(|_| !c.holds()) {

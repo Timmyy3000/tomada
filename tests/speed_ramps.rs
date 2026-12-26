@@ -5,6 +5,7 @@ mod studio;
 
 use serde_json::{json, Value};
 use studio::*;
+use tomada::Time;
 
 /// Where a clip that begins at `source` and `speed` is in its file `t` seconds after its start, by the
 /// curve itself, added up: when each ramp begins, how long it takes, to what.
@@ -518,6 +519,65 @@ fn a_part_cut_inside_a_ramp_lasts_exactly_as_long_as_it_is_to() {
 }
 
 #[test]
+fn any_length_can_be_asked_of_a_cut_part_and_one_after_the_other() {
+    let mut s = six("any");
+    s.edit(there_and_back());
+    // Places in a ramp with a small fraction too, and lengths of whole frames.
+    for at in ["31/10", "7/2", "101/30"] {
+        s.edit(json!([{ "op": "split_clip", "id": "a", "at": at, "new_id": "b" }]));
+        let steps = s.head;
+        for k in (40..240).step_by(17) {
+            let lasts = Time::new(k, 30).unwrap().to_string();
+            for id in ["a", "b"] {
+                // On what the one before it made, without undo: `a` may only not run into `b`.
+                s.edit(json!([{ "op": "set_speed", "clip": id, "duration": lasts, "push": true }]));
+                assert_eq!(of(&mut s, id)["duration"], json!(lasts), "{id} cut at {at}");
+            }
+        }
+        s.head = s.call("edit_undo", json!({ "expected_revision": s.head, "to": steps - 1 })).unwrap()["revision"].as_i64().unwrap();
+    }
+    s.undo();
+    // A fade that is as long as the clip stays so.
+    let mut s = six("fade");
+    s.edit(json!([{ "op": "set_fade", "clip": "a-sound", "fade_in": 5 }, ramp(json!("1/4"), json!(3), json!(1))]));
+    s.edit(json!([{ "op": "trim_clip", "id": "a", "edge": "end", "to": "101/30" }]));
+    s.edit(json!([{ "op": "set_speed", "clip": "a", "duration": 2 }]));
+    assert_eq!((&of(&mut s, "a-sound")["duration"], &of(&mut s, "a-sound")["fade_in"]), (&json!("2"), &json!("2")));
+}
+
+#[test]
+fn a_part_behind_a_ramp_is_told_with_the_speed_it_has() {
+    let mut s = six("part");
+    s.edit(there_and_back());
+    s.edit(json!([{ "op": "split_clip", "id": "a", "at": 5, "new_id": "b" }, { "op": "split_clip", "id": "b", "at": "11/2", "new_id": "c" }]));
+    let status = s.call("project_status", json!({ "detail": "start" })).unwrap();
+    let told = |id: &str| { let c = status["clips"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap(); (c["speed"].clone(), c["ramps"].as_array().map_or(0, Vec::len)) };
+    assert_eq!([told("a"), told("b"), told("c")], [(Value::Null, 1), (json!("1/4"), 0), (json!("1/4"), 1)], "{status}");
+    // Sound that begins behind the ramp has the speed the ramp goes to.
+    let mut s = six("behind");
+    s.edit(json!([{ "op": "trim_clip", "id": "a-sound", "edge": "start", "to": 5, "alone": true }]));
+    let notes = s.edit(json!([ramp(json!("1/4"), json!(3), json!(1))]))["notes"].to_string();
+    assert!(notes.contains("is lower with its speed"), "{notes}");
+    s.undo();
+    s.undo();
+    s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": 2 }]));
+    s.edit(json!([{ "op": "trim_clip", "id": "a-sound", "edge": "start", "to": 2, "alone": true }]));
+    let notes = s.edit(json!([ramp(json!("1/2"), json!(1), json!("1/2"))]))["notes"].to_string();
+    assert!(notes.contains("is lower with its speed"), "{notes}");
+}
+
+#[test]
+fn a_ramp_behind_the_end_that_has_no_place_any_more_goes() {
+    let mut s = six("dropped");
+    s.edit(there_and_back());
+    s.edit(json!([ramp(json!("1/4"), json!(7), json!(1))]));
+    s.edit(json!([{ "op": "trim_clip", "id": "a", "edge": "end", "to": 5 }]));
+    s.edit(json!([ramp(json!(2), json!("9/2"), json!("1/20"))]));
+    assert_eq!(s.clips().iter().find(|c| c["id"] == "a").unwrap()["ramps"].as_array().unwrap().len(), 3);
+    s.ws.project_replay(P).unwrap();
+}
+
+#[test]
 fn keys_that_went_through_a_ramp_do_not_block_a_speed() {
     let mut s = six("keys");
     s.edit(json!([{ "op": "set_keyframes", "clip": "a", "property": "opacity", "keys": [{ "at": 1, "value": 0.2 }, { "at": "7/2", "value": 1 }, { "at": 5, "value": 0.5 }] }]));
@@ -570,5 +630,5 @@ fn a_very_fast_ramp_reads_its_file_once() {
     s.edit(json!([{ "op": "remove_clip", "id": "a" }, { "op": "add_clip", "id": "a", "media": long, "stream": "audio", "track": 0, "start": 0, "duration": 500 }, ramp(json!(100), json!("1/2"), json!("1/2"))]));
     let before = s.ws.sound_decoders_started();
     s.ws.render_range_clean(P, "c.mkv", None, None, None, false, true).unwrap();
-    assert!(s.ws.sound_decoders_started() - before <= 2, "{}", s.ws.sound_decoders_started() - before);
+    assert_eq!(s.ws.sound_decoders_started() - before, 1);
 }

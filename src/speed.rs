@@ -51,6 +51,12 @@ impl Clip {
         self.shown_ramps().next().is_some()
     }
 
+    /// How fast it goes at its start, or went before a ramp that is under way there. All through, when no ramp lies inside.
+    pub(crate) fn opens(&self) -> Time {
+        let gone = self.ramps.iter().rfind(|r| r.at.plus(r.duration).is_ok_and(|e| !e.is_positive()));
+        gone.map_or(self.pace(), |r| r.to)
+    }
+
     /// Those of its ramps that lie between its ends, at least in part.
     pub(crate) fn shown_ramps(&self) -> impl Iterator<Item = &Ramp> {
         self.ramps.iter().filter(|r| r.at < self.duration && r.at.plus(r.duration).is_ok_and(|e| e.is_positive()))
@@ -239,11 +245,11 @@ pub(crate) fn unasked_pitch(state: &State, op: &Op, steps: &[Step]) -> Option<St
     let Op::SetSpeed { pitch: None, .. } = op else { return None };
     let before = |c: &Clip| state.timeline.as_ref()?.clips.iter().find(|b| b.id == c.id).map(Clip::pacing);
     let made = steps.iter().filter_map(|s| if let Op::ReplaceClips { clips } = &s.op { Some(clips) } else { None }).flatten();
-    let sound = made.into_iter().find(|c| c.stream == Stream::Audio && if c.ramped() { c.ramps_inside() || c.speed.is_some() } else { c.paced() } && before(c) != Some(c.pacing()))?;
+    let sound = made.into_iter().find(|c| c.stream == Stream::Audio && if c.ramped() { c.ramps_inside() || c.opens() != Time::int(1) } else { c.paced() } && before(c) != Some(c.pacing()))?;
     if sound.ramps_inside() {
         return Some(format!("the sound of clip {:?} gets lower and higher with its speed (pitch \"follow\"): keeping the pitch is not possible yet", sound.id));
     }
-    let pace = sound.pace().as_f64().abs();
+    let pace = sound.opens().as_f64().abs();
     Some(format!("the sound of clip {:?} is {} with its speed (pitch \"follow\"): keeping the pitch is not possible yet", sound.id, if pace > 1.0 { "higher" } else { "lower" }))
 }
 
@@ -279,6 +285,9 @@ fn change(state: &State, tl: &Timeline, c: &Clip, speed: Option<Time>, lasts: Op
         return Err(invalid("set_speed changes nothing"));
     }
     let c = &group[0].clone();
+    if less {
+        in_range(new)?;
+    }
     let by = new.over(c.pace())?;
     let mut made: Vec<Clip> = Vec::new();
     for p in &group {
@@ -419,8 +428,7 @@ fn key_time(t: Time) -> Result<Time> {
 fn speed_for(covers: Time, lasts: Time) -> Result<(Time, bool)> {
     let exact = covers.over(lasts)?;
     let fits = |n: i64, d: i64| n.unsigned_abs() <= PARTS as u64 && d <= PARTS;
-    // A place inside a ramp is told by its fraction, which is finer than that of any time one gives.
-    if fits(exact.num(), exact.den()) || covers.den() <= TICKS {
+    if fits(exact.num(), exact.den()) {
         return Ok((exact, false));
     }
     // The largest fraction below it: between two that lie around it there is always their sum.
@@ -448,7 +456,9 @@ fn shortened(now: &mut Clip, until: Time) -> Result<()> {
     }
     let over = now.fade_in.plus(now.fade_out)?.minus(now.duration)?;
     if over.is_positive() {
-        now.fade_out = now.fade_out.minus(over)?.max(Time::ZERO);
+        let out = over.min(now.fade_out);
+        now.fade_out = now.fade_out.minus(out)?;
+        now.fade_in = now.fade_in.minus(over.minus(out)?)?;
     }
     Ok(())
 }
@@ -636,7 +646,7 @@ fn mirrored(p: &Clip, c: &Clip) -> Result<Clip> {
     now.gains.reverse();
     for lane in &mut now.keyframes {
         for k in &mut lane.keys {
-            k.at = key_time(p.duration.minus(k.at)?)?;
+            k.at = p.duration.minus(k.at)?;
         }
         // The way into a key is now the way out of it, into the one that was before.
         lane.keys.reverse();
