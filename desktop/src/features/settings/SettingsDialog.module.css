@@ -107,7 +107,7 @@
 .aboutText { flex: 1; min-width: 0; }
 .look { margin: 0; color: var(--color-text-dim); }
 /* A newer version: what it is, and the way to it. */
-.release { display: flex; align-items: center; gap: var(--space-16); padding: 14px var(--space-16); border-radius: var(--radius-popover); background: var(--color-field); }
+.release { --control-fill: var(--color-hover); display: flex; align-items: center; gap: var(--space-16); padding: 14px var(--space-16); border-radius: var(--radius-popover); background: var(--color-field); }
 .release > div { flex: 1; min-width: 0; }
 .release h3 { margin: 0 0 2px; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); }
 .release p { margin: 0; color: var(--color-text-muted); }

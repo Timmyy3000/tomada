@@ -93,7 +93,7 @@ describe("Settings > About", () => {
     await user.click(screen.getByRole("button", { name: "Update" }));
     expect(invoke).toHaveBeenCalledWith("open_download", { version: NEXT });
     expect(invoke).not.toHaveBeenCalledWith("open_release_page", expect.anything());
-    expect(screen.getByText(/Your browser downloads the installer\. When it’s there, close Tomada/)).toBeInTheDocument();
+    expect(screen.getByText(/Your browser downloads the installer\. .*choose Keep\. Then close Tomada/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "What’s new" }));
     expect(invoke).toHaveBeenCalledWith("open_release_page", { version: NEXT });
     view.unmount();

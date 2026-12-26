@@ -13,9 +13,10 @@ const TROUBLE = {
   refused: "Windows didn’t let Tomada install it. That can be Smart App Control, or a rule on this PC, because Tomada isn’t signed yet. Nothing was changed. You can keep using this version.",
   full: "There isn’t enough room on the disk to install it. Nothing was changed. Make some room, then try again.",
 };
+/** Edge keeps back what few people have downloaded, and shows no button for it until the file is pointed at. */
 const NEXT = isMac
   ? "Your browser downloads Tomada. When it’s there, close Tomada, open the file and drag Tomada onto Applications, in place of the old one. If macOS stops it, allow it in System Settings > Privacy & Security."
-  : "Your browser downloads the installer. When it’s there, close Tomada, open the installer and follow its steps. If Windows warns you, choose More info, then Run anyway.";
+  : "Your browser downloads the installer. If it holds the file back, point at it, press … and choose Keep. Then close Tomada, open the installer and follow its steps. If Windows warns you too, choose More info, then Run anyway.";
 
 /** What the project's side has to say before Tomada closes. */
 export function useWay(): Way {
