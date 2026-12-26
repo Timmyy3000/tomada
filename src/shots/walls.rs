@@ -9,6 +9,7 @@
 
 use std::ffi::OsString;
 use std::path::Path;
+use std::time::Duration;
 
 use crate::contract::{Code, Error, Result};
 
@@ -26,6 +27,18 @@ pub(super) struct Order<'a> {
     pub log: &'a Path,
     /// The most memory it may hold, in bytes.
     pub memory: u64,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    /// How long it may take. The engine sees to that; should the engine be gone, the system does, later.
+    pub time: Duration,
+}
+
+impl Order<'_> {
+    /// The time all processors together may spend on it.
+    #[cfg(unix)]
+    fn processor_seconds(&self) -> u64 {
+        let processors = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+        (self.time.as_secs() + 60).saturating_mul(processors)
+    }
 }
 
 fn no_walls(why: impl std::fmt::Display) -> Error {
@@ -128,6 +141,8 @@ mod system {
     const READ_DIR: u64 = 1 << 3;
     const WRITE_FILE: u64 = 1 << 1;
     const TRUNCATE: u64 = 1 << 14;
+    const MAKE_CHAR: u64 = 1 << 6;
+    const MAKE_BLOCK: u64 = 1 << 11;
     /// Of those above and what came later, what can be said of a file that is no folder.
     const OF_A_FILE: u64 = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | 1 << 15;
 
@@ -192,8 +207,8 @@ mod system {
         }
         allow(Path::new(LOADER), EXECUTE | READ_FILE)?;
         allow(tool, EXECUTE | READ_FILE | READ_DIR)?;
-        // Everything but running what it wrote.
-        allow(own, known & !EXECUTE)?;
+        // Everything but running what it wrote, and making a device.
+        allow(own, known & !(EXECUTE | MAKE_CHAR | MAKE_BLOCK))?;
         Ok(set)
     }
 
@@ -213,16 +228,23 @@ mod system {
     const CALLS: &[(Say, &[u32])] = &[
         // connect, ptrace, process_vm_readv and _writev, pidfd_getfd, io_uring_setup, _enter and _register
         (Say::No, &[42, 101, 310, 311, 438, 425, 426, 427]),
-        // fork and vfork: one program, whose end is the end of all. tkill, rt_sigqueueinfo, rt_tgsigqueueinfo, pidfd_send_signal.
-        (Say::No, &[57, 58, 200, 129, 297, 424]),
+        // fork and vfork: one program, whose end is the end of all. setpgid and setsid: it stays in the group that ends with
+        // the engine. tkill, rt_sigqueueinfo, rt_tgsigqueueinfo, pidfd_send_signal.
+        (Say::No, &[57, 58, 109, 112, 200, 129, 297, 424]),
+        // Memory, queues and keys that belong to the person and to no file: shm*, sem*, msg*, mq_*, add_key, request_key, keyctl.
+        (Say::No, &[29, 30, 31, 64, 65, 66, 67, 68, 69, 70, 71, 220, 240, 241, 242, 243, 244, 245, 248, 249, 250]),
+        // migrate_pages, move_pages, perf_event_open, bpf, userfaultfd, process_madvise, process_mrelease
+        (Say::No, &[256, 279, 298, 321, 323, 440, 448]),
+        // unshare, setns, mount, umount2, pivot_root, chroot, open_tree, move_mount, fsopen, fsconfig, fsmount, fspick, mount_setattr
+        (Say::No, &[272, 308, 165, 166, 155, 161, 428, 429, 430, 431, 432, 433, 442]),
         // truncate, which Landlock knows from its third version on
         (Say::No, &[76]),
         // clone3, whose flags cannot be read here. The C library then takes clone.
         (Say::Unknown, &[435]),
-        // chmod, fchmodat, fchmodat2, chown, lchown, fchownat, utime, utimes, futimesat, utimensat
-        (Say::Pretend, &[90, 268, 452, 92, 94, 260, 132, 235, 261, 280]),
-        // setxattr, lsetxattr, setxattrat, removexattr, lremovexattr, removexattrat
-        (Say::Pretend, &[188, 189, 463, 197, 198, 466]),
+        // chmod, fchmod, fchmodat, fchmodat2, chown, fchown, lchown, fchownat, utime, utimes, futimesat, utimensat
+        (Say::Pretend, &[90, 91, 268, 452, 92, 93, 94, 260, 132, 235, 261, 280]),
+        // setxattr, lsetxattr, fsetxattr, setxattrat, removexattr, lremovexattr, fremovexattr, removexattrat
+        (Say::Pretend, &[188, 189, 190, 463, 197, 198, 199, 466]),
     ];
 
     const LOAD: u16 = 0x20;
@@ -245,31 +267,58 @@ mod system {
         libc::sock_filter { code, jt, jf, k }
     }
 
-    /// The filter, and the places in it that take the program's own number once it has one.
+    /// What an argument is held against: a number, or the program's own, which is put in once it has one.
+    enum Is {
+        This(u32),
+        Itself,
+    }
+
+    // Where a call has its number, its kind of processor, and its first two arguments.
+    const NR: u32 = 0;
+    const ARCH: u32 = 4;
+    const FIRST: u32 = 16;
+    const SECOND: u32 = 24;
+
+    /// The filter, and the places in it that take the program's own number.
     fn filter() -> (Vec<libc::sock_filter>, Vec<usize>) {
-        // Where a call has its number, its kind of processor, and its first two arguments.
-        const NR: u32 = 0;
-        const ARCH: u32 = 4;
-        const FIRST: u32 = 16;
-        const SECOND: u32 = 24;
-        let mut all = vec![op(LOAD, 0, 0, ARCH), op(EQUAL, 1, 0, 0xC000_003E), give(Say::No), op(LOAD, 0, 0, NR), op(AT_LEAST, 0, 1, 0x4000_0000), give(Say::No)];
+        let (yes, no) = (op(GIVE, 0, 0, YES), give(Say::No));
+        let mut all = vec![op(LOAD, 0, 0, ARCH), op(EQUAL, 1, 0, 0xC000_003E), no, op(LOAD, 0, 0, NR), op(AT_LEAST, 0, 1, 0x4000_0000), no];
+        let mut own = Vec::new();
         for (say, calls) in CALLS {
             for nr in *calls {
                 all.extend([op(EQUAL, 0, 1, *nr), give(*say)]);
             }
         }
+        // One argument of a call: `then` where it is one of these, or else `other`.
+        let mut asked = |nr: u32, at: u32, these: &[Is], then: libc::sock_filter, other: libc::sock_filter| {
+            all.extend([op(EQUAL, 0, these.len() as u8 * 2 + 2, nr), op(LOAD, 0, 0, at)]);
+            for one in these {
+                let k = match one {
+                    Is::This(k) => *k,
+                    Is::Itself => {
+                        own.push(all.len());
+                        0
+                    }
+                };
+                all.extend([op(EQUAL, 0, 1, k), then]);
+            }
+            all.push(other);
+        };
+        // kill and tgkill: to itself. prlimit64: its own.
+        asked(62, FIRST, &[Is::Itself], yes, no);
+        asked(234, FIRST, &[Is::Itself], yes, no);
+        asked(302, FIRST, &[Is::This(0), Is::Itself], yes, no);
+        // fcntl F_SETOWN, F_SETSIG and F_SETOWN_EX, ioctl FIOSETOWN and SIOCSPGRP: have the system send a signal to somebody.
+        // ioctl FS_IOC_SETFLAGS and FS_IOC_FSSETXATTR: what a file is, also of one that is only read.
+        asked(72, SECOND, &[Is::This(8), Is::This(10), Is::This(15)], no, yes);
+        asked(16, SECOND, &[Is::This(0x8901), Is::This(0x8902), Is::This(0x4008_6602), Is::This(0x401C_5820)], no, yes);
         // clone: a thread, and no program.
-        all.extend([op(EQUAL, 0, 5, 56), op(LOAD, 0, 0, FIRST), op(AND, 0, 0, libc::CLONE_THREAD as u32), op(EQUAL, 0, 1, 0), give(Say::No), op(GIVE, 0, 0, YES)]);
-        // socket: a file's, and one that somebody has to come to.
-        all.extend([op(EQUAL, 0, 7, 41), op(LOAD, 0, 0, FIRST), op(EQUAL, 0, 3, libc::AF_UNIX as u32), op(LOAD, 0, 0, SECOND), op(AND, 0, 0, 0xF), op(EQUAL, 1, 0, libc::SOCK_STREAM as u32), give(Say::No), op(GIVE, 0, 0, YES)]);
-        // kill and tgkill: to itself.
-        let mut own = Vec::new();
-        for nr in [62, 234] {
-            all.extend([op(EQUAL, 0, 4, nr), op(LOAD, 0, 0, FIRST)]);
-            own.push(all.len());
-            all.extend([op(EQUAL, 1, 0, 0), give(Say::No), op(GIVE, 0, 0, YES)]);
+        all.extend([op(EQUAL, 0, 5, 56), op(LOAD, 0, 0, FIRST), op(AND, 0, 0, libc::CLONE_THREAD as u32), op(EQUAL, 0, 1, 0), no, yes]);
+        // socket and socketpair: a file's, and of the kind that somebody has to come to. One that sends to a name reaches others.
+        for nr in [41, 53] {
+            all.extend([op(EQUAL, 0, 8, nr), op(LOAD, 0, 0, FIRST), op(EQUAL, 1, 0, libc::AF_UNIX as u32), no, op(LOAD, 0, 0, SECOND), op(AND, 0, 0, 0xF), op(EQUAL, 1, 0, libc::SOCK_STREAM as u32), no, yes]);
         }
-        all.push(op(GIVE, 0, 0, YES));
+        all.push(yes);
         (all, own)
     }
 
@@ -284,7 +333,7 @@ mod system {
         c.args(&order.args).env_clear().envs(order.env.iter().map(|(k, v)| (k, v))).current_dir(order.own);
         c.stdin(Stdio::null()).stdout(log).stderr(same);
         crate::together::with_engine(&mut c);
-        let (rules, memory) = (set.as_raw_fd(), order.memory);
+        let (rules, memory, time) = (set.as_raw_fd(), order.memory, order.processor_seconds());
         let (mut calls, own) = filter();
         // SAFETY: between fork and exec there are only calls of the system, with what was made ready before.
         unsafe {
@@ -297,7 +346,18 @@ mod system {
                 limit(libc::RLIMIT_DATA, memory)?;
                 limit(libc::RLIMIT_FSIZE, super::LARGEST_FILE)?;
                 limit(libc::RLIMIT_CORE, 0)?;
+                limit(libc::RLIMIT_CPU, time)?;
                 libc::setpriority(libc::PRIO_PROCESS as _, 0, 10);
+                // Where the engine runs as root the program keeps the name and none of the powers: first what it could ever
+                // get back, then what it has. The first is refused to everybody else, who has none to lose.
+                for power in 0..64 {
+                    libc::prctl(libc::PR_CAPBSET_DROP, power as libc::c_ulong, 0, 0, 0);
+                }
+                let (head, none) = ([0x2008_0522u32, 0], [0u32; 6]);
+                done(libc::syscall(libc::SYS_capset, head.as_ptr(), none.as_ptr()))?;
+                if libc::geteuid() == 0 && libc::prctl(libc::PR_CAPBSET_READ, 0, 0, 0, 0) != 0 {
+                    return Err(Io::from_raw_os_error(libc::EPERM));
+                }
                 done(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) as _)?;
                 // Its own entry under /proc, which there is only now: a library in Blender looks where it lies in memory.
                 let itself = libc::open(c"/proc/self".as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
@@ -363,6 +423,14 @@ mod system {
         c.arg("-p").arg(rules).arg(order.program).args(&order.args).env_clear().envs(order.env.iter().map(|(k, v)| (k, v))).current_dir(order.own);
         c.stdin(Stdio::null()).stdout(log).stderr(same);
         crate::together::with_engine(&mut c);
+        let time = order.processor_seconds();
+        // SAFETY: one call of the system between fork and exec.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut c, move || {
+                let most = libc::rlimit { rlim_cur: time, rlim_max: time };
+                if libc::setrlimit(libc::RLIMIT_CPU, &most) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+            });
+        }
         // It runs nothing when it cannot keep to the rules.
         c.spawn().map(Running).map_err(no_walls)
     }
@@ -654,11 +722,11 @@ mod system {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const LARGEST_FILE: u64 = 1 << 30;
 
-#[cfg(all(test, any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos", all(windows, target_arch = "x86_64"))))]
+#[cfg(test)]
 mod tests {
     use std::net::TcpListener;
     use std::path::PathBuf;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use super::*;
 
@@ -682,7 +750,7 @@ mod tests {
             env.extend(["SystemRoot", "SystemDrive"].into_iter().filter_map(|k| Some((k, std::env::var_os(k)?))));
             env.push(("LOCALAPPDATA", self.0.join("own").into()));
             let args = args.iter().map(OsString::from).collect();
-            let mut walled = Walled::start(&Order { program, args, env, tool, own: &self.0.join("own"), log: &log, memory: 1 << 30 }).unwrap();
+            let mut walled = Walled::start(&Order { program, args, env, tool, own: &self.0.join("own"), log: &log, memory: 1 << 30, time: Duration::from_secs(60) }).unwrap();
             let began = Instant::now();
             while !walled.ended() && began.elapsed() < Duration::from_secs(60) {
                 std::thread::sleep(Duration::from_millis(20));
@@ -731,6 +799,82 @@ mod tests {
         assert!(!place.0.join("outside").exists() && listener.accept().is_err());
     }
 
+    /// The ways round files and sockets, asked of the system itself. Each is one that worked at some time or could.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_call_goes_round_the_walls() {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(python) = Path::new("/usr/bin/python3").canonicalize() else { return println!("no python3 here") };
+        let place = Place::new("calls");
+        let bystander = std::process::Command::new("/bin/sleep").arg("50").spawn();
+        let mut bystander = bystander.unwrap();
+        let mail = std::os::unix::net::UnixDatagram::bind(place.0.join("mail")).unwrap();
+        mail.set_nonblocking(true).unwrap();
+        let script = r#"
+import ctypes, os, socket, struct, sys
+base, other = os.environ['BASE'], int(os.environ['OTHER'])
+c = ctypes.CDLL(None, use_errno=True)
+c.syscall.restype = ctypes.c_long
+def call(nr, *a):
+    r = c.syscall(ctypes.c_long(nr), *[ctypes.c_long(x) if isinstance(x, int) else x for x in a])
+    if r < 0: raise OSError(ctypes.get_errno(), 'no')
+    return r
+def attempt(name, work):
+    try: work()
+    except Exception as e: return
+    print('THROUGH', name)
+secret = os.path.join(base, 'secret').encode()
+def by_owner():
+    a, b = socket.socketpair()
+    call(72, a.fileno(), 10, 9); call(72, a.fileno(), 8, other)
+def by_ioctl():
+    a, b = socket.socketpair()
+    call(16, a.fileno(), 0x8901, ctypes.byref(ctypes.c_int(other)))
+def by_mail():
+    a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    a.sendto(b'here', os.path.join(base, 'mail'))
+attempt('fork', lambda: os.fork() or os._exit(0))
+attempt('own session', os.setsid)
+attempt('own group', lambda: call(109, 0, 0))
+attempt('kill', lambda: os.kill(other, 0))
+attempt('limits of others', lambda: call(302, other, 0, None, ctypes.create_string_buffer(16)))
+attempt('signal by owner', by_owner)
+attempt('signal by ioctl', by_ioctl)
+attempt('datagram', by_mail)
+attempt('truncate', lambda: call(76, secret, 0))
+attempt('shared memory', lambda: call(29, 0, 4096, 0o1600))
+attempt('message queue', lambda: call(240, b'tomada-walls', 0o102, 0o600, None))
+attempt('keys', lambda: call(250, 0, -4, 1))
+attempt('device', lambda: os.mknod(os.path.join(base, 'own', 'null'), 0o20600, os.makedev(1, 3)))
+attempt('namespace', lambda: call(272, 0x10000000))
+os.kill(os.getpid(), 0)
+powers = [l for l in open('/proc/self/status') if l.startswith(('CapPrm', 'CapEff', 'CapBnd'))]
+if any(int(l.split()[1], 16) for l in powers[:2]): print('THROUGH powers', powers)
+f = os.open('/usr/bin/python3', os.O_RDONLY)
+os.fchmod(f, 0o777); os.chmod(secret, 0o777); os.utime(secret, (1, 1))
+import threading
+t = threading.Thread(target=lambda: print('THREAD')); t.start(); t.join()
+print('END')
+"#;
+        let log = place.0.join("log");
+        let env = vec![("BASE", place.0.clone().into()), ("OTHER", bystander.id().to_string().into())];
+        let args = ["-I", "-c", script].map(OsString::from).to_vec();
+        let order = Order { program: &python, args, env, tool: python.parent().unwrap(), own: &place.0.join("own"), log: &log, memory: 1 << 30, time: Duration::from_secs(60) };
+        let mut walled = Walled::start(&order).unwrap();
+        let began = Instant::now();
+        while !walled.ended() && began.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let said = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(said, "THREAD\nEND\n");
+        assert!(bystander.try_wait().unwrap().is_none(), "the one beside it lives");
+        bystander.kill().unwrap();
+        bystander.wait().unwrap();
+        assert!(mail.recv(&mut [0; 9]).is_err());
+        let secret = std::fs::metadata(place.0.join("secret")).unwrap();
+        assert!(secret.len() == 6 && secret.permissions().mode() & 0o777 != 0o777 && secret.modified().unwrap().elapsed().unwrap() < Duration::from_secs(60));
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_program_gets_out_nowhere() {
@@ -775,7 +919,7 @@ mod tests {
         let log = place.0.join("log");
         // Windows starts nothing in an AppContainer that has no LOCALAPPDATA.
         let env = ["SystemRoot", "SystemDrive"].into_iter().filter_map(|k| Some((k, std::env::var_os(k)?))).chain([("LOCALAPPDATA", place.0.join("own").into())]).collect();
-        let order = Order { program: &program, args: args.iter().map(OsString::from).collect(), env, tool: program.parent().unwrap(), own: &place.0.join("own"), log: &log, memory: 1 << 30 };
+        let order = Order { program: &program, args: args.iter().map(OsString::from).collect(), env, tool: program.parent().unwrap(), own: &place.0.join("own"), log: &log, memory: 1 << 30, time: Duration::from_secs(60) };
         let mut walled = Walled::start(&order).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         assert!(!walled.ended(), "{}", std::fs::read_to_string(&log).unwrap_or_default());

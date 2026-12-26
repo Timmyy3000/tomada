@@ -164,7 +164,7 @@ pub(crate) fn draw(ba: &Path, recipe: &Recipe, limit: &Limit, progress: &dyn Fn(
         fs::create_dir_all(own.join(f)).map_err(io)?;
         fs::create_dir_all(out.join(f)).map_err(io)?;
     }
-    let mut talk = Talk { inside: start(ba, &own, &out, &folder.1)?, ba, own: &own, out: &out, word: &folder.1, limit, nth: 0 };
+    let mut talk = Talk { inside: start(ba, &own, &out, &folder.1, limit)?, ba, own: &own, out: &out, word: &folder.1, limit, nth: 0 };
     talk.wait_for_it()?;
     progress(0.0, "setting up the scene");
     let mut params = recipe.settings.clone();
@@ -322,10 +322,14 @@ fn cleared(folder: &Path) -> bool {
     // A folder in it may have been made so that nobody looks into it.
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::ffi::OsStrExt;
         let mut left = vec![folder.to_path_buf()];
         while let Some(next) = left.pop() {
-            let _ = fs::set_permissions(&next, fs::Permissions::from_mode(0o700));
+            // Of the folder itself, never of what a link in its place leads to.
+            if let Ok(name) = std::ffi::CString::new(next.as_os_str().as_bytes()) {
+                // SAFETY: the name ends in a zero and lives until the call is over.
+                unsafe { libc::fchmodat(libc::AT_FDCWD, name.as_ptr(), 0o700, libc::AT_SYMLINK_NOFOLLOW) };
+            }
             left.extend(fs::read_dir(&next).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
         }
         return fs::remove_dir_all(folder).is_ok();
@@ -344,6 +348,14 @@ fn sweep(temp: &Path) {
     for e in fs::read_dir(temp).into_iter().flatten().flatten() {
         if !e.file_name().to_string_lossy().starts_with(NAME) || !e.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
+        }
+        // The folder for such things may be everybody's: another person's is none of ours.
+        // SAFETY: asks who this is.
+        #[cfg(unix)]
+        {
+            if !e.metadata().is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == unsafe { libc::geteuid() }) {
+                continue;
+            }
         }
         let lock = e.path().join(IN_USE);
         let free = fs::symlink_metadata(&lock).is_ok_and(|m| m.is_file()) && fs::OpenOptions::new().write(true).open(&lock).is_ok_and(|f| f.try_lock().is_ok());
@@ -402,7 +414,7 @@ fn socket(own: &Path) -> PathBuf {
 }
 
 /// Start Blender's side between the walls. `word` is what whoever speaks to it has to know.
-fn start(ba: &Path, own: &Path, out: &Path, word: &str) -> Result<Walled> {
+fn start(ba: &Path, own: &Path, out: &Path, word: &str, limit: &Limit) -> Result<Walled> {
     for config in [own.join("config.json"), out.join("config.json")] {
         fs::write(&config, json!({ "farm": false, "tasks": false }).to_string()).map_err(|e| Error::new(Code::Io, format!("{}: {e}", config.display())))?;
     }
@@ -421,6 +433,7 @@ fn start(ba: &Path, own: &Path, out: &Path, word: &str) -> Result<Walled> {
         own,
         log: &out.join("blender.log"),
         memory,
+        time: limit.time(),
     })
 }
 
@@ -493,6 +506,8 @@ impl Talk<'_> {
             self.check()?;
             if looked.elapsed() > Duration::from_secs(3) {
                 looked = Instant::now();
+                // Not all that takes room can be seen: a file that is open still, and gone from its folder.
+                crate::paths::room_for(self.out, 500_000_000)?;
                 // What it prints counts too, and what it leaves where the system lets it.
                 let more = self.inside.writes_too().map_or(0, size) + fs::metadata(self.out.join("blender.log")).map_or(0, |m| m.len());
                 if size(self.own).saturating_add(more) > MOST_DISK {

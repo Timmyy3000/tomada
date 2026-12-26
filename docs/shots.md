@@ -50,8 +50,8 @@ It draws on the processor. A 2-second shot at 960 by 540 took 1.5 to 6 minutes o
 
 What this can't promise:
 
-- A fault in the system itself could let a program out.
+- A fault in the system itself could let a program out. On Linux and a Mac the walls refuse what is known to go round them, not everything there will ever be.
 - On Linux and a Mac a script can ask whether a file exists and how large it is, not read it.
 - On Windows the system gives each such program a small folder of its own beside those of other apps. Tomada removes it after the shot.
 - On Windows a disk without permissions, as many USB sticks are, may be readable.
-- What it could read of the system it could draw into the shot. It can send it to nobody.
+- What it could read of the system it could draw into the shot. It has no way to send it to anybody that we know of.
