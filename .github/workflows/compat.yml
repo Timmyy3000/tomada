@@ -18,10 +18,10 @@ jobs:
           persist-credentials: false
       - shell: pwsh
         run: |
-          gh run download (Get-Content compat/run.txt -TotalCount 1) -R $env:R -n tomada-windows-installer -D new; gh release download v0.8.1 -R $env:R -p "*setup.exe" -D old
-          if ((Get-FileHash old\*setup.exe).Hash.ToLower() -ne "52694b9c845b516d74f24d88b83ff0bdd5e2696e7be572332ed1be42b934c90e") { throw "not the public 0.8.1" }
+          gh run download (Get-Content compat/run.txt -TotalCount 1) -R $env:R -n tomada-windows-installer -D new; gh release download v0.9.0 -R $env:R -p "*setup.exe" -D old
+          if ((Get-FileHash old\*setup.exe).Hash.ToLower() -ne "9d4f008d715a7305dad6d578386897a6ae566d83d3dfff87da5bb64803672cdf") { throw "not the public 0.9.0" }
           7z x -y -bso0 -bsp0 -oC:\new (Get-Item new\*setup.exe).FullName; 7z x -y -bso0 -bsp0 -oC:\old (Get-Item old\*setup.exe).FullName
-          python compat/follow.py C:\new C:\old C:\work
+          python compat/compat.py C:\new C:\old C:\work
       - name: The films in the installed app
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -30,7 +30,7 @@ jobs:
           cd C:\in; npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f
           "INSTALLED $((Start-Process C:\in\new-setup.exe -ArgumentList '/S' -Wait -PassThru).ExitCode)"
-          $steps = @("start"); foreach ($n in "line", "clock", "checks") { $steps += "file=C:/work/follow-$n.toma" }
+          $steps = @("start"); foreach ($n in 5, 17, 18) { $steps += "file=C:/work/case$n.toma", "play" }
           C:\in\node.exe C:\in\sand.mjs app @steps policy keeplog close; Get-Content C:\out\app.txt; Get-Content C:\out\*.log -ea 0 | Select-String "picture|error|lost" | Select-Object -Last 30
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}

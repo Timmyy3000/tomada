@@ -1,4 +1,4 @@
-"""compat.py <folder of the new programs> <folder of the public older ones> <work folder>: which new things make a film the older Tomada refuses, and that it leaves such a film as it was."""
+"""compat.py <folder of the new programs> <folder of the public 0.9.0> <work folder>: which new things make a film the older Tomada refuses, and that it leaves such a film as it was."""
 import hashlib, json, os, subprocess, sys
 
 NEW, OLD, WORK = (os.path.abspath(p) for p in sys.argv[1:4])
@@ -86,22 +86,25 @@ def figure(e, f, *more):
 # name: what is done to a film that has the clip `one`. What is expected of the older Tomada: False, it refuses.
 CASES = {
     "nothing new": (True, lambda e, f: e.edit(f, LABEL)),
-    "speed ramp": (False, lambda e, f: e.edit(f, {"op": "set_speed", "clip": "one", "speed": "1/2", "at": 3, "duration": 1})),
-    "moment": (False, lambda e, f: (e.edit(f, {"op": "set_moment", "id": "boom", "at": 2}), e.edit(f, dict(LABEL, start={"moment": "boom"}, duration=1)))),
-    "blend": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "set_layer", "layer": "label", "blend": "add"}))),
-    "follow": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "set_layer", "layer": "label", "follow": {"clip": "one", "x": 200, "y": 150, "at": 1}}))),
-    "3D scene": (False, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "thing", "scene": {"parts": {"ball": {"shape": "ball", "size": [1, 1, 1], "color": "#cc3322"}}}}, {"op": "set_layer", "layer": "thing", "start": 0, "duration": 5})),
+    "speed ramp": (True, lambda e, f: e.edit(f, {"op": "set_speed", "clip": "one", "speed": "1/2", "at": 3, "duration": 1})),
+    "moment": (True, lambda e, f: (e.edit(f, {"op": "set_moment", "id": "boom", "at": 2}), e.edit(f, dict(LABEL, start={"moment": "boom"}, duration=1)))),
+    "blend": (True, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "set_layer", "layer": "label", "blend": "add"}))),
+    "follow": (True, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "set_layer", "layer": "label", "follow": {"clip": "one", "x": 200, "y": 150, "at": 1}}))),
+    "3D scene": (True, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "thing", "scene": {"parts": {"ball": {"shape": "ball", "size": [1, 1, 1], "color": "#cc3322"}}}}, {"op": "set_layer", "layer": "thing", "start": 0, "duration": 5})),
     "drawing without joints": (True, figure),
-    "character": (False, lambda e, f: figure(e, f, {"op": "set_figure", "layer": "pip", "parts": {"arm": {"pivot": {"x": 140, "y": 130}}}, "poses": {"up": {"arm": {"rotation": -90}}}}, {"op": "set_keyframes", "layer": "pip", "property": "pose", "keys": [{"at": 0, "value": "rest"}, {"at": 1, "value": "up"}]})),
+    "character": (True, lambda e, f: figure(e, f, {"op": "set_figure", "layer": "pip", "parts": {"arm": {"pivot": {"x": 140, "y": 130}}}, "poses": {"up": {"arm": {"rotation": -90}}}}, {"op": "set_keyframes", "layer": "pip", "property": "pose", "keys": [{"at": 0, "value": "rest"}, {"at": 1, "value": "up"}]})),
     "captions by hand": (True, lambda e, f: e.edit(f, CUE)),
-    "captions with the times of their words, as captions_make stores them": (False, lambda e, f: e.edit(f, dict(CUE, words=["0", "1/2"]))),
+    "captions with the times of their words, as captions_make stores them": (True, lambda e, f: e.edit(f, dict(CUE, words=["0", "1/2"]))),
     "captions by hand, as the app sends them": (True, lambda e, f: e.edit(f, {"op": "set_captions", "captions": {"style": {"size": 40}, "cues": [{"id": "c1", "start": 1, "end": 3, "text": "Welcome back"}]}})),
-    "caption look": (False, lambda e, f: e.edit(f, CUE, {"op": "set_caption_style", "look": "box"})),
-    "captions anywhere": (False, lambda e, f: e.edit(f, CUE, {"op": "set_caption_style", "position": {"x": 320, "y": 120}})),
+    "caption look": (True, lambda e, f: e.edit(f, CUE, {"op": "set_caption_style", "look": "box"})),
+    "captions anywhere": (True, lambda e, f: e.edit(f, CUE, {"op": "set_caption_style", "position": {"x": 320, "y": 120}})),
     "a layer that is only an effect": (True, lambda e, f: e.edit(f, {"op": "add_vector", "id": "burst", "effect": "sparks", "start": 1, "duration": 2})),
     "green_screen on a clip": (True, lambda e, f: e.edit(f, {"op": "add_effect", "clip": "one", "effect": "green_screen", "id": "key"})),
     "grade on a clip": (True, lambda e, f: e.edit(f, {"op": "add_effect", "clip": "one", "effect": "grade", "id": "look", "params": {"shadows": "#5f7f90"}})),
     "replace_media": (True, replaced),
+    # Since 0.9.0.
+    "a made sound": (False, lambda e, f: e.edit(f, {"op": "set_sound", "id": "hit", "sound": "impact", "track": 2, "start": 3})),
+    "a sound through a phone": (False, lambda e, f: e.edit(f, {"op": "add_effect", "clip": "one-sound", "effect": "phone", "id": "far"})),
 }
 new, old = Engine(NEW, "new"), Engine(OLD, "old")
 print("NEW contract", new.contract, "- OLD contract", old.contract)
