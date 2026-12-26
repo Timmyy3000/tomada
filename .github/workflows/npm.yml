@@ -43,6 +43,7 @@ jobs:
         shell: bash
         run: |
           echo "commit=$(sed -nE 's/.*"engineCommit": *"([0-9a-f]{40})".*/\1/p' desktop/engine-pin.json)" >> "$GITHUB_OUTPUT"
+          echo "version=$("$(command -v python3 || command -v python)" scripts/installer_plan.py --version | tr -d '\r')" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ steps.pin.outputs.commit }}
@@ -54,7 +55,7 @@ jobs:
           path: |
             engine/target/${{ matrix.target }}/release/${{ matrix.file }}
             engine/target/${{ matrix.target }}/release/THIRD-PARTY.txt
-          key: npm-engine-${{ matrix.system }}-${{ steps.pin.outputs.commit }}-${{ hashFiles('.github/workflows/npm.yml', 'scripts/third_party.py') }}
+          key: npm-engine-${{ matrix.system }}-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.version }}-${{ hashFiles('.github/workflows/npm.yml', 'scripts/third_party.py') }}
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1, 2026-12-10
         if: steps.engine.outputs.cache-hit != 'true'
         with:
@@ -64,11 +65,15 @@ jobs:
         env:
           RUSTFLAGS: ${{ matrix.flags }}
           MACOSX_DEPLOYMENT_TARGET: "13.0"
+          TOMADA_RELEASE: tomada-release:${{ steps.pin.outputs.version }}:npm
         shell: bash
         working-directory: engine
         run: |
           cargo build --locked --release --bin tomada-mcp --target ${{ matrix.target }}
           "$(command -v python3 || command -v python)" ../scripts/third_party.py ${{ matrix.target }} > target/${{ matrix.target }}/release/THIRD-PARTY.txt
+      - shell: bash
+        run: |
+          "$(command -v python3 || command -v python)" scripts/engine_release.py engine/target/${{ matrix.target }}/release/${{ matrix.file }} "${{ steps.pin.outputs.version }}" npm
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: npm-engine-${{ matrix.system }}

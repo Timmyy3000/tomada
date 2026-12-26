@@ -5,7 +5,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tomada::effects::apart;
-use tomada::{leftovers, memory, together, CacheConfig, Workspace};
+use tomada::{leftovers, memory, telemetry, together, CacheConfig, Workspace};
 
 /// The system's allocator, which ends the process when a helper that checks
 /// an effect file holds more than it may. Everywhere else it passes on, and
@@ -97,7 +97,10 @@ const USAGE: &str = "usage: tomada-mcp watch <film.toma> [--at <seconds>]
                       in a running app also counts as a root, and app_session lists those projects.
   --no-cache          Draw every frame of every render from the project alone.
   --cache-dir         Keep composited frames here. Default: .tomada-cache inside the root.
-  --cache-max-bytes   Keep the cache directory at or under this size. Default: 2147483648.";
+  --cache-max-bytes   Keep the cache directory at or under this size. Default: 2147483648.
+
+       tomada-mcp telemetry status [--json] | on [usage|feedback] | off [usage|feedback] | sent [--json]
+                      Feedback from agents and anonymous usage counts: see docs/telemetry.md.";
 
 fn main() {
     // Before anything else: see there.
@@ -114,6 +117,16 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some(together::FLAG) {
         return together::serve();
+    }
+    if std::env::args().nth(1).as_deref() == Some("telemetry") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        match telemetry::command(&telemetry::Setup::here(), &args) {
+            Ok(said) => return println!("{said}"),
+            Err(said) => {
+                eprintln!("{said}");
+                std::process::exit(2);
+            }
+        }
     }
     if std::env::args().nth(1).as_deref() == Some(tomada::watching::WORD) {
         match tomada::watching::run(std::env::args().skip(2), |film| whole(film)) {
@@ -206,6 +219,9 @@ fn main() {
             GRANT.store(grant, Ordering::Relaxed);
             REFUSE.store(refuse, Ordering::Relaxed);
         }
+    }
+    if !live {
+        workspace.telemetry = Some(telemetry::Telemetry::new(telemetry::Setup::here()));
     }
     let input = std::io::BufReader::new(std::io::stdin());
     let served = if live { tomada::live::serve(&mut workspace, input, std::io::stdout()) } else { tomada::mcp::serve(&mut workspace, input, std::io::stdout()) };
