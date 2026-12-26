@@ -240,6 +240,37 @@ render_sheet {"project":"film.toma","moments":"all"}
 - `grow` together with `clean_edge`: it makes a hard edge of soft hair.
 - A cutout of a picture: `matte_make` is for video. Use a PNG with transparency, or a shape with `path`.
 
+=== shots | 3D shots | a cup that turns, a logo in space: made by Blender from a script
+`shot_make` runs a script in Blender, shut in on this computer, and links the result: a video with a clear background, for `add_clip` like any other.
+
+1. **The first time it's refused** with the size of a download and a phrase. Ask the person, and tell them what the refusal says of size, licence and speed. If they agree, repeat the call with the phrase as `download`. Never agree for them.
+2. **Make a `preview` first** and look at `sheet`. A quarter of the canvas, seconds of work.
+3. **Then `half` or `final`.** They run on the processor and are slow. One that would take longer than `minutes` (default 5) is refused after its first frame, with about how long all of it takes: tell the person before you give it more.
+4. **To change it,** call again with the same `name` and only the new `settings`. You get another file, and the old one stays: put the new one in the clip's place.
+
+**The script** is JavaScript with Blender's own names: `D` is bpy.data, `C` is bpy.context, `bpy.ops` works. Keyword arguments are one object. There is no Python, no `require`, no file and no network; bring no pictures. The scene is empty. You make objects, materials, lights and a camera, and set `C.scene.camera`. Read everything that may change from `params`: your `settings`, and `frames`, `fps`, `seconds`, `width`, `height`. Frames count from 0 to `params.frames - 1`. Blender draws them with Cycles.
+
+```
+shot_make {"project":"film.toma","name":"cup","seconds":2,"settings":{"colour":[0.8,0.05,0.03]},"script":"
+bpy.ops.mesh.primitive_cylinder_add({radius:1,depth:2,vertices:96});
+const cup=C.active_object, m=D.materials.new('glaze'); m.use_nodes=true;
+const p=m.node_tree.nodes.get('Principled BSDF').inputs;
+p.get('Base Color').default_value=[...params.colour,1]; p.get('Roughness').default_value=0.25;
+cup.data.materials.append(m);
+cup.rotation_euler=[0.4,0,0]; cup.keyframe_insert('rotation_euler',{frame:0});
+cup.rotation_euler=[0.4,0,3.1]; cup.keyframe_insert('rotation_euler',{frame:params.frames});
+const l=D.objects.new('light',D.lights.new('light','AREA')); l.data.energy=600; l.data.size=3; l.location=[3,-4,5]; l.rotation_euler=[0.8,0,0.6];
+C.scene.collection.objects.link(l);
+const c=D.objects.new('camera',D.cameras.new('camera')); c.location=[0,-8,0]; c.rotation_euler=[1.5708,0,0];
+C.scene.collection.objects.link(c); C.scene.camera=c;"}
+shot_make {"project":"film.toma","name":"cup","settings":{"colour":[0.02,0.12,0.67]}}
+```
+
+**Good to know**
+- Colours are linear, 0 to 1, not `#rrggbb`.
+- Film, sheet, script and settings are in `shots` beside the project. `project_export` takes the film along if a clip uses it, not its script and settings: copy the `shots` folder too, or the shot can't be changed there.
+- A shot plays and exports on every computer. Only making one needs Blender.
+
 === sound | Sound and loudness | music under a voice, levels, fades, -14 LUFS
 All tracks are summed. A clip has one level (`set_clip_gain`), a part of it another (`set_gain`), and its ends fade from and to silence (`set_fade`).
 

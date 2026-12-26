@@ -1813,6 +1813,35 @@ fn encoding_error(said: &str, status: &ExitStatus) -> Error {
     failed("encoding", None, status, said.as_bytes())
 }
 
+/// The pictures `frame_0000.png` and on, as input. They are read as nothing but PNG.
+fn numbered(c: &mut Command, folder: &Path) {
+    c.args(["-start_number", "0", "-f", "image2", "-pattern_type", "sequence", "-c:v", "png", "-i"]).arg(folder.join("frame_%04d.png"));
+}
+
+/// Make a film with a clear background of the pictures in `folder`: ProRes 4444, colours by BT.709, and the file says so.
+pub(crate) fn clear_film(folder: &Path, frames: i64, frame_rate: Time, output: &Path) -> Result<()> {
+    let mut c = ffmpeg();
+    c.args(["-y", "-framerate", &format!("{}/{}", frame_rate.num(), frame_rate.den())]);
+    numbered(&mut c, folder);
+    c.args(["-frames:v", &frames.to_string(), "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuva444p10le,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"]);
+    c.args(["-map_metadata", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-c:v", "prores_ks", "-profile:v", "4444", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-f", "mov"]);
+    c.arg(output);
+    output_of(c, "making the shot's film", None).map(drop)
+}
+
+/// `shown` of the pictures in `folder`, evenly over all of them, side by side on grey, four in a row.
+pub(crate) fn sheet_of(folder: &Path, frames: i64, shown: i64, (width, height): (u32, u32), output: &Path) -> Result<()> {
+    let step = (frames + shown - 1) / shown;
+    let count = (frames + step - 1) / step;
+    let (across, down) = (count.min(4), (count + 3) / 4);
+    let mut c = ffmpeg();
+    c.args(["-y", "-f", "lavfi", "-i", &format!("color=0x808080:s={width}x{height}:r=25")]);
+    numbered(&mut c, folder);
+    let graph = format!("[0:v][1:v]overlay=shortest=1:format=rgb,select='not(mod(n\\,{step}))',scale=480:-2,format=rgb24,tile={across}x{down}");
+    c.args(["-filter_complex", &graph, "-frames:v", "1", "-update", "1", "-f", "image2", "-c:v", "png"]).arg(output);
+    output_of(c, "making the shot's sheet", None).map(drop)
+}
+
 /// The length of a Matroska element, in the eight bytes it may always take.
 fn size(n: usize) -> [u8; 8] {
     (n as u64 | 1 << 56).to_be_bytes()

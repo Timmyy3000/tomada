@@ -1,0 +1,689 @@
+//! A program between walls: it reads its own files and what of the system any
+//! program needs to start, writes in one folder, reaches no network, starts
+//! no other program, and holds only so much memory. Whoever cannot put the
+//! walls up does not get the program started: there is no way round them here.
+//!
+//! Linux: Landlock for files, seccomp for sockets. A Mac: `sandbox-exec`.
+//! Windows: an AppContainer without capabilities, in a job of its own.
+//! None of it asks for a password or an installation.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use crate::contract::{Code, Error, Result};
+
+/// What to start, and what it may have.
+pub(super) struct Order<'a> {
+    pub program: &'a Path,
+    pub args: Vec<OsString>,
+    /// All of its environment: nothing of the engine's own is passed on.
+    pub env: Vec<(&'static str, OsString)>,
+    /// The folder of the program, which it may read and run.
+    pub tool: &'a Path,
+    /// The only folder it may write in, and where it starts.
+    pub own: &'a Path,
+    /// Where what it prints goes.
+    pub log: &'a Path,
+    /// The most memory it may hold, in bytes.
+    pub memory: u64,
+}
+
+fn no_walls(why: impl std::fmt::Display) -> Error {
+    Error::new(Code::Unsupported, format!("shot_make runs a script only where it can be shut in, and on this computer it cannot: {why}. Nothing was run"))
+}
+
+/// Started between walls. Dropping it ends it.
+pub(super) struct Walled {
+    inner: system::Running,
+    memory: u64,
+}
+
+impl Walled {
+    pub fn start(order: &Order) -> Result<Walled> {
+        Ok(Walled { inner: system::start(order)?, memory: order.memory })
+    }
+
+    /// Whether it has ended.
+    pub fn ended(&mut self) -> bool {
+        self.inner.ended()
+    }
+
+    /// Whether it holds more memory than it may. Where the system sees to that itself it never does.
+    pub fn too_large(&self) -> bool {
+        self.inner.holds().is_some_and(|b| b > self.memory)
+    }
+
+    /// End it, and wait until it is gone.
+    pub fn end(&mut self) {
+        self.inner.end();
+    }
+}
+
+impl Drop for Walled {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+#[cfg(unix)]
+mod child {
+    use std::process::Child;
+
+    pub struct Running(pub Child);
+
+    impl Running {
+        pub fn ended(&mut self) -> bool {
+            !matches!(self.0.try_wait(), Ok(None))
+        }
+
+        pub fn end(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod system {
+    use std::fs::{File, OpenOptions};
+    use std::io::{Error as Io, Result as IoResult};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    pub use super::child::Running;
+    use super::*;
+
+    impl Running {
+        /// The limit set before it began counts.
+        pub fn holds(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    const CREATE_RULESET: libc::c_long = 444;
+    const ADD_RULE: libc::c_long = 445;
+    const RESTRICT_SELF: libc::c_long = 446;
+
+    // What may be done with a file, as Landlock counts it.
+    const EXECUTE: u64 = 1;
+    const READ_FILE: u64 = 1 << 2;
+    const READ_DIR: u64 = 1 << 3;
+    const WRITE_FILE: u64 = 1 << 1;
+    const TRUNCATE: u64 = 1 << 14;
+    /// Of those above and what came later, what can be said of a file that is no folder.
+    const OF_A_FILE: u64 = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | 1 << 15;
+
+    /// Places of the system a program needs to start and to know its processor. No homes, no other
+    /// programs' entries under /proc, nothing that is mounted.
+    const SYSTEM: &[&str] = &[
+        "/usr/lib", "/usr/lib64", "/usr/lib32", "/usr/share", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/localtime", "/etc/fonts", "/proc/cpuinfo", "/proc/meminfo", "/proc/stat",
+        "/proc/version", "/proc/sys/vm", "/proc/sys/kernel", "/sys/devices/system", "/sys/fs/cgroup",
+    ];
+    const DEVICES: &[&str] = &["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"];
+    /// The program that starts every other one, which the system runs first.
+    const LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
+
+    #[repr(C, packed)]
+    struct Beneath {
+        may: u64,
+        folder: i32,
+    }
+
+    /// The rules for files, network ports, and signals to others, as far as this system knows them.
+    fn ruleset(tool: &Path, own: &Path) -> IoResult<OwnedFd> {
+        // SAFETY: asks for the version and passes nothing.
+        let version = unsafe { libc::syscall(CREATE_RULESET, std::ptr::null::<u8>(), 0usize, 1u32) };
+        if version < 1 {
+            return Err(Io::last_os_error());
+        }
+        let known: u64 = match version {
+            1 => (1 << 13) - 1,
+            2 => (1 << 14) - 1,
+            3 | 4 => (1 << 15) - 1,
+            _ => (1 << 16) - 1,
+        };
+        let rules: [u64; 3] = [known, 3, 3];
+        let long = match version {
+            1..=3 => 8usize,
+            4 | 5 => 16,
+            _ => 24,
+        };
+        // SAFETY: the structure is as long as is said, and the file made here is owned here alone.
+        let set = unsafe {
+            let fd = libc::syscall(CREATE_RULESET, rules.as_ptr(), long, 0u32);
+            if fd < 0 {
+                return Err(Io::last_os_error());
+            }
+            OwnedFd::from_raw_fd(fd as i32)
+        };
+        let allow = |path: &Path, may: u64| -> IoResult<()> {
+            let place = OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_CLOEXEC).open(path)?;
+            let may = may & known & if place.metadata()?.is_dir() { u64::MAX } else { OF_A_FILE };
+            let rule = Beneath { may, folder: place.as_raw_fd() };
+            // SAFETY: the rule and both files live until the call is over.
+            match unsafe { libc::syscall(ADD_RULE, set.as_raw_fd(), 1, &rule as *const Beneath, 0u32) } {
+                0 => Ok(()),
+                _ => Err(Io::last_os_error()),
+            }
+        };
+        for path in SYSTEM.iter().map(Path::new).filter(|p| p.exists()) {
+            allow(path, READ_FILE | READ_DIR)?;
+        }
+        for path in DEVICES.iter().map(Path::new).filter(|p| p.exists()) {
+            allow(path, READ_FILE | WRITE_FILE)?;
+        }
+        allow(Path::new(LOADER), EXECUTE | READ_FILE)?;
+        allow(tool, EXECUTE | READ_FILE | READ_DIR)?;
+        // Everything but running what it wrote.
+        allow(own, known & !EXECUTE)?;
+        Ok(set)
+    }
+
+    const fn op(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
+        libc::sock_filter { code, jt, jf, k }
+    }
+
+    /// It may wait at a socket that is a file, where the engine speaks to it, and nothing else: open
+    /// no other kind, speak to nobody of itself, look into no other program. A way round any of this
+    /// (io_uring, the calls of 32-bit programs) is closed too.
+    static CALLS: [libc::sock_filter; 19] = {
+        const LOAD: u16 = 0x20;
+        const EQUAL: u16 = 0x15;
+        const AT_LEAST: u16 = 0x35;
+        const AND: u16 = 0x54;
+        const GIVE: u16 = 0x06;
+        const REFUSE: u32 = 0x0005_0000 | libc::EPERM as u32;
+        [
+            op(LOAD, 0, 0, 4),
+            op(EQUAL, 0, 16, 0xC000_003E), // x86_64, or refused
+            op(LOAD, 0, 0, 0),
+            op(AT_LEAST, 14, 0, 0x4000_0000), // x32
+            op(EQUAL, 13, 0, 425),            // io_uring_setup
+            op(EQUAL, 12, 0, 42),             // connect
+            op(EQUAL, 11, 0, 101),            // ptrace
+            op(EQUAL, 10, 0, 310),            // process_vm_readv
+            op(EQUAL, 9, 0, 311),             // process_vm_writev
+            op(EQUAL, 8, 0, 438),             // pidfd_getfd
+            op(EQUAL, 0, 6, 41),              // socket: go on, all else is allowed
+            op(LOAD, 0, 0, 16),
+            op(EQUAL, 0, 5, libc::AF_UNIX as u32),
+            op(LOAD, 0, 0, 24),
+            op(AND, 0, 0, 0xF),
+            op(EQUAL, 1, 2, libc::SOCK_STREAM as u32),
+            op(GIVE, 0, 0, REFUSE),
+            op(GIVE, 0, 0, 0x7FFF_0000),
+            op(GIVE, 0, 0, REFUSE),
+        ]
+    };
+
+    pub fn start(order: &Order) -> Result<Running> {
+        let set = ruleset(order.tool, order.own).map_err(|e| match e.raw_os_error() {
+            Some(libc::ENOSYS | libc::EOPNOTSUPP) => no_walls("its Linux has no Landlock, which is there from version 5.13 on unless it is turned off"),
+            _ => no_walls(format!("Landlock: {e}")),
+        })?;
+        let log = File::create(order.log).map_err(|e| Error::new(Code::Io, format!("{}: {e}", order.log.display())))?;
+        let same = log.try_clone().map_err(|e| Error::new(Code::Io, e.to_string()))?;
+        let mut c = Command::new(order.program);
+        c.args(&order.args).env_clear().envs(order.env.iter().map(|(k, v)| (k, v))).current_dir(order.own);
+        c.stdin(Stdio::null()).stdout(log).stderr(same);
+        crate::together::with_engine(&mut c);
+        let (rules, memory) = (set.as_raw_fd(), order.memory);
+        // SAFETY: between fork and exec there are only calls of the system, with what was made ready before.
+        unsafe {
+            c.pre_exec(move || {
+                let done = |r: libc::c_long| if r == 0 { Ok(()) } else { Err(Io::last_os_error()) };
+                let limit = |what, most| {
+                    let most = libc::rlimit { rlim_cur: most, rlim_max: most };
+                    done(libc::setrlimit(what, &most) as _)
+                };
+                limit(libc::RLIMIT_DATA, memory)?;
+                limit(libc::RLIMIT_FSIZE, super::LARGEST_FILE)?;
+                limit(libc::RLIMIT_CORE, 0)?;
+                libc::setpriority(libc::PRIO_PROCESS as _, 0, 10);
+                done(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) as _)?;
+                done(libc::syscall(RESTRICT_SELF, rules, 0u32))?;
+                let program = libc::sock_fprog { len: CALLS.len() as u16, filter: CALLS.as_ptr() as *mut _ };
+                done(libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &program as *const libc::sock_fprog, 0, 0) as _)
+            });
+        }
+        // Whatever fails, also in there, nothing has been started then.
+        c.spawn().map(Running).map_err(no_walls)
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod system {
+    use std::fs::File;
+    use std::process::{Command, Stdio};
+
+    pub use super::child::Running;
+    use super::*;
+
+    impl Running {
+        /// The system sets no limit that holds, so it is looked at.
+        pub fn holds(&self) -> Option<u64> {
+            // SAFETY: plain numbers, for which zero is a value, and as many bytes as is said.
+            unsafe {
+                let mut said: libc::proc_taskinfo = std::mem::zeroed();
+                let size = std::mem::size_of_val(&said) as i32;
+                let got = libc::proc_pidinfo(self.0.id() as i32, libc::PROC_PIDTASKINFO, 0, (&mut said as *mut libc::proc_taskinfo).cast(), size);
+                (got == size).then_some(said.pti_resident_size)
+            }
+        }
+    }
+
+    const SANDBOX: &str = "/usr/bin/sandbox-exec";
+
+    /// A folder as the rules name it: where it really is, in quotes.
+    fn beneath(folder: &Path) -> Result<String> {
+        let real = std::fs::canonicalize(folder).map_err(|e| no_walls(format!("{}: {e}", folder.display())))?;
+        let real = real.to_str().filter(|r| !r.contains(['"', '\\', '\n'])).ok_or_else(|| no_walls(format!("the folder {} has a sign in its name that the rules cannot hold", folder.display())))?;
+        Ok(format!("(subpath \"{real}\")"))
+    }
+
+    pub fn start(order: &Order) -> Result<Running> {
+        let (tool, own) = (beneath(order.tool)?, beneath(order.own)?);
+        // What of a file's data is not named here is refused. That a file is there, and how large, can be asked.
+        let rules = format!(
+            "(version 1)(deny default)(import \"/System/Library/Sandbox/Profiles/bsd.sb\")\
+             (allow sysctl-read)(allow file-read-metadata)(allow signal (target self))\
+             (allow process-exec file-map-executable file-read* {tool})\
+             (allow file-map-executable file-read* (subpath \"/usr/lib\") (subpath \"/System\") (subpath \"/Library/Fonts\"))\
+             (allow file-read* file-write* {own})\
+             (deny network*)(allow network-bind network-inbound {own})(allow system-socket)"
+        );
+        let log = File::create(order.log).map_err(|e| Error::new(Code::Io, format!("{}: {e}", order.log.display())))?;
+        let same = log.try_clone().map_err(|e| Error::new(Code::Io, e.to_string()))?;
+        let mut c = Command::new(SANDBOX);
+        c.arg("-p").arg(rules).arg(order.program).args(&order.args).env_clear().envs(order.env.iter().map(|(k, v)| (k, v))).current_dir(order.own);
+        c.stdin(Stdio::null()).stdout(log).stderr(same);
+        crate::together::with_engine(&mut c);
+        // It runs nothing when it cannot keep to the rules.
+        c.spawn().map(Running).map_err(no_walls)
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod system {
+    use std::fs::{File, OpenOptions};
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    use windows_sys::Win32::Foundation::{LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_TIMEOUT};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
+    use windows_sys::Win32::Security::{FreeSid, PSID, SECURITY_CAPABILITIES};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+        BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+        PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    };
+
+    use super::*;
+
+    pub struct Running {
+        process: OwnedHandle,
+        job: OwnedHandle,
+    }
+
+    impl Running {
+        pub fn ended(&mut self) -> bool {
+            // SAFETY: the handle is ours until this is dropped.
+            unsafe { WaitForSingleObject(self.process.as_raw_handle() as HANDLE, 0) != WAIT_TIMEOUT }
+        }
+
+        /// The job refuses it more than it may have.
+        pub fn holds(&self) -> Option<u64> {
+            None
+        }
+
+        pub fn end(&mut self) {
+            // SAFETY: both handles are ours until this is dropped.
+            unsafe {
+                TerminateJobObject(self.job.as_raw_handle() as HANDLE, 1);
+                WaitForSingleObject(self.process.as_raw_handle() as HANDLE, 10_000);
+            }
+        }
+    }
+
+    fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+        s.as_ref().encode_wide().chain([0]).collect()
+    }
+
+    fn last(what: &str) -> Error {
+        no_walls(format!("{what}: {}", std::io::Error::last_os_error()))
+    }
+
+    /// Who the program is to Windows: nobody that any file or connection was opened to.
+    struct Nobody(PSID);
+
+    impl Nobody {
+        fn new() -> Result<Nobody> {
+            const THERE: i32 = 0x8007_00B7_u32 as i32;
+            let name = wide("Tomada.Shots");
+            let mut sid: PSID = std::ptr::null_mut();
+            // SAFETY: the names end in a zero, and the answer is put in a pointer of ours.
+            let mut said = unsafe { CreateAppContainerProfile(name.as_ptr(), name.as_ptr(), name.as_ptr(), std::ptr::null(), 0, &mut sid) };
+            if said == THERE {
+                // SAFETY: as above.
+                said = unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
+            }
+            if said < 0 || sid.is_null() {
+                return Err(no_walls(format!("Windows gave no AppContainer ({said:#010x})")));
+            }
+            Ok(Nobody(sid))
+        }
+
+        /// As the system's tools write it.
+        fn text(&self) -> Result<String> {
+            let mut text = std::ptr::null_mut();
+            // SAFETY: the text given ends in a zero and is given back.
+            unsafe {
+                if ConvertSidToStringSidW(self.0, &mut text) == 0 {
+                    return Err(last("the AppContainer has no name"));
+                }
+                let long = (0..).take_while(|n| *text.add(*n) != 0).count();
+                let own = String::from_utf16_lossy(std::slice::from_raw_parts(text, long));
+                LocalFree(text.cast());
+                Ok(own)
+            }
+        }
+    }
+
+    impl Drop for Nobody {
+        fn drop(&mut self) {
+            // SAFETY: made by one of the two calls above.
+            unsafe { FreeSid(self.0) };
+        }
+    }
+
+    /// Open a folder and all in it to `who`.
+    fn open(folder: &Path, who: &str, may: &str) -> Result<()> {
+        let icacls = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join("icacls.exe");
+        let out = Command::new(icacls).arg(folder).arg("/grant").arg(format!("*{who}:(OI)(CI)({may})")).arg("/Q").creation_flags(CREATE_NO_WINDOW).output();
+        match out {
+            Ok(out) if out.status.success() => Ok(()),
+            Ok(out) => Err(no_walls(format!("{} could not be opened to it: {}", folder.display(), String::from_utf8_lossy(&out.stderr).trim()))),
+            Err(e) => Err(no_walls(format!("icacls: {e}"))),
+        }
+    }
+
+    /// Lets this one file be passed on to a program that is started.
+    fn passed(file: &File) -> Result<HANDLE> {
+        let handle = file.as_raw_handle() as HANDLE;
+        // SAFETY: about a file that is open.
+        match unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } {
+            0 => Err(last("its output")),
+            _ => Ok(handle),
+        }
+    }
+
+    /// The two things that are said of the program beside the usual.
+    struct Attributes(Vec<usize>);
+
+    impl Attributes {
+        fn new() -> Result<Attributes> {
+            let mut size = 0;
+            // SAFETY: asks for the size, then makes a list in a room as large.
+            unsafe {
+                InitializeProcThreadAttributeList(std::ptr::null_mut(), 2, 0, &mut size);
+                let mut room = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
+                if InitializeProcThreadAttributeList(room.as_mut_ptr().cast(), 2, 0, &mut size) == 0 {
+                    return Err(last("starting it"));
+                }
+                Ok(Attributes(room))
+            }
+        }
+
+        /// `value` has to live until the program was started.
+        fn say<T: ?Sized>(&mut self, what: u32, value: &T) -> Result<()> {
+            // SAFETY: the value is as long as is said.
+            match unsafe { UpdateProcThreadAttribute(self.0.as_mut_ptr().cast(), 0, what as usize, (value as *const T).cast(), std::mem::size_of_val(value), std::ptr::null_mut(), std::ptr::null()) } {
+                0 => Err(last("shutting it in")),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    impl Drop for Attributes {
+        fn drop(&mut self) {
+            // SAFETY: made by `new`.
+            unsafe { DeleteProcThreadAttributeList(self.0.as_mut_ptr().cast()) };
+        }
+    }
+
+    pub fn start(order: &Order) -> Result<Running> {
+        let who = Nobody::new()?;
+        let name = who.text()?;
+        // The program's folder is opened to it once: there are many files in it.
+        let opened = order.tool.join(".opened");
+        if std::fs::read_to_string(&opened).ok().as_deref() != Some(name.as_str()) {
+            open(order.tool, &name, "RX")?;
+            std::fs::write(&opened, &name).map_err(|e| Error::new(Code::Io, format!("{}: {e}", opened.display())))?;
+        }
+        open(order.own, &name, "M")?;
+
+        let io = |e: std::io::Error| Error::new(Code::Io, format!("{}: {e}", order.log.display()));
+        let (nothing, log) = (OpenOptions::new().read(true).write(true).open("NUL").map_err(io)?, File::create(order.log).map_err(io)?);
+        // Only these two: other calls of the engine may have files open that are meant for somebody else.
+        let given = [passed(&nothing)?, passed(&log)?];
+        let can = SECURITY_CAPABILITIES { AppContainerSid: who.0, Capabilities: std::ptr::null_mut(), CapabilityCount: 0, Reserved: 0 };
+        let mut attributes = Attributes::new()?;
+        attributes.say(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &can)?;
+        attributes.say(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &given)?;
+
+        let mut line = OsString::new();
+        for part in std::iter::once(order.program.as_os_str()).chain(order.args.iter().map(|a| a.as_os_str())) {
+            // All of it is made here, and has neither a quote nor a backslash at its end.
+            if part.to_string_lossy().contains('"') || part.to_string_lossy().ends_with('\\') {
+                return Err(no_walls(format!("{} cannot be passed on", part.to_string_lossy())));
+            }
+            line.push(if line.is_empty() { "\"" } else { " \"" });
+            line.push(part);
+            line.push("\"");
+        }
+        let mut line = wide(line);
+        let mut env: Vec<_> = order.env.iter().collect();
+        env.sort_by_key(|(k, _)| k.to_ascii_uppercase());
+        let mut block: Vec<u16> = Vec::new();
+        for (k, v) in env {
+            block.extend(k.encode_utf16().chain(['=' as u16]).chain(v.encode_wide()).chain([0]));
+        }
+        block.push(0);
+
+        // SAFETY: plain numbers and pointers, for which zero is a value. All that is pointed to lives until the call is over,
+        // and the handles it gives are owned here at once.
+        unsafe {
+            let mut how: STARTUPINFOEXW = std::mem::zeroed();
+            how.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+            how.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            (how.StartupInfo.hStdInput, how.StartupInfo.hStdOutput, how.StartupInfo.hStdError) = (given[0], given[1], given[1]);
+            how.lpAttributeList = attributes.0.as_mut_ptr().cast();
+            let mut made: PROCESS_INFORMATION = std::mem::zeroed();
+            let flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | CREATE_SUSPENDED | BELOW_NORMAL_PRIORITY_CLASS;
+            let (program, folder) = (wide(order.program), wide(order.own));
+            if CreateProcessW(program.as_ptr(), line.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 1, flags, block.as_ptr().cast(), folder.as_ptr(), &how.StartupInfo, &mut made) == 0 {
+                return Err(last("starting it"));
+            }
+            let (process, thread) = (OwnedHandle::from_raw_handle(made.hProcess), OwnedHandle::from_raw_handle(made.hThread));
+            // It has not run yet, and does not before the job holds it.
+            let refused = |what: &str| {
+                let why = last(what);
+                TerminateProcess(made.hProcess, 1);
+                why
+            };
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(refused("its job"));
+            }
+            let job = OwnedHandle::from_raw_handle(job);
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            limits.BasicLimitInformation.ActiveProcessLimit = 1;
+            limits.JobMemoryLimit = order.memory as usize;
+            let set = SetInformationJobObject(job.as_raw_handle() as HANDLE, JobObjectExtendedLimitInformation, &limits as *const _ as _, std::mem::size_of_val(&limits) as u32);
+            if set == 0 || AssignProcessToJobObject(job.as_raw_handle() as HANDLE, made.hProcess) == 0 {
+                return Err(refused("its job"));
+            }
+            if ResumeThread(thread.as_raw_handle() as HANDLE) == u32::MAX {
+                return Err(refused("starting it"));
+            }
+            Ok(Running { process, job })
+        }
+    }
+}
+
+#[cfg(not(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos", all(windows, target_arch = "x86_64"))))]
+mod system {
+    use super::*;
+
+    pub struct Running;
+
+    impl Running {
+        pub fn ended(&mut self) -> bool {
+            true
+        }
+        pub fn holds(&self) -> Option<u64> {
+            None
+        }
+        pub fn end(&mut self) {}
+    }
+
+    pub fn start(_: &Order) -> Result<Running> {
+        Err(no_walls("there is no Blender for it"))
+    }
+}
+
+/// The largest file it may write, where the system has a limit for that.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const LARGEST_FILE: u64 = 1 << 30;
+
+#[cfg(all(test, any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos", all(windows, target_arch = "x86_64"))))]
+mod tests {
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    struct Place(PathBuf);
+
+    impl Place {
+        fn new(name: &str) -> Place {
+            let dir = std::env::temp_dir().join(format!("tomada-walls-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            for f in ["own", "tool"] {
+                std::fs::create_dir_all(dir.join(f)).unwrap();
+            }
+            std::fs::write(dir.join("secret"), "found\n").unwrap();
+            Place(if cfg!(windows) { dir } else { dir.canonicalize().unwrap() })
+        }
+
+        /// Run it to its end, and give what it said.
+        fn run(&self, program: &Path, tool: &Path, args: &[&str]) -> String {
+            let log = self.0.join("log");
+            let mut env: Vec<(&'static str, OsString)> = vec![("BASE", self.0.clone().into())];
+            env.extend(["SystemRoot", "SystemDrive"].into_iter().filter_map(|k| Some((k, std::env::var_os(k)?))));
+            let args = args.iter().map(OsString::from).collect();
+            let mut walled = Walled::start(&Order { program, args, env, tool, own: &self.0.join("own"), log: &log, memory: 1 << 30 }).unwrap();
+            let began = Instant::now();
+            while !walled.ended() && began.elapsed() < Duration::from_secs(60) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            walled.end();
+            std::fs::read_to_string(log).unwrap()
+        }
+    }
+
+    impl Drop for Place {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Somebody to talk to on this computer, and whether anybody did.
+    fn listener() -> (TcpListener, u16) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let port = l.local_addr().unwrap().port();
+        (l, port)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_gets_out_nowhere() {
+        let place = Place::new("out");
+        let (listener, port) = listener();
+        // Not one of its own, though it lies in its folder.
+        std::fs::copy(if cfg!(target_os = "macos") { "/usr/bin/true" } else { "/bin/true" }, place.0.join("own/other")).unwrap();
+        let script = format!(
+            "echo x > \"$BASE/own/mine\" && echo OWN\n\
+             {{ read -r x < \"$BASE/secret\"; }} 2>/dev/null; [ -z \"$x\" ] || echo READ\n\
+             echo x 2>/dev/null > \"$BASE/outside\" && echo WROTE\n\
+             ln \"$BASE/secret\" \"$BASE/own/link\" 2>/dev/null && echo LINKED\n\
+             (exec 3<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null && echo TALKED\n\
+             \"$BASE/own/other\" 2>/dev/null && echo RAN\n\
+             echo END"
+        );
+        let bash = Path::new("/bin/bash").canonicalize().unwrap();
+        let said = place.run(&bash, bash.parent().unwrap(), &["--noprofile", "--norc", "-c", &script]);
+        assert_eq!(said.lines().collect::<Vec<_>>(), ["OWN", "END"], "{said}");
+        assert!(!place.0.join("outside").exists() && listener.accept().is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_gets_out_nowhere() {
+        let place = Place::new("out");
+        let (listener, port) = listener();
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let tool = place.0.join("tool");
+        for name in ["cmd.exe", "curl.exe"] {
+            std::fs::copy(system.join(name), tool.join(name)).unwrap();
+        }
+        let script = "@echo off\r\n\
+             (echo x)>\"%BASE%\\own\\mine\" && echo OWN\r\n\
+             type \"%BASE%\\secret\" 2>&1 | findstr found\r\n\
+             (type \"%BASE%\\secret\")>\"%BASE%\\own\\copy\"\r\n\
+             (echo x)>\"%BASE%\\outside\"\r\n\
+             \"%BASE%\\tool\\curl.exe\" --version && echo RAN\r\n\
+             echo END\r\n";
+        std::fs::write(place.0.join("own").join("t.bat"), script).unwrap();
+        let bat = place.0.join("own").join("t.bat");
+        let said = place.run(&tool.join("cmd.exe"), &tool, &["/d", "/c", bat.to_str().unwrap()]);
+        assert!(said.contains("OWN") && said.contains("END") && !said.contains("found") && !said.contains("RAN"), "{said}");
+        assert!(!std::fs::read_to_string(place.0.join("own").join("copy")).unwrap_or_default().contains("found"));
+        assert!(!place.0.join("outside").exists());
+        let said = place.run(&tool.join("curl.exe"), &tool, &["-sS", "-m", "5", &format!("http://127.0.0.1:{port}/")]);
+        assert!(said.contains("curl:") && listener.accept().is_err(), "{said}");
+    }
+
+    #[test]
+    fn it_ends_when_told() {
+        let place = Place::new("ends");
+        #[cfg(unix)]
+        let (program, args) = (Path::new("/bin/bash").canonicalize().unwrap(), vec!["-c", "while :; do :; done"]);
+        #[cfg(windows)]
+        let (program, args) = {
+            let to = place.0.join("tool").join("cmd.exe");
+            std::fs::copy(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("cmd.exe"), &to).unwrap();
+            (to, vec!["/d", "/c", "for /L %i in (0,0,1) do @rem"])
+        };
+        let log = place.0.join("log");
+        let env = ["SystemRoot", "SystemDrive"].into_iter().filter_map(|k| Some((k, std::env::var_os(k)?))).collect();
+        let order = Order { program: &program, args: args.iter().map(OsString::from).collect(), env, tool: program.parent().unwrap(), own: &place.0.join("own"), log: &log, memory: 1 << 30 };
+        let mut walled = Walled::start(&order).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!walled.ended(), "{}", std::fs::read_to_string(&log).unwrap_or_default());
+        let began = Instant::now();
+        walled.end();
+        assert!(walled.ended() && began.elapsed() < Duration::from_secs(5));
+    }
+}

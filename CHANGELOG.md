@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Ask your agent for a 3D shot, such as a cup that turns or a logo in space, and place it over your video. Blender draws it on your computer from a script, shut in: it can't open your files or use the internet. Say "make it blue" and it makes the shot again. The first time it asks you before it downloads Blender (200 to 340 MB). It draws on the processor for now, so finished shots take minutes, long or large ones hours. See [3D shots](docs/shots.md).
 - Let a clip change its speed on the way: ask your agent to slow down at a moment and speed up again after it. Picture and sound follow smoothly, and the timeline, the preview and Properties show the change. See [speed ramps](docs/speed.md#speed-ramps).
 - Stopping an export leaves no hidden file beside your films.
 - The chat's setup says what the last words of the installers mean, and when to close the old window.
