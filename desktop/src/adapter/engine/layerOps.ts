@@ -1,6 +1,6 @@
 import { isExit, retimed, type LayerChange, type Retime } from "../../domain/layerEdits";
 import type { Separator } from "../../domain/count";
-import type { EngineEase, EngineKeyValue, EngineNumber, EngineOp, Time } from "./wire";
+import type { EngineEase, EngineKeyValue, EngineNumber, EngineOp, EngineTie, Time } from "./wire";
 import { EngineError } from "./mcp";
 import { add, eq, formatTime, frameAt, frameTime, parseTime, rational, sub, toNumber, type Rational } from "./time";
 import { movesOf, type Channel, type RawLane, type RawMotion } from "./layerMotion";
@@ -25,7 +25,8 @@ export interface RawLayer {
   start?: Time;
   duration?: Time | null;
   motion?: RawMotion;
-  keyframes?: { property: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase }[] }[];
+  blend?: string;
+  keyframes?: { property: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }[];
 }
 
 /** Places to a thousandth of a pixel; factors to nine digits, as a small drawing's is all in its decimals. */
@@ -43,7 +44,9 @@ type Key = NonNullable<RawLayer["keyframes"]>[number]["keys"][number];
  */
 export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefined, fps: Rational): EngineOp[] {
   if (!raw) throw new EngineError("not_found", "It isn’t in the project any more.");
-  const text = raw.kind !== "vector";
+  // A 3D scene and the like have no numbers of their own: what can be changed of them by hand is in keys.
+  const own_ = !raw.kind || raw.kind === "text" || raw.kind === "title" || raw.kind === "vector";
+  const text = own_ && raw.kind !== "vector";
   const ops: EngineOp[] = [];
   const lane = (property: string) => raw.keyframes?.find((l) => l.property === property)?.keys ?? [];
   const [x, y, was] = [raw.x ?? 0, raw.y ?? 0, raw.scale ?? 1];
@@ -55,15 +58,23 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
   const put = (key: string, now: string | number | undefined, then: string | number | undefined) => {
     if (then !== undefined && then !== now) own[key] = then;
   };
-  put("x", x, to.x);
-  put("y", y, to.y);
-  if (p.opacity !== undefined && !near(p.opacity / 100, raw.opacity ?? 1)) put("opacity", raw.opacity ?? 1, factor(p.opacity / 100));
+  if (own_) {
+    put("x", x, to.x);
+    put("y", y, to.y);
+  }
+  const faded = lane("opacity");
+  if (!own_ && p.opacity !== undefined && faded.length < 2) {
+    const value = factor(p.opacity / 100);
+    if (near(value, 1)) faded.length && ops.push({ op: "clear_keyframes", layer: id, property: "opacity" });
+    else if (value !== faded[0]?.value) lanes.set("opacity", [{ at: faded[0]?.at ?? "0", value, ease: "linear" }]);
+  }
+  if (own_ && p.opacity !== undefined && !near(p.opacity / 100, raw.opacity ?? 1)) put("opacity", raw.opacity ?? 1, factor(p.opacity / 100));
   if (text) {
     put("text", raw.text, p.words);
     put("color", raw.color?.toLowerCase(), p.color);
     put("size_px", raw.size_px, p.size !== undefined ? round(p.size) : raw.size_px && round(raw.size_px * grow));
     put("tracking_px", raw.tracking_px, p.tracking !== undefined ? round(p.tracking) : raw.tracking_px && round(raw.tracking_px * grow));
-  } else if (grow !== 1) put("scale", was, factor(was * grow));
+  } else if (own_ && grow !== 1) put("scale", was, factor(was * grow));
   if (text && p.arrives) {
     const was = raw.word_times ?? [];
     // One that stays keeps the engine's own time, which can be between two frames.
@@ -126,8 +137,18 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
     if (starts || stays) ops.push({ op: "set_layer", layer: id, ...(starts ? { start: say(start) } : {}), ...(stays ? { duration: say(length as Rational) } : {}) });
   }
   if (p.retime) ops.push(...retime(id, raw, p.retime, { began, lasted, start: p.start, length: p.end === undefined && p.start === undefined ? null : true }, lanes, fps));
-  for (const [property, k] of lanes) ops.push({ op: "set_keyframes", layer: id, property, keys: k });
+  if (p.blend && p.blend !== (raw.blend ?? "normal")) ops.push({ op: "set_layer", layer: id, blend: p.blend });
+  const begins = p.start !== undefined ? frameTime(p.start, fps) : add(began, frameTime(p.shift ?? 0, fps));
+  for (const [property, k] of lanes) ops.push({ op: "set_keyframes", layer: id, property, keys: k.map((key) => retied(key, lane(property), began, begins)) });
   return ops;
+}
+
+/** A key that hangs on a moment and was put elsewhere by hand stays on it, at the new distance: with both given, the engine goes by the moment. */
+function retied(key: Key, before: readonly Key[], began: Rational, begins: Rational): Key {
+  const was = key.on && before.find((k) => k.on?.moment === key.on!.moment && (k.on.offset ?? 0) === (key.on!.offset ?? 0));
+  if (!was || eq(parseTime(was.at), parseTime(key.at))) return key;
+  const by = sub(add(begins, parseTime(key.at)), add(began, parseTime(was.at)));
+  return by.n === 0n ? key : { ...key, on: { moment: key.on!.moment, offset: say(add(parseTime(key.on!.offset ?? 0), by)) } };
 }
 
 /** The keys of a number that counts from, to and for as long as is asked; what is not asked stays, also keys in between. */

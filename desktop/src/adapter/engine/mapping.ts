@@ -4,7 +4,8 @@ import type { ClipLevels } from "../../domain/mix";
 import { DEFAULT_CAPTION_STYLE } from "../../domain/captions";
 import { VARIES } from "../../domain/speed";
 import { effectProblem } from "../../domain/effects";
-import { flagged, groupName, withGroups, type Layer, type LayerGroup } from "../../domain/layers";
+import { BLENDS, flagged, groupName, withGroups, type Blend, type Layer, type LayerGroup } from "../../domain/layers";
+import type { Hangs, Moment } from "../../domain/moments";
 import { animationOf, movesOf, type RawLane, type RawMotion } from "./layerMotion";
 import { changesIn, groupChange } from "../../domain/layerEdits";
 import { layerOps, SEPARATORS, type RawLayer } from "./layerOps";
@@ -14,7 +15,7 @@ import { around, atRest, type Count, type Separator } from "../../domain/count";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
 import { add, eq, formatTime, frameAt, framesIn, framesToTime, frameTime, mul, parseTime, rational, spanFrames, sub, toNumber, type Rational } from "./time";
-import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineLayerGroup, EngineMedia, EngineNumber, EngineOp, EngineTimeline, Time } from "./wire";
+import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineLayerGroup, EngineMoment, EngineTie, EngineMedia, EngineNumber, EngineOp, EngineTimeline, Time } from "./wire";
 
 /*
  * Engine state <-> UI types. Pure functions; the engine stays the authority.
@@ -105,6 +106,31 @@ export function graphicsEnd(layers: unknown, fps: Rational): number {
   }, 0);
 }
 
+/** The keys of these lanes that hang on a moment, `frame` saying which frame each is on. */
+function tiedKeys(lanes: readonly { keys?: readonly { at: Time; on?: EngineTie }[] }[] | undefined, frame: (at: Time) => number): { tied?: Hangs[] } {
+  const tied = (lanes ?? []).flatMap((l) => (l.keys ?? []).flatMap((k) => (k.on ? [{ at: frame(k.at), moment: k.on.moment }] : [])));
+  // Two properties that change at once are one mark.
+  const seen = tied.filter((t, i) => !tied.slice(0, i).some((u) => u.at === t.at && u.moment === t.moment));
+  return seen.length ? { tied: seen } : {};
+}
+
+/** The state's moments as the ruler shows them. `fileOf` names what a clip plays. */
+export function momentsOf(moments: readonly EngineMoment[] | undefined, fps: Rational, fileOf: (clip: string) => string | undefined): Moment[] {
+  const said = (f: NonNullable<EngineMoment["follows"]>): string | undefined => {
+    const of = (clip: string, how: string) => (fileOf(clip) ? ` ${how} ${fileOf(clip)}` : "");
+    if ("word" in f) return `${f.word.edge === "end" ? "the end of " : ""}the word “${f.word.text}”${of(f.word.clip, "in")}`;
+    if ("source" in f) return `a place${of(f.source.clip, "in") || " in a clip"}`;
+    if ("cut" in f) return `the ${f.cut.edge}${of(f.cut.clip, "of") || " of a clip"}`;
+    return undefined;
+  };
+  return (moments ?? [])
+    .map((m): Moment => {
+      const follows = m.follows && said(m.follows);
+      return { id: m.id, at: frameAt(parseTime(m.at), fps), ...(follows ? { follows } : {}), ...(m.lost ? { lost: true } : {}), ...(m.waits_for?.length ? { waits: true } : {}) };
+    })
+    .sort((a, b) => a.at - b.at);
+}
+
 /** What the state has on groups of layers. */
 export function layerGroupsOf(groups: readonly EngineLayerGroup[] | undefined, fps: Rational): LayerGroup[] {
   // Not on whole frames: what a hand moves is turned back through what the group does between two of them.
@@ -112,7 +138,7 @@ export function layerGroupsOf(groups: readonly EngineLayerGroup[] | undefined, f
   const percent = (property: string, v: EngineKeyValue): KeyValue => (property === "scale" && typeof v !== "number" ? { x: v.x * 100, y: v.y * 100 } : fromEngineValue(property, v));
   return (groups ?? []).map((g): LayerGroup => {
     const keyframes = (g.keyframes ?? []).filter((l) => l.keys.length).map(({ property, keys }) => ({ property, keys: keys.map((k) => ({ at: exact(k.at), value: percent(property, k.value), ease: k.ease ?? "linear" })) }) as KeyTrack);
-    return { path: g.group, ...(g.hidden ? { hidden: true } : {}), ...(g.locked ? { locked: true } : {}), ...(g.anchor ? { anchor: g.anchor } : {}), ...(keyframes.length ? { keyframes } : {}) };
+    return { path: g.group, ...(g.hidden ? { hidden: true } : {}), ...(g.locked ? { locked: true } : {}), ...(g.anchor ? { anchor: g.anchor } : {}), ...(keyframes.length ? { keyframes } : {}), ...tiedKeys(g.keyframes, (t) => frameAt(parseTime(t), fps)) };
   });
 }
 
@@ -123,34 +149,75 @@ function countOf(text: string, { decimals = 0, value = 0, separator: by }: Engin
   return { ...around(text), from, to, takes: first && last ? toNumber(sub(parseTime(last.at), parseTime(first.at))) * toNumber(fps) : 0, decimals, separator: (Object.keys(SEPARATORS) as Separator[]).find((s) => SEPARATORS[s] === by) ?? "none" };
 }
 
+/** Effects that change what they are put on. */
+const FILTERS = new Set(["blur", "colour_adjust", "glow", "soft_shadow", "green_screen", "grade"]);
+/** "green_screen" as people say it. */
+const spoken = (name: string) => name.replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
+/** What the engine calls its kinds of layers, where that isn't what people do. */
+const KINDS: Record<string, string> = { plot: "Graph", figure: "Character" };
+
+/** What a layer is besides text or a drawing, and what is in it. */
+function madeOf(l: { kind?: string; scene?: RawScene; effects?: { id: string; effect: string; bypass?: boolean; params?: unknown }[]; blend?: string; paths?: unknown[]; motion?: unknown }): Partial<Layer> & Pick<Layer, "kind"> {
+  const { kind = "text" } = l;
+  const first = l.effects?.[0];
+  const shared: Partial<Layer> = {
+    ...(l.effects?.length ? { effects: l.effects.map((e) => ({ name: spoken(e.effect), ...(e.bypass ? { off: true as const } : {}) })) } : {}),
+    ...(BLENDS.some((b) => b.value === l.blend && b.value !== "normal") ? { blend: l.blend as Blend } : {}),
+  };
+  const params = l.effects?.length ? { inside: JSON.stringify(l.effects) } : {};
+  if (kind === "text" || kind === "title") return { kind: "text", ...shared, ...params };
+  if (kind === "vector") {
+    // ponytail: the state doesn't say that a layer is empty but for its effect. add_vector with an effect leaves one whose
+    // id is its own name; a shape given a filter of the project's own that way is called an effect too.
+    const effect = first && first.id === first.effect && !FILTERS.has(first.effect) && !l.paths?.length && !l.motion;
+    return { kind: "vector", ...(effect ? { what: "Effect" } : {}), ...shared, ...params };
+  }
+  if (kind === "scene") {
+    const parts = Object.entries(l.scene?.parts ?? {}).map(([name, p]) => ({ name: spoken(name), what: p.word !== undefined ? `“${p.word}”` : p.model !== undefined ? "Model" : p.shape ? spoken(p.shape) : "Shape" }));
+    return { kind: "scene", what: "3D scene", ...shared, inside: JSON.stringify([l.scene, l.effects]), ...(parts.length ? { parts } : {}) };
+  }
+  // One this version doesn't know yet is there too, under its own name.
+  const { id: _i, start: _s, duration: _d, start_on: _o, keyframes: _k, hidden: _h, locked: _l, group: _g, blend: _b, below_track: _t, ...rest } = l as Record<string, unknown>;
+  return { kind: "other", what: KINDS[kind] ?? spoken(kind), ...shared, inside: JSON.stringify(rest) };
+}
+interface RawScene {
+  parts?: Record<string, { word?: string; model?: string; shape?: string }>;
+}
+
+type RawKeys = Parameters<typeof tiedKeys>[0];
+
 /** The state's layers as the timeline shows them. One without a time of its own, or its motion's, is there to `end`. */
 export function layersOf(layers: unknown, fps: Rational, end: number, groups: readonly LayerGroup[] = []): Layer[] {
   if (!Array.isArray(layers)) return [];
-  type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[]; number?: EngineNumber | null; word_times?: Time[] };
+  type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[]; number?: EngineNumber | null; word_times?: Time[]; start_on?: EngineTie } & Parameters<typeof madeOf>[0];
   const read = (layers as Raw[]).map((l): Layer => {
-    const own = l.start != null || l.duration != null ? l : (l.motion ?? {});
-    const start = parseTime(own.start ?? 0);
+    const timed = l.start != null || l.duration != null ? l : (l.motion ?? {});
+    const start = parseTime(timed.start ?? 0);
     const from = frameAt(start, fps);
     const animation = animationOf(l.motion, l.keyframes, start, { x: l.x ?? 0, y: l.y ?? 0 }, fps);
     // One key is a fixed value, not an animation; but the layer's own opacity isn't used while there is any.
     const lane = (property: string) => l.keyframes?.find((k) => k.property === property)?.keys ?? [];
+    const made = madeOf(l);
+    // It has no opacity but in keys: a single one is the value.
+    const own = made.kind === "text" || made.kind === "vector";
+    const seen = own ? l.opacity : lane("opacity").length === 1 ? (lane("opacity")[0]!.value as number) : 1;
     const fixed = lane("scale").length === 1 ? (lane("scale")[0]!.value as number | { x: number }) : 1;
     const placed = (typeof l.scale === "object" ? l.scale?.x : l.scale) ?? 1;
     const scale = placed * (typeof fixed === "object" ? fixed.x : fixed);
     const turn = lane("rotation").length === 1 ? (lane("rotation")[0]!.value as number) : 0;
     const count = l.number ? countOf(l.text ?? "", l.number, lane("number"), fps) : undefined;
     const path = lane("position").map((k) => k.value as { x: number; y: number });
-    const keys = Object.fromEntries((["position", "scale", "rotation", "opacity"] as const).filter((p) => lane(p).length > (p === "opacity" ? 0 : 1)).map((p) => [p, lane(p).map((k) => frameAt(add(start, parseTime(k.at)), fps))]));
-    const duration = own.duration == null ? null : parseTime(own.duration);
+    const keys = Object.fromEntries((["position", "scale", "rotation", "opacity"] as const).filter((p) => lane(p).length > (p === "opacity" && own ? 0 : 1)).map((p) => [p, lane(p).map((k) => frameAt(add(start, parseTime(k.at)), fps))]));
+    const duration = timed.duration == null ? null : parseTime(timed.duration);
     const moves = movesOf(l, duration, fps).map(({ from: a, to: b }): [number, number] => [from + a, from + b]);
     return {
       id: l.id,
-      kind: l.kind === "vector" ? "vector" : "text",
+      ...made,
       start: from,
-      end: own.duration != null ? from + spanFrames(start, parseTime(own.duration), fps).duration : Math.max(from + 1, end),
+      end: timed.duration != null ? from + spanFrames(start, parseTime(timed.duration), fps).duration : Math.max(from + 1, end),
       x: l.x ?? 0,
       y: l.y ?? 0,
-      opacity: (l.opacity ?? 1) * 100,
+      opacity: (seen ?? 1) * 100,
       ...(l.text !== undefined ? { words: count ? atRest(count) : l.text } : {}),
       ...(count ? { count } : {}),
       ...(l.word_times?.length ? { arrives: l.word_times.map((t) => toNumber(parseTime(t)) * toNumber(fps)) } : {}),
@@ -165,10 +232,12 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
       ...(placed !== 1 ? { placed } : {}),
       ...(turn ? { turn } : {}),
       ...(path.length ? { path } : {}),
-      ...(own.duration == null ? { open: true as const } : {}),
+      ...(timed.duration == null ? { open: true as const } : {}),
       ...(Object.keys(keys).length ? { keys } : {}),
       ...(moves.length ? { moves } : {}),
       ...(animation.length ? { animation } : {}),
+      ...(l.start_on ? { startsOn: { moment: l.start_on.moment, by: Math.round(toNumber(parseTime(l.start_on.offset ?? 0)) * toNumber(fps)) } } : {}),
+      ...tiedKeys(l.keyframes as RawKeys, (t) => frameAt(add(start, parseTime(t)), fps)),
     };
   });
   return groups.length ? withGroups(read, groups) : read;
@@ -225,6 +294,7 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       ...(c.clear || c.mask || c.effects?.some((e) => !e.bypass && e.effect !== "blur") ? { seeThrough: true as const } : {}),
       ...(c.effects?.length ? { effects: c.effects.map(({ id, effect, radius, bypass }) => ({ id, effect, radius: radius ?? 0, ...(bypass ? { bypass: true as const } : {}) })) } : {}),
       ...(keyTracks(c, fps).length ? { keyframes: keyTracks(c, fps) } : {}),
+      ...tiedKeys(c.keyframes, (t) => keyFrame(c.start, t, fps)),
       ...(c.stream === "audio" ? { levels: levelsOf(c) } : {}),
     };
   });

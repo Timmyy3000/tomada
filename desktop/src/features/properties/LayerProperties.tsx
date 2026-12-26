@@ -1,7 +1,8 @@
 import { Fragment, useMemo } from "react";
-import { Eye, EyeOff, Layers, Lock, LockOpen, RotateCcw, Shapes, Trash2, Type } from "lucide-react";
+import { Eye, EyeOff, Layers, Lock, LockOpen, RotateCcw, Trash2 } from "lucide-react";
 import { Button } from "../../components/Button";
 import { KeyDiamond } from "../../components/KeyDiamond";
+import { LayerIcon, mainly, whatMainly } from "../../components/LayerIcon";
 import { MenuItem, MenuSeparator } from "../../components/Menu";
 import { minus, NumberField, said } from "../../components/NumberField";
 import { PropertyRow } from "../../components/Section";
@@ -9,15 +10,16 @@ import { Select } from "../../components/Select";
 import { Slider } from "../../components/Slider";
 import { Tabs } from "../../components/Tabs";
 import type { Began } from "../../components/useDraft";
-import { carriedReason, keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
+import { carriedReason, filledReason, keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
 import { arrivalsOf, spread, wordsIn } from "../../domain/arrivals";
 import { MOST, readNumber, written, type Count, type Separator } from "../../domain/count";
-import { barsFor, groupsOf, type Layer, type LayerBar } from "../../domain/layers";
+import { barsFor, BLENDS, groupsOf, type Blend, type Layer, type LayerBar } from "../../domain/layers";
+import { lostSays, momentsOn } from "../../domain/moments";
 import type { Frames, Id, Project, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { useLayerState } from "../timeline/LayerState";
 import css from "./LayerProperties.module.css";
-import { clock, Fold, Head, HeadSwitch, Held, Item, Items, Main, More, seconds, tenths, Times, Value, Why } from "./parts";
+import { clock, Fact, Fold, Head, HeadSwitch, Held, Item, Items, Main, More, seconds, tenths, Times, Value, Why } from "./parts";
 import { GroupRow } from "./GroupRow";
 import { AroundFields, ColorField, WordsField } from "./TextFields";
 
@@ -50,12 +52,8 @@ function KeysMark({ bar, property, label }: { bar: LayerBar; property: "position
   return <KeyDiamond label={what} title={`${what}. Ask the chat to change them.`} state={here ? "on" : "animated"} />;
 }
 
-const isText = (bar: LayerBar) => bar.layers.some((l) => l.kind === "text");
 const isWords = (bar: LayerBar) => bar.layers.every((l) => l.kind === "text");
-const iconOf = (bar: LayerBar, size: number) => {
-  const Icon = isText(bar) ? Type : Shapes;
-  return <Icon size={size} aria-hidden />;
-};
+const iconOf = (bar: LayerBar, size: number) => <LayerIcon of={mainly(bar.layers)} size={size} />;
 
 /** What a selected text, graphic or group is, to change by hand. */
 export function LayerProperties({ project, ids }: { project: Project; ids: Id[] }) {
@@ -188,7 +186,11 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   // A line of words: what it says comes first, as for a word. Anything else is a drawing, or has one in it.
   const line = !!bar.items?.every(isWords);
   const wordy = text || line;
-  const kind = line ? `${bar.items!.length} words` : bar.items ? `${bar.layers.length} layers` : count ? "Number" : text ? "Text" : "Graphic";
+  const kind = line ? `${bar.items!.length} words` : bar.items ? `${bar.layers.length} layers` : count ? "Number" : whatMainly(bar.layers);
+  /** A 3D scene and the like: no place or size of its own. */
+  const full = one && filledReason(bar);
+  const lost = lostSays(seq.moments, bar.layers.flatMap(momentsOn));
+  const begins = one ? bar.layers.find((l) => l.start === bar.start)?.startsOn : undefined;
   /** In a line, the word that came on last. */
   const on = useEditor((s) => (line ? bar.items!.filter((b) => b.start <= s.frame && s.frame < b.end).sort((a, b) => b.start - a.start)[0]?.key : undefined));
   /** Why a row can't change, once for all rows it is true of, and only where nothing above has said it. */
@@ -229,6 +231,15 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
       {field("Opacity", opacity, "%", noOpacity, [0, 100], (v, began) => act(...fades(v), began))}
     </PropertyRow>
   );
+  const blendRow = one && !api.getState().unsupported("blend") && (
+    <PropertyRow label="Blend">
+      {blocked ? (
+        <Value>{BLENDS.find((b) => b.value === (last.blend ?? "normal"))!.label}</Value>
+      ) : (
+        <Select<Blend> label="Blend" value={last.blend ?? "normal"} options={BLENDS} onChange={(to) => now({ do: "blend", to }, `Set Blend on ${name} to ${BLENDS.find((b) => b.value === to)!.label}`, `Set Blend on ${name}`)} />
+      )}
+    </PropertyRow>
+  );
   // Only of what is in there: a drawing's scale and opacity are on top.
   const changed = [wordy && scale !== 100 && `scale ${scale}%`, one && turn && `turned ${minus(turn)}°`, wordy && opacity !== 100 && `opacity ${opacity}%`].filter(Boolean).join(", ");
 
@@ -253,12 +264,13 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
           ))}
           <MenuSeparator />
           <MenuItem icon={<Trash2 size={16} />} danger keys="Del" reason={blocked} onClick={() => void api.getState().edit({ type: "removeLayers", ids, group: bar.group }, `Deleted ${name}`, `Delete ${name}`)}>
-            Delete {bar.items ? "group" : text ? "text" : "graphic"}
+            Delete {bar.items ? "group" : kind === "3D scene" ? kind : count ? "text" : kind.toLowerCase()}
           </MenuItem>
         </More>
       </Head>
       <Main>
         <Why onUnlock={locked && !state.locked.why ? state.locked.toggle : undefined}>{blocked}</Why>
+        <Why warns>{lost}</Why>
         <Held by={locked}>
           {text &&
             (count ? (
@@ -282,8 +294,9 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
             </PropertyRow>
           )}
           {!wordy && opacityRow}
-          {!wordy && scaleRow}
-          {positionRow}
+          {!wordy && !full && scaleRow}
+          {!full && positionRow}
+          {!wordy && blendRow}
           {groupRow}
           {reasons(...(wordy ? [noMove] : [noOpacity, noScale, noMove]))}
           {parent && (
@@ -315,6 +328,25 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
             </Items>
           </Fold>
         )}
+        {one && last.parts && (
+          <Fold id="inside" title="In the scene" state={`${last.parts.length}`}>
+            <Items label="In the scene">
+              {last.parts.map((p) => (
+                <Item key={p.name} name={p.name} detail={p.what} />
+              ))}
+            </Items>
+          </Fold>
+        )}
+        {one && last.effects && (
+          <Fold id="layer-effects" title="Effects" state={last.effects.length === 1 ? last.effects[0]!.name : `${last.effects.length}`}>
+            <Items label="Effects">
+              {last.effects.map((e, i) => (
+                <Item key={i} name={e.name} detail={e.off ? "Off" : undefined} />
+              ))}
+            </Items>
+            <Why>Ask the chat to change these.</Why>
+          </Fold>
+        )}
         {animation.length > 0 && (
           <Fold id="animation" title="Animation" state={animation.length === 1 ? "1 move" : `${animation.length} moves`}>
             <Items label="Animation">
@@ -324,16 +356,19 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
             </Items>
           </Fold>
         )}
-        {(wordy || one) && (
+        {(wordy || one) && !full && (
           <Fold id="transform" title="Transform" state={changed ? changed[0]!.toUpperCase() + changed.slice(1) : "Unchanged"}>
             {wordy && scaleRow}
             {rotationRow}
             {wordy && opacityRow}
+            {wordy && blendRow}
             {reasons(...[wordy && noScale, one && noTurn, wordy && noOpacity].filter((why) => why && why !== noMove && (wordy || why !== noScale)))}
           </Fold>
         )}
         <Fold id="time" title="Time" state={seconds(bar.end - bar.start, seq.fps)}>
-          <Times start={bar.start} end={bar.end} fps={seq.fps} disabled={!!blocked} onTrim={trim} />
+          <Times start={bar.start} end={bar.end} fps={seq.fps} disabled={!!blocked} onTrim={trim}>
+            {begins && <Fact label="Starts on">{`${begins.moment}${begins.by ? `, ${seconds(Math.abs(begins.by), seq.fps)} ${begins.by > 0 ? "after" : "before"}` : ""}`}</Fact>}
+          </Times>
         </Fold>
       </Held>
     </>

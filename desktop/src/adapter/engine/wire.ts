@@ -62,9 +62,22 @@ export interface EngineLaneRef {
   /** "radius" for a blur, else an effect file's own or a mask's. */
   param?: string;
 }
+/** What a time hangs on (0.62.0, docs/moments.md): `offset` seconds after the moment. */
+export interface EngineTie {
+  moment: string;
+  offset?: Time;
+}
+/** A name for a time, with what it follows. */
+export interface EngineMoment {
+  id: string;
+  at: Time;
+  follows?: { word: { text: string; clip: string; edge: "start" | "end" } } | { source: { clip: string } } | { cut: { clip: string; edge: "start" | "end" } };
+  lost?: boolean;
+  waits_for?: string[];
+}
 export interface EngineKeyLane extends EngineLaneRef {
-  /** `at` is seconds on the clip from its first frame. */
-  keys: { at: Time; value: EngineKeyValue; ease: EngineEase }[];
+  /** `at` is seconds on the clip from its first frame. `on`: it hangs on a moment (0.62.0). */
+  keys: { at: Time; value: EngineKeyValue; ease: EngineEase; on?: EngineTie }[];
 }
 
 /** A blur (docs/effects-keyframes-transitions.md: radius in framed-canvas pixels, 0–100), or an effect file by name (0.39.0, docs/effect-files.md). bypass is left out when false. */
@@ -207,6 +220,7 @@ export interface EngineStatus {
     layers?: { id: string }[];
     /** What is set on groups of them (0.44.0); a layer names its group by path. */
     layer_groups?: EngineLayerGroup[];
+    moments?: EngineMoment[];
     /** Absent on projects created without a frame rate (stills and motion only). */
     timeline?: EngineTimeline;
   };
@@ -222,7 +236,7 @@ export interface EngineLayerGroup {
   /** Canvas pixels from the middle of the canvas. */
   anchor?: { x: number; y: number };
   /** `at` in timeline seconds. */
-  keyframes?: { property: "position" | "scale" | "rotation" | "opacity"; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase }[] }[];
+  keyframes?: { property: "position" | "scale" | "rotation" | "opacity"; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }[];
 }
 
 export interface EngineBranch {
@@ -297,7 +311,7 @@ export type EngineOp =
   | { op: "set_gain"; clip: string; id: string; offset: Time; duration: Time; gain_db: number; ramp: Time }
   | { op: "update_text"; id: string; text?: string; number?: EngineNumber; word_times?: Time[]; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number }
   | { op: "update_vector"; id: string; x?: number; y?: number; scale?: number; opacity?: number }
-  | { op: "set_layer"; layer: string; start?: Time; duration?: Time | null; hidden?: boolean; locked?: boolean }
+  | { op: "set_layer"; layer: string; start?: Time; duration?: Time | null; hidden?: boolean; locked?: boolean; blend?: "normal" | "add" | "screen" | "multiply" }
   | { op: "set_group"; group: string; hidden?: boolean; locked?: boolean }
   | { op: "move_group"; group: string; dx?: number; dy?: number; delta_frames?: number }
   | { op: "trim_group"; group: string; edge: "start" | "end"; to: Time }
@@ -308,8 +322,8 @@ export type EngineOp =
   | { op: "rename_group"; group: string; to: string | null }
   | { op: "remove_layer"; id: string }
   | { op: "set_motion"; layer: string; motion: object | null }
-  | { op: "set_keyframes"; layer: string; property: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase }[] }
-  | { op: "clear_keyframes"; layer: string; property: "scale" | "rotation" }
+  | { op: "set_keyframes"; layer: string; property: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }
+  | { op: "clear_keyframes"; layer: string; property: "scale" | "rotation" | "opacity" }
   | { op: "set_project_name"; name?: string }
   | { op: "set_canvas"; width: number; height: number }
   | { op: "move_track"; stream: "video" | "audio"; from: number; to: number }

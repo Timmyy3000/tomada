@@ -1,5 +1,5 @@
 import { around, atRest, textOf, type Count } from "./count";
-import { barOfGroup, barsFor, groupsOf, within, type Layer, type LayerBar, type LayerGroup } from "./layers";
+import { barOfGroup, barsFor, fills, groupsOf, whatIs, within, type Blend, type Layer, type LayerBar, type LayerGroup } from "./layers";
 import { throughGroups } from "./groupMotion";
 import type { Frames, Id, Sequence } from "./types";
 
@@ -39,6 +39,7 @@ export type LayerAct =
   | { do: "scale"; to: number }
   /** 0–100. `balance`: what each layer had before the whole was faded to nothing. */
   | { do: "opacity"; to: number; balance?: Record<Id, number> }
+  | { do: "blend"; to: Blend }
   | { do: "shift"; by: Frames }
   | { do: "trim"; edge: "start" | "end"; by: Frames }
   | { do: "restore"; to: Record<Id, LayerPatch> };
@@ -70,6 +71,7 @@ export interface LayerPatch {
   /** A drawing's own scale, about its place. */
   placed?: number;
   opacity?: number;
+  blend?: Blend;
   /** Degrees. */
   turn?: number;
   /** Its position keys' values. */
@@ -104,6 +106,7 @@ export function patched(l: Layer, p: LayerPatch): Layer {
     ...(grow !== 1 && l.kind === "vector" ? { scale: (l.scale ?? 100) * grow, placed: (l.placed ?? 1) * grow } : {}),
     ...(l.path && (dx || dy || grow !== 1) ? { path: l.path.map((k) => ({ x: l.x + dx + (k.x - l.x) * grow, y: l.y + dy + (k.y - l.y) * grow })) } : {}),
     ...given,
+    ...(p.blend ? { blend: p.blend === "normal" ? undefined : p.blend } : {}),
     start: p.start ?? Math.max(0, l.start + shift),
     end: p.end ?? (l.open ? l.end : l.end + shift),
     ...(p.end !== undefined && l.open ? { open: undefined } : {}),
@@ -268,6 +271,8 @@ export function changesTo(bar: LayerBar, act: LayerAct): LayerChange[] {
     }
     case "opacity":
       return faded(bar, act.to, act.balance);
+    case "blend":
+      return all(bar, () => ({ blend: act.to }));
     case "shift": {
       const by = shiftBy(bar, act.by);
       return by ? all(bar, () => ({ shift: by })) : [];
@@ -288,10 +293,20 @@ export function carriedReason(bar: Pick<LayerBar, "layers" | "group">, does: Lay
   if (does !== "shift" && !PLACING.includes(does)) return null;
   // A group moved as a whole takes its own keys along.
   const whole = bar.group !== undefined && WHOLE.includes(does);
+  const full = does !== "shift" && !whole && filledReason(bar);
+  if (full) return full;
   const by = bar.layers.flatMap((l) => Object.entries(l.carried ?? {})).filter(([path]) => !(whole && within(path, bar.group!))).map(([, how]) => how);
   if (by.includes("moves")) return "It moves with its group. Ask the chat to change it.";
   // A group's keys stay at their time of the film: moved to another, it would miss its fade.
   return does === "shift" && by.length ? "It fades with its group. Ask the chat to move it in time." : null;
+}
+
+/** Why something that fills the picture has no place or size to change by hand, or null. */
+export function filledReason(bar: Pick<LayerBar, "layers">): string | null {
+  const l = bar.layers.find(fills);
+  if (!l) return null;
+  const what = whatIs(l);
+  return bar.layers.length === 1 ? "It fills the picture. Ask the chat to move or change what is in it." : `There is a ${what === "3D scene" ? what : what.toLowerCase()} in it, which fills the picture. Ask the chat to change this.`;
 }
 
 /** The bar of these layers as they are now; when they are no bar any more, each of them on its own. */

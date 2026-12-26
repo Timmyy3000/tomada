@@ -72,7 +72,7 @@ export const DEFAULT_TIMEOUT_MS = 30_000;
 /** An agent's tool call may render or measure a long timeline. */
 const AGENT_CALL_MS = 10 * 60_000;
 /** These can take far longer: the first use downloads a model, then they go through a whole recording. Both keep what they have done. */
-const LONG_CALLS = new Set(["transcribe", "matte_make"]);
+const LONG_CALLS = new Set(["transcribe", "matte_make", "shot_make"]);
 
 /** One progress notice for a call (contract 0.20.0): a percent, and what the engine is doing now. */
 export interface Progress {

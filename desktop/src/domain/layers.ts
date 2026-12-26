@@ -1,4 +1,5 @@
 import type { Count } from "./count";
+import type { Hangs } from "./moments";
 import type { Frames, Id, KeyTrack, ReferenceTarget } from "./types";
 
 /*
@@ -9,7 +10,22 @@ import type { Frames, Id, KeyTrack, ReferenceTarget } from "./types";
 
 export interface Layer {
   id: Id;
-  kind: "text" | "vector";
+  /** Text and drawings have a place and a size of their own; any other kind fills the picture (`fills`). */
+  kind: "text" | "vector" | "scene" | "other";
+  /** What it is called where that is neither text nor a graphic: "3D scene", "Effect". */
+  what?: string;
+  /** What a 3D scene holds, by name. */
+  parts?: { name: string; what: string }[];
+  /** What the app has no controls for, as it is stored: only to see that it changed. */
+  inside?: string;
+  /** Effects on it, by name. */
+  effects?: { name: string; off?: true }[];
+  /** How it lies on what is below; absent is normal. */
+  blend?: Blend;
+  /** The moment its start hangs on, and how long after it. */
+  startsOn?: { moment: Id; by: Frames };
+  /** Its keys that hang on a moment, at frames of the film. */
+  tied?: Hangs[];
   /** What a text layer says. */
   words?: string;
   /** The number in it that counts; `words` has the one it ends at. */
@@ -60,6 +76,21 @@ export interface Layer {
   carried?: Record<string, "moves" | "fades">;
 }
 
+export type Blend = "normal" | "add" | "screen" | "multiply";
+export const BLENDS: { value: Blend; label: string }[] = [
+  { value: "normal", label: "Normal" },
+  { value: "add", label: "Add" },
+  { value: "screen", label: "Screen" },
+  { value: "multiply", label: "Multiply" },
+];
+
+/** What a layer is, in a word. */
+export const whatIs = (l: Pick<Layer, "kind" | "what">): string => l.what ?? (l.kind === "text" ? "Text" : l.kind === "scene" ? "3D scene" : "Graphic");
+/** What all of these are, or undefined when they differ. */
+export const whatAll = (layers: readonly Layer[]): string | undefined => (layers.length && layers.every((l) => whatIs(l) === whatIs(layers[0]!)) ? whatIs(layers[0]!) : undefined);
+/** Whether it fills the picture, with no place or size of its own to change. */
+export const fills = (l: Pick<Layer, "kind">): boolean => l.kind === "scene" || l.kind === "other";
+
 export type LayerFlag = "hidden" | "locked";
 const FLAGS = ["hidden", "locked"] as const;
 
@@ -72,6 +103,8 @@ export interface LayerGroup {
   anchor?: { x: number; y: number };
   /** Keys that move, scale, turn and fade all of it, on top of what each layer does. `at` is a frame of the film. */
   keyframes?: KeyTrack[];
+  /** Those that hang on a moment. */
+  tied?: Hangs[];
 }
 
 /** A group's own name, without those it is in. */
@@ -281,7 +314,7 @@ function workOut(layers: readonly Layer[], fps: number): LayerBar[] {
         const colors = states.filter((l, i) => l.color && l.color !== states[i - 1]?.color).map((l) => ({ at: l.start, color: l.color! }));
         return barOf("item", states[0]!.words!.trim(), inOrder(states), colors.length > 1 ? { colors } : {});
       });
-    const drawings = of.filter((l) => !l.words?.trim()).map((l) => barOf("item", say(rest(l)) || say(nameOf(l.id)) || "Graphic", [l]));
+    const drawings = of.filter((l) => !l.words?.trim()).map((l) => barOf("item", say(rest(l)) || say(nameOf(l.id)) || whatIs(l), [l]));
     /** Several of the same thing under one bar that opens. */
     const together = (same: LayerBar[], steps: boolean) => barOf("steps", same[0]!.label, inOrder(same.flatMap((b) => b.layers)), { items: ordered(same), ...(steps ? { steps: true as const } : {}) });
     const follows = (end: Frames, next: LayerBar) => Math.abs(next.start - end) <= 1;

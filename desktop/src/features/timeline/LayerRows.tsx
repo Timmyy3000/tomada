@@ -1,5 +1,6 @@
 import { Fragment, memo, useCallback, useContext, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronRight, Shapes, Type } from "lucide-react";
+import { ChevronRight } from "lucide-react";
+import { LayerIcon, whatMainly } from "../../components/LayerIcon";
 import { PointerReadout } from "../../components/PointerReadout";
 import { carriedReason, changesTo, patched, shiftBy, trimBy, type LayerAct } from "../../domain/layerEdits";
 import { groupsOf, layersTarget, rowsOf, stateOf, type Layer, type LayerBar, type LayerRow } from "../../domain/layers";
@@ -9,6 +10,7 @@ import type { Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { BarLit } from "./AgentMarks";
 import { Keep } from "./Keep";
+import { Ties, tiedTo } from "./Moments";
 import { HeadSwitch, LayerMenu, type GroupToggle } from "./LayerState";
 import { byHow, clock, movedBy, trimmedTo } from "./names";
 import { moveLabel, nearestSnap, snapTargets, trimLabel } from "./editMath";
@@ -35,7 +37,7 @@ export interface LayerPlaces {
   areas: { bar: LayerBar; top: number; height: number }[];
   height: number;
 }
-export const usualRow = (row: LayerRow) => (row.inside ? INSIDE_ROW : row.bars.every((b) => !b.items && b.layers[0]!.kind === "vector") ? GRAPHIC_ROW : TEXT_ROW);
+export const usualRow = (row: LayerRow) => (row.inside ? INSIDE_ROW : row.bars.every((b) => !b.items && b.layers[0]!.kind !== "text") ? GRAPHIC_ROW : TEXT_ROW);
 export function placeRows(rows: readonly LayerRow[], scale: number, gap: number): LayerPlaces {
   const at: LayerPlaces = { rows: [], areas: [], height: 0 };
   // The open groups of the last row outside any: how many rows of theirs are still to come.
@@ -216,7 +218,6 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
         const { top: down, height } = places.rows[i]!;
         const y = top + down;
         if ((y > view.y1 || y + height < view.y0) && !(focused && row.bars.some((b) => b.key === focused))) return null;
-        const Icon = row.layers.every((l) => l.kind === "text") ? Type : Shapes;
         const first = row.bars[0]!.label;
         const name = row.bars.length === 1 ? first : `all ${row.bars.length} on this row`;
         // Its arrow opens every group on it, and closes them once all are open.
@@ -244,7 +245,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
                     title={picking ? `Pick ${name}` : `${name}. Click for its menu.`}
                     onClick={(e) => (picking ? api.getState().completePick(layersTarget(row.bars.length === 1 ? first : `${first} and ${row.bars.length - 1} more`, row.layers)) : setMenu(menu?.key === row.key ? null : { key: row.key, name, bars: row.bars, group, at: underHead(e.currentTarget), anchor: e.currentTarget, back: e.currentTarget }))}
                   >
-                    <Icon size={row.inside ? 13 : 15} aria-hidden />
+                    <LayerIcon of={row.layers} size={row.inside ? 13 : 15} />
                   </button>
                   <HeadSwitch name={name} bars={row.bars} group={row.inside} />
                 </div>
@@ -293,6 +294,9 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
   );
 });
 
+/** In the middle of a sentence. */
+const said = (what: string) => (/^\d/.test(what) ? what : what.toLowerCase());
+
 const Bar = memo(function Bar({ bar, keys, by, part, opened, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu, onGrab }: { bar: LayerBar; /** When the group's own keys are, and how far a hand has moved them. */ keys: readonly Frames[] | undefined; by: Frames; /** The part of the film it is in. */ part: string | undefined; /** The part that is open now. */ opened: string | null; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (menu: OpenMenu) => void; onGrab: (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => void }) {
   const api = useEditorApi();
   const onSelect = () => (picking ? api.getState().completePick(layersTarget(bar.label, bar.layers)) : api.getState().selectLayers(bar.layers.map((l) => l.id), bar.key));
@@ -310,7 +314,7 @@ const Bar = memo(function Bar({ bar, keys, by, part, opened, ppf, fps, headerWid
   const line = bar.layers.length === 1 ? bar.layers[0]! : undefined;
   const own = line && arrivalsOf(line);
   const arrives = own && (held?.at ?? own);
-  const said = arrives && line && arrives.length > 1 && width >= arrives.length * WORD_MIN ? wordsIn(line) : null;
+  const inWords = arrives && line && arrives.length > 1 && width >= arrives.length * WORD_MIN ? wordsIn(line) : null;
   const grabWord = (e: ReactPointerEvent, i: number) => {
     if (e.button !== 0 || picking) return;
     e.stopPropagation(); // the bar would move
@@ -336,7 +340,7 @@ const Bar = memo(function Bar({ bar, keys, by, part, opened, ppf, fps, headerWid
       () => setHeld(null),
     );
   };
-  const what = `${picking ? "Pick " : ""}${bar.label}, ${bar.layers.length === 1 ? (bar.layers[0]!.kind === "text" ? "text" : "graphic") : `${bar.layers.length} layers`}, ${formatCompact(bar.start, fps)} to ${formatCompact(bar.end, fps)}${hidden === true ? ", hidden" : ""}${locked === true ? ", locked" : ""}${keys ? ", animated" : ""}`;
+  const what = `${picking ? "Pick " : ""}${bar.label}, ${bar.layers.length === 1 ? said(whatMainly(bar.layers)) : `${bar.layers.length} layers`}, ${formatCompact(bar.start, fps)} to ${formatCompact(bar.end, fps)}${hidden === true ? ", hidden" : ""}${locked === true ? ", locked" : ""}${keys ? ", animated" : ""}${tiedTo(bar.layers)}`;
   return (
     <div
       className={css.bar}
@@ -393,7 +397,7 @@ const Bar = memo(function Bar({ bar, keys, by, part, opened, ppf, fps, headerWid
         <span key={c.at} className={css.color} style={{ left: timeToX(c.at - bar.start, ppf), width: timeToX(bar.colors![i + 1]!.at - c.at, ppf), background: c.color }} aria-hidden />
       ))}
       <BarLit bar={bar} width={width} ppf={ppf} />
-      {said?.map((w, i) => {
+      {inWords?.map((w, i) => {
         const x = timeToX(arrives![i]!, ppf);
         const next = Math.min(...arrives!.filter((t) => t > arrives![i]!), bar.end - bar.start);
         return (
@@ -413,13 +417,14 @@ const Bar = memo(function Bar({ bar, keys, by, part, opened, ppf, fps, headerWid
       {/* Stays in view while its bar does, however far the bar began to the left. Only a bar that can begin out of view
           needs it: each sticky name is a layer of its own to the browser, and a film has hundreds. */}
       <span className={css.name} style={sticks ? { position: "sticky", left: headerWidth } : undefined}>
-        {width > NAME_MIN && !said && <span className={css.text}>{bar.label}</span>}
+        {width > NAME_MIN && !inWords && <span className={css.text}>{bar.label}</span>}
         {many && width > COUNT_MIN && (
           <span className={css.count} aria-hidden>
             {bar.layers.length}
           </span>
         )}
       </span>
+      <Ties of={bar.layers} start={bar.start} by={by} ppf={ppf} />
       {/* As a title's keys, at its foot. */}
       {keys?.map((at) => (
         <span key={at} className={styles.keyframe} style={{ left: timeToX(at + by - bar.start, ppf) }} data-group-key aria-hidden />
