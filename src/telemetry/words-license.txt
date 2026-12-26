@@ -1,5 +1,5 @@
 words.txt and names.txt are made from SCOWL (Spell Checker Oriented Word Lists), version 2020.12.07, sizes 10 to 35,
-and from Tomada's own documentation. This is SCOWL's notice.
+from Tomada's own documentation and from words that error reports use. This is SCOWL's notice.
 
 This package was debianized by David Coe <davidc@debian.org>
 on Sun, 15 Jun 2003.
