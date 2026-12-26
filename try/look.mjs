@@ -84,6 +84,44 @@ if (part === "shot") {
     check("it showed how far it was, on the way up", seen.length > 5 && seen.every((x, i) => !i || x > seen[i - 1])); check("nothing of it stays", !/\d%/.test(end)); check("a refused step says why in a sentence", /Blender is not here yet/.test(end) && !/\{"error"/.test(end)); check("the shot is there", fs.existsSync(`${T}\\shots`), fs.existsSync(`${T}\\shots`) ? fs.readdirSync(`${T}\\shots`).join(" ") : "");
   });
 }
+const at = async (sec) => { await p.locator('[role=slider][aria-label="Playhead"]').first().focus(); await p.keyboard.press("Home"); for (let i = 0; i < sec; i++) await p.keyboard.press("PageUp"); await p.evaluate(() => document.activeElement?.blur()); };
+/** Until the viewer has the engine's picture here: it says so while it draws, but not at once. */
+const drawn = async (what) => { const note = p.getByText("Preparing preview…"), t = Date.now(); while (Date.now() - t < 12000 && !(await note.count())) await sleep(150); const began = await note.count(); while (Date.now() - t < 300000 && (await note.count())) await sleep(500); await sleep(1500); check(`the viewer has it: ${what}`, !(await note.count()), `${Math.round((Date.now() - t) / 1000)} s${began ? "" : ", drawn at once"}`); };
+if (part === "release") {
+  await step("made", async () => {
+    await outside(["project_status", { project: P, detail: "full" }], ["asset_import", { project: P, path: "Inter-Bold.otf", kind: "font" }], ["edit_apply", (o) => ({ project: P, expected_revision: o[0].head_revision, label: "Fonts, sparks and a screen", ops: [
+      { op: "add_text", id: "own", text: "Imported Ägypten & Öl", font: o[1].hash, size_px: 120, x: 960, y: 480, align: "center", color: "#ffffff", start: 1, duration: 3 },
+      { op: "add_text", id: "ours", text: "Built in Ägypten & Öl", font: "DM Sans 700", size_px: 120, x: 960, y: 680, align: "center", color: "#ffffff", start: 1, duration: 3 },
+      { op: "add_vector", id: "burst", effect: "sparks", start: 8, duration: 3, params: { at: { x: 0.5, y: 0.35 }, ground: 0.8 } }, { op: "set_layer", layer: "burst", blend: "add" },
+      { op: "set_scene", layer: "ad", scene: { camera: { eye: [0.6, 0.7, 3.2], at: [0, 0.45, 0] }, ground: { kind: "shadow" }, parts: { screen: { shape: "box", size: [1.6, 0.9, 0.12], glow: 1, video: { media: o[0].media.find((m) => m.name === "Sunset.mp4").hash } } } } }, { op: "set_layer", layer: "ad", start: 14, duration: 4 }] })]);
+    await p.locator('[data-layer-bar][data-name="Ad"]').first().waitFor(); await sleep(2500); await shot("timeline");
+  });
+  for (const [n, sec] of [["fonts", 2], ["sparks", 9], ["scene", 15]]) await step(n, async () => { await at(sec); await drawn(n); await shot(n); });
+  await step("scene in Properties", async () => { await p.locator('[data-layer-bar][data-name="Ad"]').first().click(); await p.getByRole("tab", { name: "Properties" }).first().click(); await sleep(1200); await shot("scene-properties"); console.log("PROPERTIES", (await words(p.locator("aside[aria-label='Right panels']"))).slice(0, 400)); });
+  await step("heard", async () => {
+    await p.evaluate(() => { window.__E = []; const k = "Couldn"; new MutationObserver(() => { const t = document.body.innerText.match(/couldn’t get the sound|can’t be played here|effects made on another/)?.[0]; if (t) window.__E.push(t); }).observe(document.body, { childList: true, subtree: true }); }); await at(7); await btn("Play").first().click(); await sleep(7000); await p.keyboard.press("Space"); check("nothing complains while it plays over the sparks", !(await p.evaluate(() => window.__E.length)), JSON.stringify(await p.evaluate(() => window.__E))); });
+}
+if (part === "undo") {
+  const hash = async () => { const [s] = await outside(["project_status", { project: P }]); return `${s.state_hash.slice(0, 12)}`; }, rev = async () => (await outside(["project_status", { project: P }]))[0].head_revision;
+  const panel = p.locator("aside[aria-label='Right panels']"), undo = async (k = "Control+z") => { await p.evaluate(() => document.activeElement?.blur()); await p.keyboard.press(k); await sleep(2500); return hash(); };
+  const ask = async (t, end) => { await p.getByRole("textbox", { name: "Request" }).click(); await p.keyboard.insertText(t); await sleep(400); await p.keyboard.press("Enter"); for (let i = 0; i < 300 && !(await words(panel)).includes(end); i++) await sleep(300); await sleep(2500); };
+  const A = [];
+  await step("the chat's two edits", async () => {
+    await p.keyboard.press("Control+Comma"); await sleep(1200); await p.getByRole("dialog").getByRole("button", { name: "Chat", exact: true }).click(); await sleep(3500); await btn("Connect Claude Code").click(); await sleep(4000); await p.keyboard.press("Escape"); await sleep(5000); await p.getByRole("tab", { name: "Chat" }).first().click(); await sleep(1500);
+    A.push(await hash()); check("the film is at step 1, as the stand-in expects", (await rev()) === 1); await ask("Add two titles.", "Both titles are in."); A.push(null, await hash()); check("two edits, two steps", (await rev()) === 3, String(await rev())); await shot("chat");
+    A[1] = await undo(); check("Undo takes back one edit, as in 0.9.0", A[1] !== A[2] && A[1] !== A[0]); check("the second Undo takes back the other", (await undo()) === A[0]);
+    check("Redo brings back the first", (await undo("Control+Shift+z")) === A[1]); check("and then the second", (await undo("Control+Shift+z")) === A[2]);
+  });
+  await step("the agent undoes", async () => { await ask("Take the last one back.", "The last title is gone."); check("the agent's undo takes back one edit, as in 0.9.0", (await hash()) === A[1], String(await rev())); check("the person's Redo brings it back", (await undo("Control+Shift+z")) === A[2]); });
+  await step("the person's edits", async () => {
+    const gone = async (n) => { await p.getByRole("button", { name: new RegExp(`^${n}, V1`) }).first().click(); await p.keyboard.press("Delete"); await sleep(2500); return hash(); };
+    const H = [A[2], await gone("Sunset.mp4"), await gone("Beach.mp4")]; check("two edits by hand", new Set(H).size === 3);
+    check("Undo, twice", (await undo()) === H[1] && (await undo()) === H[0]); check("Redo, twice", (await undo("Control+Shift+z")) === H[1] && (await undo("Control+Shift+z")) === H[2]);
+    await p.keyboard.press("Control+h"); const tree = p.getByRole("tree", { name: "Steps, the newest first" }); await tree.waitFor(); await sleep(1500); await shot("history"); console.log("PAGE history", (await words(tree)).slice(0, 700));
+    await tree.getByRole("treeitem", { name: /Sunset/ }).first().click(); await sleep(500); await btn("Go back here").first().click(); await sleep(3000); await shot("gone-back"); check("going to a step goes there", (await hash()) === H[1]); check("one Undo takes that back", (await undo()) === H[2]);
+    await tree.getByRole("treeitem").last().click(); await sleep(500); const start = btn("Go back here"); if (await start.count()) { await start.first().click(); await sleep(3000); check("going to the start", (await hash()) === A[0], await hash()); check("and one Undo back", (await undo()) === H[2]); }
+  });
+}
 if (part === "settings") {
   const nav = () => p.getByRole("navigation", { name: "Settings pages" });
   for (const theme of ["Dark", "Light"]) {

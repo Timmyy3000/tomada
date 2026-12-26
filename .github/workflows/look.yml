@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [sounds, shot, settings]
+        part: [sounds, release, undo]
     env:
       GH_TOKEN: ${{ github.token }}
       PART: ${{ matrix.part }}
@@ -43,8 +43,8 @@ jobs:
           . .\try\common.ps1
           (New-Object -ComObject Shell.Application).MinimizeAll(); Set-DisplayResolution -Width 1920 -Height 1080 -Force; Start-Sleep 2
           $T = "$env:USERPROFILE\Documents\Tomada"; New-Item -ItemType Directory -Force "$T\media" | Out-Null
-          Copy-Item try\film\*.mp*, try\film\*.wav "$T\media"; Copy-Item 'try\film\By the sea.toma' $T
-          if ($env:PART -eq 'shot') {
+          Copy-Item try\film\*.mp*, try\film\*.wav "$T\media"; Copy-Item try\film\*.otf $T; Copy-Item 'try\film\By the sea.toma' $T
+          if ($env:PART -in 'shot', 'undo') {
             irm https://claude.ai/install.ps1 | iex
             New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude" | Out-Null
             [IO.File]::WriteAllText("$env:USERPROFILE\.claude\settings.json", '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8766","ANTHROPIC_API_KEY":"sk-ant-made-up","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}}')
