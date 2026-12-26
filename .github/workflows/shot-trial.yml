@@ -1,0 +1,40 @@
+name: Shot trial
+
+# A trial, not part of Tomada: what a shot made by a tool from outside costs on a computer without a graphics card.
+on:
+  push:
+    branches: [ci/shot-trial]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shot-trial
+  cancel-in-progress: true
+
+jobs:
+  blender:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 --version || python --version
+      - name: As it comes, without anything installed for it
+        run: $(command -v python3 || command -v python) trials/shot/measure.py "$RUNNER_TEMP/shot"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: shot-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/shot/*.json
+            ${{ runner.temp }}/shot/*/*.png
+          retention-days: 7
