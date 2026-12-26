@@ -340,6 +340,8 @@ render_sheet {"project":"film.toma","frames":[6,18,63,99,108]}
 3. `captions_make` with `expected_revision`. For vertical video add `words` 2 or 3.
 4. Show the person the words in `check`, and ask about every name: a wrong name can look sure. Correct with `update_cue`.
 
+**The spoken word lit up:** `set_caption_style` with `look`: `color`, `box`, or `pop`, words that come one by one. `highlight` is its colour, `position` `{"x":960,"y":800}` puts captions anywhere. Big words: `pop`, `size` 150 and `words` 3. A note says when word times are only guessed.
+
 Without speech recognition, use `add_cue` for each caption, in timeline seconds; an `.srt` you were given becomes one for each entry. Don't guess what is said: ask for the words.
 
 Look at a few frames: captions are drawn over everything, in every render. `captions_export` writes an `.srt` or `.vtt` too, with the words and times, not the look.

@@ -68,6 +68,7 @@ pub fn shots_available() -> bool {
 pub mod resample;
 pub mod session;
 pub mod speech;
+pub mod spoken;
 pub mod shape;
 pub mod shutter;
 pub mod small;

@@ -139,7 +139,8 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
 /// op and which of its fields and keys: the words serde has say none of it.
 fn misfit(tool: &str, args: &Value, e: &serde_json::Error) -> String {
     // What a key's value can be, which serde has no words for.
-    let value = |said: String| said.replace("data did not match any variant of untagged enum KeyValue", "a key's value is a number, such as 0 and not \"0\", a point { \"x\": 0, \"y\": 0 } or a colour \"#rrggbb\"");
+    let place = "a caption's position is \"bottom\", \"middle\", \"top\" or its centre in canvas pixels, { \"x\": 960, \"y\": 800 }";
+    let value = |said: String| said.replace("data did not match any variant of untagged enum CaptionPosition", place).replace("data did not match any variant of untagged enum KeyValue", "a key's value is a number, such as 0 and not \"0\", a point { \"x\": 0, \"y\": 0 } or a colour \"#rrggbb\"");
     value(misfit_of(tool, args, e))
 }
 

@@ -93,6 +93,11 @@ pub fn style_of(track: &CaptionStyle, cue: &Cue) -> CaptionStyle {
     cue.style.as_ref().map_or_else(|| track.clone(), |own| track.under(own))
 }
 
+/// How the spoken word shows, when it does.
+pub fn look(style: &CaptionStyle) -> Option<crate::contract::CaptionLook> {
+    style.look.filter(|l| *l != crate::contract::CaptionLook::None)
+}
+
 /// The imported fonts a cue is drawn with, in fallback order: its own font,
 /// then the track's. The bundled fonts follow them.
 pub fn fonts_of(track: &CaptionStyle, cue: &Cue) -> Vec<String> {
@@ -118,8 +123,11 @@ fn valid_size(s: f64) -> Result<()> {
     Ok(())
 }
 
-fn valid_looks(color: &Option<String>, outline_color: &Option<String>, outline_width: Option<f64>) -> Result<()> {
-    for (field, given) in [("color", color), ("outline_color", outline_color)] {
+fn valid_looks(color: &Option<String>, outline_color: &Option<String>, outline_width: Option<f64>, highlight: &Option<String>, position: Option<CaptionPosition>) -> Result<()> {
+    if let Some(CaptionPosition::At(p)) = position.filter(|p| matches!(p, CaptionPosition::At(p) if ![p.x, p.y].iter().all(|v| v.is_finite() && v.abs() <= 1.0e6))) {
+        return Err(invalid(format!("a caption's position is bottom, middle, top or its middle in canvas pixels; {}, {} is not on any canvas", p.x, p.y)));
+    }
+    for (field, given) in [("color", color), ("outline_color", outline_color), ("highlight", highlight)] {
         if let Some(c) = given.as_ref().filter(|c| parse_color(c).is_none()) {
             return Err(invalid(format!("a caption's {field} is #rrggbb, such as #ffd400; {c:?} is not")));
         }
@@ -134,7 +142,7 @@ fn valid_looks(color: &Option<String>, outline_color: &Option<String>, outline_w
 fn valid_cue_style(s: &CueStyle) -> Result<()> {
     s.weight.map(valid_weight).transpose()?;
     s.size.map(valid_size).transpose()?;
-    valid_looks(&s.color, &s.outline_color, s.outline_width)?;
+    valid_looks(&s.color, &s.outline_color, s.outline_width, &s.highlight, s.position)?;
     if *s == CueStyle::default() {
         return Err(invalid("a cue's own style with no fields is no style; leave it out"));
     }
@@ -153,7 +161,7 @@ pub fn valid(c: &mut Captions, valid_id: impl Fn(&str) -> bool, bounded: impl Fn
     }
     valid_weight(c.style.weight)?;
     valid_size(c.style.size)?;
-    valid_looks(&c.style.color, &c.style.outline_color, c.style.outline_width)?;
+    valid_looks(&c.style.color, &c.style.outline_color, c.style.outline_width, &c.style.highlight, Some(c.style.position))?;
     c.cues.sort_by(|a, b| (a.start, &a.id).cmp(&(b.start, &b.id)));
     for (i, cue) in c.cues.iter().enumerate() {
         if !valid_id(&cue.id) {
@@ -162,6 +170,7 @@ pub fn valid(c: &mut Captions, valid_id: impl Fn(&str) -> bool, bounded: impl Fn
         if c.cues[..i].iter().any(|o| o.id == cue.id) {
             return Err(invalid(format!("two cues have the id {:?}", cue.id)));
         }
+        crate::spoken::valid(cue)?;
         // Text is something to see: White_Space alone is none.
         if cue.text.chars().all(char::is_whitespace) {
             return Err(invalid(format!("cue {:?} has no text", cue.id)));
@@ -271,6 +280,8 @@ pub struct Laid {
     pub drop: f64,
     pub backing: Option<Shape>,
     pub size: f64,
+    /// Its words apart, when the style shows which is spoken.
+    pub spoken: Option<crate::spoken::Words>,
 }
 
 pub(crate) fn text_at(text: &str, size: f64, x: f64, y: f64) -> Text {
@@ -319,7 +330,7 @@ fn wrap(fonts: &[&[u8]], text: &str, size: f64, width: f64) -> Result<Vec<String
 /// A rectangle with each corner a quarter circle of radius `r` (no more
 /// than half its shorter side), drawn as one cubic Bézier per corner with
 /// handles of `r` × 4(√2 − 1)/3.
-fn rounded_rect(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> Vec<Cmd> {
+pub(crate) fn rounded_rect(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> Vec<Cmd> {
     let r = r.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.0);
     let k = r * 4.0 * (std::f64::consts::SQRT_2 - 1.0) / 3.0;
     vec![
@@ -355,7 +366,7 @@ impl Laid {
         let of = |s: &Shape| std::mem::size_of_val(&s.segs[..]) + std::mem::size_of::<Shape>();
         let glyphs = self.lines.iter().flat_map(|l| &l.glyphs);
         let letters: usize = glyphs.map(|g| of(&g.shape) + std::mem::size_of_val(&g.outline[..]) + std::mem::size_of_val(g)).sum();
-        letters + self.outline.iter().chain(&self.shadow).chain(&self.backing).map(of).sum::<usize>()
+        letters + self.spoken.as_ref().map_or(0, |w| w.bytes()) + self.outline.iter().chain(&self.shadow).chain(&self.backing).map(of).sum::<usize>()
     }
 }
 
@@ -396,14 +407,29 @@ pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> 
     let texts = wrap(fonts, &cue.text, size, 0.9 * w)?;
     let step = 1.25 * size;
     let block = step * texts.len() as f64;
+    // How far the box or the outline goes past the text.
+    let round = style.outline_width.unwrap_or(0.0) + if style.background == CaptionBackground::Box { 0.25 * size } else { 0.0 };
+    // The box of the spoken word goes out to its sides.
+    let round = if look(style) == Some(crate::contract::CaptionLook::Box) { round.max(0.12 * size) } else { round };
     let top = match style.position {
         CaptionPosition::Bottom => h - 0.08 * h - block,
         CaptionPosition::Top => 0.08 * h,
         CaptionPosition::Middle => (h - block) / 2.0,
+        // On the picture, 5% from its edges, as far as it fits.
+        CaptionPosition::At(_) if block + 2.0 * round >= 0.9 * h => (h - block) / 2.0,
+        CaptionPosition::At(p) => (p.y - block / 2.0).clamp(0.05 * h + round, 0.95 * h - block - round),
+    };
+    let middle = match style.position {
+        CaptionPosition::At(p) => {
+            let widest = texts.iter().map(|t| Ok(crate::shape::layout(fonts, &text_at(t, size, 0.0, 0.0))?.width)).collect::<Result<Vec<_>>>()?.into_iter().fold(0.0, f64::max);
+            let least = 0.05 * w + widest / 2.0 + round;
+            if least >= w / 2.0 { w / 2.0 } else { p.x.clamp(least, w - least) }
+        }
+        _ => w / 2.0,
     };
     // The baseline sits under the ascent within each line's step.
     let baseline = |i: usize| top + step * i as f64 + 0.125 * size + 0.8 * size;
-    let at = |dx: f64, dy: f64| -> Result<Vec<crate::shape::Line>> { texts.iter().enumerate().map(|(i, t)| crate::shape::layout(fonts, &text_at(t, size, w / 2.0 + dx, baseline(i) + dy))).collect() };
+    let at = |dx: f64, dy: f64| -> Result<Vec<crate::shape::Line>> { texts.iter().enumerate().map(|(i, t)| crate::shape::layout(fonts, &text_at(t, size, middle + dx, baseline(i) + dy))).collect() };
     let lines = at(0.0, 0.0)?;
     let reach = style.outline_width.unwrap_or(0.0);
     let drop = 0.04 * size;
@@ -416,7 +442,7 @@ pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> 
             // 0.25 × size and the outline on every side, with corners rounded to 0.2 × size.
             let widest = lines.iter().map(|l| l.width).fold(0.0, f64::max);
             let pad = 0.25 * size + reach;
-            let (x0, x1, y0, y1) = (w / 2.0 - widest / 2.0 - pad, w / 2.0 + widest / 2.0 + pad, top - pad, top + block + pad);
+            let (x0, x1, y0, y1) = (middle - widest / 2.0 - pad, middle + widest / 2.0 + pad, top - pad, top + block + pad);
             let mut shape = Shape::new();
             shape.add_outline(&rounded_rect(x0, y0, x1, y1, 0.2 * size), Xf { sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 });
             (Vec::new(), Some(shape))
@@ -424,7 +450,21 @@ pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> 
     };
     // Every style kept has been read once before.
     let read = |c: &Option<String>, other: [u8; 3]| c.as_deref().and_then(parse_color).unwrap_or(other);
-    Ok(Laid { lines, color: read(&style.color, [255; 3]), outline, outline_color: read(&style.outline_color, [0; 3]), shadow, drop, backing, size })
+    let mut laid = Laid { lines, color: read(&style.color, [255; 3]), outline, outline_color: read(&style.outline_color, [0; 3]), shadow, drop, backing, size, spoken: None };
+    if let Some(look) = look(style) {
+        // A letter's is worked out once, however often it comes.
+        let made = std::cell::RefCell::new(HashMap::<(usize, u32), Shape>::new());
+        let around = |font: usize, g: &crate::shape::Glyph| {
+            if reach <= 0.0 {
+                return None;
+            }
+            let mut made = made.borrow_mut();
+            let shape = made.entry((font, g.id)).or_insert_with(|| crate::outline::grown(&crate::svg::moved(&g.outline, [g.scale, 0.0, 0.0, -g.scale, 0.0, 0.0]), reach));
+            Some(crate::outline::moved(shape, g.origin.0, g.origin.1))
+        };
+        laid.spoken = Some(crate::spoken::Words::of(look, style.highlight.as_deref().and_then(parse_color), &texts, &laid, around));
+    }
+    Ok(laid)
 }
 
 /// `h:mm:ss,mmm` (SRT) or `hh:mm:ss.mmm` (WebVTT) of a millisecond count.
