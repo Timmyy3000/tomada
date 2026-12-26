@@ -192,10 +192,12 @@ each! {
     parts: "parts",
     titles: "titles",
     effects: "effects",
+    solid: "3d",
     captions: "captions",
     cutouts: "cutouts",
     shots: "shots",
     sound: "sound",
     checking: "checking",
+    watching: "watching",
     going_back: "going back",
 }

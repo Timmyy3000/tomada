@@ -106,7 +106,7 @@ pub(crate) fn moving(state: &State, check: &dyn AssetCheck) -> Result<Vec<(Strin
         let many = match l {
             Layer::Text(t) => t.text.chars().count(),
             Layer::Vector(v) => check.svg_paths(&v.svg)?.len(),
-            Layer::Title(_) => 0,
+            Layer::Title(_) | Layer::Scene(_) => 0,
         };
         let last = Time::int(many.saturating_sub(1) as i64);
         let mut times = Vec::new();
