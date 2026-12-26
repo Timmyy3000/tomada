@@ -2,7 +2,7 @@
   "old": "v0.9.0",
   "old_sha256": "9d4f008d715a7305dad6d578386897a6ae566d83d3dfff87da5bb64803672cdf",
   "version": "0.9.1",
-  "run": "52021078055",
-  "public": false,
+  "run": "",
+  "public": true,
   "says": "Ask your agent for sounds, such as an impact or a whoosh, for a voice through a phone, or for your film on a 3D screen. Drag moments on the timeline, and see in the chat how far a long step is."
 }
