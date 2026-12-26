@@ -146,11 +146,12 @@ it("lets Tomada close only once a choice is with the engine", async () => {
 
 it("says when it can't be read, and is there again by itself", async () => {
   const e = engine({ told: true });
-  // Home and Settings each ask.
-  e.read.mockRejectedValueOnce(new Error("exited")).mockRejectedValueOnce(new Error("exited"));
+  const answer = e.read.getMockImplementation()!;
+  e.read.mockImplementation(async () => Promise.reject(new Error("exited")));
   await start(e);
   expect(screen.getByRole("alert")).toHaveTextContent("couldn’t read");
   expect(band()).toBeNull();
+  e.read.mockImplementation(answer);
   await pass(5000);
   expect(usage(settings())).toBeChecked();
   expect(band()).toBeInTheDocument();
