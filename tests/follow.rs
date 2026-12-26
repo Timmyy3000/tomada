@@ -157,6 +157,24 @@ fn it_starts_where_the_point_is_seen() {
     assert!(again.retried && again.revision == first.revision && again.notes == first.notes, "{:?} {:?}", again.notes, first.notes);
 }
 
+#[test]
+fn a_scene_follows_from_where_it_rests() {
+    let mut desk = Desk::new("scene");
+    let then = card(1.0);
+    desk.edit(json!([{ "op": "set_scene", "layer": "cup", "scene": { "parts": { "ball": { "shape": "ball", "color": "#ffffff" } } } }])).unwrap();
+    let notes = desk.edit(json!([{ "op": "set_layer", "layer": "cup", "follow": { "clip": "card", "x": then.0 + 40.0, "y": then.1 + 60.0, "at": 2 } }])).unwrap();
+    assert!(notes.iter().any(|n| n.contains("layer \"cup\" follows the point")), "{notes:?}");
+    let state = desk.state();
+    let staging = state.layers.iter().find(|l| l.id() == "cup").unwrap().staging().unwrap();
+    let keys = &staging.keyframes.iter().find(|l| l.property == Animated::Position).unwrap().keys;
+    for t in [0.2, 1.0, 1.8] {
+        let KeyValue::Point { x, y } = value(keys, 1.0 + t) else { panic!("no point") };
+        let now = card(t);
+        assert!((x - now.0 + then.0).abs() < 2.5 && (y - now.1 + then.1).abs() < 2.5, "{t} s: {x}, {y}");
+    }
+    desk.ws.render_frame_pixels(P, None, 60).unwrap();
+}
+
 /// A label of two layers and an inset video, as one group.
 #[test]
 fn a_group_follows_as_one() {
@@ -194,7 +212,7 @@ fn a_group_follows_as_one() {
     // Nothing goes twice as far: not in one edit, and not when one in it follows by itself.
     let both = json!([{ "op": "set_group", "group": "tag", "follow": follow }, { "op": "set_layer", "layer": "label", "follow": follow }]);
     let e = desk.edit(both).unwrap_err();
-    assert!(e.message.contains("ops[1]") && e.message.contains("which keys move"), "{e}");
+    assert!(e.message.contains("ops[1]") && e.message.contains("is moved by the keys of group \"tag\", and clip \"card\" is not moved in the same way"), "{e}");
     desk.edit(json!([{ "op": "set_layer", "layer": "label", "follow": follow }])).unwrap();
     let e = desk.edit(json!([{ "op": "set_group", "group": "tag", "follow": follow }])).unwrap_err();
     assert!(e.message.contains("layer \"label\" in group \"tag\" follows a point already"), "{e}");

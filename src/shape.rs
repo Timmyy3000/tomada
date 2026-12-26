@@ -13,12 +13,14 @@
 
 use std::ops::Range;
 use std::str::FromStr;
+use std::time::Instant;
 
 use unicode_bidi::{BidiInfo, Level};
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::contract::{Align, Code, Direction, Error, Rect, Result, Text};
+use crate::letters::{refused, Letters};
 use crate::text::{face, Cmd, Outline, Shape, Xf};
 
 pub const MAX_CHARS: usize = 512;
@@ -174,6 +176,30 @@ impl Font {
     }
 }
 
+/// Most glyphs one line is shaped into. A font's rules can put many in the place of one.
+const MAX_GLYPHS: usize = 64 * MAX_CHARS;
+
+/// Marks that a font does not place itself are put over the ink of their
+/// letters, which is measured for each. An ordinary font takes microseconds;
+/// one that takes this long all together never ends, and the line is refused.
+pub(crate) struct Measuring {
+    pub(crate) spent: std::cell::Cell<std::time::Duration>,
+}
+
+const MEASURES: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl harfrust::FontFuncs for Measuring {
+    fn glyph_extents(&self, font: &harfrust::ShaperFont, glyph: harfrust::GlyphId) -> Option<harfrust::GlyphExtents> {
+        if self.spent.get() > MEASURES {
+            return None;
+        }
+        let began = std::time::Instant::now();
+        let extents = font.default_glyph_extents(glyph);
+        self.spent.set(self.spent.get() + began.elapsed());
+        extents
+    }
+}
+
 /// Shape `t` with the fonts of its chain, `fonts[0]` being `t.font`.
 pub fn layout(fonts: &[&[u8]], t: &Text) -> Result<Line> {
     let fonts = fonts.iter().map(|b| Font::new(std::sync::Arc::new(b.to_vec()))).collect::<Result<Vec<_>>>()?;
@@ -182,6 +208,24 @@ pub fn layout(fonts: &[&[u8]], t: &Text) -> Result<Line> {
 
 /// [`layout`] with fonts made ready before.
 pub fn layout_with(fonts: &[Font], t: &Text) -> Result<Line> {
+    layout_in(fonts, t, &mut Letters::new())
+}
+
+/// [`layout_with`], one of several lines that share what a font may take.
+pub(crate) fn layout_in(fonts: &[Font], t: &Text, left: &mut Letters) -> Result<Line> {
+    set(fonts, t, left, true)
+}
+
+/// How wide a line is. No letter is drawn for it.
+pub(crate) fn width(fonts: &[Font], t: &Text, left: &mut Letters) -> Result<f64> {
+    Ok(set(fonts, t, left, false)?.width)
+}
+
+fn set(fonts: &[Font], t: &Text, letters: &mut Letters, draws: bool) -> Result<Line> {
+    if letters.spent() {
+        return Err(refused());
+    }
+    let mut since = Instant::now();
     check_string(&t.text)?;
     let faces = fonts.iter().map(|f| face(&f.bytes)).collect::<Result<Vec<_>>>()?;
     let shapers: Vec<&harfrust::Font> = fonts.iter().map(|f| &f.shaper).collect();
@@ -276,6 +320,7 @@ pub fn layout_with(fonts: &[Font], t: &Text) -> Result<Line> {
     let mut clusters: Vec<Cluster> = Vec::new();
     let mut runs: Vec<Run> = Vec::new();
     let mut pen = 0.0f64;
+    let measuring = Measuring { spent: Default::default() };
     for piece in &pieces {
         let font = &shapers[piece.font];
         let scale = t.size_px / font.units_per_em() as f64;
@@ -287,9 +332,14 @@ pub fn layout_with(fonts: &[Font], t: &Text) -> Result<Line> {
         buffer.set_post_context(&t.text[byte(piece.end)..]);
         buffer.set_direction(if piece.rtl { harfrust::Direction::RightToLeft } else { harfrust::Direction::LeftToRight });
         buffer.set_script(harfrust::Script::from_str(piece.script.short_name()).ok());
-        let shaper = harfrust::ShaperFont::new(font);
-        harfrust::shape(&shaper, &mut buffer, harfrust::ShapeOptions::new().features(&features)).map_err(|e| Error::new(Code::Render, format!("shaping failed: {e:?}")))?;
+        let shaper = harfrust::ShaperFont::new(font).with_font_funcs(Some(&measuring));
+        let shaped = harfrust::shape(&shaper, &mut buffer, harfrust::ShapeOptions::new().features(&features));
+        letters.set(&mut since)?;
+        shaped.map_err(|e| Error::new(Code::Render, format!("shaping failed: {e:?}")))?;
         let (infos, positions) = (buffer.glyph_infos(), buffer.glyph_positions());
+        if measuring.spent.get() > MEASURES || placed.len() + infos.len() > MAX_GLYPHS {
+            return Err(Error::new(Code::InvalidRequest, "this font takes far too many steps to set this line, more than any ordinary font: use another one"));
+        }
         // A cluster's characters run from its own value to the next larger one.
         let mut starts: Vec<u32> = infos.iter().map(|i| i.cluster).collect();
         starts.sort_unstable();
@@ -343,21 +393,23 @@ pub fn layout_with(fonts: &[Font], t: &Text) -> Result<Line> {
         Align::Right => t.x - width,
     };
 
-    let mut glyphs: Vec<Glyph> = Vec::with_capacity(placed.len());
+    let mut glyphs: Vec<Glyph> = Vec::new();
     let mut union: Option<Rect> = None;
-    for p in &placed {
+    for p in placed.iter().filter(|_| draws) {
         let f = &faces[p.font];
         let scale = t.size_px / f.units_per_em() as f64;
         let mut outline = Outline(Vec::new());
-        f.outline_glyph(ttf_parser::GlyphId(p.id as u16), &mut outline);
+        letters.draw(f, ttf_parser::GlyphId(p.id as u16), &mut outline)?;
         let mut shape = Shape::new();
-        shape.add_outline(&outline.0, Xf { sx: scale, sy: -scale, tx: left + p.x, ty: t.y - p.up });
+        letters.split(shape.add_outline(&outline.0, Xf { sx: scale, sy: -scale, tx: left + p.x, ty: t.y - p.up }))?;
         if !shape.is_empty() {
             let b = shape.bounds;
             union = Some(union.map_or(b, |u: Rect| Rect { x0: u.x0.min(b.x0), y0: u.y0.min(b.y0), x1: u.x1.max(b.x1), y1: u.y1.max(b.y1) }));
         }
         let shaper = harfrust::ShaperFont::new(shapers[p.font]);
         let name = shaper.glyph_name(harfrust::GlyphId::new(p.id)).map(|n| n.to_string()).unwrap_or_else(|| format!("gid{}", p.id));
+        // Finding its name goes through the font too.
+        letters.set(&mut since)?;
         glyphs.push(Glyph { id: p.id, name, shape, outline: outline.0, scale, origin: (left + p.x, t.y - p.up), dx: p.dx, up: p.up });
     }
     for c in clusters.iter_mut() {
@@ -365,7 +417,7 @@ pub fn layout_with(fonts: &[Font], t: &Text) -> Result<Line> {
         c.x1 += left;
         // A cluster that should show something must have an outline to show.
         let wants_ink = chars[c.start as usize..c.end as usize].iter().any(|ch| !draws_nothing(ch.1));
-        if wants_ink && glyphs[c.glyphs.clone()].iter().all(|g| g.shape.is_empty()) {
+        if draws && wants_ink && glyphs[c.glyphs.clone()].iter().all(|g| g.shape.is_empty()) {
             return Err(Error::new(Code::Unsupported, format!("the font draws {:?} with no outline; colour and bitmap glyphs are not supported", slice(&t.text, c.start, c.end))));
         }
     }
