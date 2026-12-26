@@ -65,11 +65,33 @@ The **CI** workflow (`.github/workflows/ci.yml`) tests every push to `main`, `re
 
 - **Engine:** four jobs share the files of `tests/`, by the times in `scripts/ci_test_times.json`; each builds the engine and its own files. The unit tests in `src/` that need neither ffmpeg nor a graphics driver run first, right after the build, and answer within two minutes; the others follow in a job of their own. A file that isn't in the times runs all the same; when the jobs drift far apart, download the `engine-results-*` artifacts of a run and write the file again with `python3 scripts/ci_shards.py times --junit $(find . -name junit.xml)`.
 - **App:** the types, the tests without an engine and the build in one job; the tests against this tree's engine and the last release's in another.
-- **What is left out:** `scripts/ci_plan.py` compares the commit with an earlier one where CI passed. If only words differ (`docs/`, and the `.md` files no program reads), nothing else runs. If only `desktop/` differs, `feat/**` and `ci/**` leave out the engine's own tests. `main`, `feat/redesign` and `release/**` always run everything, and so does a run started by hand or started again.
+- **A test that fails gets one second try,** alone (`scripts/ci_again.py`). If it passes then, the job is green, and the run says "Passed on its second try". More than five failures at once, and faults that are no test's, get none. `python3 scripts/ci_chance.py` lists the tests of the last days that needed one, the most frequent first. Each is a fault, of the test or of what it tests, and stays on the list until it is mended.
+- **What is left out:** `scripts/ci_plan.py` compares the commit with an earlier one where CI passed. If only words differ (`docs/`, and the `.md` files no program reads), nothing else runs. If only `desktop/` differs, `feat/**` and `ci/**` leave out the engine's own tests. `main`, `feat/redesign` and `release/**` always run everything, and so does a run started by hand or started again. `next` starts from commits that the merge queue had tested in full, so a branch from there is compared with those.
 
-Only a test marked `retry` gets a second try by itself, and the run then warns about it. **Re-run failed jobs** on the run's page runs only the job it was in.
+**Re-run failed jobs** on the run's page runs only the job it was in.
 
 The **Installer** workflow is described in [install.md](install.md#how-the-installer-is-built).
+
+
+## The merge queue
+
+`scripts/merge_queue.py` merges branches that were read, and has CI run once on several of them together. One process does it, on a computer of the maintainers.
+
+```sh
+python3 scripts/merge_queue.py ready feat/x 1a2b3c4d   # this commit of the branch was read, and may go in
+python3 scripts/merge_queue.py withdraw feat/x
+python3 scripts/merge_queue.py status
+python3 scripts/merge_queue.py run                     # the queue itself
+```
+
+`--next next/0.9`, or `TOMADA_NEXT`, names another branch to merge into than `next`.
+
+- **Ready** means one commit, not a branch: what is pushed later stays out until it is marked as well. Only who may push to this repository can mark, and only commits of its own branches count, never those of a pull request from elsewhere.
+- **A round:** all that is ready goes on top of `next`, in the order it was marked, on a branch `queue/<n>`. There **CI** and the **Windows check** run in full. When both are green, `next` moves to exactly that commit. When somebody moves `next` by hand meanwhile, the round is cancelled and begins again.
+- **When it is red,** the queue looks for the branch that did it: it leaves out the one that looks most like it, by what failed and what each branch changed, and halves when none does. What is green goes in at once. The one that is left stays out, with the failed tests named. Mend it, and have it marked again.
+- **The contract's number** is given at the merge. A branch that changes the contract raises `CONTRACT_VERSION` to any other number, and writes that same number in its pages. The queue puts the next free one in both. Where a program has that number too, it only says so.
+- **What it settles by itself:** `docs/agent-guide.md` is made anew, the topics in `src/tools.json` come from `src/guide.txt`, and new lines in `CHANGELOG.md` of both sides stay. Any other clash leaves the later branch out, without a run: merge `next` into it and have it marked again.
+- It never forces a push, and moves no branch but `next` or `next/…`.
 
 ## A new Codex
 

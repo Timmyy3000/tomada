@@ -69,9 +69,12 @@ def main():
         sys.exit(__doc__)
     try:
         event = os.environ["GITHUB_EVENT_NAME"] if os.environ["GITHUB_RUN_ATTEMPT"] == "1" else "again"
-        # Pushes only: anyone may open a pull request, and what passed there was its own idea of CI.
-        query = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/workflows/ci.yml/runs?status=success&event=push&per_page=100"
-        passed = {r["head_sha"] for r in json.loads(run("gh", "api", query))["workflow_runs"]}
+        passed = set()
+        # Not pull requests: anyone may open one, and what passed there was its own idea of CI. By hand everything runs,
+        # and so the merge queue starts it (merge_queue.py): that is where `next` comes from.
+        for started in ("push", "workflow_dispatch"):
+            query = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/workflows/ci.yml/runs?status=success&event={started}&per_page=100"
+            passed |= {r["head_sha"] for r in json.loads(run("gh", "api", query))["workflow_runs"]}
         commits = run("git", "rev-list", "HEAD").split()
         diff = lambda commit: run("git", "diff", "--no-renames", "--name-only", "-z", commit, "HEAD").split("\0")[:-1]
         found, why = plan(event, os.environ["GITHUB_REF"], passed, commits, diff)

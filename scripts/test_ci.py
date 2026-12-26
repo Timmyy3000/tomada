@@ -126,5 +126,90 @@ class Shards(unittest.TestCase):
             self.assertEqual(ci_shards.listed([tests]), [("tomada::x", "a")])
 
 
+class Again(unittest.TestCase):
+    """The second try, with a stand-in for nextest and for vitest."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+
+    def junit(self, name, results):
+        file = self.folder / f"target/nextest/{name}/junit.xml"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text('<testsuites>' + "".join(f'<testsuite name="tomada::{p}"><testcase name="{t}" time="1">{"" if good else "<failure/>"}</testcase></testsuite>' for p, t, good in results) + '</testsuites>')
+        return file
+
+    def engine(self, first, second=None):
+        """The exit code, what was asked for, and what is written on the run."""
+        made = self.junit("made", second or [])
+        again = [sys.executable, "-c", f"import pathlib,shutil,sys; pathlib.Path('asked').write_text(' '.join(sys.argv[1:])); a=pathlib.Path('target/nextest/again'); a.mkdir(exist_ok=True); shutil.copy({str(made)!r}, a/'junit.xml'); sys.exit({0 if second and all(g for *_, g in second) else 100})"]
+        if first is not None:
+            self.junit("ci", first)
+        done = subprocess.run([sys.executable, str(ROOT / "scripts/ci_again.py"), "engine", "--", *again], cwd=self.folder, stdout=subprocess.PIPE, text=True)
+        asked = self.folder / "asked"
+        return done.returncode, asked.read_text() if asked.is_file() else None, done.stdout
+
+    def test_what_passes_alone_is_green_and_written_down(self):
+        code, asked, said = self.engine([("a", "x", True), ("b", "y::z", False)], [("b", "y::z", True)])
+        self.assertEqual(code, 0)
+        self.assertEqual(asked, "--profile again -E (binary_id(=tomada::b) & test(=y::z))")
+        self.assertIn("::warning title=Passed on its second try::tomada::b y::z", said)
+        chance = self.folder / "target/nextest/ci/chance.json"
+        self.assertEqual(json.loads(chance.read_text()), ["tomada::b y::z"])
+        listed = subprocess.run([sys.executable, str(ROOT / "scripts/ci_again.py"), "list", str(self.folder)], stdout=subprocess.PIPE, text=True).stdout
+        self.assertIn("::warning title=Passed on its second try::tomada::b y::z", listed)
+
+    def test_what_fails_twice_is_red(self):
+        code, _, said = self.engine([("b", "y", False), ("c", "z", False)], [("b", "y", True), ("c", "z", False)])
+        self.assertEqual(code, 1)
+        self.assertIn("::error title=Failed test::tomada::c z", said)
+        # Asked for and never run is not passed either.
+        self.assertEqual(self.engine([("b", "y", False), ("c", "z", False)], [("b", "y", True)])[0], 1)
+
+    def test_many_at_once_or_no_test_at_all_is_no_chance(self):
+        many = [("b", f"t{i}", False) for i in range(6)]
+        self.assertEqual(self.engine(many, [(p, t, True) for p, t, _ in many])[:2], (1, None))
+        self.assertEqual(self.engine([("a", "x", True)], [("a", "x", True)])[:2], (1, None))
+        (self.folder / "target/nextest/ci/junit.xml").unlink()
+        self.assertEqual(self.engine(None, [("a", "x", True)])[:2], (1, None))
+
+    def test_the_count_at_the_end_knows_of_the_second_try(self):
+        tests = [("tomada::a", "x"), ("tomada::b", "y")]
+        first = [(tests[0], True, 1), (tests[1], False, 1)]
+        self.assertEqual(ci_shards.problems(tests, first), ["didn't pass: tomada::b::y"])
+        self.assertEqual(ci_shards.problems(tests, first, again=[(tests[1], True, 1)]), [])
+        self.assertEqual(ci_shards.problems(tests, first, again=[(tests[1], False, 1)]), ["didn't pass: tomada::b::y"])
+        # One that only ran the second time was never in the first run.
+        self.assertEqual(ci_shards.problems(tests, first[:1], again=[(tests[1], True, 1)]), ["never ran: tomada::b::y"])
+
+    def app(self, first, second, code=0):
+        report = lambda files: json.dumps({"testResults": [{"name": str(self.folder / f), "status": "failed" if not all(ok for _, ok in cases) or not cases else "passed", "assertionResults": [{"fullName": n, "status": "passed" if ok else "failed"} for n, ok in cases]} for f, cases in files.items()]})
+        (self.folder / "first.json").write_text(report(first))
+        (self.folder / "made.json").write_text(report(second))
+        again = [sys.executable, "-c", f"import pathlib,shutil,sys; pathlib.Path('asked').write_text(' '.join(a for a in sys.argv[1:] if not a.startswith('-'))); shutil.copy('made.json','again.json'); sys.exit({code})"]
+        ours = [sys.executable, str(ROOT / "scripts/ci_again.py")]
+        done = subprocess.run([*ours, "app", "--results", "first.json", "--again", "again.json", "--", *again], cwd=self.folder, stdout=subprocess.PIPE, text=True)
+        counted = subprocess.run([*ours, "counted", "--results", "first.json", "--again", "again.json", "--least", "2"], cwd=self.folder, stdout=subprocess.PIPE, text=True)
+        asked = self.folder / "asked"
+        return done.returncode, asked.read_text() if asked.is_file() else None, counted.returncode
+
+    def test_the_apps_files_are_tried_again_whole(self):
+        first = {"a.test.ts": [("one", True)], "b.test.ts": [("two", False), ("three", True)]}
+        self.assertEqual(self.app(first, {"b.test.ts": [("two", True), ("three", True)]}), (0, "b.test.ts", 0))
+        self.assertEqual(self.app(first, {"b.test.ts": [("two", False), ("three", True)]}, 1), (1, "b.test.ts", 1))
+        # What passed before fails now, or an error outside of any test: not green.
+        self.assertEqual(self.app(first, {"b.test.ts": [("two", True), ("three", False)]}, 1)[0], 1)
+        self.assertEqual(self.app(first, {"b.test.ts": [("two", True), ("three", True)]}, 1)[0], 1)
+        self.assertEqual(self.app({"c.test.ts": []}, {"c.test.ts": [("four", True)]})[:2], (0, "c.test.ts"))
+
+    def test_the_list_counts_runs(self):
+        import ci_chance
+        note = lambda *tests: [{"title": "Passed on its second try", "message": t} for t in tests] + [{"title": "Other", "message": "x"}]
+        notes = {1: note("a", "b"), 2: note("a"), 3: []}
+        listed = ci_chance.found([{"id": 1}, {"id": 2}, {"id": 3}], lambda r: [{"name": "CI passed", "id": r["id"]}, {"name": "desktop", "id": 1}], lambda j: notes[j["id"]])
+        self.assertEqual([(t, len(w)) for t, w in listed], [("a", 2), ("b", 1)])
+
+
 if __name__ == "__main__":
     unittest.main()
