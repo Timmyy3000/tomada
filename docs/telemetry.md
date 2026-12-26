@@ -80,7 +80,7 @@ The tool's reply shows the agent exactly what is sent. Your account sends at mos
 
 ## Read what was sent
 
-Every message that arrived, and feedback the server refused, is in `telemetry/sent.jsonl` in Tomada's folder for your account: `%APPDATA%\Tomada` on Windows, `~/Library/Application Support/Tomada` on a Mac, `~/.config/tomada` on Linux. `tomada-mcp telemetry status` prints the path. The file starts again when it reaches 1 MB. `choice.json` beside it holds your choice.
+Every message that arrived, and feedback the server refused, is in `telemetry/sent.jsonl` in Tomada's folder for your account: `%APPDATA%\Tomada` on Windows, `~/Library/Application Support/Tomada` on a Mac, `~/.config/tomada` on Linux. `tomada-mcp telemetry status` prints the path, and `tomada-mcp telemetry sent` the last reports, with those that still wait. The file starts again when it reaches 1 MB. `choice.json` beside it holds your choice.
 
 ## When it starts
 

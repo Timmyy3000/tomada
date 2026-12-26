@@ -259,6 +259,9 @@ pub struct Ask {
     pub notice_shown: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
+    /// So many of the last feedbacks as well, as they were sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent: Option<u32>,
 }
 
 /// The person's choice. Alone in its file, so that no damage to another takes it back.
@@ -379,13 +382,13 @@ impl Files {
     }
 
     /// Adds a line to what was sent.
-    fn sent(&self, day: i64, to: &str, message: &Value) {
+    fn sent(&self, now: i64, to: &str, message: &Value) {
         let file = self.dir.join("sent.jsonl");
         let full = std::fs::metadata(&file).is_ok_and(|m| m.len() > SENT);
         if plain(&file).is_err() {
             return;
         }
-        let line = json!({ "day": date(day), "to": to, "message": message });
+        let line = json!({ "at": crate::history::moment(now), "to": to, "message": message });
         let open = std::fs::OpenOptions::new().create(true).write(true).append(!full).truncate(full).open(file);
         let _ = open.and_then(|mut f| writeln!(f, "{line}"));
     }
@@ -667,7 +670,7 @@ fn people() -> Vec<String> {
 pub fn answer(setup: &Setup, ask: &Ask) -> Result<Value> {
     let failed = |e: std::io::Error| Error::new(Code::Io, format!("the choice could not be kept: {e}. TOMADA_TELEMETRY=0 turns both off as well"));
     let Some(dir) = setup.folder() else { return Err(Error::new(Code::Io, "this computer has no folder for Tomada's settings")) };
-    let asks = *ask != Ask::default();
+    let asks = Ask { recent: None, ..ask.clone() } != Ask::default();
     if asks {
         let files = Files::open(&dir, Duration::from_secs(2)).map_err(failed)?;
         let was = setup.choice();
@@ -701,10 +704,41 @@ pub fn answer(setup: &Setup, ask: &Ask) -> Result<Value> {
     }
     let (choice, kept) = (setup.choice(), kept(&dir));
     let last = kept.last.map(|message| json!({ "day": kept.day.map(date), "message": message }));
-    Ok(json!({
+    let mut out = json!({
         "usage": choice.usage, "feedback": choice.feedback, "forced_off": setup.forced(), "notice_shown": kept.notice >= NOTICE,
         "version": setup.version, "last_usage": last, "feedback_sent": kept.feedback_sent, "sent_file": dir.join("sent.jsonl").to_string_lossy(),
-    }))
+    });
+    if let Some(most) = ask.recent {
+        out["recent"] = json!(recent(&dir, most.min(RECENT) as usize));
+    }
+    Ok(out)
+}
+
+/// Feedbacks shown at most.
+const RECENT: u32 = 50;
+
+/// The last feedbacks, the newest first: those that wait, and those that went.
+fn recent(dir: &Path, most: usize) -> Vec<Value> {
+    let mut out: Vec<(String, Value)> = Vec::new();
+    let waiting = std::fs::read_dir(dir.join("waiting")).into_iter().flatten().filter_map(|e| Some(e.ok()?.path()));
+    for file in waiting {
+        let Some(at) = file.file_name().and_then(|n| n.to_str()?.split('-').next()?.parse().ok()).and_then(crate::history::moment) else { continue };
+        let Some(message) = read(&file).ok().and_then(|b| serde_json::from_slice::<Feedback>(&b).ok()) else { continue };
+        out.push((at.clone(), json!({ "at": at, "status": "waits", "message": message })));
+    }
+    let sent = Some(dir.join("sent.jsonl")).filter(|f| plain(f).is_ok()).and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
+    for line in sent.split(|b| *b == b'\n') {
+        let Ok(line) = serde_json::from_slice::<Value>(line) else { continue };
+        let status = match line["to"].as_str() {
+            Some("feedback") => "sent",
+            Some("feedback, refused") => "refused",
+            _ => continue,
+        };
+        let at = line["at"].as_str().unwrap_or_default().to_string();
+        out.push((at.clone(), json!({ "at": at, "status": status, "message": line["message"] })));
+    }
+    out.sort_by(|a, b| b.0.cmp(&a.0));
+    out.into_iter().take(most).map(|(_, v)| v).collect()
 }
 
 /// Remember that a program was used.
@@ -760,7 +794,7 @@ fn count(dir: &Path, setup: &Setup) {
         (kept.day, kept.version, kept.last) = (Some(day), Some(now_is), Some(value.clone()));
         kept.programs.retain(|p| !message.programs.contains(p));
         kept.models.retain(|m| !message.models.contains(m));
-        files.sent(day, "usage", &value);
+        files.sent(now, "usage", &value);
     }
     let _ = files.keep(&kept);
 }
@@ -808,7 +842,7 @@ fn pass_on(dir: &Path, setup: &Setup) {
             return;
         }
         let _ = std::fs::remove_file(&sending);
-        files.sent(now.div_euclid(DAY), if sent == Sent::There { "feedback" } else { "feedback, refused" }, &value);
+        files.sent(now, if sent == Sent::There { "feedback" } else { "feedback, refused" }, &value);
         if sent == Sent::There {
             let mut kept = kept(dir);
             kept.feedback_sent += 1;
@@ -842,11 +876,12 @@ fn post(setup: &Setup, to: &str, message: &Value) -> Sent {
 
 /// `tomada-mcp telemetry …`: what to say, and whether it worked.
 pub fn command(setup: &Setup, args: &[String]) -> std::result::Result<String, String> {
-    const HOW: &str = "usage: tomada-mcp telemetry status [--json] | on [usage|feedback] | off [usage|feedback] | notice-shown";
+    const HOW: &str = "usage: tomada-mcp telemetry status [--json] | on [usage|feedback] | off [usage|feedback] | notice-shown | sent [--json]";
     let json = args.iter().any(|a| a == "--json");
     let args: Vec<&str> = args.iter().map(String::as_str).filter(|a| *a != "--json").collect();
     let ask = match args.as_slice() {
         [] | ["status"] => Ask::default(),
+        ["sent"] => Ask { recent: Some(RECENT), ..Default::default() },
         ["notice-shown"] => Ask { notice_shown: Some(true), ..Default::default() },
         [on @ ("on" | "off"), which @ ..] => {
             let on = Some(*on == "on");
@@ -862,6 +897,11 @@ pub fn command(setup: &Setup, args: &[String]) -> std::result::Result<String, St
     let now = answer(setup, &ask).map_err(|e| e.message)?;
     if json {
         return Ok(now.to_string());
+    }
+    if let Some(all) = now["recent"].as_array() {
+        // Written by an agent, for a terminal: nothing in it moves the cursor.
+        let line = |r: &Value| format!("{}  {}  {}: {}", r["at"].as_str().unwrap_or_default(), r["status"].as_str().unwrap_or_default(), r["message"]["kind"].as_str().unwrap_or_default(), r["message"]["text"].as_str().unwrap_or_default().replace(|c: char| c.is_control(), " "));
+        return Ok(if all.is_empty() { "no feedback was written yet".into() } else { all.iter().map(line).collect::<Vec<_>>().join("\n") });
     }
     let is = |what: &str| if now[what] == true { "on" } else { "off" };
     let mut out = format!("usage counts: {}\nagent feedback: {}\nthe choice is kept in: {}\nwhat was sent: {}", is("usage"), is("feedback"), setup.folders().iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", "), now["sent_file"].as_str().unwrap_or_default());

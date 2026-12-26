@@ -97,7 +97,7 @@ const USAGE: &str = "usage: tomada-mcp [--root <workspace directory>]... [--file
   --cache-dir         Keep composited frames here. Default: .tomada-cache inside the root.
   --cache-max-bytes   Keep the cache directory at or under this size. Default: 2147483648.
 
-       tomada-mcp telemetry status [--json] | on [usage|feedback] | off [usage|feedback]
+       tomada-mcp telemetry status [--json] | on [usage|feedback] | off [usage|feedback] | sent [--json]
                       Feedback from agents and anonymous usage counts: see docs/telemetry.md.";
 
 fn main() {

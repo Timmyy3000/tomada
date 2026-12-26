@@ -523,3 +523,29 @@ fn the_program_reads_what_says_no() {
     assert_eq!(status(&[])["forced_off"], "development");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_app_shows_what_was_sent_as_it_was() {
+    let server = Server::new();
+    let c = Computer::new("recent", &server);
+    c.knows();
+    let mut s = c.session("claude-code");
+    let mut write = |text: &str| {
+        c.clock.fetch_add(1000, Ordering::SeqCst);
+        s.says("feedback", json!({ "kind": "bug", "text": text }))["message"].clone()
+    };
+    let first = write("The first failed");
+    server.is(As::Status(400));
+    let second = write("The second\u{1b}[2J failed");
+    server.is(As::Status(503));
+    let third = write("The third failed");
+    let mut app = c.session("tomada-desktop");
+    let said = app.says("telemetry", json!({ "recent": 20 }));
+    let all: Vec<(&str, &Value)> = said["recent"].as_array().unwrap().iter().map(|r| (r["status"].as_str().unwrap(), &r["message"])).collect();
+    assert_eq!(all, [("waits", &third), ("refused", &second), ("sent", &first)]);
+    assert_eq!(said["recent"][2]["at"], "2027-01-04T12:00:01.000Z");
+    assert_eq!(app.says("telemetry", json!({ "recent": 1 }))["recent"].as_array().unwrap().len(), 1);
+    assert!(app.says("telemetry", json!({})).get("recent").is_none());
+    let printed = c.run(&["sent"]);
+    assert!(printed.lines().count() == 3 && !printed.contains('\u{1b}'), "{printed:?}");
+}
