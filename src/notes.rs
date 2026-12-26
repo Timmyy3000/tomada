@@ -24,6 +24,7 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
     });
     out.extend(few(unheard.collect()));
     out.extend(left_behind(before, after));
+    out.extend(crate::spoken::note(before, after));
     let clips = |s: &State| s.timeline.as_ref().map(|t| t.clips.clone()).unwrap_or_default();
     let old = clips(before);
     let hardened = clips(after).into_iter().filter(hardened).filter(|c| !old.iter().any(|b| b.id == c.id && self::hardened(b)));

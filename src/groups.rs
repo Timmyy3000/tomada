@@ -604,7 +604,12 @@ pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Op
             // Its clips are trimmed by ops of their own, which come after: see `trims`.
             let cue = |c: &Cue| -> Result<Option<Cue>> {
                 let new = trim.of(&format!("caption {:?} is on screen", c.id), c.start, Some(c.end))?;
-                Ok(Some(new.map_or_else(|| c.clone(), |(start, end)| Cue { start, end: end.unwrap_or(c.end), ..c.clone() })))
+                let mut c = c.clone();
+                if let Some((start, end)) = new {
+                    let end = end.unwrap_or(c.end);
+                    crate::spoken::retimed(&mut c, start, end)?;
+                }
+                Ok(Some(c))
             };
             let some = footage::cues_in(state, group).next().is_some();
             let tl = if some { footage::each(state, &Who::group(group), live, |c| Ok(Some(c.clone())), cue)? } else { None };

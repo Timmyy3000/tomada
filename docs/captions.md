@@ -53,11 +53,13 @@ until something makes one.
 | `font` | the media hash of a font imported with `asset_import` | the engine's bundled DM Sans |
 | `weight` | 400, 500, 600, 700: the weight of the bundled fonts; an imported font is drawn as it is | 600 |
 | `size` | pixels at the canvas size, 8 to 400 | 72 |
-| `position` | `bottom`, `middle`, `top` | `bottom` |
+| `position` | `bottom`, `middle`, `top`, or `{ "x", "y" }`: its centre in canvas pixels, moved so far that it stays 5% from every edge | `bottom` |
 | `background` | `none` (text with a shadow) or `box` (a contrast backing) | `none` |
 | `color` | `#rrggbb`: the letters | `#ffffff` |
 | `outline_color` | `#rrggbb`: the outline | `#000000` |
 | `outline_width` | pixels at the canvas size, 0 to 200: how far the outline reaches past the letters. 0 is no outline | 0 |
+| `look` | `color`, `box`, `pop`: how the word that is spoken shows, see [below](#the-spoken-word) | none |
+| `highlight` | `#rrggbb`: the spoken word, or the box behind it | `#ffd60a`; with `pop` the colour of the letters |
 
 `color`, `outline_color` and `outline_width` are new in contract 0.50.0. Each
 is set, inherited and cleared by itself. An `outline_color` alone draws
@@ -83,6 +85,25 @@ track's; a cue style with no field left is no style, so leave it out.
   on, and `timeline_inspect` reports `captions_stale: true` when the track
   now plays something else. The stamp is the engine's; an app passes it on
   and never computes its own.
+
+## The spoken word
+
+New in contract 0.67.0, with a free `position`.
+
+```jsonc
+{ "op": "set_caption_style", "look": "box", "highlight": "#ffd60a" }                       // a box behind the word that is spoken
+{ "op": "set_caption_style", "look": "pop", "size": 150, "position": { "x": 960, "y": 800 } } // words come one by one, anywhere
+{ "op": "set_caption_style", "cue": "c4", "look": null }                                    // this one as the track has it
+```
+
+- `color` draws the spoken word in `highlight`. `box` puts a rounded box of it behind the word, whose letters are black or white, whichever reads better. With `pop` each word comes when it is spoken, a little too large at first, in 0.2 s; with a `highlight` the newest has that colour.
+- A word is the spoken one until the next begins. The cue is laid out once, whole, so no other word moves. Big words two or three at a time are `pop`, a large `size` and `captions_make` with `words` 3.
+- **`words` in a cue** says when each of its words is spoken, in seconds from the cue's start, one time for each word between white space: `"words": ["0", "1/5", "13/25"]`. `captions_make` always stores them, so a look can come later. `add_cue`, `update_cue` and `set_captions` take them too: whoever splits a cue gives each half its own.
+- **Where a cue has none**, written by hand or from a subtitle file, the words share its time by their length. That is a guess and can be a few tenths of a second off; `notes` says for how many cues it is so. `captions_make` with `replace` gives them the times of the speech.
+- **A cue that changes:** moved as it is, its words go along. With an edge trimmed they stay on the speech. With other words, those at the front and the back that are the same keep their times, and what is new between them shares the time there; as many words as before keep all times. Time taken out of the film moves them with the rest.
+- A project with `look`, `highlight`, `words` or a free `position` answers `newer_format` in an older engine. Subtitle files have none of it.
+
+The geometry, for a viewer that draws captions itself, with `size` as s: the box goes from the word's advance box 0.12 s out on both sides, from 0.86 s above its baseline to 0.30 s below, corners 0.16 s; the word on it has no outline, and the box casts the shadow. A word that pops in is scaled about its middle, 0.35 s above the baseline, by 0.5 + 0.5·(1 + 3.2u³ + 2.2u²) with u = age / 0.2 − 1, and fades in over 0.08 s; its age counts the frame it comes on.
 
 ## Ops
 

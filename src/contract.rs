@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.66.0";
+pub const CONTRACT_VERSION: &str = "0.67.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -1071,6 +1071,10 @@ pub struct Cue {
     /// The group it is in, a path as a layer's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// When each of its words is spoken, in seconds from its start: one time
+    /// for each word between white space. Absent: it does not know.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<Time>,
 }
 
 /// How captions look. Sizes are pixels at the canvas size.
@@ -1097,11 +1101,17 @@ pub struct CaptionStyle {
     /// How far the outline reaches past the letters, in pixels. Absent or 0: no outline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outline_width: Option<f64>,
+    /// Absent: every word looks the same all the time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<CaptionLook>,
+    /// `#rrggbb` of the spoken word, or of the box it is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<String>,
 }
 
 impl Default for CaptionStyle {
     fn default() -> CaptionStyle {
-        CaptionStyle { font: None, weight: 600, size: 72.0, position: CaptionPosition::Bottom, background: CaptionBackground::None, color: None, outline_color: None, outline_width: None }
+        CaptionStyle { font: None, weight: 600, size: 72.0, position: CaptionPosition::Bottom, background: CaptionBackground::None, color: None, outline_color: None, outline_width: None, look: None, highlight: None }
     }
 }
 
@@ -1123,6 +1133,8 @@ impl CaptionStyle {
             color: own.color.clone().or_else(|| self.color.clone()),
             outline_color: own.outline_color.clone().or_else(|| self.outline_color.clone()),
             outline_width: own.outline_width.or(self.outline_width),
+            look: own.look.or(self.look),
+            highlight: own.highlight.clone().or_else(|| self.highlight.clone()),
         }
     }
 }
@@ -1148,6 +1160,10 @@ pub struct CueStyle {
     /// 0 is no outline, also where the track has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outline_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<CaptionLook>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<String>,
 }
 
 /// A caption style field, as `set_caption_style` names one to clear.
@@ -1162,6 +1178,8 @@ pub enum CaptionStyleField {
     Color,
     OutlineColor,
     OutlineWidth,
+    Look,
+    Highlight,
 }
 
 /// A field that may be absent (unchanged), `null` (cleared) or a value.
@@ -1169,12 +1187,27 @@ fn nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> std:
     Option::<T>::deserialize(d).map(Some)
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptionPosition {
     Bottom,
     Middle,
     Top,
+    /// Its middle, in canvas pixels. It is moved so far that it stays on the picture.
+    #[serde(untagged)]
+    At(crate::figure::Place),
+}
+
+/// How a caption shows the word that is spoken.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionLook {
+    /// In another colour.
+    Color,
+    /// On a box of that colour.
+    Box,
+    /// The words come one by one as they are spoken.
+    Pop,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -2002,6 +2035,9 @@ pub enum Op {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// See [`Cue::words`]. Left out, a cue whose text or time changes keeps those it can.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        words: Option<Vec<Time>>,
     },
     /// Changes a cue's times or text. Only the fields given change.
     UpdateCue {
@@ -2012,6 +2048,9 @@ pub enum Op {
         end: Option<Time>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
+        /// See [`Cue::words`]. Left out, a cue whose text or time changes keeps those it can.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        words: Option<Vec<Time>>,
     },
     /// Removes a cue; it leaves a gap.
     RemoveCue {
@@ -2045,6 +2084,10 @@ pub enum Op {
         outline_color: Option<Option<String>>,
         #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
         outline_width: Option<Option<f64>>,
+        #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+        look: Option<Option<CaptionLook>>,
+        #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+        highlight: Option<Option<String>>,
         /// Fields whose override is cleared, as a `null` does.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         clear: Vec<CaptionStyleField>,

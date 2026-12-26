@@ -559,7 +559,11 @@ pub(crate) fn spread(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn A
     if let Some(track) = &tl.captions {
         let mut new = track.clone();
         for q in &mut new.cues {
-            (q.start, q.end) = (gone.now(q.start)?, gone.now(q.end)?);
+            let start = gone.now(q.start)?;
+            for w in &mut q.words {
+                *w = gone.now(q.start.plus(*w)?)?.minus(start)?;
+            }
+            (q.start, q.end) = (start, gone.now(q.end)?);
         }
         new.cues.retain(|q| q.start < q.end);
         if new != *track {
