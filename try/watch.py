@@ -322,7 +322,7 @@ def ends(sec=20):
 def ask(*a, env={}, before=(), t=70):
     """The engine's command as an agent runs it: with pipes, and words in the environment that are only for agents."""
     t0 = time.time()
-    r = subprocess.run([*before, f"{APP}/tomada-mcp{X}", "watch", *a], capture_output=True, text=True, encoding="utf8", errors="replace", timeout=t, cwd=FILMS, env=dict(os.environ, CLAUDECODE="1", **env))
+    r = subprocess.run([*before, os.path.normpath(f"{APP}/tomada-mcp{X}"), "watch", *a], capture_output=True, text=True, encoding="utf8", errors="replace", timeout=t, cwd=FILMS, env=dict(os.environ, CLAUDECODE="1", **env))
     say(f"   {time.time() - t0:.1f} s, exit {r.returncode}:", (r.stdout + r.stderr).strip().replace("\n", " / ")[:700])
     return r
 
@@ -353,7 +353,7 @@ if "watch" in run(f"{APP}/tomada-mcp{X}", "--help"):
     check("closed, it ends", ends())
     codex = glob.glob(os.environ["RUNNER_TEMP"] + f"/codex/**/codex{X}", recursive=True)
     if check("Codex is here", bool(codex)):
-        r = ask(FILM, before=(codex[0], "sandbox", *(["windows"] if WIN else ["macos"]), "--"))
+        r = ask(FILM, before=(os.path.normpath(codex[0]), "sandbox", "--"))
         time.sleep(3)
         check("from Codex's sandbox: said, with the person's own line, and nothing is left unseen", (r.returncode == 1 and "PowerShell" in r.stderr + r.stdout or "Terminal" in r.stderr + r.stdout) and not running() or r.returncode == 0 and bool(small()), f"runs: {running()} {windows()}")
         if running():
