@@ -4,7 +4,7 @@
    nothing left to do, the next frame included, so with TOMADA_TIMING=1 no two frames overlapped and
    the wait was counted as copying.
 2. TOMADA_STAND_IN=<raw RGB frames>: a card that takes no time. Everything is prepared as ever, no
-   picture is uploaded, the card only copies one row back, and the pixels that go on are those of the file,
+   picture is uploaded, the card is given nothing to do, and the pixels that go on are those of the file,
    so that the encoder and the cache have real pictures to work on.
 """
 import sys
@@ -33,15 +33,34 @@ if "submitted: wgpu::SubmissionIndex" not in s:
 """, """        self.read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         let _ = device.poll(wgpu::Maintain::WaitForSubmissionIndex(submitted));
 """)
-s = sub(s, """        readback.unmap();
-""", """        readback.unmap();
-        if let Some(frames) = stand_in().filter(|_| !rgba) {
+# Nothing is waited for or mapped: Windows' software card takes 30 ms and more to answer about one row.
+s = sub(s, """        let _ = self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(submitted.clone()));
+        self.sound()?;
+        mapped.recv()""", """        if let Some(frames) = stand_in().filter(|_| !rgba) {
             static AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let size = rgb.len();
+            static RGBA: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+            let _ = self.device.poll(wgpu::Maintain::Poll);
+            self.sound()?;
+            let clock = crate::timing::add("gpu: wait for the frame", clock);
+            let size = (w * h * 3) as usize;
+            let mut rgb = vec![0u8; size];
+            // The work of copying a frame out, on one that is not looked at.
+            let data = RGBA.get_or_init(|| vec![7; (row * h) as usize]);
+            for (row, out) in data.chunks_exact(row as usize).zip(rgb.chunks_exact_mut((w * 3) as usize)) {
+                for (px, o) in row[..(w * 4) as usize].chunks_exact(4).zip(out.chunks_exact_mut(3)) {
+                    o.copy_from_slice(&px[..3]);
+                }
+            }
+            std::hint::black_box(&rgb);
             let at = AT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % (frames.len() / size) * size;
             rgb.copy_from_slice(&frames[at..at + size]);
+            crate::timing::add("cpu: copy the frame out as RGB", clock);
+            self.pools.push(used);
+            return Ok(rgb);
         }
-""")
+        let _ = self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(submitted.clone()));
+        self.sound()?;
+        mapped.recv()""")
 # It counts as a graphics card, and takes the pictures in no time either: software uploads them slowly on Windows.
 s = sub(s, "software: info.device_type == wgpu::DeviceType::Cpu,", "software: info.device_type == wgpu::DeviceType::Cpu && stand_in().is_none(),")
 import re
@@ -62,15 +81,19 @@ s = sub(s, """        let commands = enc.finish();
 """, """        if stand_in().is_some() {
             drop(enc.finish());
             enc = device.create_command_encoder(&Default::default());
-            enc.copy_texture_to_buffer(
-                whole(&out_tex),
-                wgpu::TexelCopyBufferInfo { buffer: &readback, layout: layout(padded, h) },
-                wgpu::Extent3d { width: w, height: 1, depth_or_array_layers: 1 }, // one row: Windows' software copies slowly
-            );
         }
         let commands = enc.finish();
         self.sound()?;
         let submitted = queue.submit([commands]);
+""")
+s = sub(s, """        readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+""", """        if stand_in().is_none() {
+            readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+        }
 """)
 s = sub(s, "/// With `TOMADA_TIMING`, the card's own clock", """fn stand_in() -> Option<&'static Vec<u8>> {
     static FRAMES: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();

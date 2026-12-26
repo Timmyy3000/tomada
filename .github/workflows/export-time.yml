@@ -18,7 +18,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       OLD: 7b867a58
-      NEW: f5485bd9
+      NEW: 4244f404
     defaults:
       run:
         shell: bash
