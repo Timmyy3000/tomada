@@ -29,8 +29,9 @@ jobs:
         with:
           shared-key: shot-film
       - run: cargo build --locked --release --bin tomada-mcp
-      - run: pip install --break-system-packages --only-binary :all: uv==0.14.0
-      - run: echo "BLENDER=$(python3 trials/shot/fetch.py "$RUNNER_TEMP/blender")" >> "$GITHUB_ENV"
+      - run: pip install --break-system-packages --only-binary=:all: uv==0.14.0
+      - run: |
+          echo "BLENDER=$(python3 trials/shot/fetch.py "$RUNNER_TEMP/blender")" >> "$GITHUB_ENV"
       - run: python3 trials/shot/film.py target/release/tomada-mcp "$BLENDER" "$(command -v uv)" "$RUNNER_TEMP/shot/film"
       - name: Blender's quick engine on a graphics card drawn by the processor
         if: ${{ !cancelled() }}
