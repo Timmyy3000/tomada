@@ -37,6 +37,12 @@ it("lets a film with a made sound through, and none that only calls a file one",
   // Neither made nor known.
   const { sound: _, ...unknown } = hit();
   expect((await open(unknown)).client.livePicture("p.toma")).toBeNull();
+  // Its name in the place of a hash: the engine would find the file by that.
+  expect((await open(hit({ media: "out.wav" }))).client.livePicture("p.toma")).toBeNull();
+  // A picture is never made.
+  expect((await open(hit({ stream: "video" }))).client.livePicture("p.toma")).toBeNull();
+  // A matte is a file too.
+  expect((await open(hit({ mask: { matte: OUTSIDE } }))).client.livePicture("p.toma")).toBeNull();
   // Beside a file that isn't allowed.
   expect((await open(hit(), hit({ id: "file", media: OUTSIDE, sound: undefined as never, start: "5" }))).client.livePicture("p.toma")).toBeNull();
 });
@@ -61,6 +67,14 @@ it("knows how far it can be drawn out once its levels are read", async () => {
   expect(asset()).toBe(asset());
   // 1.75 s is 52.5 frames of 30: it has them all already.
   expect(clampTrim({ ...clip, duration: 40 }, "end", 20, asset().duration)).toBe(13);
+});
+
+it("has its levels though a file beside it isn't allowed yet, and none by the name of a file", async () => {
+  enginePeaks.clear();
+  await open(hit({ media: "out.wav" }));
+  expect(enginePeaks.size).toBe(0);
+  await open(hit(), hit({ id: "file", media: OUTSIDE, sound: undefined as never, start: "5" }));
+  expect(enginePeaks.size).toBe(1);
 });
 
 it("asks for the levels of as much of one that beats on as the clip plays", async () => {

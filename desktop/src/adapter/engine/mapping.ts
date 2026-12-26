@@ -1,4 +1,5 @@
 import type { EditOp } from "../../domain/edits";
+import { UNKNOWN_LENGTH } from "../../domain/clips";
 import type { Made, CaptionStyle, CaptionTrack, Clip, Cue, FrameSettings, Id, KeyTarget, KeyTrack, KeyValue, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
 import type { ClipLevels } from "../../domain/mix";
 import { captionWords, DEFAULT_CAPTION_STYLE, guessedStarts } from "../../domain/captions";
@@ -127,7 +128,7 @@ function madeSound(c: EngineClip, s: NonNullable<EngineClip["sound"]>, fps: numb
   const last = toNumber(parseTime(c.source_in)) + toNumber(parseTime(c.duration)) * fastest;
   const say = (v: unknown) => (typeof v === "number" ? String(Math.round(v * 100) / 100) : typeof v === "boolean" ? (v ? "On" : "Off") : typeof v === "string" ? spoken(v) : null);
   return {
-    asset: { id: c.media, name: spoken(s.name) || "Sound", kind: "audio", duration: Number.MAX_SAFE_INTEGER, hasAudio: true, url: madeUrl(c.media, Math.max(1, Math.ceil(last / LEVELS_S)) * LEVELS_S), status: "ready", addedAt: 0 },
+    asset: { id: c.media, name: spoken(s.name) || "Sound", kind: "audio", duration: UNKNOWN_LENGTH, hasAudio: true, url: madeUrl(c.media, Math.max(1, Math.ceil(last / LEVELS_S)) * LEVELS_S), status: "ready", addedAt: 0 },
     fps,
     params: Object.entries(s.params ?? {}).flatMap(([name, v]) => (say(v) === null ? [] : [{ name: spoken(name), value: say(v)! }])),
   };

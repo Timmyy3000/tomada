@@ -1,5 +1,8 @@
 import type { Clip, Id, MediaAsset } from "./types";
 
+/** The length of a made sound that isn't known yet. */
+export const UNKNOWN_LENGTH = Number.MAX_SAFE_INTEGER;
+
 /** How long made sounds are, in seconds, by their hash: known once their levels have been read. Until then the engine alone says how far one can be drawn out. */
 export const madeSeconds = new Map<Id, number>();
 const measured = new WeakMap<MediaAsset, MediaAsset>();

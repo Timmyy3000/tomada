@@ -615,16 +615,24 @@ export class EngineClient implements TomadaClient {
   }
 
   /**
-   * Whether a clip, or a video in a 3D scene, uses a file the user hasn't allowed, or one not heard of yet. The engine must not draw or play the timeline then: it looks for
+   * Whether a clip, the matte on one, or a video in a 3D scene uses a file the user hasn't allowed, or one not heard of yet. The engine must not draw or play the timeline then: it looks for
    * the file's folder before it refuses one outside its root.
    */
   private held(p: Open): boolean {
-    // One that is made has no file to look for. But only where its hash is none of a file: else a film could call one so to get past this.
-    const files = p.timeline.clips.filter((c) => !c.sound || p.media.has(c.media)).map((c) => c.media);
-    return [...files, ...mediaInLayers(p.state.layers)].some((hash) => {
+    const files = p.timeline.clips.filter((c) => !this.isMade(p, c)).map((c) => c.media);
+    const mattes = p.timeline.clips.map((c) => (c.mask as { matte?: unknown } | undefined)?.matte).filter((m) => typeof m === "string");
+    return [...files, ...mattes, ...mediaInLayers(p.state.layers)].some((hash) => {
       const m = p.media.get(hash);
       return !m || this.unlooked(p, m);
     });
+  }
+
+  /**
+   * Whether a clip's sound is made, so that there is no file to look for. Only where its hash is none of a file's: else a film could call
+   * one so to get past `held`. Nor a file's name in its place, which media_peaks would look up, nor a picture.
+   */
+  private isMade(p: Open, c: EngineClip): boolean {
+    return !!c.sound && c.stream === "audio" && /^[0-9a-f]{64}$/.test(c.media) && !p.media.has(c.media);
   }
 
   /** By its path, not its hash: the same bytes can be relinked to a file somewhere else. */
@@ -1543,9 +1551,9 @@ export class EngineClient implements TomadaClient {
     });
     if (moments.length) p.seq.moments = moments;
     p.seq = markParts(p.seq);
-    for (const { assetId, made } of p.seq.clips) {
-      const url = made?.asset.url;
-      if (url && !p.media.has(assetId)) enginePeaks.set(url, () => this.mediaPeaks(p.rel, assetId, Number(url.split("/").at(-1))));
+    for (const { id, assetId, made } of p.seq.clips) {
+      const [url, c] = [made?.asset.url, p.clips.get(id)];
+      if (url && c && this.isMade(p, c)) enginePeaks.set(url, () => this.mediaPeaks(p.rel, assetId, Number(url.split("/").at(-1))));
     }
   }
 
