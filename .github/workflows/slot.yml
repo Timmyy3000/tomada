@@ -1,7 +1,7 @@
 name: Trial rehearsal
 on:
   push:
-    branches: [ci/slot-setup]
+    branches: [ci/next-first-start]
 permissions:
   actions: read
   contents: read
@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [setup, connected]
-        build: [51858994020]
+        part: [setup, first, connected]
+        build: [51957890642]
     defaults:
       run:
         shell: pwsh
