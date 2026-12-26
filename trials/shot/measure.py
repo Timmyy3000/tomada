@@ -78,7 +78,7 @@ for p in home.rglob("*"):
         sizes[k] = sizes.get(k, 0) + p.stat().st_size
 note("largest", sorted(((round(v / 1e6), k) for k, v in sizes.items()), reverse=True)[:12])
 env = {**os.environ, "BLENDER_USER_RESOURCES": str(WORK / "user")}
-timed("first_start_s", lambda: subprocess.run([blender, "-b", "--factory-startup", "--version"], env=env, check=True, stdout=subprocess.DEVNULL))
+timed("first_start_s", lambda: subprocess.run([blender, "-b", "--factory-startup", "--python-expr", "pass"], env=env, check=True, stdout=subprocess.DEVNULL))
 timed("second_start_s", lambda: subprocess.run([blender, "-b", "--factory-startup", "--python-expr", "pass"], env=env, check=True, stdout=subprocess.DEVNULL))
 
 STANDARD = {"cup_colour": "#c0392b", "seconds": 2, "fps": 24, "turns": 0.5, "width": 960, "height": 540, "samples": 16}
@@ -100,18 +100,28 @@ def shot(key, some=(), limit=900, **changed):
     return made
 
 
+def drawn(png):
+    data, at, out = png.read_bytes(), 8, b""
+    while at < len(data):
+        n, kind = int.from_bytes(data[at:at + 4], "big"), data[at + 4:at + 8]
+        out += data[at + 8:at + 8 + n] if kind in (b"IHDR", b"IDAT") else b""
+        at += n + 12
+    return out
+
+
 small = {"width": 320, "height": 180, "samples": 4}
 shot("first_picture", (12, 12), **small)
 one = shot("again", (12, 12), **small)
 two = shot("again_2", (12, 12), **small)
-note("same_picture_twice", bool(one) and one[0].read_bytes() == two[0].read_bytes())
+# Blender writes the date and the time it took into each file, so the files always differ: compare what's drawn.
+note("same_picture_twice", bool(one) and drawn(one[0]) == drawn(two[0]))
 shot("preview_whole", **small)
 shot("final_540p_16", limit=1500)
 shot("one_1080p_64", (12, 12), width=1920, height=1080, samples=64)
 shot("eevee_one_540p", (12, 12), engine="BLENDER_EEVEE", limit=300)
 
 # Cancelling: how fast it goes, and what is left.
-settings = WORK / "first_picture.json"
+settings = WORK / "one_1080p_64.json"
 job = subprocess.Popen([blender, "-b", "--factory-startup", "--python", HERE / "cup.py", "--", settings, WORK / "cancelled"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(8)
 began = time.time()

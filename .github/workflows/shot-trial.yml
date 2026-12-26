@@ -4,12 +4,13 @@ name: Shot trial
 on:
   push:
     branches: [ci/shot-trial]
+    paths: [trials/shot/measure.py]
 
 permissions:
   contents: read
 
 concurrency:
-  group: shot-trial
+  group: shot-measure
   cancel-in-progress: true
 
 jobs:
