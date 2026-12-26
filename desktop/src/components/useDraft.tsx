@@ -65,8 +65,12 @@ export function useDraft<T, V>(shown: V, read: (text: string, shown: V) => Read<
     const release = api.getState().holdDraft(commit, () => now.draft?.text ?? null);
     return () => {
       now.here = false;
-      release();
-      void commit();
+      // Strict mode (tests, development) takes a new field away and puts it back at once, maybe with a first letter in it:
+      // only one that is still gone after that has gone. Until then settle() knows of it.
+      queueMicrotask(() => {
+        if (!now.here) void commit();
+        release();
+      });
     };
   }, [api, commit]);
 

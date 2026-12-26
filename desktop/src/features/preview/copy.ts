@@ -38,6 +38,8 @@ export function copyLayers(frame: HTMLElement, to: HTMLCanvasElement): boolean {
     const [dw, dh] = fits ? [iw * fits, ih * fits] : [ew, eh];
     g.drawImage(el, -dw / 2, -dh / 2, dw, dh);
   }
+  // As it was: a live picture that takes over is drawn on the same canvas.
+  g.setTransform(1, 0, 0, 1, 0, 0);
   [g.globalAlpha, g.filter] = [1, "none"];
   return true;
 }

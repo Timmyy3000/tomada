@@ -1117,3 +1117,13 @@ it("says which clip a label sticks to, and selects it", async () => {
   fireEvent.keyDown(screen.getByRole("button", { name: /^Here, text/ }), { key: "Enter" });
   expect(screen.queryByText("Follows")).toBeNull();
 });
+
+it("says which clip a group sticks to", async () => {
+  const word = (id: string, text: string, x: number) => ({ id, kind: "text", text, x, y: 0, start: "1", duration: "2", group: "Sign" });
+  const clip = new FixtureClient();
+  const first = (clip as unknown as { projects: Map<string, Project> }).projects.get("p-walkthrough")!.sequence.clips[0]!.id;
+  const { store } = await setup(null, [word("a", "Open", 0), word("b", "today", 90)], [{ group: "Sign", follow: { clip: first } }]);
+  fireEvent.keyDown(screen.getByRole("button", { name: /^Sign, 2 layers/ }), { key: "Enter" });
+  fireEvent.click(within(screen.getByText("Follows").parentElement!).getByRole("button"));
+  expect(store.getState().selectedClipIds).toContain(first);
+});

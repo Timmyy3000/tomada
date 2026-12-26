@@ -190,13 +190,25 @@ function retime(id: string, raw: RawLayer, r: Retime, was: { began: Rational; la
       return say(time(retimed(from + toNumber(old) * toNumber(fps), exit, r) - starts));
     };
   };
+  /** Squeezed to fit, a lane's keys would slip off the word they hang on: those stay, where that leaves the others in their order. */
+  const onTheirMoments = (keys: Key[]): Key[] => {
+    if (r.pace === 1 || !keys.some((k) => k.on)) return keys;
+    const begins = was.start === undefined ? was.began : frameTime(was.start, fps);
+    const length = toNumber(frameTime(r.to.end, fps)) - toNumber(begins);
+    const stay = keys.map((k) => {
+      const old = k.on && raw.keyframes!.flatMap((l) => l.keys).find((o) => o.on === k.on);
+      return old ? { ...k, at: say(sub(add(was.began, parseTime(old.at)), begins)) } : k;
+    });
+    const at = stay.map((k) => toNumber(parseTime(k.at)));
+    return at.every((t, i) => t >= 0 && t <= length && (i === 0 || t > at[i - 1]!)) ? stay : keys;
+  };
   const changed = <T extends { at: Time }>(a: T[], b: T[]) => a.some((k, i) => !eq(parseTime(k.at), parseTime(b[i]!.at)));
 
   for (const l of raw.keyframes ?? []) {
     const mine = moves.filter((m) => m.lane === laneKey(l));
     if (!mine.length) continue;
     const before = lanes.get(laneKey(l)) ?? l.keys;
-    const after = before.map((k, i) => ({ ...k, at: place(mine.find((m) => m.keys!.includes(i))!)(k.at) }));
+    const after = onTheirMoments(before.map((k, i) => ({ ...k, at: place(mine.find((m) => m.keys!.includes(i))!)(k.at) })));
     // On its clock and in order: two that fall together are one.
     const kept = after.filter((k, i) => parseTime(k.at).n >= 0n && !after.slice(i + 1).some((n) => toNumber(parseTime(n.at)) <= toNumber(parseTime(k.at))));
     if (kept.length && (kept.length !== before.length || changed(before, after))) lanes.set(laneKey(l), kept);

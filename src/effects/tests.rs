@@ -571,6 +571,7 @@ fn a_pixel_of_a_layer_is_the_same_in_any_window() {
                         over: 0,
                         looks,
                         smear: Vec::new(),
+                        solid: None,
                     }],
                 )
                 .unwrap();

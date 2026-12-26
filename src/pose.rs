@@ -64,13 +64,14 @@ impl Poser {
             Layer::Title(t) => (None, t.x, t.y, t.opacity),
             Layer::Text(t) => (Some(&t.staging), t.x, t.y, t.opacity),
             Layer::Vector(v) => (Some(&v.staging), v.x, v.y, v.opacity),
+            Layer::Scene(s) => (Some(&s.staging), 0.0, 0.0, 1.0),
         };
         let a = staging.and_then(|s| s.anchor).unwrap_or(Anchor::MIDDLE);
         let pivot = (line_box.x0 + (line_box.x1 - line_box.x0) * a.x, line_box.y0 + (line_box.y1 - line_box.y0) * a.y);
         Poser {
             // Those of its effects are not about how it lies.
             lanes: staging
-                .map(|s| s.keyframes.iter().filter(|l| !matches!(l.property, Animated::Effect | Animated::Number)).cloned().collect())
+                .map(|s| s.keyframes.iter().filter(|l| !matches!(l.property, Animated::Effect | Animated::Number | Animated::Scene)).cloned().collect())
                 .unwrap_or_default(),
             start: layer.time().map_or(Time::ZERO, |(start, _)| start),
             rate,
@@ -150,6 +151,11 @@ impl Poser {
     /// Whether a group with keys that move it has the layer blurred with them.
     pub fn swept(&self) -> bool {
         self.shutter.is_some() && self.groups.iter().any(|(_, lanes, _)| lanes.iter().any(|l| shutter::moves(l.property)))
+    }
+
+    /// How long the shutter is open for it, in seconds.
+    pub fn open(&self) -> Option<Time> {
+        Time::new(self.shutter? as i64, 360)?.over(self.rate).ok()
     }
 
     /// How long the shutter is open for it, and whether keys of its own move it.

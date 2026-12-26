@@ -80,9 +80,9 @@ const FILES: &[Source] = &[
 
 /// ONNX Runtime as its makers publish it for this platform: an archive,
 /// unpacked beside itself, and where the library is in it.
-struct Runtime {
-    archive: Source,
-    library: &'static str,
+pub(crate) struct Runtime {
+    pub archive: Source,
+    pub library: &'static str,
 }
 
 /// The build with DirectML, which runs on any maker's graphics card.
@@ -179,6 +179,11 @@ pub fn ready(download: &Agreed, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> 
 pub(crate) fn have(need: &'static Need, download: &Agreed, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
     static RUNTIME_HERE: Option<Runtime> = RUNTIME;
     let runtime = RUNTIME_HERE.as_ref().ok_or_else(|| Error::new(Code::Unsupported, need.nowhere))?;
+    have_with(need, runtime, download, progress, cancelled)
+}
+
+/// [`have`] for a tool with an archive of its own instead of the runtime of the models.
+pub(crate) fn have_with(need: &'static Need, runtime: &'static Runtime, download: &Agreed, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
     let dir = folder()?;
     let todo = missing(&dir, need.files, runtime);
     if todo.is_empty() {
@@ -276,7 +281,8 @@ fn fetch(dir: &Path, files: &[&Source], runtime: Option<&Runtime>, progress: &dy
     let todo: Vec<&Source> = files.iter().filter(|s| !there(s)).copied().collect();
     let need: u64 = todo.iter().map(|s| s.bytes).sum();
     // An archive is unpacked beside itself, to about four times its size.
-    crate::paths::room_for(dir, need + need / 2)?;
+    let unpacked = if files.len() == 1 { need * 4 } else { need / 2 };
+    crate::paths::room_for(dir, need + unpacked)?;
     let staging = dir.join(".partial");
     std::fs::create_dir_all(&staging).map_err(|e| io("making", &staging, e))?;
     let place = |from: &Path, to: &Path| -> Result<()> {
@@ -411,7 +417,8 @@ fn unpack(archive: &Path, library: &Path) -> Result<()> {
         .filter(|_| cfg!(windows))
         .map_or("tar".into(), |r| Path::new(&r).join("System32").join("tar.exe"));
     let mut c = std::process::Command::new(tar);
-    c.arg("-xf").arg(archive).arg("-C").arg(archive.parent().expect("an archive has a folder"));
+    // Files of the person, also where root unpacks them.
+    c.arg("--no-same-owner").arg("-xf").arg(archive).arg("-C").arg(archive.parent().expect("an archive has a folder"));
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
     crate::together::with_engine(&mut c);

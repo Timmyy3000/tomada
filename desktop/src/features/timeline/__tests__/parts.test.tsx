@@ -68,6 +68,17 @@ describe("a part of the film on the timeline", () => {
     expect([store.getState().openedPart, store.getState().selectedPart]).toEqual([null, "Group 1"]);
   });
 
+  it("says which clip it follows, and selects that", async () => {
+    const { store, group, user, seq } = await setup();
+    await group(["c-street", ...PAIR]);
+    expect(screen.queryByText("Follows")).toBeNull();
+    const path = store.getState().selectedPart!;
+    const layerGroups = [{ path, follows: "c-beach" }];
+    act(() => store.setState((s) => ({ project: { ...s.project!, sequence: { ...seq(), layerGroups } } })));
+    await user.click(screen.getByText("Follows").parentElement!.querySelector("button")!);
+    expect(store.getState().selectedClipIds).toContain("c-beach");
+  });
+
   it("is named, hidden and locked in Properties, and says so when it can't move", async () => {
     const { store, group, user, seq } = await setup();
     await group(["c-street", ...PAIR]);

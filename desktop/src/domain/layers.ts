@@ -107,6 +107,8 @@ export interface LayerGroup {
   keyframes?: KeyTrack[];
   /** Those that hang on a moment. */
   tied?: Hangs[];
+  /** The clip whose picture it sticks to, as a layer's. */
+  follows?: Id;
 }
 
 /** A group's own name, without those it is in. */

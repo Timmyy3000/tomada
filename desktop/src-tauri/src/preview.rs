@@ -2,7 +2,7 @@
 //! `window.open` and draws in it itself (src/features/preview), so it runs no script of its own, has no capability, and
 //! the app's commands don't answer it (lib.rs, `for_the_editor`).
 
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use tauri::webview::{NewWindowFeatures, NewWindowResponse};
 use tauri::{AppHandle, Manager, PhysicalPosition, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
@@ -13,6 +13,46 @@ const MARGIN: f64 = 24.0;
 /// The editor was closed and the floating preview is left. Its page goes on, unseen: it plays the film and draws here.
 #[derive(Default)]
 pub struct Alone(AtomicBool);
+
+impl Alone {
+    /// From the start, with a film to watch (watch.rs).
+    pub fn begins(&self) {
+        self.0.store(true, SeqCst);
+    }
+}
+
+/// How many films agents asked for and wait to hear of. A preview that opens meanwhile leaves the keyboard where the
+/// person is typing.
+#[derive(Default)]
+pub struct Quiet(AtomicUsize);
+
+/// A film is to be watched. Whether the editor is out of sight.
+pub fn asked_quietly(app: &AppHandle) -> bool {
+    app.state::<Quiet>().0.fetch_add(1, SeqCst);
+    app.state::<Alone>().0.load(SeqCst)
+}
+
+/// How long the floating preview may take to come when it is all there is to see.
+const COMES: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Started with no editor's window: when no preview comes either, that window does, and says why. Else Tomada would run unseen.
+pub fn or_the_editor(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(COMES);
+        if app.state::<Alone>().0.load(SeqCst) && app.get_webview_window(LABEL).is_none() {
+            crate::log::note("floating preview: it didn't come, so the editor does");
+            show(&app, false);
+        }
+    });
+}
+
+/// The page's word on a film to watch, for the command that asked (watch.rs).
+#[tauri::command]
+pub fn watch_answer(app: AppHandle, session: tauri::State<'_, Option<std::sync::Arc<crate::session::Session>>>, answer: crate::session::Answer) -> Result<(), String> {
+    let _ = app.state::<Quiet>().0.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1));
+    session.as_ref().map_or(Ok(()), |s| s.answer(answer).map_err(|e| e.to_string()))
+}
 
 /// The person closes the editor. True when the floating preview stays: then the editor is only hidden. Its web view too,
 /// or the page would go on drawing.
@@ -47,6 +87,11 @@ pub fn gone(app: &AppHandle) {
 /// The editor in front, wherever it was.
 #[tauri::command]
 pub fn show_editor(app: AppHandle) {
+    show(&app, true);
+}
+
+/// `front`: with the keyboard too.
+fn show(app: &AppHandle, front: bool) {
     let Some(editor) = app.get_webview_window("main") else { return };
     if app.state::<Alone>().0.swap(false, SeqCst) {
         let _ = editor.as_ref().show();
@@ -55,8 +100,10 @@ pub fn show_editor(app: AppHandle) {
         }
     }
     let _ = editor.show();
-    let _ = editor.unminimize();
-    let _ = editor.set_focus();
+    if front {
+        let _ = editor.unminimize();
+        let _ = editor.set_focus();
+    }
 }
 
 /// Where it is on the screen: x, y, width and height in the screen's pixels.
@@ -132,6 +179,7 @@ pub fn asked_for(app: &AppHandle, url: Url, features: NewWindowFeatures) -> NewW
 }
 
 fn open(app: &AppHandle, editor: &WebviewWindow, features: NewWindowFeatures) -> tauri::Result<WebviewWindow> {
+    let alone = || app.state::<Alone>().0.load(SeqCst);
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External("about:blank".parse().expect("a fixed address")))
         // Both share the browser's processes, which takes the same arguments.
         .additional_browser_args(&app.state::<crate::video::Video>().browser_arguments())
@@ -142,7 +190,8 @@ fn open(app: &AppHandle, editor: &WebviewWindow, features: NewWindowFeatures) ->
         .resizable(false)
         .always_on_top(true)
         // The editor stands for both there, until this is all that is left.
-        .skip_taskbar(true)
+        .skip_taskbar(!alone())
+        .focused(app.state::<Quiet>().0.load(SeqCst) == 0)
         // A click on its place there would hide the one window there is.
         .minimizable(false)
         .shadow(false)
@@ -164,6 +213,13 @@ fn open(app: &AppHandle, editor: &WebviewWindow, features: NewWindowFeatures) ->
     if let Some(screen) = editor.current_monitor()? {
         let (area, size, margin) = (screen.work_area(), window.outer_size()?, (MARGIN * screen.scale_factor()) as i32);
         window.set_position(PhysicalPosition::new(area.position.x + area.size.width as i32 - size.width as i32 - margin, area.position.y + area.size.height as i32 - size.height as i32 - margin))?;
+    }
+    // Its web view was awake until now, to make its page ready in a window nobody sees.
+    // Asked anew: while the window was made, a double click can have brought the editor back.
+    if alone() {
+        let _ = editor.as_ref().hide();
+    } else {
+        let _ = window.set_skip_taskbar(true);
     }
     Ok(window)
 }

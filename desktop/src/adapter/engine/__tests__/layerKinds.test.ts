@@ -84,6 +84,17 @@ it("trims each lane of a scene or an effect as its own", () => {
   expect(byHand(busy, { do: "trim", edge: "end", by: -15 }).at(-1)).toMatchObject({ property: "effect", effect: "burst", param: "count", keys: [{ at: "0" }, { at: "3/2" }] });
 });
 
+it("keeps a key on its word while what moves all the time is squeezed to fit", () => {
+  const turn = (param: string, keys: object[]) => ({ property: "scene", param, keys });
+  const raw = { ...scene, keyframes: [turn("light.turn", [{ at: "0", value: -40 }, { at: "4", value: 40 }]), turn("cup.turn", [{ at: "0", value: 0 }, { at: "1", value: 180, on }, { at: "2", value: 0 }])] };
+  const [, light, cup] = byHand(raw, { do: "trim", edge: "end", by: -15 });
+  expect(light).toMatchObject({ param: "light.turn", keys: [{ at: "0" }, { at: "7/2" }] });
+  expect(cup).toMatchObject({ param: "cup.turn", keys: [{ at: "0" }, { at: "1", on }, { at: "7/4" }] });
+  // Cut off before the word, it can't stay there.
+  const short = byHand(raw, { do: "trim", edge: "end", by: -105 }).at(-1) as { keys: { at: string }[] };
+  expect(short.keys[1]!.at).toBe("1/8");
+});
+
 it("takes keys that hang on a moment along when a hand moves or trims the layer", () => {
   const fade = { id: "t", kind: "vector", x: 0, y: 0, scale: 1, opacity: 1, start: "2", duration: "4", keyframes: [{ property: "opacity", keys: [{ at: "0", value: 0 }, { at: "1/2", value: 1, on }] }] };
   const later = { op: "set_keyframes", keys: [{ at: "0" }, { at: "1/2", on: { moment: "boom", offset: "1" } }] };

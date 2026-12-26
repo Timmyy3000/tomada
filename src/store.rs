@@ -995,6 +995,7 @@ fn kind_of(stored: &str) -> AssetKind {
     match stored {
         "font" => AssetKind::Font,
         "svg" => AssetKind::Svg,
+        "model" => AssetKind::Model,
         _ => AssetKind::Image,
     }
 }
@@ -1052,10 +1053,11 @@ impl AssetCheck for Check<'_> {
         let doc = svg::parse(&asset_bytes(self.0, &v.svg)?)?;
         let placed = svg::place(&doc, v)?;
         // Keys may draw it larger than it rests: judge it at that size too.
-        let largest = crate::staging::largest_scale(&v.staging) * outer;
+        let largest = crate::staging::largest_scale(&v.staging) * outer * v.figure.as_ref().map_or(1.0, |f| f.largest(&doc));
         if largest > 1.0 {
             svg::judge(&doc, &Vector { scale: v.scale * largest, ..v.clone() })?;
         }
+        crate::figure::judge(&doc, v, largest.max(1.0))?;
         if v.motion.as_ref().is_some_and(|m| m.trim.is_some()) && !placed.iter().any(|p| p.stroke.is_some()) {
             return Err(Error::new(Code::InvalidOp, format!("motion.trim draws strokes over time, and the SVG of layer {:?} has no stroked path. Give a path a stroke and stroke-width in the SVG", v.id)));
         }
@@ -1063,6 +1065,9 @@ impl AssetCheck for Check<'_> {
     }
     fn svg(&self, hash: &str) -> Result<Vec<u8>> {
         asset_bytes(self.0, hash)
+    }
+    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<()> {
+        crate::solid::Laid::new(scene, &[], |hash| Ok(std::sync::Arc::new(asset_bytes(self.0, hash)?))).map(|_| ())
     }
     fn effect(&self, name: &str) -> Result<Option<(String, crate::effects::file::Manifest)>> {
         let row = effects::find(self.0, name)?;
@@ -1127,6 +1132,8 @@ pub(crate) type Seen = (BeforeAfter, Vec<usize>);
 /// for, and what to say of them. A retry is known by what was asked.
 pub(crate) struct Measured {
     pub ops: Vec<Op>,
+    /// For each, which of those that were asked for it came of.
+    pub of: Vec<usize>,
     pub notes: Vec<String>,
 }
 
@@ -1214,7 +1221,9 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
     let mut links = crate::links::Links::new(ops);
     // The clips that came along with the one that was named.
     let mut along = Vec::new();
-    for (i, op) in ops.iter().enumerate() {
+    for (k, op) in ops.iter().enumerate() {
+        // Told by the number the caller knows it by.
+        let i = measured.map_or(k, |m| m.of[k]);
         let drawn;
         let refused = |mut e: Error| {
             e.message = format!("ops[{i}]: {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message);
@@ -1425,6 +1434,15 @@ fn with_file(tx: &Connection, state: &State, op: &Op) -> Result<Option<Op>> {
 /// hashes. A bundled font comes into the project with the edit.
 fn with_fonts(tx: &Connection, op: &Op) -> Result<Option<Op>> {
     let mut made = op.clone();
+    if let Op::SetScene { scene, .. } = &mut made {
+        for part in scene.get_mut("parts").and_then(|p| p.as_object_mut()).into_iter().flat_map(|p| p.values_mut()) {
+            let Some(serde_json::Value::String(font)) = part.get_mut("font") else { continue };
+            if Check(tx).kind(font)?.is_none() {
+                *font = font_named(tx, font)?;
+            }
+        }
+        return Ok((made != *op).then_some(made));
+    }
     let asked: Vec<&mut String> = match &mut made {
         Op::AddText { font, fallback, .. } => std::iter::once(font).chain(fallback).collect(),
         Op::UpdateText { font, fallback, .. } => font.iter_mut().chain(fallback.iter_mut().flatten()).collect(),
@@ -1855,12 +1873,17 @@ fn embed(tx: &Connection, name: &str, kind: AssetKind, bytes: &[u8]) -> Result<A
             let doc = svg::parse(bytes)?;
             (Some(doc.view[2].ceil() as u32), Some(doc.view[3].ceil() as u32))
         }
+        AssetKind::Model => {
+            crate::solid::glb::read(bytes, &mut Default::default()).map_err(|e| Error::new(Code::InvalidRequest, format!("the model cannot be used: {e}")))?;
+            (None, None)
+        }
     };
     let hash = sha256_hex(bytes);
     let known: Option<String> = tx.query_row("SELECT kind FROM assets WHERE hash = ?1", [&hash], |r| r.get(0)).optional().map_err(db)?;
     let kind_name = match kind {
         AssetKind::Font => "font",
         AssetKind::Svg => "svg",
+        AssetKind::Model => "model",
         AssetKind::Image => "image",
     };
     if known.is_none() {

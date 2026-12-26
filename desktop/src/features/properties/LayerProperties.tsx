@@ -12,8 +12,6 @@ import { Tabs } from "../../components/Tabs";
 import type { Began } from "../../components/useDraft";
 import { carriedReason, filledReason, keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
 import { arrivalsOf, spread, wordsIn } from "../../domain/arrivals";
-import { clipName } from "../../domain/clips";
-import { withLinked } from "../../domain/edits";
 import { MOST, readNumber, written, type Count, type Separator } from "../../domain/count";
 import { barsFor, BLENDS, groupsOf, type Blend, type Layer, type LayerBar } from "../../domain/layers";
 import { lostSays, momentsOn } from "../../domain/moments";
@@ -22,6 +20,7 @@ import { useEditor, useEditorApi } from "../../state/store";
 import { useLayerState } from "../timeline/LayerState";
 import css from "./LayerProperties.module.css";
 import { clock, Fact, Fold, Head, HeadSwitch, Held, Item, Items, Main, More, seconds, tenths, Times, Value, Why } from "./parts";
+import { FollowsRow } from "./FollowsRow";
 import { GroupRow } from "./GroupRow";
 import { AroundFields, ColorField, WordsField } from "./TextFields";
 
@@ -191,9 +190,10 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
   const kind = line ? `${bar.items!.length} words` : bar.items ? `${bar.layers.length} layers` : count ? "Number" : whatMainly(bar.layers);
   /** A 3D scene and the like: no place or size of its own. */
   const full = one && filledReason(bar);
-  const followed = one ? seq.clips.find((c) => c.id === last.follows) : undefined;
+  /** What is set on it as a group of the project. */
+  const own = bar.group === undefined ? undefined : seq.layerGroups?.find((g) => g.path === bar.group);
   const holds = full ? "In the scene" : "Poses";
-  const lost = lostSays(seq.moments, [...bar.layers.flatMap(momentsOn), ...(seq.layerGroups?.find((g) => g.path === bar.group)?.tied ?? []).map((t) => t.moment)]);
+  const lost = lostSays(seq.moments, [...bar.layers.flatMap(momentsOn), ...(own?.tied ?? []).map((t) => t.moment)]);
   const begins = one ? bar.layers.find((l) => l.start === bar.start)?.startsOn : undefined;
   /** In a line, the word that came on last. */
   const on = useEditor((s) => (line ? bar.items!.filter((b) => b.start <= s.frame && s.frame < b.end).sort((a, b) => b.start - a.start)[0]?.key : undefined));
@@ -306,13 +306,7 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
           {!wordy && blendRow}
           {groupRow}
           {reasons(...(wordy ? [noMove] : [noOpacity, noScale, noMove]))}
-          {followed && (
-            <PropertyRow label="Follows">
-              <Button variant="quiet" className={css.parent} title={`Select ${clipName(media, followed, "the clip")}. Ask the chat to follow it again after you move or cut it.`} onClick={() => api.getState().selectClips(withLinked(seq, [followed.id]))}>
-                <span>{clipName(media, followed, "A clip")}</span>
-              </Button>
-            </PropertyRow>
-          )}
+          <FollowsRow project={{ sequence: seq, media }} of={own ? own.follows : one ? last.follows : undefined} />
           {parent && (
             <PropertyRow label="Group">
               <Button variant="quiet" className={css.parent} title={`Select the group ${parent.label}`} onClick={() => select(parent)}>

@@ -139,6 +139,7 @@ fn rest(layer: &Layer) -> Option<(f64, f64, f64)> {
         Layer::Title(_) => None,
         Layer::Text(t) => Some((t.x, t.y, t.opacity)),
         Layer::Vector(v) => Some((v.x, v.y, v.opacity)),
+        Layer::Scene(_) => Some((0.0, 0.0, 1.0)),
     }
 }
 

@@ -152,8 +152,9 @@ pub fn update_install(app: AppHandle, state: State<'_, Updates>) -> Result<(), W
     let held = state.held();
     let (update, bytes) = held.ready.as_ref().ok_or(Why::Missing)?;
     let note = app.path().app_config_dir().ok().map(|d| d.join("reopen.txt"));
-    if let (Some(note), Some(path)) = (&note, &project) {
-        let _ = std::fs::write(note, path);
+    if let Some(note) = &note {
+        // Empty at Home: then nothing opens, not even what this app was once started with.
+        let _ = std::fs::write(note, project.as_deref().unwrap_or_default());
     }
     crate::log::note(&format!("update: to {}", update.version));
     let why = update.install(bytes).err();
@@ -163,7 +164,7 @@ pub fn update_install(app: AppHandle, state: State<'_, Updates>) -> Result<(), W
     why.map_or(Ok(()), |e| Err(e.into()))
 }
 
-/// The project that was open when an update closed the app, once.
+/// The project that was open when an update closed the app, once; empty when there was none.
 pub fn to_reopen(config: &Path) -> Option<String> {
     let note = config.join("reopen.txt");
     let fresh = note.metadata().and_then(|m| m.modified()).ok()?.elapsed().is_ok_and(|age| age < REOPEN_WITHIN);

@@ -92,6 +92,7 @@ struct OwnGroup {
     over: usize,
     looks: Option<Looks>,
     smear: Vec<crate::svg::Affine>,
+    solid: Option<std::sync::Arc<crate::solid::draw::Frame>>,
 }
 
 /// A plate's picture, steps and mask, and the rest of it: width, height, x, y,
@@ -151,6 +152,7 @@ impl Frame {
                     over: g.over,
                     looks: g.looks.clone(),
                     smear: g.smear.clone(),
+                    solid: g.solid.clone(),
                 })
                 .collect(),
         }
@@ -198,6 +200,7 @@ impl Frame {
                 over: g.over,
                 looks: g.looks.clone(),
                 smear: g.smear.clone(),
+                solid: g.solid.clone(),
             })
             .collect();
         renderer.render_in(self.width, self.height, self.background.as_ref(), &plates, &groups, &self.scopes)

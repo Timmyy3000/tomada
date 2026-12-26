@@ -141,7 +141,7 @@ export function layerGroupsOf(groups: readonly EngineLayerGroup[] | undefined, f
   const percent = (property: string, v: EngineKeyValue): KeyValue => (property === "scale" && typeof v !== "number" ? { x: v.x * 100, y: v.y * 100 } : fromEngineValue(property, v));
   return (groups ?? []).map((g): LayerGroup => {
     const keyframes = (g.keyframes ?? []).filter((l) => l.keys.length).map(({ property, keys }) => ({ property, keys: keys.map((k) => ({ at: exact(k.at), value: percent(property, k.value), ease: k.ease ?? "linear" })) }) as KeyTrack);
-    return { path: g.group, ...(g.hidden ? { hidden: true } : {}), ...(g.locked ? { locked: true } : {}), ...(g.anchor ? { anchor: g.anchor } : {}), ...(keyframes.length ? { keyframes } : {}), ...tiedKeys(g.keyframes, (t) => frameAt(parseTime(t), fps)) };
+    return { path: g.group, ...(g.hidden ? { hidden: true } : {}), ...(g.locked ? { locked: true } : {}), ...(g.anchor ? { anchor: g.anchor } : {}), ...(typeof g.follow?.clip === "string" ? { follows: g.follow.clip } : {}), ...(keyframes.length ? { keyframes } : {}), ...tiedKeys(g.keyframes, (t) => frameAt(parseTime(t), fps)) };
   });
 }
 

@@ -24,6 +24,9 @@ pub fn decode_png(bytes: &[u8]) -> Result<Rgba> {
     }
     let mut buf = vec![0u8; reader.output_buffer_size()];
     let frame = reader.next_frame(&mut buf).map_err(|e| bad(e.to_string()))?;
+    if (frame.width, frame.height) != (width, height) {
+        return Err(bad("its first picture is smaller than the file says".into()));
+    }
     let px = &buf[..frame.buffer_size()];
     let mut data = Vec::with_capacity((width * height * 4) as usize);
     let over_black = |v: u8, a: u8| ((v as u32 * a as u32 + 127) / 255) as u8;
