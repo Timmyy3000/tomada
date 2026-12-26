@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [sounds, release, undo]
+        part: [undo, release]
     env:
       GH_TOKEN: ${{ github.token }}
       PART: ${{ matrix.part }}
