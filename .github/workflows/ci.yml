@@ -37,6 +37,8 @@ jobs:
     outputs:
       engine: ${{ steps.plan.outputs.engine }}
       desktop: ${{ steps.plan.outputs.desktop }}
+      tests: ${{ steps.plan.outputs.tests }}
+      jobs: ${{ steps.plan.outputs.jobs }}
     steps:
       # Every commit, for the last one that passed; of the files only what is checked out.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -140,7 +142,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        job: [1, 2, 3, 4]
+        # Fewer on a branch that can only break some of them: scripts/ci_plan.py.
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/media-tools
@@ -155,8 +158,10 @@ jobs:
           save-if: ${{ matrix.job == 1 }}
       # What `cargo test` builds beside the test files goes to the first job.
       - name: This job's share
+        env:
+          ONLY: ${{ needs.plan.outputs.tests }}
         run: |
-          echo "SHARE=$(python3 scripts/ci_shards.py share --job ${{ matrix.job }} --jobs ${{ strategy.job-total }}) ${{ matrix.job == 1 && '--bins --examples' || '' }}" >> "$GITHUB_ENV"
+          echo "SHARE=$(python3 scripts/ci_shards.py share --job ${{ matrix.job }} --jobs ${{ strategy.job-total }} --only "$ONLY") ${{ matrix.job == 1 && '--bins --examples' || '' }}" >> "$GITHUB_ENV"
       - run: cargo nextest run --locked $SHARE --profile ci || python3 scripts/ci_again.py engine -- cargo nextest run --locked $SHARE
       - name: List them, for the count at the end
         if: ${{ !cancelled() }}
@@ -336,7 +341,9 @@ jobs:
           path: results
       - name: Every engine test ran once
         if: ${{ !cancelled() && needs.plan.outputs.engine == 'true' }}
-        run: python3 scripts/ci_shards.py verify --list $(find results -name 'list-*.json') --junit $(find results -path '*/ci/junit.xml') --again $(find results -path '*/again/junit.xml')
+        env:
+          ONLY: ${{ needs.plan.outputs.tests }}
+        run: python3 scripts/ci_shards.py verify --only "$ONLY" --list $(find results -name 'list-*.json') --junit $(find results -path '*/ci/junit.xml') --again $(find results -path '*/again/junit.xml')
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: ${{ !cancelled() }}
         continue-on-error: true

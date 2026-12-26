@@ -15,7 +15,7 @@ NOTHING, APP_ONLY, ALL = ({"engine": e, "desktop": d} for e, d in ((False, False
 class Plan(unittest.TestCase):
     def plan(self, ref, changed, event="push", passed=("base",)):
         """`changed`: the files that differ from each earlier commit, newest first."""
-        return ci_plan.plan(event, ref, set(passed), list(changed), lambda c: changed[c])[0]
+        return ci_plan.plan(event, ref, set(passed), list(changed), lambda c: changed[c], ["a", "b", "c"])[0]
 
     def test_words_alone_run_nothing(self):
         for files in ([WORDS], ["README.md", "docs/releases/v1.0.0.md", "desktop/README.md"], []):
@@ -46,6 +46,37 @@ class Plan(unittest.TestCase):
         self.assertEqual(self.plan("refs/heads/feat/x", changed), ALL)
         self.assertEqual(self.plan("refs/heads/feat/x", changed, passed=()), ALL)
         self.assertEqual(self.plan("refs/heads/feat/x", changed, passed=("red", "base")), NOTHING)
+
+    def some(self, changed, ref="refs/heads/feat/x", event="push", passed=("base",)):
+        return ci_plan.plan(event, ref, set(passed), list(changed), lambda c: changed[c], ["a", "b", "c"])[1]
+
+    def test_a_change_to_test_files_runs_those(self):
+        self.assertEqual(self.some({"base": ["tests/b.rs", "tests/a.rs", APP, WORDS]}), ["a", "b"])
+        # Everything where everything belongs, and where it isn't certain.
+        for more in (ENGINE, "tests/studio/mod.rs", "tests/fixtures/x.png", "tests/notes.md", "Cargo.toml", "scripts/x.py", ".config/nextest.toml", "examples/make_media.rs"):
+            self.assertIsNone(self.some({"base": ["tests/a.rs", more]}), more)
+        self.assertIsNone(self.some({"base": ["tests/a.rs"]}, ref="refs/heads/main"))
+        self.assertIsNone(self.some({"base": ["tests/a.rs"]}, ref="refs/heads/queue/1", event="workflow_dispatch"))
+        self.assertIsNone(self.some({"base": ["tests/a.rs"]}, ref="refs/pull/1/merge", event="pull_request"))
+        self.assertIsNone(self.some({"base": ["tests/a.rs"]}, passed=()))
+        # One that was taken away has nothing to run.
+        self.assertEqual(self.some({"base": ["tests/a.rs", "tests/gone.rs"]}), ["a"])
+        self.assertIsNone(self.some({"base": ["tests/gone.rs"]}))
+        # The commit with the least to do that passed counts.
+        self.assertEqual(self.some({"near": ["tests/a.rs"], "base": ["tests/a.rs", ENGINE]}, passed=("near", "base")), ["a"])
+        self.assertEqual(self.some({"near": ["tests/a.rs"], "base": ["tests/a.rs", "tests/b.rs"]}, passed=("base",)), ["a", "b"])
+
+    def test_no_test_file_is_in_another(self):
+        """What ci_plan.tests takes for certain."""
+        for file in (ROOT / "tests").glob("*.rs"):
+            text = file.read_text(encoding="utf-8")
+            taken = re.findall(r'(?:#\[path\s*=\s*|include(?:_str|_bytes)?!\(\s*)"([^"]+)"', text) + [f"{m}.rs" for m in re.findall(r"^\s*mod (\w+);", text, re.M)]
+            self.assertEqual([t for t in taken if (file.parent / t).resolve().parent == file.parent and (file.parent / t).is_file()], [], file.name)
+
+    def test_the_jobs_are_as_many_as_there_is_work(self):
+        self.assertEqual(ci_plan.jobs(None), [1, 2, 3, 4])
+        self.assertEqual(ci_plan.jobs(["memory"]), [1])
+        self.assertLessEqual(len(ci_plan.jobs(ci_shards.test_files())), 4)
 
     def test_no_code_reads_the_words(self):
         code = [f for f in subprocess.run(["git", "ls-files"], cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout.split("\n") if re.search(r"\.(rs|tsx?|mjs|json|toml)$", f)]

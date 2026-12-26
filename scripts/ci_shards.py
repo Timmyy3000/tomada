@@ -91,11 +91,18 @@ def main():
     parser.add_argument("--list", nargs="*", default=[])
     parser.add_argument("--junit", nargs="*", default=[])
     parser.add_argument("--again", nargs="*", default=[])
+    parser.add_argument("--only", default="", help="these files of tests/, with spaces between; empty: all")
     parser.add_argument("--job", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=1)
     args = parser.parse_args()
+    files = test_files()
+    if args.only:
+        gone = set(args.only.split()) - set(files)
+        if gone:
+            sys.exit(f"error: there is no tests/{sorted(gone)[0]}.rs")
+        files = sorted(set(args.only.split()))
     if args.do == "share":
-        jobs = share(test_files(), json.loads(TIMES.read_text(encoding="utf-8")), args.jobs)
+        jobs = share(files, json.loads(TIMES.read_text(encoding="utf-8")), args.jobs)
         for i, (seconds, files) in enumerate(jobs, 1):
             print(f"job {i}: {len(files)} files, about {seconds:.0f} s one after another", file=sys.stderr)
         print(*(f"--test={file}" for file in jobs[args.job - 1][1]))
@@ -104,7 +111,7 @@ def main():
         print(json.dumps(long, indent=1, sort_keys=True))
     else:
         tests, results = listed(args.list), list(ran(args.junit))
-        wanted = ["tomada", "tomada::bin/tomada-mcp", *(f"tomada::{file}" for file in test_files())]
+        wanted = ["tomada", "tomada::bin/tomada-mcp", *(f"tomada::{file}" for file in files)]
         found = problems(tests, results, programs_in(args.list), wanted, list(ran(args.again)))
         for problem in found:
             print(f"::error::{problem}")

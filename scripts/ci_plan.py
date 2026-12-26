@@ -7,8 +7,14 @@
 A part is left out only when nothing it tests has changed since a commit where CI passed: this one on another branch, or
 one before it. The commit just before is not enough, its run may have been red or cancelled. When no such commit is
 found, everything runs. So it does on `main`, `feat/redesign` and `release/**`, by hand, and when a run is started again.
+
+On `feat/**` and `ci/**` the engine's part can be only some of the files of tests/: those a change can break. What isn't
+known for certain runs. The merge queue runs everything on what is merged (merge_queue.py).
 """
-import json, os, re, subprocess, sys
+import json, os, pathlib, re, subprocess, sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import ci_shards
 
 ALL = {"engine": True, "desktop": True}
 # Text that no test, build or program reads: test_ci.py looks for one that does. An .md file elsewhere counts as code
@@ -31,18 +37,39 @@ def parts(changed, app_alone):
     return dict(ALL)
 
 
-def plan(event, ref, passed, commits, diff):
-    """The parts, and why. `passed`: where CI passed; `commits`: this one and all before it; `diff`: what differs from one."""
+def tests(changed, there):
+    """The files of tests/ that these changes can break, or None for all of them. `there`: those that exist."""
+    code = [f for f in changed if not WORDS.fullmatch(f) and not APP.fullmatch(f)]
+    # Each is a program of its own: what is in one is in no other. test_ci.py looks that none takes in another.
+    names = [m[1] if (m := re.fullmatch(r"tests/(\w+)\.rs", f)) else None for f in code]
+    if not code or None in names:
+        return None
+    return sorted(set(names) & set(there)) or None
+
+
+def plan(event, ref, passed, commits, diff, there=()):
+    """The parts, the files of tests/ (None: all), and why. `passed`: where CI passed; `commits`: this one and all before it; `diff`: what differs from one."""
     if event not in ("push", "pull_request") or ref in WHOLE or ref.startswith("refs/heads/release/"):
-        return dict(ALL), "everything runs here"
+        return dict(ALL), None, "everything runs here"
     app_alone = event == "push" and ref.startswith(("refs/heads/feat/", "refs/heads/ci/"))
-    best, why = dict(ALL), "no commit up to this one passed"
+    best, some, why = dict(ALL), None, "no commit up to this one passed"
+    much = lambda found, some: (sum(found.values()), len(there) if some is None else len(some))
     for commit in [c for c in commits if c in passed][:20]:
         changed = diff(commit)
         found = parts(changed, app_alone)
-        if sum(found.values()) < sum(best.values()) or why.startswith("no "):
-            best, why = found, f"{len(changed)} files differ from {commit[:10]}, which passed"
-    return best, why
+        picked = tests(changed, there) if app_alone and found["engine"] else None
+        if much(found, picked) < much(best, some) or why.startswith("no "):
+            best, some, why = found, picked, f"{len(changed)} files differ from {commit[:10]}, which passed"
+    return best, some, why
+
+
+def jobs(some, most=4):
+    """The numbers of the jobs that share them: as many as they fill, a job being good for three minutes of tests."""
+    if some is None:
+        return list(range(1, most + 1))
+    times = json.loads(ci_shards.TIMES.read_text(encoding="utf-8"))
+    seconds = sum(s for _, _, s in [(0, 0, load) for load, _ in ci_shards.share(some, times, 1)])
+    return list(range(1, min(most, 1 + int(seconds // 180)) + 1))
 
 
 def answer(needs, wanted):
@@ -77,10 +104,11 @@ def main():
             passed |= {r["head_sha"] for r in json.loads(run("gh", "api", query))["workflow_runs"]}
         commits = run("git", "rev-list", "HEAD").split()
         diff = lambda commit: run("git", "diff", "--no-renames", "--name-only", "-z", commit, "HEAD").split("\0")[:-1]
-        found, why = plan(event, os.environ["GITHUB_REF"], passed, commits, diff)
+        found, some, why = plan(event, os.environ["GITHUB_REF"], passed, commits, diff, ci_shards.test_files())
     except (subprocess.CalledProcessError, KeyError, ValueError) as e:
-        found, why = dict(ALL), f"what passed before couldn't be read ({e})"
+        found, some, why = dict(ALL), None, f"what passed before couldn't be read ({e})"
     lines = [f"{part}={str(on).lower()}" for part, on in found.items()]
+    lines += [f"tests={' '.join(some or [])}", f"jobs={json.dumps(jobs(some))}"]
     print(*lines, why, sep="\n")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
         out.write("\n".join(lines) + "\n")
