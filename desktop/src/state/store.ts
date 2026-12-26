@@ -44,6 +44,14 @@ export type Theme = "system" | "light" | "dark";
 /** A page of Settings (24): Edit → Settings…, Ctrl+, or Home's gear. */
 export type SettingsPage = "general" | "shortcuts" | "providers" | "monitoring" | "about" | "project";
 
+/** Whether the chat can use this one now, as far as is known: what Settings and the chat's setup go by. */
+export function chatWorks(s: Pick<EditorStore, "agentProviders" | "programs" | "connection">, id: AgentProviderId): boolean {
+  const { connected, signedOut } = s.agentProviders[id], program = s.programs[id];
+  // Codex says that it isn't signed in where it runs on a key or gateway of the person's own.
+  const own = id === "codex" && !!s.connection?.models.some((m) => m.ownKey);
+  return connected && !signedOut && (program?.installed ?? s.connection?.installed?.[id]) !== false && (program?.signedIn !== false || own);
+}
+
 /** The appearance and the colour theme chosen in Settings, kept across launches, each on its own (24A). */
 export const THEME_KEY = "tomada.theme";
 export const PALETTE_KEY = "tomada.palette";
@@ -338,7 +346,7 @@ export interface EditorActions {
   /** Asks this computer for one of them, and hears that it was installed or signed in since. Null when it can't be asked. */
   lookAt(provider: AgentProviderId): Promise<ChatProgram | null>;
   /** The chat was set up with this provider: it is used from here on, by the open film's chat too. */
-  chatIsReady(provider: AgentProviderId): void;
+  chatIsReady(provider: AgentProviderId, again?: boolean): void;
   /** Start the stopped engine again and reopen the project shown at its head (or refresh Home). */
   restartEngine(): Promise<void>;
   closeSettings(): void;
@@ -1238,8 +1246,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (p.installed && mine.connected && allAgents?.installed?.[provider] === false) await askAgents(provider);
         return p;
       },
-      chatIsReady: (provider) => {
+      chatIsReady: (provider, again = false) => {
         connect(provider, true);
+        client.signedInAnew?.(provider);
+        // It was in use already: the chat stays with the model, and with the one, that the person has.
+        if (again) return;
         const saved = savedModel();
         if (!saved || providerOf(saved.id) !== provider) saveModel(ownDefault(provider), null);
         // The film's chat heard who is installed before this one was.

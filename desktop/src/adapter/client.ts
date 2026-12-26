@@ -352,6 +352,8 @@ export interface TomadaClient {
   agentModels?(projectId: Id, provider: "claude" | "codex"): Promise<AgentModel[] | null>;
   /** One agent turn: its events stream to `onEvent` until `turn.done`, and it resolves after. Not delivered: no events. */
   sendAgentMessage(projectId: Id, chatId: Id, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult>;
+  /** The person signed in to it, maybe with another account: open chats use that from their next request on. */
+  signedInAnew?(provider: "claude" | "codex"): void;
   /** Answers an agent's `approval.needed`. */
   approveAgent?(chatId: Id, approvalId: string, allow: boolean): void;
   /** Stops the chat's turn; it ends with `turn.done` interrupted. */

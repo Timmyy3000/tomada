@@ -96,6 +96,10 @@ export class DesktopEngineClient extends EngineClient {
     return this.agent.send(chatId, this.projectFile(projectId), projectId, message, model, onEvent);
   }
 
+  signedInAnew(provider: "claude" | "codex"): void {
+    this.agent.signedInAnew(provider);
+  }
+
   approveAgent(chatId: string, approvalId: string, allow: boolean): void {
     this.agent.approve(chatId, approvalId, allow);
   }
