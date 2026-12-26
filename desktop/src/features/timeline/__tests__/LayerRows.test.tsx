@@ -1052,3 +1052,45 @@ describe("words that arrive one by one", () => {
     expect(marks()).toHaveLength(0);
   });
 });
+
+it("shows a 3D scene, an effect and a kind it doesn't know, each to select, hide and delete, with nothing empty in Properties", async () => {
+  const { store } = await setup(null, [
+    { id: "product", kind: "scene", start: "1", duration: "4", scene: { parts: { cup: { shape: "cylinder" } } }, start_on: { moment: "boom" } },
+    { id: "burst", kind: "vector", x: 0, y: 0, scale: 1, opacity: 1, start: "6", duration: "2", effects: [{ id: "sparks", effect: "sparks" }] },
+    { id: "curve", kind: "plot", start: "9", duration: "2" },
+  ]);
+  const press = (name: RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+  const pick = (name: RegExp) => fireEvent.keyDown(screen.getByRole("button", { name }), { key: "Enter" });
+
+  pick(/^Product, 3D scene, .*tied to boom/);
+  expect(screen.getByText(/^3D scene, /)).toBeInTheDocument();
+  expect(screen.getByText("Cup")).toBeInTheDocument();
+  expect(screen.getByText(/fills the picture/)).toBeInTheDocument();
+  expect(screen.queryByText("Position")).toBeNull();
+  expect(screen.getByRole("slider", { name: "Opacity" })).toBeEnabled();
+
+  pick(/^Burst, effect, /);
+  expect(screen.getByText(/^Effect, /)).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: /Position X/ })).toBeEnabled();
+
+  pick(/^Curve, graph, /);
+  expect(screen.getByText(/^Graph, /)).toBeInTheDocument();
+  press(/^Hide Curve/);
+  await vi.waitFor(() => expect(store.getState().project!.sequence.layers!.find((l) => l.id === "curve")!.hidden).toBe(true));
+  await act(async () => void (await store.getState().edit({ type: "removeLayers", ids: ["curve"] }, "Deleted", "Delete")));
+  expect(screen.queryByRole("button", { name: /^Curve, / })).toBeNull();
+});
+
+it("puts moments on the ruler, says when one is lost, and goes to one on a press", async () => {
+  const { store } = await setup(null, [{ id: "price", kind: "text", text: "Today", x: 0, y: 0, start: "2", duration: "2", start_on: { moment: "sale" } }]);
+  const moments = [{ id: "boom", at: 30, follows: "the word “go”" }, { id: "sale", at: 90, follows: "the word “today”", lost: true as const }];
+  await act(async () => store.setState((s) => ({ project: { ...s.project!, sequence: { ...s.project!.sequence, moments } } })));
+  const mark = (id: string) => document.querySelector<HTMLElement>(`[data-moment="${id}"]`)!;
+  expect(mark("boom").dataset.lost).toBeUndefined();
+  expect(mark("sale").title).toMatch(/has lost the word “today”/);
+  expect(document.querySelector('[data-tie="sale"]')).toHaveAttribute("data-lost");
+  fireEvent.keyDown(screen.getByRole("button", { name: /^Today, text/ }), { key: "Enter" });
+  expect(screen.getByText(/has lost the word “today”/)).toBeInTheDocument();
+  fireEvent.pointerDown(mark("boom"), { button: 0 });
+  expect(store.getState().frame).toBe(30);
+});

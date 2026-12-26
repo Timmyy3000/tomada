@@ -23,7 +23,7 @@ export interface Hangs {
 /** What a moment is, said in full. */
 export function momentSays({ id, follows, lost, waits }: Moment): string {
   if (!lost) return follows ? `${id}: follows ${follows}` : `${id}: a time in the film`;
-  return `${id}: lost ${follows ?? "what it followed"}, so it stays here. ${waits ? "Ask the chat to listen to the new file." : "Ask the chat to put it on another word or time."}`;
+  return `“${id}” has lost ${follows ?? "what it followed"}, so it stays here. ${waits ? "Ask the chat to listen to the new file." : "Ask the chat to put it on another word or time."}`;
 }
 
 /** Those of `ids` that are lost, as one sentence; null when none is. */

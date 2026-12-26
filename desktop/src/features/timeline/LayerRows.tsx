@@ -66,6 +66,8 @@ export function placeRows(rows: readonly LayerRow[], scale: number, gap: number)
 /** Narrower than this a bar shows no name, and no count (px). */
 const NAME_MIN = 44;
 const COUNT_MIN = 96;
+/** From this wide a bar has room for what it is beside its name. */
+const ICON_MIN = 72;
 
 /** As wide on the whole as this for each word (px), a bar shows them where they arrive. */
 const WORD_MIN = 24;
@@ -417,6 +419,11 @@ const Bar = memo(function Bar({ bar, keys, by, part, opened, ppf, fps, headerWid
       {/* Stays in view while its bar does, however far the bar began to the left. Only a bar that can begin out of view
           needs it: each sticky name is a layer of its own to the browser, and a film has hundreds. */}
       <span className={css.name} style={sticks ? { position: "sticky", left: headerWidth } : undefined}>
+        {width > ICON_MIN && !many && bar.layers[0]!.what && (
+          <span className={css.what}>
+            <LayerIcon of={bar.layers} size={13} />
+          </span>
+        )}
         {width > NAME_MIN && !inWords && <span className={css.text}>{bar.label}</span>}
         {many && width > COUNT_MIN && (
           <span className={css.count} aria-hidden>

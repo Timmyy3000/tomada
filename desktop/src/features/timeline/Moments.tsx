@@ -11,7 +11,7 @@ import css from "./Moments.module.css";
 const MOST = 120;
 const LEAST = 22;
 /** About how wide a name is. ponytail: guessed from its letters, so that nothing is measured while the timeline scrolls. */
-const wide = (name: string) => Math.min(MOST, Math.ceil([...name].length * 6.4) + 14);
+const wide = (name: string) => Math.min(MOST, Math.ceil([...name].length * 7.2) + 17);
 
 /** Where each name goes on the ruler: up to the next one, and only its mark where that leaves no room. */
 export function momentPlaces(moments: readonly Moment[], ppf: number): { moment: Moment; x: number; width: number }[] {

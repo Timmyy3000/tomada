@@ -51,7 +51,7 @@ it("reads moments, and what hangs on them", () => {
   const word = { word: { text: "go", clip: "v", edge: "start" as const } };
   const got = momentsOf([{ id: "late", at: "4" }, { id: "boom", at: "2", follows: word }, { id: "gone", at: "3", follows: { cut: { clip: "x", edge: "end" } }, lost: true, waits_for: ["ff"] }], FPS, (c) => (c === "v" ? "voice.wav" : undefined));
   expect(got.map((m) => [m.id, m.at])).toEqual([["boom", 60], ["gone", 90], ["late", 120]]);
-  expect(got.map(momentSays)).toEqual(["boom: follows the word “go” in voice.wav", "gone: lost the end of a clip, so it stays here. Ask the chat to listen to the new file.", "late: a time in the film"]);
+  expect(got.map(momentSays)).toEqual(["boom: follows the word “go” in voice.wav", "“gone” has lost the end of a clip, so it stays here. Ask the chat to listen to the new file.", "late: a time in the film"]);
   const l = one({ kind: "text", id: "t", text: "Hi", start: "5/2", duration: "3", start_on: { moment: "boom", offset: "1/2" }, keyframes: [{ property: "opacity", keys: [{ at: "0", value: 0 }, { at: "1/2", value: 1, on: { moment: "gone" } }] }, { property: "scale", keys: [{ at: "0", value: 1 }, { at: "1/2", value: 2, on: { moment: "gone" } }] }] });
   expect(l).toMatchObject({ startsOn: { moment: "boom", by: 15 }, tied: [{ at: 90, moment: "gone" }] });
   expect(l.tied).toHaveLength(1);

@@ -29,6 +29,8 @@
 .bar[data-away] { opacity: 0.38; }
 .name { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0 var(--space-8); }
 .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.what { display: flex; flex: none; color: var(--color-text-muted); }
+.bar[data-selected] .what { color: inherit; }
 .count { flex: none; color: var(--color-text-dim); font-variant-numeric: tabular-nums; }
 /* A word's earlier colour, for as long as it has it. */
 .color { position: absolute; bottom: 0; height: 3px; }
