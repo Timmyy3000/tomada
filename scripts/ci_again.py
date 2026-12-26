@@ -2,9 +2,9 @@
 """Runs the tests that failed once more, alone, and says which of them only failed by chance.
 
     cargo nextest run ... --profile ci || python3 scripts/ci_again.py engine -- cargo nextest run ...
-    python3 scripts/ci_again.py app --results first.json --again again.json -- bunx vitest run
+    python3 scripts/ci_again.py app --results first.json --again again.json --outside errors.json -- bunx vitest run
     python3 scripts/ci_again.py counted --results first.json --again again.json --least 50
-    python3 scripts/ci_again.py list results/
+    python3 scripts/ci_again.py list results/ --write second.json [--decide] [--named earlier.json]
 
 A test that passes then makes the job green, and is written down (chance.json, and a note on the run): somebody has to
 look at it (ci_chance.py lists them). More than MOST at once are no chance, nor is a fault that is no test's, such as
@@ -18,6 +18,7 @@ import ci_shards
 MOST = 5
 NOTE = "Passed on its second try"
 FAILED = "Failed test"
+ITSELF = " (the file itself)"
 
 
 def note(kind, title, text):
@@ -71,10 +72,15 @@ def cases(file):
             yield f"{name.as_posix()} {case['fullName']}", case["status"]
         # A file that breaks before its first test has none, and says so of itself.
         if suite["status"] == "failed" and not any(c["status"] == "failed" for c in suite["assertionResults"]):
-            yield f"{name.as_posix()} (the file itself)", "failed"
+            yield name.as_posix() + ITSELF, "failed"
 
 
-def app(command, results, again_file):
+def app(command, results, again_file, outside):
+    # An error outside any test isn't in the report. Then the failed tests aren't all there is, and without the count
+    # nobody knows.
+    if not outside.is_file() or json.loads(outside.read_text(encoding="utf-8")) != 0:
+        print("there were errors outside any test, or nobody counted them: nothing is tried again")
+        results = outside.with_name("none")
     failed = [name for name, how in cases(results) if how == "failed"] if results.is_file() else []
 
     def again(names):
@@ -85,14 +91,19 @@ def app(command, results, again_file):
         # All of these files have to pass now, also what passed before.
         if done.returncode or any(how == "failed" for how in after.values()):
             return set()
-        return {n for n in names if after.get(n) == "passed" or n.endswith("(the file itself)")}
-    return verdict(failed, again, results.with_name("chance.json"))
+        return {n for n in names if after.get(n) == "passed" or n.endswith(ITSELF)}
+    return verdict(failed, again, outside.with_name("chance.json"))
 
 
 def counted(results, again_file, least):
     """Every test of the report ran and passed, at the latest on its second try."""
-    after = {name for name, how in cases(again_file) if how == "passed"} if again_file.is_file() else set()
+    second = list(cases(again_file)) if again_file.is_file() else []
+    after = {name for name, how in second if how == "passed"}
     all_ = list(cases(results))
+    # One that broke before its first test has its tests only in the second run, and all of them have to have passed.
+    broke = {name.split(" ", 1)[0] for name, _ in all_ if name.endswith(ITSELF)}
+    all_ = [(name, how) for name, how in all_ if not name.endswith(ITSELF) or not any(n.split(" ", 1)[0] == name.split(" ", 1)[0] for n, _ in second)]
+    all_ += [(name, how) for name, how in second if name.split(" ", 1)[0] in broke]
     wrong = [f"{how}: {name}" for name, how in all_ if how != "passed" and name not in after]
     print(*wrong, f"{len(all_)} tests, {len(wrong)} not passed", sep="\n")
     return 1 if wrong or len(all_) < least else 0
@@ -107,20 +118,26 @@ def main():
     parser.add_argument("--results", type=pathlib.Path)
     parser.add_argument("--again", type=pathlib.Path)
     parser.add_argument("--least", type=int, default=1)
+    parser.add_argument("--outside", type=pathlib.Path, help="how many errors were outside any test: desktop/scripts/outside-errors.mjs")
     parser.add_argument("--decide", action="store_true", help="a second try is no yes by itself")
+    parser.add_argument("--named", type=pathlib.Path, help="what an earlier attempt of this run named, so that somebody saw it")
+    parser.add_argument("--write", type=pathlib.Path)
     args = parser.parse_args(args)
     if args.do == "engine":
         return engine(command, args.junit)
     if args.do == "app":
-        return app(command, args.results, args.again)
+        return app(command, args.results, args.again, args.outside)
     if args.do == "counted":
         return counted(args.results, args.again, args.least)
     tests = [t for file in sorted(args.where.rglob("chance.json")) for t in json.loads(file.read_text(encoding="utf-8"))] if args.where.is_dir() else []
+    seen = set(json.loads(args.named.read_text(encoding="utf-8"))) if args.named and args.named.is_file() else set()
     for test in tests:
         note("warning", NOTE, test)
-    if tests and args.decide:
+    if args.write and (tests or seen):
+        args.write.write_text(json.dumps(sorted({*tests, *seen})), encoding="utf-8")
+    if args.decide and (new := sorted(set(tests) - seen)):
         print("On a release branch a second try hides nothing: somebody decides about each of these tests. If this is no "
-              "fault of the release, \"Re-run failed jobs\" on this run's page says so, and the answer is yes then.")
+              f"fault of the release, \"Re-run failed jobs\" on this run's page says so, and the answer is yes then: {', '.join(new)}")
         return 1
     return 0
 

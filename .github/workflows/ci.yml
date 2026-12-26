@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && github.run_id || '' }}
+  group: ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/queue/') && github.run_id || '' }}
   cancel-in-progress: true
 
 env:
@@ -52,7 +52,7 @@ jobs:
         run: python3 scripts/ci_plan.py plan
       # A fault here doesn't keep the other jobs from starting: one run is to show all there are.
       - name: The scripts of CI and of the release
-        run: python3 -m unittest scripts/test_ci.py scripts/test_merge_queue.py scripts/test_installer_plan.py scripts/test_draft_release.py scripts/test_mac_release.py
+        run: python3 -m unittest scripts/test_ci.py scripts/test_installer_plan.py scripts/test_draft_release.py scripts/test_mac_release.py
       - name: One version everywhere
         if: ${{ !cancelled() }}
         run: python3 scripts/installer_plan.py --version
@@ -63,6 +63,16 @@ jobs:
       - name: The contract's number is given
         if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/queue/')) }}
         run: python3 scripts/merge_queue.py numbers
+
+  # A minute of git, which nobody else waits for.
+  merge-queue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest scripts/test_merge_queue.py
 
   # The tests inside the engine's own source that need neither ffmpeg nor a graphics driver: a second or two, right after
   # the build, so that a small slip is known within two minutes. A new test counts as one of these; when it needs either,
@@ -222,11 +232,13 @@ jobs:
       # A test that fails gets one second try, alone, and is written down: scripts/ci_again.py. One with a second try
       # of its own, written on the test itself, is listed here.
       - if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        env:
+          OUTSIDE_ERRORS: /tmp/first/outside.json
         run: |
           set -o pipefail
           mkdir -p /tmp/first
-          bunx vitest run --reporter=default --reporter=json --outputFile.json=/tmp/first/tests.json | tee /tmp/vitest.log ||
-            python3 ../scripts/ci_again.py app --results /tmp/first/tests.json --again /tmp/first/again.json -- bunx vitest run
+          bunx vitest run --reporter=default --reporter=json --reporter=./scripts/outside-errors.mjs --outputFile.json=/tmp/first/tests.json | tee /tmp/vitest.log ||
+            python3 ../scripts/ci_again.py app --results /tmp/first/tests.json --again /tmp/first/again.json --outside /tmp/first/outside.json -- bunx vitest run
           grep -F '(retry x' /tmp/vitest.log | sed 's/^ */::warning title=Passed on its second try::/' || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
@@ -304,14 +316,16 @@ jobs:
       # A disk of 60 MB, less than the 64 MB project_export leaves spare, for its no_space refusal. The app expects the
       # contract it is told here, as Tomada Dev does, not the released pin's.
       - name: vitest with the engine
+        env:
+          OUTSIDE_ERRORS: /tmp/first/outside.json
         run: |
           sudo mkdir -p /mnt/small && sudo mount -t tmpfs -o size=60m,mode=1777 tmpfs /mnt/small
           contract=$(sed -nE 's/^pub const CONTRACT_VERSION: &str = "(.+)";/\1/p' ../src/contract.rs)
           export VITE_TOMADA_DEV_CONTRACT="$contract" VITE_TOMADA_DEV_WORKSPACE=/tmp VITE_TOMADA_DEV_ENGINE=ci
           TOMADA_MCP="$HOME/tomada-engine/tomada-mcp" TOMADA_MCP_OLD="$HOME/tomada-engine-old/tomada-mcp" TOMADA_SMALL_DISK=/mnt/small bash -c '
             mkdir -p /tmp/first
-            bunx vitest run .integration.test --reporter=default --reporter=json --outputFile.json=/tmp/first/tests.json ||
-              python3 ../scripts/ci_again.py app --results /tmp/first/tests.json --again /tmp/first/again.json -- bunx vitest run'
+            bunx vitest run .integration.test --reporter=default --reporter=json --reporter=./scripts/outside-errors.mjs --outputFile.json=/tmp/first/tests.json ||
+              python3 ../scripts/ci_again.py app --results /tmp/first/tests.json --again /tmp/first/again.json --outside /tmp/first/outside.json -- bunx vitest run'
       # A test that is skipped here has never met the engine it is about.
       - name: no engine test was skipped
         run: python3 ../scripts/ci_again.py counted --results /tmp/first/tests.json --again /tmp/first/again.json --least 51
@@ -326,7 +340,7 @@ jobs:
   # The one answer: it runs whatever happened before, and says yes only if every part passed or the plan left it out.
   passed:
     name: CI passed
-    needs: [plan, engine-quick, engine-unit, engine-tests, engine-clippy, desktop, desktop-engine]
+    needs: [plan, merge-queue, engine-quick, engine-unit, engine-tests, engine-clippy, desktop, desktop-engine]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -354,10 +368,25 @@ jobs:
         with:
           pattern: chance-*
           path: results
+      # What an earlier attempt of this run named already.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: ${{ !cancelled() && github.run_attempt != 1 }}
+        continue-on-error: true
+        with:
+          name: second-tries
+          path: earlier
       # In one place, where scripts/ci_chance.py makes its list from.
       - name: What passed on its second try
         if: ${{ !cancelled() }}
         env:
-          # Where a release is made of, a person decides about it, once: see there.
-          DECIDE: ${{ (startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/main') && github.run_attempt == 1 && '--decide' || '' }}
-        run: mkdir -p results && python3 scripts/ci_again.py list results $DECIDE
+          # Where a release is made of, a person decides about each: see there.
+          DECIDE: ${{ (startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/main') && '--decide' || '' }}
+        run: mkdir -p results && python3 scripts/ci_again.py list results --named earlier/second-tries.json --write second-tries.json $DECIDE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: second-tries
+          path: second-tries.json
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true

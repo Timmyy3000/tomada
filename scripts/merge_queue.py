@@ -12,9 +12,9 @@ It puts what is ready on top of `next`, one after the other, and has CI run in f
 works and what it asks of a branch: docs/development.md.
 
 What it never does: it moves no branch but `next` or `next/...`, forces no push, touches no tag, and takes no commit that
-isn't on a branch of this repository, so none of a stranger's pull request.
+isn't on a branch of this repository, so none of a stranger's pull request. It runs no program out of a branch.
 """
-import argparse, collections, datetime, fcntl, json, os, pathlib, re, shutil, subprocess, sys, time
+import argparse, collections, datetime, difflib, fcntl, json, os, pathlib, re, shutil, subprocess, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ci_plan
@@ -25,6 +25,8 @@ READY = "refs/queue/ready/"
 # Not "ci/...": a push there would start CI, and the queue starts it itself.
 TRIAL = "queue/"
 WORKFLOWS = {"ci.yml": None, "windows.yml": "engine"}
+# The jobs that only say how the others went.
+ANSWERS = ("CI passed", "Windows passed")
 # Branches tried together. With more, a red run says too little.
 MOST = 8
 CONTRACT = "src/contract.rs"
@@ -40,8 +42,14 @@ HUNK = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]*\n", re.
 TOPICS = re.compile(r'"How-tos and trouble\. Topics: [^"]*"')
 # Made by a script from other files: whatever a branch has there is made anew.
 MADE = {"docs/agent-guide.md": "scripts/agent_guide.py"}
+CHANGES = "CHANGELOG.md"
 
 Mark = collections.namedtuple("Mark", "branch commit ref")
+
+
+def plain(target):
+    """A branch as one part of a ref's name: `next/0.9` can't be beside what is under `next`."""
+    return target.replace("/", "+")
 
 
 class Stop(Exception):
@@ -91,12 +99,75 @@ def choose(red, files, parts, tests):
 
 # ------------------------------------------------------------------ git
 
-def open_in(folder):
-    """The files of a tree, as they lie there, that have a contract number that isn't given yet."""
-    done = subprocess.run(["git", "grep", "-z", "-l", "-I", "-E", r"(^|[^0-9.])0\.999\.0([^0-9]|$)|(^|[^0-9])0[[:space:]]*,[[:space:]]*999[[:space:]]*,[[:space:]]*0([^0-9]|$)", "--", ".", f":!{EXPLAINS}"], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="surrogateescape")
+def open_in(folder, *commit):
+    """The files of a tree, as they lie there or as a commit has them, that have a contract number that isn't given yet."""
+    done = subprocess.run(["git", "grep", "-z", "-l", "-I", "-E", r"(^|[^0-9.])0\.999\.0([^0-9]|$)|(^|[^0-9])0[[:space:]]*,[[:space:]]*999[[:space:]]*,[[:space:]]*0([^0-9]|$)", *commit, "--", ".", f":!{EXPLAINS}"], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="surrogateescape", timeout=300)
     if done.returncode not in (0, 1):
         raise subprocess.CalledProcessError(done.returncode, done.args, done.stdout, done.stderr)
-    return done.stdout.split("\0")[:-1]
+    return [name.removeprefix(f"{commit[0]}:" if commit else "") for name in done.stdout.split("\0")[:-1]]
+
+
+def under(lines):
+    """Of each line of a changelog the heading it is under."""
+    out, heading = [], ""
+    for line in lines:
+        heading = line.strip() if line.startswith("## ") else heading
+        out.append(heading)
+    return out
+
+
+def changelog(base, theirs, ours):
+    """What a branch did to the changelog, done to ours. Its lines stay under the heading they were written under: "Unreleased"
+    can have become a version meanwhile, and what is new isn't in that one."""
+    if ours == base:
+        return theirs
+    base, theirs, out = (text.splitlines(keepends=True) for text in (base, theirs, ours))
+    heads, news = under(base), under(theirs)
+
+    def section(heading):
+        """Where it begins and ends in ours."""
+        at = [i for i, line in enumerate(out) if line.strip() == heading] if heading else []
+        if not at and heading == "## Unreleased":
+            first = next((i for i, line in enumerate(out) if line.startswith("## ")), len(out))
+            out[first:first] = ["## Unreleased\n", "\n"]
+            at = [first]
+        if len(at) != 1:
+            raise Clash(f"it clashes in {CHANGES}, under {heading or 'its title'}")
+        return at[0], next((i for i in range(at[0] + 1, len(out)) if out[i].startswith("## ")), len(out))
+
+    for what, i1, i2, j1, j2 in difflib.SequenceMatcher(None, base, theirs, autojunk=False).get_opcodes():
+        old, new = base[i1:i2], theirs[j1:j2]
+        if what == "equal":
+            continue
+        if any(line.startswith("## ") for line in old + new) or len({*heads[i1:i2], *news[j1:j2]}) != 1:
+            raise Clash(f"it clashes in {CHANGES}: it changes its headings, and others changed it too")
+        begin, end = section((heads[i1:i2] + news[j1:j2])[0])
+        if old:
+            found = [i for i in range(begin, end - len(old) + 1) if out[i:i + len(old)] == old]
+            if len(found) != 1:
+                raise Clash(f"it clashes in {CHANGES}: it changes a line that isn't there as it was")
+            out[found[0]:found[0] + len(old)] = new
+            continue
+        new = [line for line in new if not line.strip() or line not in out[begin:end]]
+        # After the line it came after, or else at the end.
+        before = next((line for line in reversed(theirs[:j1]) if line.strip()), None)
+        found = [i for i in range(begin, end) if out[i] == before]
+        if found:
+            at = found[0] + 1
+            if theirs[j1 - 1].strip() == "" and at < end and not out[at].strip():
+                at += 1
+        else:
+            at = end
+            while at > begin + 1 and not out[at - 1].strip():
+                at -= 1
+            new = "".join(new).strip("\n").splitlines(keepends=True)
+            new = [line if line.endswith("\n") else line + "\n" for line in new]
+            if at == begin + 1:
+                new = ["\n", *new]
+        if new and new[-1].strip() and at < len(out) and out[at].startswith("## "):
+            new = [*new, "\n"]
+        out[at:at] = new
+    return "".join(out)
 
 
 class Repo:
@@ -105,20 +176,19 @@ class Repo:
     def __init__(self, folder, url):
         self.folder = pathlib.Path(folder)
         if not (self.folder / ".git").exists():
-            subprocess.run(["git", "clone", "-q", "--no-checkout", url, str(self.folder)], check=True)
-        # New lines of both sides, one after the other. Only here: a person who merges by hand sees the clash.
-        (self.folder / ".git/info").mkdir(exist_ok=True)
-        (self.folder / ".git/info/attributes").write_text("CHANGELOG.md merge=union\n", encoding="utf-8")
+            subprocess.run(["git", "clone", "-q", "--no-checkout", url, str(self.folder)], check=True, timeout=1800)
+        # What a person should know of a merge, though it needs nobody.
+        self.notes = []
 
-    def git(self, *args, ok=(0,), **more):
-        done = subprocess.run(["git", "-c", "merge.conflictStyle=merge", "-c", "core.hooksPath=/dev/null", *args], cwd=self.folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="surrogateescape", **more)
+    def git(self, *args, ok=(0,)):
+        done = subprocess.run(["git", "-c", "merge.conflictStyle=merge", "-c", "core.hooksPath=/dev/null", *args], cwd=self.folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="surrogateescape", timeout=600, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
         if done.returncode not in ok:
             raise subprocess.CalledProcessError(done.returncode, done.args, done.stdout, done.stderr)
         return done.stdout
 
     def says(self, *args):
         """Whether git answers yes."""
-        return subprocess.run(["git", *args], cwd=self.folder, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        return subprocess.run(["git", *args], cwd=self.folder, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600).returncode == 0
 
     def fetch(self):
         self.git("fetch", "-q", "--prune", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*", f"+{READY}*:{READY}*")
@@ -129,12 +199,13 @@ class Repo:
     def before(self, commit, other):
         return self.says("merge-base", "--is-ancestor", commit, other)
 
-    def marks(self):
-        """What is ready, the oldest mark first. The ref's name has the time and the branch, and nothing else is known."""
+    def marks(self, target):
+        """What is ready for `target`, the oldest mark first. The ref's name has the time and the branch, and nothing else is known."""
+        where = f"{READY}{plain(target)}/"
         found = []
-        for line in self.git("for-each-ref", "--format=%(objectname) %(refname)", READY).splitlines():
+        for line in self.git("for-each-ref", "--format=%(objectname) %(refname)", where).splitlines():
             commit, ref = line.split(" ", 1)
-            stamp, _, branch = ref.removeprefix(READY).partition("/")
+            stamp, _, branch = ref.removeprefix(where).partition("/")
             if re.fullmatch(r"\d{8}T\d{12}Z", stamp) and BRANCH.fullmatch(branch):
                 found.append(Mark(branch, commit, ref))
         latest = {m.branch: m for m in found}
@@ -143,6 +214,11 @@ class Repo:
     def ours(self, commit):
         """Whether it is on a branch of this repository: GitHub gives out the commits of strangers' pull requests as well."""
         return bool(self.git("for-each-ref", "--contains", commit, "--format=x", "refs/remotes/origin/").strip())
+
+    def trials(self, target):
+        """The branches there are that a queue for `target` tried something on, by their number."""
+        refs = self.git("for-each-ref", "--format=%(refname:lstrip=3)", f"refs/remotes/origin/{TRIAL}{plain(target)}/").split()
+        return {int(ref.rsplit("/", 1)[1]): ref for ref in refs if ref.rsplit("/", 1)[1].isdecimal()}
 
     def files(self, commit, onto):
         """What a commit changes since it left `onto`."""
@@ -154,23 +230,42 @@ class Repo:
 
     # -------------------------------------------------------------- one branch on top
 
-    def merge(self, onto, mark, title):
-        """The commit that has `mark` on top of `onto`."""
+    def merge(self, onto, mark, title, trusted):
+        """The commit that has `mark` on top of `onto`. `trusted`: the one whose programs may run here."""
         self.git("checkout", "-q", "--force", "--detach", onto)
         self.git("clean", "-q", "-fdx")
-        base = self.git("merge-base", onto, mark.commit).strip()
+        base = self.git("merge-base", onto, mark.commit, ok=(0, 1)).strip()
+        if not base:
+            raise Clash("it has no commit in common with the others")
+        # What is written here through one could land anywhere.
+        if re.search(r"^:\d{6} (120000|160000) ", self.git("diff", "--raw", "--no-renames", base, mark.commit), re.M):
+            raise Clash("it adds a symbolic link or a repository inside this one")
         self.git("merge", "-q", "--no-ff", "--no-commit", mark.commit, ok=(0, 1))
-        for file in self.git("diff", "--name-only", "--diff-filter=U", "-z").split("\0")[:-1]:
+        clashed = self.git("diff", "--name-only", "--diff-filter=U", "-z").split("\0")[:-1]
+        was, theirs, ours = (self.at(c, CHANGES) for c in (base, mark.commit, onto))
+        if was and theirs and ours and theirs != was:
+            (self.folder / CHANGES).write_bytes(changelog(was, theirs, ours).encode("utf-8", "surrogateescape"))
+            clashed = [file for file in clashed if file != CHANGES]
+        for file in clashed:
             self.settle(file)
-        self.number(onto, mark.commit, base)
+        self.number(onto, mark, base)
         for file, script in MADE.items():
-            if (self.folder / script).is_file():
-                done = subprocess.run([sys.executable, script], cwd=self.folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
-                if done.returncode:
-                    raise Clash(f"{script} fails: {done.stdout.strip()[-300:]}")
+            # Only the script that is in `next`. When a branch changes it, its page is made by whoever wrote that, and CI looks.
+            if not self.blob(trusted, script) or self.blob(trusted, script) != self.blob("", script):
+                if file in clashed:
+                    raise Clash(f"it clashes in {file}")
+                continue
+            # Alone with its files: no keys, and nothing it could load from beside it.
+            done = subprocess.run([sys.executable, "-I", script], cwd=self.folder, env={"PATH": os.environ["PATH"]}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+            if done.returncode:
+                raise Clash(f"{script} fails: {done.stdout.strip()[-300:]}")
         self.git("add", "-A")
         self.git("commit", "-q", "--no-verify", "--allow-empty", "-m", title)
         return self.git("rev-parse", "HEAD").strip()
+
+    def blob(self, commit, file):
+        """What a file is in a commit, or in what is about to be one."""
+        return self.git("rev-parse", "-q", "--verify", f"{commit}:{file}", ok=(0, 1, 128)).strip()
 
     def settle(self, file):
         """A clash that has one right answer."""
@@ -181,32 +276,39 @@ class Repo:
             return
         text = path.read_text(encoding="utf-8", errors="surrogateescape") if path.is_file() else ""
 
+        keep = f" (keep {OPEN} as the contract's number when you settle that)" if file == CONTRACT else ""
+
         def one(hunk):
             ours, theirs = hunk[1], hunk[2]
             if file == CONTRACT and all(NUMBER.fullmatch(side.strip("\n")) for side in (ours, theirs)):
                 return ours
             if file == "src/tools.json" and TOPICS.sub("", ours) == TOPICS.sub("", theirs) != ours:
                 return TOPICS.sub(lambda _: self.topics(), ours)
-            raise Clash(f"it clashes in {file}")
+            raise Clash(f"it clashes in {file}{keep}")
 
         settled, count = HUNK.subn(one, text)
         if not count:
-            raise Clash(f"it clashes in {file}")
+            raise Clash(f"it clashes in {file}{keep}")
         path.write_text(settled, encoding="utf-8", errors="surrogateescape")
 
     def topics(self):
         names = re.findall(r"^=== ([^|\n]+?) \|", (self.folder / "src/guide.txt").read_text(encoding="utf-8"), re.M)
         return f'"How-tos and trouble. Topics: {", ".join(names)}"'
 
-    def number(self, onto, commit, base):
+    def number(self, onto, mark, base):
         """The contract's number is given here: the next one, wherever the branch left it open."""
         of = lambda text: (NUMBER.search(text) or [None] * 3)[2]
-        was, theirs, ours = (of(self.at(c, CONTRACT)) for c in (base, commit, onto))
+        was, theirs, ours = (of(self.at(c, CONTRACT)) for c in (base, mark.commit, onto))
         path = self.folder / CONTRACT
         if not (theirs and ours and path.is_file()):
             return
         if theirs not in (was, OPEN):
             raise Clash(f"it raises the contract to {theirs}: the queue gives the number, so write {OPEN} there and wherever else it stands")
+        if theirs != OPEN and self.at(base, CONTRACT) != self.at(mark.commit, CONTRACT):
+            earlier = self.git("rev-list", "--full-history", f"{onto}..{mark.commit}", "--", CONTRACT).split()
+            if any(of(self.at(c, CONTRACT)) == OPEN for c in earlier):
+                raise Clash(f"it changes the contract and had {OPEN} for its number, which is {theirs} now: put {OPEN} back, as the queue gives the number")
+            self.notes.append(f"{mark.branch} changes {CONTRACT} and leaves the contract's number")
         new = ours
         if theirs == OPEN:
             major, minor, _ = ours.split(".")
@@ -242,20 +344,29 @@ class Repo:
                 if self.before(mark.commit, tip):
                     inside.append(mark)
                     continue
-                tip = self.merge(tip, mark, title(mark))
+                tip = self.merge(tip, mark, title(mark), onto)
                 inside.append(mark)
             except Clash as e:
                 out.append((mark, str(e)))
-            except subprocess.TimeoutExpired as e:
-                out.append((mark, f"{e.cmd[-1]} doesn't end"))
+            except subprocess.CalledProcessError as e:
+                # Of this branch, if the same clone can do the same without it.
+                self.git("checkout", "-q", "--force", "--detach", tip)
+                self.git("commit", "-q", "--no-verify", "--allow-empty", "-m", "nothing")
+                out.append((mark, f"git can't merge it: {(e.stderr or str(e)).strip()[-300:]}"))
         self.git("reset", "-q", "--hard")
         return tip, inside, out
 
     # -------------------------------------------------------------- what others see
 
-    def push(self, commit, ref):
-        """Only ever forward: the server refuses anything else, and nothing here asks it to do otherwise."""
-        self.git("push", "-q", "origin", f"{commit}:{ref}")
+    def push(self, commit, ref, *without):
+        """Only ever forward: the server refuses anything else, and nothing here asks it to do otherwise. With it the marks
+        in `without` go, all or nothing."""
+        self.git("push", "-q", "--atomic", "origin", f"{commit}:{ref}", *(f":{mark}" for mark in without))
+
+    def now(self, *refs):
+        """Which commits the server has them at, at this moment. None: it hasn't."""
+        there = dict(reversed(line.split("\t")) for line in self.git("ls-remote", "origin", *refs).splitlines())
+        return [there.get(ref) for ref in refs]
 
     def drop(self, ref):
         if not ref.startswith((READY, f"refs/heads/{TRIAL}")):
@@ -271,42 +382,46 @@ class GitHub:
     def __init__(self, repo):
         self.repo = repo
 
-    def gh(self, *args):
-        return subprocess.run(["gh", *args], cwd=self.repo.folder, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8").stdout
+    def gh(self, *args, check=True):
+        return subprocess.run(["gh", *args], cwd=self.repo.folder, check=check, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", timeout=120).stdout
 
-    def start(self, branch):
-        for workflow in WORKFLOWS:
-            self.gh("workflow", "run", workflow, "--ref", branch)
+    def start(self, branch, workflow):
+        self.gh("workflow", "run", workflow, "--ref", branch)
 
-    def runs(self, commit):
-        """The latest run of each workflow that was started by hand on a commit, which is one of everything."""
+    def runs(self, commit, after):
+        """The latest run of each workflow that was started by hand on a commit, which is one of everything. `after`: of each
+        workflow the last run that was there before, which isn't meant."""
         latest = {}
         for run in json.loads(self.gh("api", f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={commit}&event=workflow_dispatch&per_page=50"))["workflow_runs"]:
             name = run["path"].split("@")[0].rsplit("/", 1)[-1]
-            if name in WORKFLOWS and run["id"] > latest.get(name, {"id": 0})["id"]:
+            if name in WORKFLOWS and run["id"] > max(after.get(name) or 0, latest.get(name, {"id": 0})["id"]):
                 latest[name] = run
         return latest
 
-    def state(self, commit):
-        """`waits`, `runs`, `green`, `red` or `lost`, and of a red one the parts and the tests that failed."""
-        runs = self.runs(commit)
-        if set(runs) != set(WORKFLOWS):
-            return "waits", [], []
-        failed = [r for r in runs.values() if r["status"] == "completed" and r["conclusion"] != "success"]
-        bad = [r for r in failed if r["conclusion"] in ("failure", "timed_out", "startup_failure")]
+    def newest(self, commit):
+        return {name: run["id"] for name, run in self.runs(commit, {}).items()}
+
+    def state(self, commit, after):
+        """`waits`, `runs`, `green`, `red` or `lost`; of a red one the parts and the tests that failed; and the workflows that
+        this is because of."""
+        runs = self.runs(commit, after)
+        failed = {n: r for n, r in runs.items() if r["status"] == "completed" and r["conclusion"] != "success"}
+        bad = {n: r for n, r in failed.items() if r["conclusion"] in ("failure", "timed_out", "startup_failure")}
         if bad:
             # One is enough to know: the machines are for the next try.
-            return ("red", *self.why(bad))
+            return ("red", *self.why(bad.values()), sorted(bad))
+        if missing := sorted(set(WORKFLOWS) - set(runs)):
+            return "waits", [], [], missing
         if any(r["status"] != "completed" for r in runs.values()):
-            return "runs", [], []
-        return ("lost" if failed else "green"), [], []
+            return "runs", [], [], []
+        return ("lost" if failed else "green"), [], [], sorted(failed)
 
     def why(self, runs):
         parts, tests = set(), set()
         for run in runs:
             for job in json.loads(self.gh("api", f"repos/{{owner}}/{{repo}}/actions/runs/{run['id']}/jobs?per_page=100"))["jobs"]:
                 name = job["name"].split(" (")[0]
-                if job["conclusion"] in ("success", "skipped", None) or name == "CI passed":
+                if job["conclusion"] in ("success", "skipped", None) or name in ANSWERS:
                     continue
                 part = WORKFLOWS[run["path"].split("@")[0].rsplit("/", 1)[-1]] or ci_plan.PARTS.get(name, name)
                 parts.add(part)
@@ -315,10 +430,13 @@ class GitHub:
                         tests.add(note["message"])
         return sorted(parts), sorted(tests)
 
-    def cancel(self, commit):
-        for run in self.runs(commit).values():
+    def cancel(self, commit, after):
+        """Whether there is nothing left to end. GitHub shows a run only some seconds after it was started."""
+        runs = self.runs(commit, after)
+        for run in runs.values():
             if run["status"] != "completed":
-                subprocess.run(["gh", "run", "cancel", str(run["id"])], cwd=self.repo.folder, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.gh("run", "cancel", str(run["id"]), check=False)
+        return set(runs) == set(WORKFLOWS) and all(r["status"] == "completed" for r in runs.values())
 
     def passed(self, commit):
         """Whether everything ran on a commit and passed, whoever started it."""
@@ -336,8 +454,9 @@ class Queue:
         if not NEXT.fullmatch(target):
             raise Stop(f"the queue moves `next` or `next/...` and nothing else, not {target!r}")
         self.repo, self.ci, self.target, self.store, self.tell = repo, ci, target, pathlib.Path(store), tell
-        # `now`: what is being tried; `red`: branches known to be red together on top of `next`; `green`: the last commit that passed.
-        self.state = {"n": 0, "now": None, "red": None, "green": None, "parts": [], "tests": []}
+        # `now`: what is being tried; `red`: branches known to be red together on top of `base`, or one that was `alone`;
+        # `green`: the last commit that passed; `stale`: runs nobody needs any more.
+        self.state = {"n": 0, "now": None, "red": None, "base": None, "alone": False, "green": None, "parts": [], "tests": [], "stale": []}
         if self.store.is_file():
             self.state.update(json.loads(self.store.read_text(encoding="utf-8")))
 
@@ -352,99 +471,155 @@ class Queue:
         head = self.repo.head(self.target)
         if not head:
             raise Stop(f"there is no branch {self.target}")
-        marks = self.repo.marks()
+        self.sweep()
+        marks = self.repo.marks(self.target)
         now = self.state["now"]
         if not now:
             return self.begin(head, marks)
         trying = [Mark(*m) for m in now["marks"]]
+        if head == now["tip"] != now["base"]:
+            # Moved, and then this process ended.
+            return self.done(now, trying)
         if head != now["base"] or any(m not in marks for m in trying):
             why = f"{self.target} was moved by somebody else" if head != now["base"] else "a mark was changed or withdrawn"
-            self.end(cancel=True)
+            self.end()
             self.state["red"] = None
             self.save()
             self.tell(f"begins again: {why}")
             return self.begin(head, marks)
-        how, parts, tests = self.ci.state(now["tip"])
+        if now["wanted"]:
+            return self.start()
+        how, parts, tests, of = self.ci.state(now["tip"], now["after"])
         if how == "green":
             return self.green(now, trying)
         if how == "red":
+            # A machine can break as well. With no test to name, one alone gets a second run before anybody is blamed; of
+            # several, the one that is left is tried alone anyway.
+            if len(trying) < 2 and not tests and not now["doubt"]:
+                now["doubt"] = True
+                self.tell(f"RED on {now['branch']}, {self.failed(parts, tests)}, and no test failed: once more")
+                return self.again(of)
             return self.red(now, trying, parts, tests)
         if how == "lost" or how == "waits" and time.time() - now["since"] > 1800:
             if now["tries"] >= 2:
-                raise Stop(f"CI on {now['branch']} was cancelled or never came, twice")
+                self.end()
+                self.save()
+                raise Stop(f"CI on {now['branch']} was cancelled or never came, twice: {', '.join(of)}, with {', '.join(m.branch for m in trying) or self.target + ' alone'}")
             now["tries"] += 1
-            now["since"] = time.time()
-            self.save()
             self.tell(f"CI on {now['branch']} was cancelled or never came: once more")
-            self.ci.start(now["branch"])
+            return self.again(of)
         return True
 
     def begin(self, head, marks):
         """The next try: of what is known to be red a part, otherwise all that is ready."""
+        # Only one queue runs, so a trial that is there still was forgotten: it ended in between, or lost its file.
+        for n, branch in self.repo.trials(self.target).items():
+            self.state["n"] = max(self.state["n"], n)
+            self.state["stale"].append([self.repo.head(branch), {}, time.time()])
+            self.repo.drop(f"refs/heads/{branch}")
         known = [Mark(*m) for m in self.state["red"] or []]
-        # Known of all of them together: without one it says nothing any more.
-        red = known if all(m in marks for m in known) else []
+        # Known of all of them together, and on this commit: otherwise it says nothing any more.
+        red = known if self.state["base"] == head and all(m in marks for m in known) else []
         if len(red) == 1:
+            if not self.state["alone"]:
+                return self.attempt(head, red)
             if self.known_green(head):
                 return self.blame(red[0], head)
             return self.attempt(head, [])
-        if len(red) > 1:
+        if red:
             files = {m.branch: self.repo.files(m.commit, head) for m in red}
             return self.attempt(head, choose(red, files, set(self.state["parts"]), self.state["tests"]))
         self.state["red"] = None
         return self.attempt(head, marks[:MOST]) if marks else False
 
     def attempt(self, head, marks):
+        if left := open_in(self.repo.folder, head):
+            raise Stop(f"{self.target} itself has {OPEN} in {', '.join(left)}: put the contract's number there")
+        self.repo.notes.clear()
         tip, inside, out = self.repo.stack(head, marks, lambda m: f"Merge {m.branch} into {self.target}")
         for mark, why in out:
             self.leave_out(mark, why)
         if marks and tip == head:
             # Nothing new in any of them.
             for mark in inside:
-                self.repo.drop(mark.ref)
                 self.tell(f"{mark.branch} is in {self.target} already")
+                self.repo.drop(mark.ref)
             return bool(out or inside)
+        self.state["stale"] = [s for s in self.state["stale"] if s[0] != tip]
         self.state["n"] += 1
-        branch = f"{TRIAL}{self.state['n']}"
-        self.state["now"] = {"branch": branch, "base": head, "tip": tip, "marks": [list(m) for m in inside], "since": time.time(), "tries": 1}
-        # Before the push: a run nobody remembers would be one nobody ends.
-        self.save()
-        self.repo.push(tip, f"refs/heads/{branch}")
-        self.ci.start(branch)
+        branch = f"{TRIAL}{plain(self.target)}/{self.state['n']}"
+        self.state["now"] = {"branch": branch, "base": head, "tip": tip, "marks": [list(m) for m in inside], "tries": 1, "doubt": False, "after": {}, "wanted": [], "since": 0}
         self.tell(f"tries {branch}: {', '.join(m.branch for m in inside) or self.target + ' alone'} on {head[:10]}")
+        for note in self.repo.notes:
+            self.tell(f"LOOK: {note}")
+        return self.again(list(WORKFLOWS))
+
+    def again(self, workflows):
+        """Has these run, whatever ran before."""
+        now = self.state["now"]
+        now["after"].update({name: None for name in workflows})
+        now["wanted"] = list(workflows)
+        self.save()
+        return self.start()
+
+    def start(self):
+        """What is still to be started. It can end after any line and go on from there."""
+        now = self.state["now"]
+        if self.repo.now(f"refs/heads/{now['branch']}") != [now["tip"]]:
+            self.repo.push(now["tip"], f"refs/heads/{now['branch']}")
+        there = self.ci.newest(now["tip"])
+        for name in now["wanted"]:
+            # What ran on this commit before isn't what is waited for.
+            if now["after"][name] is None:
+                now["after"][name] = there.get(name, 0)
+        self.save()
+        for name in list(now["wanted"]):
+            if there.get(name, 0) == now["after"][name]:
+                self.ci.start(now["branch"], name)
+            now["wanted"].remove(name)
+            now["since"] = time.time()
+            self.save()
         return True
 
-    def end(self, cancel=False):
+    def sweep(self):
+        """Ends the runs nobody needs, until GitHub has shown and ended each."""
+        keep = [s for s in self.state["stale"] if not self.ci.cancel(s[0], s[1]) and time.time() - s[2] < 600]
+        if keep != self.state["stale"]:
+            self.state["stale"] = keep
+            self.save()
+
+    def end(self):
         now, self.state["now"] = self.state["now"], None
-        if cancel:
-            self.ci.cancel(now["tip"])
+        self.state["stale"].append([now["tip"], now["after"], time.time()])
+        self.save()
         self.repo.drop(f"refs/heads/{now['branch']}")
+        self.sweep()
 
     def green(self, now, trying):
         if now["tip"] != now["base"]:
-            try:
-                self.repo.push(now["tip"], f"refs/heads/{self.target}")
-            except subprocess.CalledProcessError:
-                # Somebody was faster: the next look sees it and begins again.
-                self.tell(f"{self.target} could not be moved to {now['tip'][:10]}")
+            if self.repo.now(f"refs/heads/{self.target}", *(m.ref for m in trying)) != [now["base"], *(m.commit for m in trying)]:
+                # Somebody moved it or withdrew a mark. The next look sees it and begins again.
                 return True
+            # When this is refused, it comes back until somebody looks.
+            self.repo.push(now["tip"], f"refs/heads/{self.target}", *(m.ref for m in trying))
+        return self.done(now, trying)
+
+    def done(self, now, trying):
         self.state["green"] = now["tip"]
         for mark in trying:
             self.repo.drop(mark.ref)
-        if self.state["red"]:
-            self.state["red"] = [m for m in self.state["red"] if Mark(*m) not in trying] or None
-        self.end()
-        self.save()
         if trying:
             self.tell(f"GREEN: {self.target} is {now['tip'][:10]}, with {', '.join(m.branch for m in trying)}")
+            # What is left of those that were red together was red on top of what is in `next` now.
+            self.state.update(red=[m for m in self.state["red"] or [] if Mark(*m) not in trying] or None, base=now["tip"], alone=False)
+        self.end()
         return True
 
     def red(self, now, trying, parts, tests):
-        self.end(cancel=True)
+        self.end()
         if not trying:
-            self.save()
             raise Stop(f"{self.target} itself is red at {now['base'][:10]}: {self.failed(parts, tests)}")
-        self.state.update(red=[list(m) for m in trying], parts=parts, tests=tests)
+        self.state.update(red=[list(m) for m in trying], base=now["base"], alone=len(trying) == 1, parts=parts, tests=tests)
         self.save()
         if len(trying) > 1:
             self.tell(f"RED together: {', '.join(m.branch for m in trying)}: {self.failed(parts, tests)}")
@@ -462,9 +637,10 @@ class Queue:
         return True
 
     def leave_out(self, mark, why):
+        # Said first: once the mark is gone nothing else would.
+        self.tell(f"LEFT OUT: {mark.branch} at {mark.commit[:10]}, {why}. Mark it again when that is mended")
         self.repo.drop(mark.ref)
         self.save()
-        self.tell(f"LEFT OUT: {mark.branch} at {mark.commit[:10]}, {why}. Mark it again when that is mended")
 
 
 def ready(repo, branch, commit, target):
@@ -481,12 +657,12 @@ def ready(repo, branch, commit, target):
         raise Stop(f"{commit} isn't on {branch}")
     if repo.before(whole, repo.head(target) or whole + "^"):
         raise Stop(f"{commit[:10]} is in {target} already")
-    old = [m for m in repo.marks() if m.branch == branch]
-    repo.push(whole, f"{READY}{datetime.datetime.now(datetime.timezone.utc):%Y%m%dT%H%M%S%f}Z/{branch}")
+    old = [m for m in repo.marks(target) if m.branch == branch]
+    repo.push(whole, f"{READY}{plain(target)}/{datetime.datetime.now(datetime.timezone.utc):%Y%m%dT%H%M%S%f}Z/{branch}")
     for mark in old:
         repo.drop(mark.ref)
     more = "" if whole == head else f". {branch} has newer commits, which nobody read: they stay out"
-    return f"{branch} is ready at {whole[:10]}{more}"
+    return f"{branch} is ready for {target} at {whole[:10]}{more}"
 
 
 def main():
@@ -513,7 +689,10 @@ def main():
         with open(folder / "log.txt", "a", encoding="utf-8") as log:
             log.write(line + "\n")
         if args.tell:
-            subprocess.run([args.tell], input=line, text=True, timeout=120)
+            try:
+                subprocess.run([args.tell], input=line, text=True, timeout=120, check=True)
+            except (OSError, subprocess.SubprocessError) as e:
+                print(f"--tell didn't work, so this is only in {folder / 'log.txt'}: {e}", file=sys.stderr, flush=True)
 
     try:
         if not NEXT.fullmatch(args.next):
@@ -525,7 +704,7 @@ def main():
                 return print(ready(repo, *args.what, args.next))
             repo.fetch()
             if args.do == "withdraw" and len(args.what) == 1:
-                mine = [m for m in repo.marks() if m.branch == args.what[0]]
+                mine = [m for m in repo.marks(args.next) if m.branch == args.what[0]]
                 for mark in mine:
                     repo.drop(mark.ref)
                 return print(f"{args.what[0]} was {'withdrawn' if mine else 'not marked'}")
@@ -534,22 +713,25 @@ def main():
                 now = state.get("now")
                 print(f"{args.next} is {(repo.head(args.next) or 'not there')[:10]}")
                 print(f"tries {now['branch']} since {(time.time() - now['since']) / 60:.0f} min: {', '.join(m[0] for m in now['marks'])}" if now else "tries nothing")
-                for mark in repo.marks():
+                for mark in repo.marks(args.next):
                     print(f"ready: {mark.branch} at {mark.commit[:10]}")
                 return None
             parser.error("ready <branch> <commit>, withdraw <branch>, status, or run")
-        lock = open(folder / "lock", "w")
+        # One on this computer, whatever its folder and its target: only one full run at a time.
+        one = pathlib.Path("~/.cache/tomada-merge-queue.lock").expanduser()
+        one.parent.mkdir(exist_ok=True)
+        lock = open(one, "w")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise Stop("another queue is running in this folder")
+            raise Stop("another queue is running on this computer")
         repo = Repo(folder / "clone", url)
         queue = Queue(repo, GitHub(repo), args.next, folder / "state.json", tell)
         trouble = 0
         while True:
             try:
                 busy, trouble = queue.step(), 0
-            except (subprocess.CalledProcessError, ValueError, KeyError) as e:
+            except (subprocess.SubprocessError, OSError, ValueError, KeyError) as e:
                 # The network, or GitHub: that passes. What doesn't is for a person.
                 trouble += 1
                 said = (getattr(e, "stderr", None) or str(e)).strip()[-300:]

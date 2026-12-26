@@ -2,7 +2,7 @@
 
     python3 -m unittest scripts/test_merge_queue.py
 """
-import json, os, pathlib, subprocess, sys, tempfile, unittest
+import json, os, pathlib, subprocess, sys, tempfile, unittest, unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import merge_queue as mq
@@ -24,20 +24,29 @@ class Machines:
     """CI that judges the files of a commit: `rules` say what is wrong with them, as (part, test) or nothing."""
 
     def __init__(self, repo, rules):
-        self.repo, self.rules, self.started, self.cancelled, self.how = repo, rules, [], [], {}
+        self.repo, self.rules, self.started, self.cancelled, self.how, self.ran = repo, rules, [], [], {}, []
 
-    def start(self, branch):
-        self.started.append(self.repo.git("ls-remote", "origin", f"refs/heads/{branch}").split()[0])
+    def start(self, branch, workflow):
+        commit = self.repo.git("ls-remote", "origin", f"refs/heads/{branch}").split()[0]
+        self.ran.append((commit, workflow))
+        if workflow == "ci.yml":
+            self.started.append(commit)
 
-    def state(self, commit):
+    def newest(self, commit):
+        return {name: i for i, (c, name) in enumerate(self.ran, 1) if c == commit}
+
+    def state(self, commit, after):
         if commit in self.how:
-            return self.how[commit], [], []
+            how = self.how[commit]
+            return how if isinstance(how, tuple) else (how, [], [], ["ci.yml"])
         files = set(self.repo.git("ls-tree", "-r", "--name-only", commit).split("\n"))
         wrong = [w for rule in self.rules if (w := rule(files))]
-        return ("red", sorted({p for p, _ in wrong}), sorted({t for _, t in wrong})) if wrong else ("green", [], [])
+        return ("red", sorted({p for p, _ in wrong}), sorted({t for _, t in wrong}), ["ci.yml"]) if wrong else ("green", [], [], [])
 
-    def cancel(self, commit):
-        self.cancelled.append(commit)
+    def cancel(self, commit, after):
+        if self.how.get(commit) == "runs":
+            self.cancelled.append(commit)
+        return True
 
     def passed(self, commit):
         return False
@@ -81,6 +90,14 @@ class World:
         if ready:
             mq.ready(self.repo, name, commit, "next")
         return commit
+
+    def hand(self, files):
+        """Somebody puts this into `next` without the queue."""
+        self.git("fetch", "-q", "origin")
+        self.git("checkout", "-q", "--detach", "origin/next")
+        self.write(files)
+        self.git("commit", "-qm", "by hand")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/next")
 
     def read(self, file):
         return (self.work / file).read_text()
@@ -140,12 +157,12 @@ class Trial(unittest.TestCase):
         self.assertEqual(w.git("rev-parse", "origin/main"), w.first)
         self.assertEqual(w.git("log", "--first-parent", "--format=%s", f"{w.first}..origin/next").split("\n"), [f"Merge feat/{n} into next" for n in "dcba"])
 
-    def test_the_one_that_looks_like_it_costs_one_run_more(self):
+    def test_the_one_that_looks_like_it_is_left_and_tried_alone(self):
         w = self.world(has("bad", test="tomada::bad it_fails"))
         for name in ("a", "b", "bad", "c", "d"):
             w.branch(name, {f"src/{name}.rs": name})
         w.run()
-        self.assertEqual(len(w.ci.started), 2)
+        self.assertEqual(len(w.ci.started), 3)
         self.assertEqual({n for n in ("a", "b", "bad", "c", "d") if f"src/{n}.rs" in w.names()}, {"a", "b", "c", "d"})
         self.said(w, "LEFT OUT: bad at", "tomada::bad it_fails")
         self.assertEqual([r for r in w.refs() if "queue" in r], [])
@@ -156,19 +173,27 @@ class Trial(unittest.TestCase):
             w.branch(name, {f"desktop/src/{name}.ts": name})
         w.branch("x", {"src/x.rs": "x"})
         w.run()
-        self.assertEqual(len(w.ci.started), 2)
+        self.assertEqual(len(w.ci.started), 3)
         self.assertLessEqual({f"desktop/src/{n}.ts" for n in "pqr"}, w.names())
         self.said(w, "LEFT OUT: x at")
 
-    def test_without_a_sign_it_halves(self):
-        for bad in (0, 3, 7):
-            w = self.world(has(f"n{bad}", test="tomada::zz nothing_to_go_by"))
-            for i in range(8):
-                w.branch(f"feat/n{i}", {f"src/n{i}.rs": str(i)})
-            w.run()
-            # All, three halves, and what was not in the half that was red.
-            self.assertLessEqual(len(w.ci.started), 6, f"{bad}: {w.said}")
-            self.assertEqual({i for i in range(8) if f"src/n{i}.rs" in w.names()}, set(range(8)) - {bad})
+    def halves(self, bad):
+        w = self.world(has(f"n{bad}", test="tomada::zz nothing_to_go_by"))
+        for i in range(8):
+            w.branch(f"feat/n{i}", {f"src/n{i}.rs": str(i)})
+        w.run()
+        # All, three halves, what was not in the half that was red, and the one alone.
+        self.assertLessEqual(len(w.ci.started), 7, w.said)
+        self.assertEqual({i for i in range(8) if f"src/n{i}.rs" in w.names()}, set(range(8)) - {bad})
+
+    def test_without_a_sign_it_halves_to_the_first(self):
+        self.halves(0)
+
+    def test_without_a_sign_it_halves_to_one_in_the_middle(self):
+        self.halves(3)
+
+    def test_without_a_sign_it_halves_to_the_last(self):
+        self.halves(7)
 
     def test_two_that_only_break_together_leave_one_out(self):
         w = self.world(both("a", "c"))
@@ -273,7 +298,7 @@ class Trial(unittest.TestCase):
         w.queue().step()
         self.assertEqual(w.ci.cancelled, w.ci.started[:1])
         w.ci.how[w.ci.started[1]] = "runs"
-        [mark] = [m for m in w.repo.marks() if m.branch == "b"]
+        [mark] = [m for m in w.repo.marks("next") if m.branch == "b"]
         w.repo.drop(mark.ref)
         w.run()
         self.assertEqual(w.ci.cancelled, w.ci.started[:2])
@@ -287,7 +312,7 @@ class Trial(unittest.TestCase):
         w.branch("a", {"src/a.rs": "a"})
         with self.assertRaisesRegex(mq.Stop, "next itself is red.*tomada::old fails"):
             w.run()
-        self.assertEqual([m.branch for m in w.repo.marks()], ["a"])
+        self.assertEqual([m.branch for m in w.repo.marks("next")], ["a"])
         self.assertEqual([s for s in w.said if "LEFT" in s], [])
 
     def test_a_run_that_was_lost_is_started_once_more(self):
@@ -297,8 +322,195 @@ class Trial(unittest.TestCase):
         w.ci.how[w.ci.started[0]] = "lost"
         w.queue().step()
         self.assertEqual(len(w.ci.started), 2)
-        with self.assertRaisesRegex(mq.Stop, "twice"):
+        with self.assertRaisesRegex(mq.Stop, "twice.*with a"):
             w.queue().step()
+        # Started again by a person it tries again, and doesn't stop at what it knows.
+        w.ci.how.clear()
+        w.run()
+        self.assertIn("src/a.rs", w.names())
+
+    def test_a_mended_next_blames_nobody_for_what_it_was(self):
+        w = self.world(lambda files: ("engine", "tomada::old fails") if "src/old.rs" in files and "src/mended.rs" not in files else None)
+        w.hand({"src/old.rs": "red"})
+        w.branch("a", {"src/a.rs": "a"})
+        with self.assertRaisesRegex(mq.Stop, "next itself is red"):
+            w.run()
+        w.hand({"src/mended.rs": "x"})
+        w.run()
+        self.assertEqual([s for s in w.said if "LEFT" in s], [])
+        self.assertIn("src/a.rs", w.names())
+
+    def test_a_broken_machine_blames_nobody(self):
+        for names in ("a", "ab"):
+            w = self.world()
+            for name in names:
+                w.branch(name, {f"src/{name}.rs": name})
+            w.queue().step()
+            w.ci.how[w.ci.started[0]] = ("red", ["engine"], [], ["windows.yml"])
+            w.queue().step()
+            w.ci.how.clear()
+            w.run()
+            self.assertEqual([s for s in w.said if "LEFT" in s], [])
+            self.assertLessEqual({f"src/{n}.rs" for n in names}, w.names())
+        # When it is no chance, the branch has it.
+        w = self.world()
+        w.branch("a", {"src/a.rs": "does not compile"})
+        w.queue().step()
+        w.ci.how[w.ci.started[0]] = ("red", ["engine"], [], ["ci.yml"])
+        w.run()
+        self.said(w, "LEFT OUT: a at", "in engine")
+        self.assertEqual([c for c in w.ci.started if c != w.first], w.ci.started[:1] * 2)
+
+    def test_it_goes_on_from_wherever_git_failed(self):
+        self.goes_on((mq.Repo, "push"), (mq.Repo, "drop"), (mq.Repo, "now"))
+
+    def test_it_goes_on_from_wherever_github_failed(self):
+        self.goes_on((Machines, "start"), (Machines, "newest"), (Machines, "state"), (Machines, "cancel"))
+
+    def goes_on(self, *calls):
+        """Everything it asks for outside fails once, each in a trial of its own."""
+        for where, name in calls:
+            for after in (False, True):
+                for which in (1, 2):
+                    with self.subTest(name=name, after=after, which=which):
+                        w = self.world()
+                        w.branch("a", {"src/a.rs": "a"})
+                        whole, count = getattr(where, name), [0]
+
+                        def once(*args, **more):
+                            count[0] += 1
+                            if count[0] != which:
+                                return whole(*args, **more)
+                            if after:
+                                whole(*args, **more)
+                            raise subprocess.CalledProcessError(1, name)
+
+                        with unittest.mock.patch.object(where, name, once):
+                            for _ in range(20):
+                                try:
+                                    if not w.queue().step():
+                                        break
+                                except subprocess.CalledProcessError:
+                                    pass
+                            else:
+                                self.fail(f"it doesn't end: {w.said}")
+                        self.assertIn("src/a.rs", w.names())
+                        self.assertEqual([s for s in w.said if "LEFT" in s or "once more" in s], [])
+                        self.assertEqual([r for r in w.refs() if "queue" in r], [])
+                        self.assertLessEqual(len(w.ci.started), 2)
+
+    def test_without_its_memory_it_begins_again(self):
+        w = self.world()
+        w.branch("a", {"src/a.rs": "a"})
+        w.queue().step()
+        w.ci.how[w.ci.started[0]] = "runs"
+        (w.folder / "state.json").unlink()
+        w.queue().step()
+        w.queue().step()
+        self.assertEqual(w.ci.cancelled[:1], w.ci.started[:1])
+        w.ci.how.clear()
+        w.run()
+        self.assertIn("src/a.rs", w.names())
+        self.assertEqual([r for r in w.refs() if "queue" in r], [])
+
+    def test_a_push_the_server_refuses_is_no_somebody_was_faster(self):
+        w = self.world()
+        w.branch("a", {"src/a.rs": "a"})
+        w.queue().step()
+        hook = w.origin / "hooks/update"
+        hook.write_text('#!/bin/sh\n[ "$1" != refs/heads/next ]\n'); hook.chmod(0o755)
+        for _ in range(3):
+            with self.assertRaises(subprocess.CalledProcessError):
+                w.queue().step()
+        self.assertEqual([m.branch for m in w.repo.marks("next")], ["a"])
+        hook.unlink()
+        w.run()
+        self.assertIn("src/a.rs", w.names())
+
+    def test_a_mark_withdrawn_at_the_last_moment_counts(self):
+        w = self.world()
+        w.branch("a", {"src/a.rs": "a"})
+        w.queue().step()
+        [mark] = w.repo.marks("next")
+        whole = mq.Repo.now
+
+        def now(repo, *refs):
+            if mark.ref in refs:
+                w.git("push", "-q", "origin", f":{mark.ref}")
+            return whole(repo, *refs)
+
+        with unittest.mock.patch.object(mq.Repo, "now", now):
+            w.queue().step()
+        w.run()
+        self.assertEqual(w.next(), w.first)
+
+    def test_a_branch_git_cannot_merge_is_not_in_the_way_of_others(self):
+        w = self.world()
+        w.git("checkout", "-q", "--orphan", "alone"); w.git("commit", "-qm", "alone"); w.git("push", "-q", "origin", "HEAD:refs/heads/alone")
+        mq.ready(w.repo, "alone", w.git("rev-parse", "HEAD"), "next")
+        w.git("checkout", "-q", "--detach", w.first); w.git("rm", "-q", "docs/agent-guide.md")
+        os.symlink("/etc", w.work / "docs-link"); w.git("add", "-A"); w.git("commit", "-qm", "link"); w.git("push", "-q", "origin", "HEAD:refs/heads/link")
+        mq.ready(w.repo, "link", w.git("rev-parse", "HEAD"), "next")
+        w.branch("good", {"src/good.rs": "x"})
+        w.run()
+        self.said(w, "LEFT OUT: alone at", "no commit in common")
+        self.said(w, "LEFT OUT: link at", "symbolic link")
+        self.assertIn("src/good.rs", w.names())
+
+    def test_no_program_of_a_branch_runs_here(self):
+        w = self.world()
+        w.branch("page", {"scripts/agent_guide.py": f"import pathlib; pathlib.Path({str(w.folder / 'ran')!r}).write_text('x')\n", "src/guide.txt": "=== other | Other\n", "docs/agent-guide.md": "its own\n"})
+        w.branch("beside", {"scripts/pathlib.py": f"open({str(w.folder / 'ran')!r}, 'w')\n", "src/x.rs": "x"})
+        w.run()
+        self.assertFalse((w.folder / "ran").exists())
+        self.assertEqual(w.next("docs/agent-guide.md"), "its own")
+        self.assertIn("src/x.rs", w.names())
+
+    def test_marks_are_for_one_target(self):
+        w = self.world()
+        w.git("push", "-q", "origin", f"{w.first}:refs/heads/loop/x")
+        a = w.branch("a", {"src/a.rs": "a"}, ready=False)
+        mq.ready(w.repo, "a", a, "next/0.9")
+        w.run()
+        self.assertEqual((w.next(), w.ci.started), (w.first, []))
+        self.assertEqual([m.branch for m in w.repo.marks("next/0.9")], ["a"])
+        self.assertEqual(w.repo.marks("next"), [])
+
+    def test_an_open_number_in_next_is_nobodys_fault(self):
+        w = self.world()
+        w.hand({"src/contract.rs": FILES["src/contract.rs"].replace("0.72.0", mq.OPEN), "docs/y.md": mq.OPEN})
+        w.branch("a", {"src/a.rs": "a"})
+        with self.assertRaisesRegex(mq.Stop, "next itself has .*docs/y.md, src/contract.rs"):
+            w.run()
+        self.assertEqual([m.branch for m in w.repo.marks("next")], ["a"])
+
+    def test_a_number_settled_by_hand_is_noticed(self):
+        w = self.world()
+        op = lambda name, number: lambda t: t.replace(t.split('"')[1], number).replace("enum Op {\n", f"enum Op {{\n    {name},\n")
+        w.branch("a", {"src/contract.rs": op("A", mq.OPEN)})
+        b = w.branch("b", {"src/contract.rs": op("B", mq.OPEN)})
+        w.run()
+        self.said(w, "LEFT OUT: b at", f"keep {mq.OPEN}")
+        settled = w.next("src/contract.rs") + "\n"
+        for number, inside in (("0.73.0", False), (mq.OPEN, True)):
+            w.git("checkout", "-q", "--detach", b)
+            subprocess.run(["git", "merge", "-q", "--no-commit", "origin/next"], cwd=w.work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            w.write({"src/contract.rs": op("B", number)(settled)})
+            w.git("commit", "-qm", "settled"); w.git("push", "-q", "origin", f"HEAD:refs/heads/b-{number}")
+            mq.ready(w.repo, f"b-{number}", w.git("rev-parse", "HEAD"), "next")
+            w.run()
+            self.assertEqual("    B," in w.next("src/contract.rs"), inside, w.said)
+        self.said(w, "LEFT OUT: b-0.73.0", "put", "back")
+        self.assertIn('"0.74.0"', w.next("src/contract.rs"))
+
+    def test_what_is_new_stays_unreleased_after_a_release(self):
+        w = self.world()
+        w.branch("late", {"CHANGELOG.md": lambda t: t.replace("## Unreleased\n\n", "## Unreleased\n\n- Late.\n")})
+        w.branch("edits", {"CHANGELOG.md": lambda t: t.replace("An old line", "A better line")})
+        w.hand({"CHANGELOG.md": "# Changelog\n\n## Unreleased\n\n## 0.9.0\n\n- An old line.\n"})
+        w.run()
+        self.assertEqual(w.next("CHANGELOG.md"), "# Changelog\n\n## Unreleased\n\n- Late.\n\n## 0.9.0\n\n- An old line.")
+        self.said(w, "LEFT OUT: edits at", "CHANGELOG.md")
 
     def test_it_takes_nothing_it_should_not(self):
         w = self.world()
@@ -317,8 +529,8 @@ class Trial(unittest.TestCase):
             with self.assertRaises(mq.Stop, msg=commit):
                 mq.ready(w.repo, "a", commit, "next")
         # Also when somebody made the mark by hand.
-        w.git("push", "-q", "origin", f"{evil}:{mq.READY}20270101T000000000000Z/a")
-        w.git("push", "-q", "origin", f"{evil}:{mq.READY}whatever")
+        w.git("push", "-q", "origin", f"{evil}:{mq.READY}next/20270101T000000000000Z/a")
+        w.git("push", "-q", "origin", f"{evil}:{mq.READY}next/whatever")
         w.run()
         self.said(w, "LEFT OUT: a", "on no branch of this repository")
         self.assertEqual((w.next(), w.ci.started), (w.first, []))
@@ -330,6 +542,91 @@ class Trial(unittest.TestCase):
         pushes = [l for l in source.splitlines() if '"push"' in l]
         self.assertEqual(len(pushes), 2)
         self.assertFalse([l for l in pushes if "force" in l or "+" in l or "--tags" in l or "--mirror" in l])
+
+
+class Changelog(unittest.TestCase):
+    BASE = "# Changelog\n\n## Unreleased\n\n- One.\n- Two.\n\n## 0.8.0\n\n- Eight.\n"
+
+    def test_lines_stay_where_they_were_written(self):
+        new = self.BASE.replace("- Two.\n", "- Two.\n- New.\n")
+        other = self.BASE.replace("- One.\n", "- Zero.\n- One.\n")
+        self.assertEqual(mq.changelog(self.BASE, new, other), other.replace("- Two.\n", "- Two.\n- New.\n"))
+        # Twice the same is once.
+        self.assertEqual(mq.changelog(self.BASE, new, new), new)
+        # A line that was changed or taken away, while it is still there.
+        self.assertEqual(mq.changelog(self.BASE, self.BASE.replace("Two", "2"), other), other.replace("Two", "2"))
+        self.assertEqual(mq.changelog(self.BASE, self.BASE.replace("- One.\n", ""), new), new.replace("- One.\n", ""))
+        self.assertEqual(mq.changelog(self.BASE, self.BASE.replace("Eight", "8"), other), other.replace("Eight", "8"))
+
+    def test_a_release_in_between(self):
+        for title in ("## Unreleased\n\n", ""):
+            after = self.BASE.replace("## Unreleased\n\n", title + "## 0.9.0\n\n")
+            made = mq.changelog(self.BASE, self.BASE.replace("- Two.\n", "- Two.\n- New.\n"), after)
+            self.assertEqual(made, "# Changelog\n\n## Unreleased\n\n- New.\n\n" + after[after.index("## 0.9.0"):])
+            with self.assertRaises(mq.Clash):
+                mq.changelog(self.BASE, self.BASE.replace("Two", "2"), after)
+
+    def test_a_release_on_the_branch_itself(self):
+        released = self.BASE.replace("## Unreleased\n\n", "## Unreleased\n\n## 0.9.0\n\n")
+        self.assertEqual(mq.changelog(self.BASE, released, self.BASE), released)
+        with self.assertRaises(mq.Clash):
+            mq.changelog(self.BASE, released, self.BASE.replace("One", "1"))
+
+
+class Answers(unittest.TestCase):
+    """What it makes of GitHub's answers."""
+
+    def ask(self, *runs, jobs=(), notes=()):
+        """A run: id, workflow, status, conclusion."""
+        made = [{"id": i, "path": f".github/workflows/{w}@refs/heads/queue/next/1", "status": s, "conclusion": c, "event": "workflow_dispatch", "head_repository": {"full_name": "x/y"}, "repository": {"full_name": "x/y"}} for i, w, s, c in runs]
+        github, self.asked = mq.GitHub(None), []
+
+        def gh(*args, check=True):
+            self.asked.append(args)
+            path = args[1]
+            return json.dumps({"jobs": list(jobs)} if "/jobs?" in path else list(notes) if "/annotations?" in path else {"workflow_runs": made})
+        github.gh = gh
+        return github
+
+    def test_the_state_of_the_runs(self):
+        ci, win = "ci.yml", "windows.yml"
+        ok, bad, gone, on = ("completed", "success"), ("completed", "failure"), ("completed", "cancelled"), ("in_progress", None)
+        for runs, after, how, of in (
+            ([], {}, "waits", [ci, win]),
+            ([(5, ci, *ok)], {}, "waits", [win]),
+            ([(5, ci, *ok), (6, win, *on)], {}, "runs", []),
+            ([(5, ci, *ok), (6, win, *ok)], {}, "green", []),
+            ([(5, ci, *bad), (6, win, *on)], {}, "red", [ci]),
+            # Red before the other is even there.
+            ([(5, ci, *bad)], {}, "red", [ci]),
+            ([(5, ci, *ok), (6, win, *gone)], {}, "lost", [win]),
+            # The newest counts, and one from before doesn't.
+            ([(5, ci, *bad), (6, win, *ok), (7, ci, *ok)], {}, "green", []),
+            ([(5, ci, *bad), (6, win, *ok)], {ci: 5}, "waits", [ci]),
+            ([(5, ci, *gone), (6, win, *ok), (7, ci, *on)], {ci: 5}, "runs", []),
+        ):
+            with self.subTest(runs=runs, after=after):
+                got = self.ask(*runs).state("c", after)
+                self.assertEqual((got[0], got[3]), (how, of))
+
+    def test_what_failed(self):
+        job = lambda i, name, how: {"id": i, "name": name, "conclusion": how}
+        github = self.ask((5, "ci.yml", "completed", "failure"), jobs=[job(1, "engine-tests (2)", "failure"), job(2, "desktop", "success"), job(3, "CI passed", "failure")], notes=[{"title": "Failed test", "message": "tomada::a b"}, {"title": "other", "message": "x"}])
+        self.assertEqual(github.state("c", {}), ("red", ["engine"], ["tomada::a b"], ["ci.yml"]))
+        github = self.ask((5, "windows.yml", "completed", "failure"), jobs=[job(1, "folder", "cancelled"), job(3, "Windows passed", "failure")])
+        self.assertEqual(github.state("c", {})[1:3], (["engine"], []))
+
+    def test_it_ends_what_runs(self):
+        github = self.ask((5, "ci.yml", "in_progress", None), (6, "windows.yml", "completed", "success"))
+        self.assertFalse(github.cancel("c", {}))
+        self.assertIn(("run", "cancel", "5"), self.asked)
+        self.assertNotIn(("run", "cancel", "6"), self.asked)
+        self.assertFalse(self.ask((5, "ci.yml", "completed", "success")).cancel("c", {}))
+        self.assertTrue(self.ask((5, "ci.yml", "completed", "cancelled"), (6, "windows.yml", "completed", "success")).cancel("c", {}))
+
+    def test_passed_is_both(self):
+        self.assertFalse(self.ask((5, "ci.yml", "completed", "success")).passed("c"))
+        self.assertTrue(self.ask((5, "ci.yml", "completed", "success"), (6, "windows.yml", "completed", "success")).passed("c"))
 
 
 class Decides(unittest.TestCase):

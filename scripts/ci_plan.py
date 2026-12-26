@@ -74,7 +74,7 @@ def jobs(some, most=4):
 
 def answer(needs, wanted):
     """What is wrong with these results: a part that was wanted must have passed, and only another may be skipped."""
-    wrong = [f"{job} is not among the results" for job in ["plan", *PARTS] if job not in needs]
+    wrong = [f"{job} is not among the results" for job in ["plan", "merge-queue", *PARTS] if job not in needs]
     for job, was in needs.items():
         left_out = wanted.get(PARTS.get(job)) == "false"
         if was["result"] != ("skipped" if left_out else "success"):

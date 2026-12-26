@@ -96,7 +96,7 @@ class Actions(unittest.TestCase):
 
 class Answer(unittest.TestCase):
     def answer(self, parts, **results):
-        needs = {"plan": {"result": "success"}} | {job: {"result": "success" if parts[part] else "skipped"} for job, part in ci_plan.PARTS.items()}
+        needs = {"plan": {"result": "success"}, "merge-queue": {"result": "success"}} | {job: {"result": "success" if parts[part] else "skipped"} for job, part in ci_plan.PARTS.items()}
         for job, result in results.items():
             needs[job.replace("_", "-")] = {"result": result}
         return ci_plan.answer(needs, {part: str(on).lower() for part, on in parts.items()})
@@ -109,18 +109,19 @@ class Answer(unittest.TestCase):
         for result in ("failure", "cancelled", "skipped"):
             self.assertEqual(len(self.answer(ALL, engine_tests=result)), 1, result)
         self.assertEqual(len(self.answer(APP_ONLY, desktop="skipped")), 1)
+        self.assertEqual(len(self.answer(NOTHING, merge_queue="failure")), 1)
 
     def test_no_when_the_plan_failed(self):
-        needs = {"plan": {"result": "failure"}} | {job: {"result": "skipped"} for job in ci_plan.PARTS}
+        needs = {"plan": {"result": "failure"}, "merge-queue": {"result": "success"}} | {job: {"result": "skipped"} for job in ci_plan.PARTS}
         self.assertEqual(len(ci_plan.answer(needs, {})), 1 + len(ci_plan.PARTS))
         self.assertTrue(ci_plan.answer({}, {}))
 
     def test_the_workflows_last_job_waits_for_every_other(self):
         text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         jobs = re.findall(r"^  ([\w-]+):$", text[text.index("\njobs:") :], re.M)
-        self.assertEqual(sorted(jobs), sorted(["plan", *ci_plan.PARTS, "passed"]))
+        self.assertEqual(sorted(jobs), sorted(["plan", "merge-queue", *ci_plan.PARTS, "passed"]))
         needs = re.search(r"needs: \[(.+)\]", text[text.index("\n  passed:") :])[1].split(", ")
-        self.assertEqual(sorted(needs), sorted(["plan", *ci_plan.PARTS]))
+        self.assertEqual(sorted(needs), sorted(["plan", "merge-queue", *ci_plan.PARTS]))
 
 
 class Shards(unittest.TestCase):
@@ -193,8 +194,16 @@ class Again(unittest.TestCase):
         # Where a person decides it is no yes, and still named. With nothing to decide it is one.
         done = subprocess.run([sys.executable, str(ROOT / "scripts/ci_again.py"), "list", str(self.folder), "--decide"], stdout=subprocess.PIPE, text=True)
         self.assertEqual((done.returncode, "::warning title=Passed on its second try::tomada::b y::z" in done.stdout), (1, True))
+        # What an earlier attempt named, somebody saw before starting the next. Another test is new to them.
+        kept = self.folder / "second.json"
+        attempt = lambda: subprocess.run([sys.executable, str(ROOT / "scripts/ci_again.py"), "list", str(self.folder / "target"), "--decide", "--named", str(kept), "--write", str(kept)], stdout=subprocess.DEVNULL).returncode
+        self.assertEqual((attempt(), attempt()), (1, 0))
+        chance.write_text('["tomada::other w"]')
+        self.assertEqual((attempt(), attempt()), (1, 0))
+        self.assertEqual(json.loads(kept.read_text()), ["tomada::b y::z", "tomada::other w"])
         chance.write_text("[]")
-        self.assertEqual(subprocess.run([sys.executable, str(ROOT / "scripts/ci_again.py"), "list", str(self.folder), "--decide"]).returncode, 0)
+        kept.unlink()
+        self.assertEqual((attempt(), kept.exists()), (0, False))
 
     def test_what_fails_twice_is_red(self):
         code, _, said = self.engine([("b", "y", False), ("c", "z", False)], [("b", "y", True), ("c", "z", False)])
@@ -219,13 +228,15 @@ class Again(unittest.TestCase):
         # One that only ran the second time was never in the first run.
         self.assertEqual(ci_shards.problems(tests, first[:1], again=[(tests[1], True, 1)]), ["never ran: tomada::b::y"])
 
-    def app(self, first, second, code=0):
+    def app(self, first, second, code=0, outside=0):
         report = lambda files: json.dumps({"testResults": [{"name": str(self.folder / f), "status": "failed" if not all(ok for _, ok in cases) or not cases else "passed", "assertionResults": [{"fullName": n, "status": "passed" if ok else "failed"} for n, ok in cases]} for f, cases in files.items()]})
         (self.folder / "first.json").write_text(report(first))
         (self.folder / "made.json").write_text(report(second))
+        (self.folder / "errors.json").write_text(str(outside)) if outside is not None else (self.folder / "errors.json").unlink()
+        (self.folder / "asked").unlink(missing_ok=True)
         again = [sys.executable, "-c", f"import pathlib,shutil,sys; pathlib.Path('asked').write_text(' '.join(a for a in sys.argv[1:] if not a.startswith('-'))); shutil.copy('made.json','again.json'); sys.exit({code})"]
         ours = [sys.executable, str(ROOT / "scripts/ci_again.py")]
-        done = subprocess.run([*ours, "app", "--results", "first.json", "--again", "again.json", "--", *again], cwd=self.folder, stdout=subprocess.PIPE, text=True)
+        done = subprocess.run([*ours, "app", "--results", "first.json", "--again", "again.json", "--outside", "errors.json", "--", *again], cwd=self.folder, stdout=subprocess.PIPE, text=True)
         counted = subprocess.run([*ours, "counted", "--results", "first.json", "--again", "again.json", "--least", "2"], cwd=self.folder, stdout=subprocess.PIPE, text=True)
         asked = self.folder / "asked"
         return done.returncode, asked.read_text() if asked.is_file() else None, counted.returncode
@@ -237,13 +248,19 @@ class Again(unittest.TestCase):
         # What passed before fails now, or an error outside of any test: not green.
         self.assertEqual(self.app(first, {"b.test.ts": [("two", True), ("three", False)]}, 1)[0], 1)
         self.assertEqual(self.app(first, {"b.test.ts": [("two", True), ("three", True)]}, 1)[0], 1)
-        self.assertEqual(self.app({"c.test.ts": []}, {"c.test.ts": [("four", True)]})[:2], (0, "c.test.ts"))
+        # A file that broke before its first test counts with the tests it has then.
+        self.assertEqual(self.app({"c.test.ts": []}, {"c.test.ts": [("four", True), ("five", True)]}), (0, "c.test.ts", 0))
+        self.assertEqual(self.app({"c.test.ts": []}, {"c.test.ts": []}, 1), (1, "c.test.ts", 1))
+        # An error outside any test in the first run, or nobody counted: no second try.
+        good = {"b.test.ts": [("two", True), ("three", True)]}
+        self.assertEqual(self.app(first, good, outside=1)[:2], (1, None))
+        self.assertEqual(self.app(first, good, outside=None)[:2], (1, None))
 
     def test_the_list_counts_runs(self):
         import ci_chance
-        note = lambda *tests: [{"title": "Passed on its second try", "message": t} for t in tests] + [{"title": "Other", "message": "x"}]
-        notes = {1: note("a", "b"), 2: note("a"), 3: []}
-        listed = ci_chance.found([{"id": 1}, {"id": 2}, {"id": 3}], lambda r: [{"name": "CI passed", "id": r["id"]}, {"name": "desktop", "id": 1}], lambda j: notes[j["id"]])
+        kept = lambda i, tests, repo=1, expired=False: {"id": i, "created_at": f"2026-12-{i:02}", "expired": expired, "tests": tests, "workflow_run": {"id": i, "repository_id": 1, "head_repository_id": repo}}
+        listed = ci_chance.found([kept(1, ["a", "b"]), kept(2, ["a"]), kept(3, ["c"], repo=2), kept(4, ["d"], expired=True)], lambda k: k["tests"])
+        self.assertEqual([k["id"] for k in listed[0][1]], [2, 1])
         self.assertEqual([(t, len(w)) for t, w in listed], [("a", 2), ("b", 1)])
 
 

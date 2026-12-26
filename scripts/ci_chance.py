@@ -4,45 +4,47 @@
     python3 scripts/ci_chance.py [--days 7]
 
 Each is a fault, of the test or of what it tests. Whoever works through the list mends it; there is no other way off it.
+CI keeps what it is made from for 30 days.
 """
-import argparse, collections, datetime, json, subprocess
-
-NOTE = "Passed on its second try"
+import argparse, collections, datetime, io, json, subprocess, zipfile
 
 
 def gh(path):
-    return json.loads(subprocess.run(["gh", "api", path], check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8").stdout)
+    return subprocess.run(["gh", "api", path], check=True, stdout=subprocess.PIPE).stdout
 
 
-def found(runs, jobs, notes):
-    """Of each test the runs it needed a second try in, the newest first."""
+def found(kept, tests):
+    """Of each test the runs it needed a second try in, the newest first. `kept`: what the runs kept (`second-tries` in ci.yml)."""
     out = collections.defaultdict(list)
-    for run in runs:
-        for job in jobs(run):
-            # The last job has the notes of all the others.
-            if job["name"] == "CI passed":
-                for note in notes(job):
-                    if note.get("title") == NOTE:
-                        out[note["message"]].append(run)
+    for one in sorted(kept, key=lambda k: k["created_at"], reverse=True):
+        run = one["workflow_run"]
+        # A stranger's pull request could write what it likes.
+        if run["head_repository_id"] == run["repository_id"] and not one["expired"]:
+            for test in tests(one):
+                out[test].append(one)
     return sorted(out.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+
+
+def inside(one):
+    with zipfile.ZipFile(io.BytesIO(gh(f"repos/{{owner}}/{{repo}}/actions/artifacts/{one['id']}/zip"))) as kept:
+        return json.loads(kept.read("second-tries.json"))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--days", type=int, default=7)
-    since = datetime.date.today() - datetime.timedelta(days=parser.parse_args().days)
-    runs, page = [], 1
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=parser.parse_args().days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    kept, page = [], 1
     while True:
-        more = [r for r in gh(f"repos/{{owner}}/{{repo}}/actions/workflows/ci.yml/runs?status=completed&created=>={since}&per_page=100&page={page}")["workflow_runs"]]
-        # A stranger's pull request could write what it likes.
-        runs += [r for r in more if r["event"] != "pull_request" and r["conclusion"] != "cancelled"]
+        more = json.loads(gh(f"repos/{{owner}}/{{repo}}/actions/artifacts?name=second-tries&per_page=100&page={page}"))["artifacts"]
+        kept += [one for one in more if one["created_at"] >= since]
         if len(more) < 100:
             break
         page += 1
-    list_ = found(runs, lambda r: gh(f"repos/{{owner}}/{{repo}}/actions/runs/{r['id']}/jobs?per_page=100")["jobs"], lambda j: gh(f"repos/{{owner}}/{{repo}}/check-runs/{j['id']}/annotations?per_page=50"))
-    print(f"{len(runs)} runs since {since}, {len(list_)} tests that failed by chance")
+    list_ = found(kept, inside)
+    print(f"since {since[:10]}: {len(list_)} tests that failed by chance")
     for test, where in list_:
-        print(f"{len(where):4}  {test}\n      last {where[0]['created_at'][:10]}: {where[0]['html_url']}")
+        print(f"{len(where):4}  {test}\n      last {where[0]['created_at'][:10]}: run {where[0]['workflow_run']['id']} on {where[0]['workflow_run']['head_branch']}")
 
 
 if __name__ == "__main__":
