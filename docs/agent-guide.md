@@ -340,7 +340,7 @@ render_sheet {"project":"film.toma","frames":[6,18,63,99,108]}
 
 - **The formula** has `x`, numbers, pi, e, + - * / ^, brackets, sin, cos, tan, asin, acos, atan, exp, ln, log, sqrt and abs. Where it has no value the curve has a gap.
 - **What it takes:** `x` from where to where, such as `["-pi","pi"]` (at first 0 to 2 pi); `range`, the lowest and highest value shown; `start` and `duration`, and `draw`, the seconds the curve takes; the axes come in the second before it. `frame` with `x`, `y`, `width`, `height` is where the axes lie; `color` is the curve's, `ink` that of axes and words: dark on a light film.
-- **Changing it:** the same `group` with only what changes. The rest stays as it was, layers of your own in the group too. What you changed on its layers by hand is made anew.
+- **Changing it:** the same `group` with only what changes. The rest stays as it was, also where you moved the group to, and layers of your own in it. What you changed on its layers by hand is made anew.
 - **Move, fade or hide** all of it with `set_group`.
 - **Words beside it** are layers of your own, `add_text`: 0 to 1 s for the axes, then with the curve.
 

@@ -18,10 +18,14 @@ The first makes a graph that draws itself, the second changes its formula and no
 | `draw` | seconds the curve takes. The axes come in the second before | 5 |
 | `color`, `ink` | of the curve; of the axes and words | `#4cc9f0`, white |
 
-**A formula** has `x`, numbers, `pi`, `e`, `+ - * / ^`, brackets and sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, exp, ln, log (to 10), sqrt and abs. `2x` and `(x+1)(x-1)` multiply. It is at most 500 characters and is worked out once, at 481 places, when it is asked for. Nothing is worked out while a frame is drawn.
+**A formula** has `x`, numbers (`1e-3` too), `pi`, `e`, `+ - * / ^`, brackets and sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, exp, ln, log (to 10), sqrt and abs. `2x` and `(x+1)(x-1)` multiply. It is at most 500 characters. It is worked out once, when it is asked for, and more closely where the curve bends, ends or tears: nothing is worked out while a frame is drawn. Above the axes it stands as a person writes it, on one line: `x²`, `e^(−x²)`, `√x`, `2 · 3 · x`.
 
-**It becomes ordinary layers**, called after the group: `wave-axes`, `wave-x0` and on, `wave-y0` and on, `wave-curve`, `wave-formula`, `wave-point`, `wave-value`. The point goes evenly to the right, and the curve is drawn as far as it is. Asked again, those layers are made anew in the same place of the order, so what was changed on them by hand goes; other layers in the group stay. What the graph was asked with is kept in the file of its curve.
+**It becomes ordinary layers** in the group: `wave-axes`, `wave-x0` and on, `wave-y0` and on, `wave-curve`, `wave-formula`, `wave-point`, `wave-value`. The point goes evenly to the right with a key for each frame, and the curve is drawn as far as it is.
 
-**Gaps:** where the formula has no value, or one outside `range`, nothing is drawn, and the point and its value are away. From one side of a pole to the other there is no line. A formula that grows past all bounds needs `range`.
+**Asked again**, those layers are made anew, each in its place of the order. The graph stays where its group was moved to, in time and on the canvas, keeps the length it was trimmed to, and is found under a new name of the group too. A layer that was hidden, put below a track or blended stays so. What else was changed on those layers by hand goes; other layers in the group stay. What the graph was asked with is kept in the file of its curve.
 
-Not yet: fractions and roots set as in print, several curves in one graph, a start that hangs on a moment.
+**Gaps:** where the formula has no value, or one outside `range`, nothing is drawn, and the point and its value are away. From one side of a pole or a jump to the other there is no line. A formula that grows past all bounds needs `range`, and one that goes up and down thousands of times a shorter `x`.
+
+Limits: `x` and `range` within ±1,000,000,000. `draw` ends while the graph is there. Left out, it is 5 s, or as long as `duration` leaves.
+
+Not yet: fractions and roots set as in print, several curves in one graph, a start that hangs on a moment, going back to a range found by itself once one was given.

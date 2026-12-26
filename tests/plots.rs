@@ -105,7 +105,7 @@ fn a_change_needs_only_what_changes() {
     assert_eq!(ids(&before), ids(&after), "the same layers at the same times, and the other one stays");
     assert_eq!(b.layer("g-formula")["text"], "y = sin(2x)");
     let keys = b.layer("g-value")["keyframes"].to_string();
-    assert!(keys.contains("\"1/2\""), "twice as soon at the top");
+    assert!(keys.contains("\"at\":\"1/2\""), "twice as soon at the top");
     let whole = b.frame(65);
     b.head = b.call("edit_undo", json!({ "expected_revision": b.head })).unwrap()["revision"].as_i64().unwrap();
     assert_eq!(b.layers(), before);
@@ -142,10 +142,90 @@ fn what_is_no_formula_is_refused() {
         (json!({ "y": "x", "x": [3, 1] }), "from the smaller to the larger"),
         (json!({ "y": "x", "x": [0, "x"] }), "no x in it"),
         (json!({ "y": "x", "range": [50, 60] }), "nothing of"),
+        (json!({ "y": "x", "x": [1, 1] }), "apart at least"),
         (json!({ "y": "x", "color": "blue" }), "no colour"),
     ] {
         let e = b.plot(op.clone()).unwrap_err();
         assert!(e.code == Code::InvalidOp && e.message.contains(says), "{op}: {e}");
     }
     assert!(b.layers().is_empty());
+}
+
+/// The middle of the pixels of the point, which is orange.
+fn dot(pixels: &[u8]) -> Option<(f64, f64)> {
+    let all: Vec<(usize, usize)> = (0..W * 540).filter(|i| pixels[3 * i..][..3] == [0xff, 0x5a, 0x36]).map(|i| (i % W, i / W)).collect();
+    let n = all.len() as f64;
+    (n > 20.0).then(|| (all.iter().map(|p| p.0 as f64).sum::<f64>() / n, all.iter().map(|p| p.1 as f64).sum::<f64>() / n))
+}
+
+#[test]
+fn the_point_is_on_the_curve_in_every_frame() {
+    let mut b = Board::new("tip");
+    b.plot(json!({ "y": "sin(20*x)", "frame": frame(), "draw": 3, "duration": 5 })).unwrap();
+    for k in 11..40 {
+        let (x, y) = dot(&b.frame(k)).unwrap_or_else(|| panic!("frame {k}"));
+        let at = ((k - 10) as f64 / 30.0).min(1.0);
+        let want = (100.0 + 800.0 * at, 250.0 - 150.0 * (20.0 * at * 2.0 * std::f64::consts::PI).sin());
+        assert!((x - want.0).abs() < 1.5 && (y - want.1).abs() < 1.5, "frame {k}: {x} {y}, not {want:?}");
+    }
+    // A wave of twenty rounds is drawn in one line, as far as the point and no farther.
+    let half = b.frame(25);
+    assert!((110..490).all(|x| blue(&half, x) > 0) && (512..890).all(|x| blue(&half, x) == 0));
+}
+
+#[test]
+fn a_graph_that_was_moved_stays_where_it_is() {
+    let mut b = Board::new("moved");
+    b.plot(json!({ "y": "sin(x)", "frame": frame(), "draw": 2, "duration": 4 })).unwrap();
+    let edit = |b: &mut Board, ops: Value| b.head = b.call("edit_apply", json!({ "expected_revision": b.head, "ops": ops })).unwrap_or_else(|e| panic!("{e}"))["revision"].as_i64().unwrap();
+    edit(&mut b, json!([{ "op": "move_group", "group": "g", "by": 2 }, { "op": "move_group", "group": "g", "dx": 40, "dy": -20 }]));
+    let places = |b: &mut Board| b.layers().iter().filter(|l| !l["id"].as_str().unwrap().starts_with("g-y")).map(|l| (l["id"].clone(), l["start"].clone(), l["duration"].clone())).collect::<Vec<_>>();
+    let was = places(&mut b);
+    b.plot(json!({ "y": "cos(x)" })).unwrap();
+    assert_eq!(places(&mut b), was);
+    // The first point of a cosine is at the top, and the frame has gone along.
+    let (x, y) = dot(&b.frame(30)).unwrap();
+    assert!((x - 140.0).abs() < 1.5 && (y - 80.0).abs() < 1.5, "{x} {y}");
+    // And once more, for what it was asked with is where it is now.
+    b.plot(json!({ "color": "#ff00ff" })).unwrap();
+    assert_eq!(places(&mut b), was);
+    // Under another name it is the same graph.
+    edit(&mut b, json!([{ "op": "rename_group", "group": "g", "to": "card/intro" }]));
+    b.head = b.call("edit_apply", json!({ "expected_revision": b.head, "ops": [{ "op": "set_plot", "group": "card/intro", "y": "x" }] })).unwrap()["revision"].as_i64().unwrap();
+    assert_eq!((places(&mut b), b.layer("g-formula")["text"].clone()), (was, json!("y = x")));
+}
+
+#[test]
+fn what_lies_between_its_layers_stays_there() {
+    let mut b = Board::new("order");
+    b.plot(json!({ "y": "x", "x": [0, 4], "draw": 2, "duration": 4 })).unwrap();
+    let names = |b: &mut Board| b.layers().iter().map(|l| l["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let at = names(&mut b).iter().position(|n| n == "g-curve").unwrap();
+    b.head = b.call("edit_apply", json!({ "expected_revision": b.head, "ops": [{ "op": "add_vector", "id": "mine", "index": at, "path": "M0 0H50V50H0Z", "fill": "#ff0000" }, { "op": "set_layer", "layer": "g-value", "hidden": true }] })).unwrap()["revision"].as_i64().unwrap();
+    let was = names(&mut b);
+    b.plot(json!({ "y": "x^2-1" })).unwrap();
+    let now = names(&mut b);
+    let mine = |all: &[String]| (all.iter().position(|n| n == "mine").unwrap(), all.iter().position(|n| n == "g-curve").unwrap(), all.iter().position(|n| n == "g-axes").unwrap());
+    let ((m, c, a), (m0, c0, a0)) = (mine(&now), mine(&was));
+    assert!(a < m && m + 1 == c && a0 < m0 && m0 + 1 == c0, "{was:?} {now:?}");
+    assert_eq!(b.layer("g-value")["hidden"], true);
+}
+
+#[test]
+fn any_length_of_a_film_will_do() {
+    let mut b = Board::new("lengths");
+    for (start, draw, duration) in [("1001/30000", "121121/24000", "20"), ("0", "101101/30000", "20"), ("1/7", "22/7", "20"), ("0", "1/50", "2")] {
+        b.plot(json!({ "y": "sin(x)", "start": start, "draw": draw, "duration": duration })).unwrap_or_else(|e| panic!("{draw}: {e}"));
+        b.frame(15);
+    }
+    // One longer than the graph is there is no graph that anybody sees whole.
+    let e = b.plot(json!({ "draw": 5, "duration": 3 })).unwrap_err();
+    assert!(e.message.contains("shorter draw"), "{e}");
+    // A very large number is asked about, and the engine goes on.
+    for y in ["10^17", "exp(50)", "1/x"] {
+        let e = b.plot(json!({ "y": y, "x": [-4, 4] })).unwrap_err();
+        assert!(e.message.contains("say with range"), "{y}: {e}");
+    }
+    b.plot(json!({ "y": "e^x", "x": [0, 2] })).unwrap();
+    assert_eq!(b.layer("g-formula")["text"], "y = e^x");
 }
