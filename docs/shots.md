@@ -34,7 +34,7 @@ It comes as [Baku](https://github.com/anomalyco/baku) 0.7.5, Blender 5.3 for age
 | Mac with Apple silicon | 203 MB |
 | Linux x64 | 343 MB, and it needs `zstd`, X11 and OpenGL libraries |
 
-It draws on the processor. A 2-second shot at 960 by 540 took 1.5 to 6 minutes on small machines, one frame at 1920 by 1080 up to a minute.
+For now shot_make works on Windows and Linux. On macOS it says it is not available yet; a shot made on another computer still plays and exports here. It draws on the processor. A 2-second shot at 960 by 540 took 1.5 to 6 minutes on small machines, one frame at 1920 by 1080 up to a minute.
 
 ## A script is a program
 

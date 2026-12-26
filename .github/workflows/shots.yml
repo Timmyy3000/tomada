@@ -36,6 +36,14 @@ jobs:
         uses: ./.github/actions/media-tools
       - if: runner.os == 'macOS'
         uses: ./.github/actions/ffmpeg-pinned
+      - if: runner.os == 'macOS'
+        name: The system sandbox profiles shot_make's walls build on
+        run: |
+          for f in /System/Library/Sandbox/Profiles/bsd.sb /System/Library/Sandbox/Profiles/system.sb; do
+            echo "===== $f ====="; cat "$f" 2>/dev/null || echo "(not readable)"
+          done
+          echo "===== mach-lookup, process-exec and file-read in every profile ====="
+          grep -rnE "mach-lookup|global-name|process-exec|file-read|file-write" /System/Library/Sandbox/Profiles/ 2>/dev/null | head -120
       - if: runner.os == 'Windows'
         run: choco install ffmpeg --version 9.0.2 -y --no-progress || choco install ffmpeg -y --no-progress
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1, 2026-12-10

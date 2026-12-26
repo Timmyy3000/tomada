@@ -243,6 +243,9 @@ mod system {
         (Say::Unknown, &[435]),
         // chmod, fchmod, fchmodat, fchmodat2, chown, fchown, lchown, fchownat, utime, utimes, futimesat, utimensat
         (Say::Pretend, &[90, 91, 268, 452, 92, 93, 94, 260, 132, 235, 261, 280]),
+        // setpriority, ioprio_set, sched_setparam, sched_setscheduler, sched_setaffinity, sched_setattr: these take
+        // another program's number and would slow it. Pretended, since Blender's own threads may set their own.
+        (Say::Pretend, &[141, 251, 142, 144, 203, 314]),
         // setxattr, lsetxattr, fsetxattr, setxattrat, removexattr, lremovexattr, fremovexattr, removexattrat
         (Say::Pretend, &[188, 189, 190, 463, 197, 198, 199, 466]),
     ];
@@ -453,8 +456,11 @@ mod system {
     use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile};
     use windows_sys::Win32::Security::{FreeSid, PSID, SECURITY_CAPABILITIES};
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+        JobObjectBasicUIRestrictions, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_GLOBALATOMS,
+        JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+        JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     };
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
@@ -683,7 +689,13 @@ mod system {
             limits.BasicLimitInformation.ActiveProcessLimit = 1;
             limits.JobMemoryLimit = order.memory as usize;
             let set = SetInformationJobObject(job.as_raw_handle() as HANDLE, JobObjectExtendedLimitInformation, &limits as *const _ as _, std::mem::size_of_val(&limits) as u32);
-            if set == 0 || AssignProcessToJobObject(job.as_raw_handle() as HANDLE, made.hProcess) == 0 {
+            // The clipboard, other windows' handles, the desktop, atoms shared between programs, and the system's own
+            // settings: the AppContainer may not keep a script off these on its own.
+            let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+                UIRestrictionsClass: JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_WRITECLIPBOARD | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS | JOB_OBJECT_UILIMIT_GLOBALATOMS | JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_EXITWINDOWS,
+            };
+            let set_ui = SetInformationJobObject(job.as_raw_handle() as HANDLE, JobObjectBasicUIRestrictions, &ui as *const _ as _, std::mem::size_of_val(&ui) as u32);
+            if set == 0 || set_ui == 0 || AssignProcessToJobObject(job.as_raw_handle() as HANDLE, made.hProcess) == 0 {
                 return Err(refused("its job"));
             }
             if ResumeThread(thread.as_raw_handle() as HANDLE) == u32::MAX {

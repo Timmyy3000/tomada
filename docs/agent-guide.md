@@ -333,14 +333,14 @@ render_sheet {"project":"film.toma","moments":"all"}
 
 ## 3D shots
 
-`shot_make` runs a script in Blender, shut in on this computer, and links the result: a video with a clear background, for `add_clip` like any other.
+`shot_make` runs a script in Blender, shut in on this machine, and links a video with a clear background, for `add_clip` like any other.
 
 1. **The first time it's refused** with the size of a download and a phrase. Ask the person, and tell them what the refusal says of size, licence and speed. If they agree, repeat the call with the phrase as `download`. Never agree for them.
-2. **Make a `preview` first** and look at `sheet`. A quarter of the canvas, seconds of work.
-3. **Then `half` or `final`.** They run on the processor and are slow. One that would take longer than `minutes` (default 5) is refused after its first frame, with about how long all of it takes: tell the person before you give it more.
-4. **To change it,** call again with the same `name` and only the new `settings`. You get another file, and the old one stays. `replace_media` puts the new one in the clip: trims, effects and all else stay.
+2. **Make a `preview` first** and look at `sheet`: a quarter of the canvas, seconds of work.
+3. **Then `half` or `final`.** On the processor, so slow. One over `minutes` (default 5) is refused after its first frame, with about how long all of it takes: tell the person before giving more.
+4. **To change it,** call again with the same `name` and only the new `settings`. You get another file; `replace_media` puts it in the clip, all else staying.
 
-**The script** is JavaScript with Blender's own names: `D` is bpy.data, `C` is bpy.context, `bpy.ops` works. Keyword arguments are one object. There is no Python, no `require`, no file and no network; bring no pictures. The scene is empty. You make objects, materials, lights and a camera, and set `C.scene.camera`. Read everything that may change from `params`: your `settings`, and `frames`, `fps`, `seconds`, `width`, `height`. Frames count from 0 to `params.frames - 1`. Blender draws them with Cycles.
+**The script** is JavaScript with Blender's names: `D` is bpy.data, `C` is bpy.context, `bpy.ops` works, keyword arguments are one object. No Python, `require`, file or network; bring no pictures. The scene is empty: make objects, materials, lights and a camera, and set `C.scene.camera`. Read what may change from `params`: your `settings`, and `frames`, `fps`, `seconds`, `width`, `height`. Frames are 0 to `params.frames - 1`, drawn with Cycles.
 
 ```
 shot_make {"project":"film.toma","name":"cup","seconds":2,"settings":{"colour":[0.8,0.05,0.03]},"script":"
@@ -360,9 +360,9 @@ shot_make {"project":"film.toma","name":"cup","settings":{"colour":[0.02,0.12,0.
 
 **Good to know**
 - Colours are linear, 0 to 1, not `#rrggbb`.
-- Film, sheet, script and settings are in `shots` beside the project. `project_export` takes the film along if a clip uses it, not its script and settings: copy the `shots` folder too, or the shot can't be changed there.
+- Film, sheet, script and settings are in `shots` beside the project. `project_export` takes the film if a clip uses it, not its script and settings: copy the `shots` folder too, or it can't be changed there.
 - A film from the person's own Blender, or any program, is as good: `media_import`, then `add_clip` or `replace_media`. Write each version to a new file.
-- A shot plays and exports on every computer. Only making one needs Blender.
+- A shot plays and exports on every computer. Only making one needs Blender, on Windows or Linux for now; on a Mac shot_make says it is not available yet.
 
 ## Sound and loudness
 

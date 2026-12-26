@@ -73,6 +73,17 @@ fn left_over() -> Vec<String> {
 }
 
 #[test]
+fn macos_says_it_is_not_available_yet() {
+    if tomada::shots_available() {
+        return;
+    }
+    let root = Root::new("off");
+    let mut ws = root.workspace(320, 180);
+    let e = ws.shot_make(P, &order("cup", SCENE)).unwrap_err();
+    assert!(e.code == Code::Unsupported && e.message.contains("not available on macOS yet"), "{e}");
+}
+
+#[test]
 fn what_cannot_be_is_refused_before_anything_runs() {
     let root = Root::new("refused");
     let mut ws = root.workspace(320, 180);
@@ -116,6 +127,9 @@ fn a_linked_folder_is_not_written_to() {
 #[test]
 #[ignore = "downloads Blender"]
 fn the_guides_cup_is_made_and_made_blue() {
+    if !tomada::shots_available() {
+        return;
+    }
     let root = Root::new("cup");
     let mut ws = root.workspace(640, 360);
     let (script, settings) = example();
@@ -166,6 +180,9 @@ fn the_guides_cup_is_made_and_made_blue() {
 #[test]
 #[ignore = "downloads Blender"]
 fn a_script_gets_out_nowhere() {
+    if !tomada::shots_available() {
+        return;
+    }
     let root = Root::new("nosy");
     let mut ws = root.workspace(320, 180);
     let outside = Root::new("outside");
@@ -207,6 +224,9 @@ if (through.length) throw new Error('GOT OUT: ' + through.join(' '));"
 #[test]
 #[ignore = "downloads Blender"]
 fn it_keeps_to_its_time_and_stops_when_told() {
+    if !tomada::shots_available() {
+        return;
+    }
     let root = Root::new("time");
     let mut ws = root.workspace(1920, 1080);
     // Said after one frame, not after a long wait for nothing. Half quality, and two minutes, so one frame fits on a slow
@@ -244,6 +264,9 @@ fn it_keeps_to_its_time_and_stops_when_told() {
 #[test]
 #[ignore = "downloads Blender"]
 fn it_keeps_to_its_memory() {
+    if !tomada::shots_available() {
+        return;
+    }
     let root = Root::new("memory");
     let mut ws = root.workspace(320, 180);
     std::env::set_var("TOMADA_SHOT_MEMORY", "900000000");
