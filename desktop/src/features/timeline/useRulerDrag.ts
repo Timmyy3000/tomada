@@ -1,4 +1,4 @@
-import { useState, type Dispatch, type PointerEvent as ReactPointerEvent, type SetStateAction } from "react";
+import { useRef, useState, type Dispatch, type PointerEvent as ReactPointerEvent, type SetStateAction } from "react";
 import type { StoreApi } from "zustand";
 import { freeAt } from "../../domain/moments";
 import type { Frames } from "../../domain/types";
@@ -24,6 +24,8 @@ export function useRulerDrag(api: StoreApi<EditorStore>, fps: number, frameAtCli
     api.getState().seek(f);
   };
 
+  /** A name was let go and isn’t saved yet: the ruler shows it where the project doesn’t have it. */
+  const saving = useRef(false);
   /** The names of a time in the hand, with what hangs on them. A press alone goes to that time. */
   const moveNames = (e: ReactPointerEvent, ids: string[], start: Frames) => {
     const { id: project } = api.getState().project!;
@@ -47,7 +49,11 @@ export function useRulerDrag(api: StoreApi<EditorStore>, fps: number, frameAtCli
         const left: Drag = { ...now, snap: null, let: true };
         setDrag(left);
         const name = ids.join(" and ");
-        void api.getState().edit({ type: "moveMoments", ids, at: now.at }, moveLabel([name], now.by, fps), `Move ${name}`, project).finally(() => setDrag((d) => (d === left ? null : d)));
+        saving.current = true;
+        void api.getState().edit({ type: "moveMoments", ids, at: now.at }, moveLabel([name], now.by, fps), `Move ${name}`, project).finally(() => {
+          saving.current = false;
+          setDrag((d) => (d === left ? null : d));
+        });
       },
       () => setDrag(null),
     );
@@ -98,6 +104,7 @@ export function useRulerDrag(api: StoreApi<EditorStore>, fps: number, frameAtCli
     setRange(null);
     // On a moment's name it goes to that time exactly, which can be far from the pointer: only a real drag goes on from there.
     const named = (e.target as Element).closest<HTMLElement>("[data-moment]")?.dataset.at;
+    if (named !== undefined && saving.current) return;
     const free = named === undefined ? [] : freeAt(api.getState().project?.sequence.moments, Number(named));
     if (free.length && !api.getState().unsupported("moveMoments")) return moveNames(e, free, Number(named));
     const from = e.clientX;

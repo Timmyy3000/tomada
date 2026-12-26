@@ -1126,6 +1126,19 @@ it("moves a moment that follows nothing by hand, with what starts on it, and non
   fireEvent.pointerMove(window, { clientX: 500 });
   await act(async () => void fireEvent.pointerUp(window));
   expect(edit.mock.calls).toEqual([[{ type: "moveMoments", ids: ["boom"], at: expect.any(Number) }, expect.stringMatching(/^Moved boom .* later$/), "Move boom", "p-walkthrough"]]);
+  // Until it is saved a second grab does nothing: the project has it elsewhere still.
+  let saved = (_: boolean) => {};
+  edit.mockReturnValueOnce(new Promise((r) => (saved = r)));
+  const drag = () => {
+    fireEvent.pointerDown(mark("boom"), { button: 0, clientX: 300 });
+    fireEvent.pointerMove(window, { clientX: 500 });
+    fireEvent.pointerUp(window);
+  };
+  drag();
+  drag();
+  expect(edit).toHaveBeenCalledTimes(2);
+  expect(store.getState().frame).toBe(was.frame);
+  await act(async () => saved(true));
   // A press goes to it, and one that follows a word stays with that.
   fireEvent.pointerDown(mark("boom"), { button: 0, clientX: 300 });
   fireEvent.pointerUp(window);
@@ -1133,7 +1146,7 @@ it("moves a moment that follows nothing by hand, with what starts on it, and non
   fireEvent.pointerDown(mark("sale"), { button: 0, clientX: 300 });
   fireEvent.pointerMove(window, { clientX: 500 });
   fireEvent.pointerUp(window);
-  expect(edit).toHaveBeenCalledTimes(1);
+  expect(edit).toHaveBeenCalledTimes(2);
 });
 
 it("says which clip a label sticks to, and selects it", async () => {

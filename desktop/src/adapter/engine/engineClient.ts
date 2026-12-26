@@ -1621,6 +1621,8 @@ export class EngineClient implements TomadaClient {
     w.media = [];
     // Revisions only grow (an undo adds one), so a notice at or below head is already applied.
     if (notice && notice.revision > p.head) {
+      // ponytail: an engine without "moments" in `sections` changes them without a word. This line can go once none is in use.
+      if ((p.state.moments as unknown[] | undefined)?.length) return null;
       const d = await this.mcp.callTool<TimelineDiff>("timeline_diff", { project: p.rel, from_revision: p.head, to_revision: notice.revision });
       if (d.reset || d.sections.length > 0) return null;
       const changed = new Map(d.clips.changed.map((c) => [c.id, c]));

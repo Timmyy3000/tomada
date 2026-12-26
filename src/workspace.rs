@@ -2073,6 +2073,9 @@ fn diff(from: i64, to: i64, state_hash: String, before: &State, after: &State) -
     if before.layer_groups != after.layer_groups {
         sections.push("layer_groups".to_string());
     }
+    if before.moments != after.moments {
+        sections.push("moments".to_string());
+    }
     let settings = |t: &Option<Timeline>| t.as_ref().map(|t| (t.frame_rate, t.audio_rate, t.master_gain_db, t.target_duration));
     if settings(&before.timeline) != settings(&after.timeline) {
         sections.push("timeline".to_string());

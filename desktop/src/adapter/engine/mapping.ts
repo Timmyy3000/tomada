@@ -1298,6 +1298,12 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       return op.ids.map((id) => ({ op: "remove_layer" as const, id }));
 
     case "moveMoments":
+      // Looked at again: an agent may have changed it while it was in the hand, and set_moment replaces what it follows, or makes one anew.
+      for (const id of op.ids) {
+        const m = ctx.seq.moments?.find((x) => x.id === id);
+        if (!m) throw invalid(`“${id}” isn’t in the project any more.`);
+        if (m.follows) throw invalid(`“${id}” follows ${m.follows} now, so it stays there.`);
+      }
       return op.ids.map((id) => ({ op: "set_moment" as const, id, at: at(op.at) }));
 
     case "layerState": {
