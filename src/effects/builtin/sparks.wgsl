@@ -16,6 +16,7 @@
     { "name": "spread", "type": "number", "label": "Spread", "unit": "degrees: 360 is to all sides", "min": 0, "max": 360, "default": 360 },
     { "name": "gravity", "type": "number", "label": "Gravity", "unit": "heights a second, each second; below 0 they rise", "min": -5, "max": 5, "default": 0.9 },
     { "name": "life", "type": "number", "label": "Life", "unit": "seconds the longest one glows", "min": 0.1, "max": 10, "default": 1.6 },
+    { "name": "heat", "type": "number", "label": "Heat", "unit": "how white they are at first; 0 is their own colour", "min": 0, "max": 1, "default": 0.35 },
     { "name": "thickness", "type": "number", "label": "Thickness", "unit": "thousandths of the picture's height", "min": 0.5, "max": 20, "default": 5 }
   ]
 }
@@ -67,12 +68,12 @@ fn effect(uv: vec2f) -> vec4f {
         }
         let core = 1.0 - smoothstep(0.35 * wide, 0.5 * wide + pixel, away);
         let halo = 0.35 * exp(-away * away / (4.0 * wide * wide));
-        // White hot at first, then in its colour. It flickers as it goes out.
-        let hot = mix(params.color, vec3f(1.0), 0.75 * (1.0 - age) * (1.0 - age));
+        // White hot at first, as far as asked for, then in its colour. It flickers as it goes out.
+        let hot = mix(params.color, vec3f(1.0), params.heat * (1.0 - age) * (1.0 - age));
         let flicker = 1.0 - 0.6 * age * random(vec2f(f32(i) + 300.0, floor(time * 30.0)));
         light += (hot * core + params.color * halo) * (1.0 - age * age) * flicker;
     }
-    light = vec3f(1.0) - exp(-3.0 * light);
-    let a = max(light.r, max(light.g, light.b));
-    return vec4f(light / max(a, 0.0001), a);
+    // Brighter to the eye without growing pale: all three by the same.
+    let most = max(light.r, max(light.g, light.b));
+    return vec4f(light / max(most, 0.0001), 1.0 - exp(-3.0 * most));
 }
