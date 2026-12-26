@@ -7,6 +7,7 @@ import { sequenceDuration } from "../../domain/edits";
 import type { SmallWindow } from "../../adapter/host/smallWindow";
 import { useEditor, useEditorApi } from "../../state/store";
 import { installInputModality } from "../../app/inputModality";
+import { Button } from "../../components/Button";
 import { CaptionOverlay } from "../captions/CaptionOverlay";
 import { setMirror } from "../../live/mirror";
 import { backToEditor, closePreview, usePreview, type Says } from "./store";
@@ -49,12 +50,6 @@ function Nothing({ small, says }: { small: SmallWindow; says: Says }) {
   );
 }
 
-const OpenEditor = () => (
-  <button type="button" className={styles.pill} onClick={backToEditor}>
-    Open editor
-  </button>
-);
-
 /** `toEditor`: the editor is the only way on, so its button stands here, seen without pointing. */
 const Saying = ({ says, toEditor }: { says: Says; toEditor?: boolean }) => (
   <div className={styles.says} data-to-editor={toEditor || undefined}>
@@ -62,13 +57,19 @@ const Saying = ({ says, toEditor }: { says: Says; toEditor?: boolean }) => (
       <strong>{says.title}</strong>
       <span>{says.text}</span>
     </div>
-    {toEditor && <OpenEditor />}
+    {toEditor && <Button onClick={backToEditor}>Open editor</Button>}
   </div>
 );
 
 const Top = ({ bare }: { bare?: boolean }) => (
   <div className={styles.top}>
-    {bare ? <span /> : <OpenEditor />}
+    {bare ? (
+      <span />
+    ) : (
+      <button type="button" className={styles.pill} onClick={backToEditor}>
+        Open editor
+      </button>
+    )}
     <button type="button" className={styles.pill} data-square aria-label="Close the preview" title="Close the preview" onClick={closePreview}>
       <X size={15} aria-hidden />
     </button>
