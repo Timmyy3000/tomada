@@ -238,7 +238,7 @@ impl Workspace {
             told.push("What is round the point repeats evenly near it, as a fence or stripes do, so it may have jumped to the next one: look at frames, or take a point beside it".into());
         }
         told.push("The keys stay as they are when the clip or the layer's start is later moved, or the clip is trimmed, sped up or framed anew. Then clear_keyframes of position, put the layer where it belongs, and send follow again".into());
-        let set = Op::SetKeyframes { clip: None, layer: Some(id.clone()), property: Animated::Position, effect: None, param: None, keys };
+        let set = Op::SetKeyframes { clip: None, layer: Some(id.clone()), property: Animated::Position, effect: None, param: None, keys, part: None, repeat: None };
         Ok((set, told.join(". ")))
     }
 }
