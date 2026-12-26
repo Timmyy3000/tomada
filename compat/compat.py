@@ -73,6 +73,16 @@ def replaced(e, f):
     e.edit(f, {"op": "replace_media", "clip": "one", "media": take})
 
 
+SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 300"><g id="arm"><path id="hand" fill="#c33" d="M140 130L190 130L190 150L140 150Z"/></g><path fill="#36c" d="M60 60L140 60L140 220L60 220Z"/></svg>'
+CUE = {"op": "add_cue", "id": "c1", "start": 1, "end": 3, "text": "Welcome back"}
+
+
+def figure(e, f, *more):
+    open(WORK + "/pip.svg", "w").write(SVG)
+    h = e.call("asset_import", f, path="pip.svg", kind="svg")["hash"]
+    e.edit(f, {"op": "add_vector", "id": "pip", "svg": h, "x": 200, "y": 40, "start": 0, "duration": 5}, *more)
+
+
 # name: what is done to a film that has the clip `one`. What is expected of the older Tomada: False, it refuses.
 CASES = {
     "nothing new": (True, lambda e, f: e.edit(f, LABEL)),
@@ -80,6 +90,13 @@ CASES = {
     "moment": (False, lambda e, f: (e.edit(f, {"op": "set_moment", "id": "boom", "at": 2}), e.edit(f, dict(LABEL, start={"moment": "boom"}, duration=1)))),
     "blend": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "set_layer", "layer": "label", "blend": "add"}))),
     "follow": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "set_layer", "layer": "label", "follow": {"clip": "one", "x": 200, "y": 150, "at": 1}}))),
+    "3D scene": (False, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "thing", "scene": {"parts": {"ball": {"shape": "ball", "size": [1, 1, 1], "color": "#cc3322"}}}}, {"op": "set_layer", "layer": "thing", "start": 0, "duration": 5})),
+    "drawing without joints": (True, figure),
+    "character": (False, lambda e, f: figure(e, f, {"op": "set_figure", "layer": "pip", "parts": {"arm": {"pivot": {"x": 140, "y": 130}}}, "poses": {"up": {"arm": {"rotation": -90}}}}, {"op": "set_keyframes", "layer": "pip", "property": "pose", "keys": [{"at": 0, "value": "rest"}, {"at": 1, "value": "up"}]})),
+    "captions by hand": (True, lambda e, f: e.edit(f, CUE)),
+    "captions with the times of their words, as captions_make stores them": (False, lambda e, f: e.edit(f, dict(CUE, words=["0", "1/2"]))),
+    "caption look": (False, lambda e, f: e.edit(f, CUE, {"op": "set_caption_style", "look": "box"})),
+    "captions anywhere": (False, lambda e, f: e.edit(f, CUE, {"op": "set_caption_style", "position": {"x": 320, "y": 120}})),
     "a layer that is only an effect": (True, lambda e, f: e.edit(f, {"op": "add_vector", "id": "burst", "effect": "sparks", "start": 1, "duration": 2})),
     "green_screen on a clip": (True, lambda e, f: e.edit(f, {"op": "add_effect", "clip": "one", "effect": "green_screen", "id": "key"})),
     "grade on a clip": (True, lambda e, f: e.edit(f, {"op": "add_effect", "clip": "one", "effect": "grade", "id": "look", "params": {"shadows": "#5f7f90"}})),
