@@ -97,7 +97,7 @@ pub fn run(args: impl Iterator<Item = String>, whole: impl Fn(String) -> PathBuf
         }
         std::thread::sleep(LOOK);
     }
-    Err(itself(&format!("Tomada was started, but did not say within {} seconds that the film is there. Programs with a window may not be allowed from here.", PATIENCE.as_secs())))
+    Err(itself(&format!("Tomada was started, but did not say within {} seconds that the film is there. It may have been closing just then: try once more. Or programs with a window may not be allowed from here.", PATIENCE.as_secs())))
 }
 
 /// The person's app, when it can do this.
@@ -129,7 +129,12 @@ fn answer(home: &Path, ask: &str) -> Option<Answer> {
 /// For the person's own terminal, as one word: PowerShell's on Windows, a Mac's elsewhere.
 fn quoted(path: &Path) -> String {
     let path = path.display().to_string();
-    format!("'{}'", path.replace('\'', if cfg!(windows) { "''" } else { r"'\''" }))
+    if cfg!(windows) {
+        // PowerShell ends such a word at a curly quote too, and a file can have one in its name.
+        let twice = |c: char| std::iter::repeat_n(c, if "'\u{2018}\u{2019}\u{201a}\u{201b}".contains(c) { 2 } else { 1 });
+        return format!("'{}'", path.chars().flat_map(twice).collect::<String>());
+    }
+    format!("'{}'", path.replace('\'', r"'\''"))
 }
 
 /// This program's own `watch`, to be typed as it stands.
@@ -231,8 +236,15 @@ mod system {
     pub fn start(exe: &Path, words: &[OsString]) -> std::io::Result<()> {
         let app = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).ok_or_else(|| std::io::Error::other("its place is not an app's"))?;
         let mut c = Command::new("/usr/bin/open");
-        c.args(["-g", "-n", "-a"]).arg(app).arg("--args").args(words).stdin(Stdio::null()).env_clear().env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
-        c.envs(["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TOMADA_HOME"].into_iter().filter_map(|k| Some((k, std::env::var_os(k)?))));
+        c.args(["-g", "-n"]);
+        // Where the app looks for its settings, and answers.
+        if let Some(home) = std::env::var_os("TOMADA_HOME") {
+            let mut said = OsString::from("TOMADA_HOME=");
+            said.push(home);
+            c.arg("--env").arg(said);
+        }
+        c.arg("-a").arg(app).arg("--args").args(words).stdin(Stdio::null()).env_clear().env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        c.envs(["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR"].into_iter().filter_map(|k| Some((k, std::env::var_os(k)?))));
         let out = c.output()?;
         if out.status.success() {
             return Ok(());
@@ -282,5 +294,7 @@ mod tests {
     fn a_path_is_one_word_in_the_persons_terminal() {
         let quote = quoted(Path::new("/films/Ann's $(day).toma"));
         assert_eq!(quote, if cfg!(windows) { "'/films/Ann''s $(day).toma'" } else { r"'/films/Ann'\''s $(day).toma'" });
+        let curly = quoted(Path::new("a\u{2019}; whoami; \u{2018}b.toma"));
+        assert_eq!(curly, if cfg!(windows) { "'a\u{2019}\u{2019}; whoami; \u{2018}\u{2018}b.toma'" } else { "'a\u{2019}; whoami; \u{2018}b.toma'" });
     }
 }

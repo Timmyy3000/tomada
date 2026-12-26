@@ -255,17 +255,24 @@ pub fn run() {
         // Made in `setup`, which says what a window its page asks for is.
         window.create = false;
     }
-    let to_watch = watch::Watch::of(&std::env::args().collect::<Vec<_>>()).is_some();
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
-    let builder = builder.activate_ignoring_other_apps(!to_watch);
+    let builder = builder.activate_ignoring_other_apps(watch::Watch::of(&std::env::args().collect::<Vec<_>>()).is_none());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(mac::menu).on_menu_event(mac::chosen);
     builder
         // First, so a second start hands over its project and ends before anything else is set up.
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-            if watch::Watch::of(&args).is_none() {
-                preview::show_editor(app.clone());
+            match watch::Watch::of(&args) {
+                None => preview::show_editor(app.clone()),
+                // Its page is saving, and opens nothing any more.
+                Some(watch) if app.state::<Closing>().0.load(std::sync::atomic::Ordering::SeqCst) => {
+                    if let Some(s) = app.state::<Option<Arc<Session>>>().as_ref() {
+                        let _ = s.answer(session::Answer { ask: watch.ask, shown: false, says: "Tomada was just closing. Try again in a moment.".into() });
+                    }
+                    return;
+                }
+                Some(_) => {}
             }
             projects::opened_from_system(app, &args, Some(Path::new(&cwd)));
         }))
@@ -283,7 +290,7 @@ pub fn run() {
         .manage(outside::Looks::default())
         .manage(usage::Meter::default())
         .manage(update::Updates::default())
-        .setup(move |app| {
+        .setup(|app| {
             log::start(app.handle());
             // The folder this was started in is the project's after a double-click on one. Nothing started from here works
             // in it: a program can take its settings or parts of itself from the folder it is in.
@@ -291,6 +298,12 @@ pub fn run() {
             if let Some(own) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
                 let _ = std::env::set_current_dir(own);
             }
+            // After an update the one that was open, not the one this app was once started with, which comes along too.
+            let args = match app.path().app_config_dir().ok().and_then(|d| update::to_reopen(&d)) {
+                Some(project) => vec![String::new(), project],
+                None => std::env::args().collect::<Vec<_>>(),
+            };
+            let to_watch = watch::Watch::of(&args).is_some();
             if to_watch {
                 app.state::<preview::Alone>().begins();
             }
@@ -319,11 +332,6 @@ pub fn run() {
             app.manage(projects::Projects::load(app.path().app_config_dir().ok()));
             #[cfg(feature = "dev-app")]
             projects::opened_from_system(app.handle(), &dev_app::project_to_open(), None);
-            // After an update the one that was open, not the one this app was once started with, which comes along too.
-            let args = match app.path().app_config_dir().ok().and_then(|d| update::to_reopen(&d)) {
-                Some(project) => vec![String::new(), project],
-                None => std::env::args().collect(),
-            };
             projects::opened_from_system(app.handle(), &args, started_in.as_deref());
             // Last, so that one the person has just opened from Finder is the one that opens.
             #[cfg(target_os = "macos")]

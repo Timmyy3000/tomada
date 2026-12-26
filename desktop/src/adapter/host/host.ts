@@ -130,11 +130,17 @@ export const answerWatch = (ask: string, shown: boolean, says: string): Promise<
 /** Calls `open` with each project Windows hands to the app (a double-click, or "Open with") until `signal` aborts. */
 export async function onProjectFromSystem(open: (path: string, watch: Watch | null) => void, signal: AbortSignal): Promise<void> {
   // Taking one is final, so a listener that is over must leave it for the next.
-  const take = () => void (signal.aborted || ask<{ path: string; watch: Watch | null } | null>("take_opened_project").then((p) => p && open(p.path, p.watch), () => {}));
-  const stop = await listen("tomada://open-project", take);
+  const take = async (): Promise<void> => {
+    while (!signal.aborted) {
+      const next = await ask<{ path: string; watch: Watch | null } | null>("take_opened_project").catch(() => null);
+      if (!next) return;
+      open(next.path, next.watch);
+    }
+  };
+  const stop = await listen("tomada://open-project", () => void take());
   if (signal.aborted) return stop();
   signal.addEventListener("abort", stop);
-  take(); // the one the app was started with
+  void take(); // the one the app was started with
 }
 
 /** Select a file or folder of the workspace in Explorer; anything outside it is refused (src-tauri/src/reveal.rs). */

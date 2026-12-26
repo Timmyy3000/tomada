@@ -83,7 +83,9 @@ function ProjectsFromSystem() {
       const { homeError, screen: now, notify } = api.getState();
       if (homeError && now === "editor") notify(homeError);
     };
-    void onProjectFromSystem((path, watch) => void open(path, watch), stop.signal);
+    // One after the other: a second one asked for meanwhile finds what the first has opened.
+    let last = Promise.resolve();
+    void onProjectFromSystem((path, watch) => void (last = last.then(() => open(path, watch)).catch((e: unknown) => console.error("Opening a project failed", e))), stop.signal);
     return () => stop.abort();
   }, [api]);
   return null;

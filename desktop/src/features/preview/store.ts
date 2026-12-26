@@ -27,10 +27,18 @@ const { getState: get, setState: set } = usePreview;
 
 const WIDTH = 480;
 
+let coming: Promise<void> | null = null;
+
 /** Opens the window in the film's shape: 480 wide, or as tall as that would be on its side. `nothing`: why there is no film in it. */
-export async function openPreview(film: { width: number; height: number }, nothing: Says | null = null): Promise<void> {
-  if (get().small || get().opening) return;
-  set({ opening: true, nothing });
+export function openPreview(film: { width: number; height: number }, nothing: Says | null = null): Promise<void> {
+  set({ nothing });
+  if (get().small) return Promise.resolve();
+  // Asked for again while it comes: it is the same one.
+  return (coming ??= open(film).finally(() => (coming = null)));
+}
+
+async function open(film: { width: number; height: number }): Promise<void> {
+  set({ opening: true });
   const scale = WIDTH / Math.max(film.width, film.height);
   try {
     const small = await openSmallWindow(Math.max(240, Math.round(film.width * scale)), Math.max(135, Math.round(film.height * scale)), () => set({ small: null }));

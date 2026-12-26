@@ -41,7 +41,7 @@ pub fn or_the_editor(app: &AppHandle) {
         std::thread::sleep(COMES);
         if app.state::<Alone>().0.load(SeqCst) && app.get_webview_window(LABEL).is_none() {
             crate::log::note("floating preview: it didn't come, so the editor does");
-            show_editor(app);
+            show(&app, false);
         }
     });
 }
@@ -86,6 +86,11 @@ pub fn gone(app: &AppHandle) {
 /// The editor in front, wherever it was.
 #[tauri::command]
 pub fn show_editor(app: AppHandle) {
+    show(&app, true);
+}
+
+/// `front`: with the keyboard too.
+fn show(app: &AppHandle, front: bool) {
     let Some(editor) = app.get_webview_window("main") else { return };
     if app.state::<Alone>().0.swap(false, SeqCst) {
         let _ = editor.as_ref().show();
@@ -94,8 +99,10 @@ pub fn show_editor(app: AppHandle) {
         }
     }
     let _ = editor.show();
-    let _ = editor.unminimize();
-    let _ = editor.set_focus();
+    if front {
+        let _ = editor.unminimize();
+        let _ = editor.set_focus();
+    }
 }
 
 /// Where it is on the screen: x, y, width and height in the screen's pixels.

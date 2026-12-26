@@ -32,10 +32,10 @@ pub struct Project {
 /// What became of a film an agent asked to be watched (watch.rs).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Answer {
-    ask: String,
-    shown: bool,
+    pub ask: String,
+    pub shown: bool,
     /// In a sentence, for the agent and the person.
-    says: String,
+    pub says: String,
 }
 
 #[derive(Serialize)]

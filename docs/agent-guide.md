@@ -371,9 +371,10 @@ The person's Tomada app can show the film in a small window that stays over othe
 
 It's a command for your terminal, not a tool. Give the film's whole path:
 
-`tomada-mcp watch "<whole path of film.toma>" --at 12`
+`tomada-mcp watch '<whole path of film.toma>' --at 12`
 
-- In PowerShell, put `&` and a space in front of it.
+- Keep the single quotes: names can hold `$` and other signs that a terminal acts on. A quote in the name itself is written twice in PowerShell, and as `'\''` elsewhere.
+- In PowerShell, put `&` and a space in front of it all.
 - `--at` is the place in seconds. Leave it out to begin at the start.
 - The window follows each `edit_apply` by itself and stays where it is. To show what you changed somewhere else, give the command again with that place.
 - Nothing plays until the person presses Play. Its **Open editor** button opens the whole app at the same place.
