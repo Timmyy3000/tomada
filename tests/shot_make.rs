@@ -209,8 +209,9 @@ if (through.length) throw new Error('GOT OUT: ' + through.join(' '));"
 fn it_keeps_to_its_time_and_stops_when_told() {
     let root = Root::new("time");
     let mut ws = root.workspace(1920, 1080);
-    // Said after one frame, not after a minute of work for nothing.
-    let long = ShotOrder { seconds: Some(Time::int(60)), quality: Some(ShotQuality::Final), minutes: Some(1), ..order("long", SCENE) };
+    // Said after one frame, not after a long wait for nothing. Half quality, and two minutes, so one frame fits on a slow
+    // machine, while the whole 60 s shot does not: then the estimate is given after that first frame.
+    let long = ShotOrder { seconds: Some(Time::int(60)), quality: Some(ShotQuality::Half), minutes: Some(2), ..order("long", SCENE) };
     let e = make(&mut ws, &long).unwrap_err();
     assert!(e.message.contains("1440 frames would take about") && e.message.contains("minutes:"), "{e}");
     println!("{e}");
