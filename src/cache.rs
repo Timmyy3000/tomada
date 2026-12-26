@@ -56,7 +56,7 @@ const LOW_WATER: (u64, u64) = (9, 10);
 const TRY_ONE_IN: u32 = 16;
 /// One goes in for the largest when it is smaller than this part of it.
 const SMALLER: (u64, u64) = (4, 5);
-/// And the directory is read again at most this often.
+/// And the directory is read again at most this often, and for no more than a fiftieth of the time.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// A temporary file this old was left by a process that died.
 const STALE_TMP: Duration = Duration::from_secs(600);
@@ -113,7 +113,7 @@ pub struct FrameCache {
     /// Set while its frames fill the cache: how many have been passed by since one was tried.
     full: Option<u32>,
     /// When the directory was last read because they do. Another engine may have made room.
-    looked: Option<Instant>,
+    looked: Option<(Instant, Duration)>,
     /// How many of the entries, and of the bytes, are decoded sound.
     sound: (u64, u64),
     /// Whether the directory has been read, so `bytes` is its whole size.
@@ -360,6 +360,8 @@ impl FrameCache {
             let size = self.known.get(key).copied().unwrap_or(0);
             self.own += size;
             self.own -= self.claimed.insert(*key, size).unwrap_or(0);
+            // One it has stored itself and will read, as after a new start of the render, is not given up.
+            self.drawn.retain(|(_, k)| k != key);
         }
         found
     }
@@ -382,9 +384,10 @@ impl FrameCache {
                     self.forget(&key);
                     self.session.evicted += 1;
                 }
-                _ if self.looked.is_none_or(|at| at.elapsed() >= LOOK_AGAIN) => {
+                _ if self.looked.is_none_or(|(at, took)| at.elapsed() >= LOOK_AGAIN.max(took * 50)) => {
+                    let begun = Instant::now();
                     self.evict(None);
-                    self.looked = Some(Instant::now());
+                    self.looked = Some((Instant::now(), begun.elapsed()));
                 }
                 _ => return false,
             }

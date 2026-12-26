@@ -103,9 +103,6 @@ impl From<String> for Failed {
     }
 }
 
-/// No card takes this long for a few of them.
-const STUCK: Duration = Duration::from_millis(1500);
-
 /// Convert a trial frame of every kind on `adapter` and hold it against what
 /// the processor makes of it. The error says what differs. With `timed`, `false`
 /// when all is right but it takes longer than [`QUICK`].
@@ -169,24 +166,25 @@ fn try_out(adapter: &wgpu::Adapter, source: &str, timed: bool) -> Result<bool, F
         return Err(words.into());
     }
     for ((shape, (want, read, row)), mapped) in shapes.iter().zip(&drawn).zip(mapped) {
-        mapped.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        if !matches!(mapped.recv(), Ok(Ok(()))) {
+            return Err(Failed { words: "what it drew cannot be read".into(), lost: !alive(&device, &queue) });
+        }
         let got = read.slice(..).get_mapped_range();
         let rows = got.chunks_exact(*row).flat_map(|line| line[..shape.width as usize * 4].chunks_exact(4));
         let off = rows.zip(want.chunks_exact(3)).filter(|(got, want)| got[..3] != **want || got[3] != 255).count();
         if off > 0 {
-            return Err(format!("{off} of {} pixels of {}x{} {:?} differ", want.len() / 3, shape.width, shape.height, shape.kind).into());
+            let words = format!("{off} of {} pixels of {}x{} {:?} differ", want.len() / 3, shape.width, shape.height, shape.kind);
+            return Err(Failed { words, lost: !alive(&device, &queue) });
         }
     }
     if timed {
         let took = time(&device, &queue, &pipe);
-        // A driver that is stuck is reset by the system after a second or two, and the wait for it
-        // ends as if all were well: something small shows whether the card is still there.
-        queue.submit([]);
-        let _ = device.poll(wgpu::Maintain::Wait);
         if let Some(words) = wrong.lock().unwrap_or_else(|e| e.into_inner()).take() {
             return Err(words.into());
         }
-        let Some(took) = took else { return Err(Failed { words: "it was stuck".into(), lost: true }) };
+        if !alive(&device, &queue) {
+            return Err(Failed { words: "it was lost over the timing".into(), lost: true });
+        }
         if took > QUICK {
             eprintln!("[tomada] FFmpeg makes the colours of videos: the graphics card takes {:.1} ms for a frame of 1080p", took.as_secs_f64() * 1000.0);
             return Ok(false);
@@ -195,8 +193,25 @@ fn try_out(adapter: &wgpu::Adapter, source: &str, timed: bool) -> Result<bool, F
     Ok(true)
 }
 
-/// How long the card takes for a frame of 1080p of the most usual kind. `None`: it was stuck.
-fn time(device: &wgpu::Device, queue: &wgpu::Queue, pipe: &Pipe) -> Option<Duration> {
+/// Whether the card still does what it is told. A driver that hangs is reset by the system after some
+/// seconds, and on Windows the wait for it then ends as if all were well: bytes sent there and back
+/// show it. One that was only held up by something else is alive.
+fn alive(device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+    let sent: Vec<u8> = (1..=64).collect();
+    let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some("trial"), size: 64, usage, mapped_at_creation: false });
+    let (there, back) = (buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC), buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ));
+    queue.write_buffer(&there, 0, &sent);
+    let mut enc = device.create_command_encoder(&Default::default());
+    enc.copy_buffer_to_buffer(&there, 0, &back, 0, 64);
+    queue.submit([enc.finish()]);
+    let (give, take) = std::sync::mpsc::channel();
+    back.slice(..).map_async(wgpu::MapMode::Read, move |done| _ = give.send(done));
+    let _ = device.poll(wgpu::Maintain::Wait);
+    matches!(take.recv(), Ok(Ok(()))) && back.slice(..).get_mapped_range()[..] == sent[..]
+}
+
+/// How long the card takes for a frame of 1080p of the most usual kind.
+fn time(device: &wgpu::Device, queue: &wgpu::Queue, pipe: &Pipe) -> Duration {
     let shape = Shape::new(Kind::of("yuv420p", "bt709", false).expect("one of them"), 1920, 1080);
     let texture = |width, height, format, usage| {
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
@@ -218,13 +233,13 @@ fn time(device: &wgpu::Device, queue: &wgpu::Queue, pipe: &Pipe) -> Option<Durat
         (0..times).for_each(|_| pipe.draw(&mut enc, &bind, &out));
         queue.submit([enc.finish()]);
         let _ = device.poll(wgpu::Maintain::Wait);
-        (begun.elapsed() < STUCK).then(|| begun.elapsed() / times)
+        begun.elapsed() / times
     };
     // The first wakes the card up and fills its memory. When the next is far too slow, no more of it.
-    draw(1)?;
-    match draw(1)? {
-        next if next > QUICK * 20 => Some(next),
-        _ => Some(draw(4)?.min(draw(4)?).min(draw(4)?)),
+    draw(1);
+    match draw(1) {
+        next if next > QUICK * 20 => next,
+        _ => draw(4).min(draw(4)).min(draw(4)),
     }
 }
 
@@ -243,7 +258,20 @@ struct Mark(PathBuf);
 
 impl Mark {
     /// `Err`: there is one already, or none can be made. Says so.
-    fn leave(folder: &Path, card: &str) -> Result<Mark, String> {
+    fn leave_in(folders: &[PathBuf], card: &str) -> Result<Mark, String> {
+        let mut why = "there is no folder for a note of the trial".to_string();
+        for folder in folders {
+            match Mark::leave(folder, card) {
+                Err((false, words)) => why = words,
+                Err((true, words)) => return Err(words),
+                Ok(mark) => return Ok(mark),
+            }
+        }
+        Err(why)
+    }
+
+    /// `Err`: whether there is one already, and words for it.
+    fn leave(folder: &Path, card: &str) -> Result<Mark, (bool, String)> {
         let name: String = Sha256::digest(card).iter().take(8).map(|b| format!("{b:02x}")).collect();
         let path = folder.join(format!("card-{name}.trying"));
         let make = || -> std::io::Result<()> {
@@ -255,10 +283,10 @@ impl Mark {
         };
         match make() {
             Ok(()) => Ok(Mark(path)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!("an engine ended while it tried this graphics card out, or is trying it now; to have it tried again delete {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err((true, format!("an engine ended while it tried this graphics card out, or is trying it now; to have it tried again when no other engine runs, delete {}", path.display()))),
             Err(e) => {
                 Mark(path).sound();
-                Err(format!("no note of the trial can be kept: {e}"))
+                Err((false, format!("no note of the trial can be kept: {e}")))
             }
         }
     }
@@ -304,16 +332,16 @@ fn name_of(adapter: &wgpu::Adapter, timed: bool) -> String {
 
 /// Try `adapter` out on a thread of its own, once for each card in a process;
 /// one that was slow, as while a game runs, again the next time.
-/// `timed`: it must also be quick. With `marks`, a folder, a [`Mark`] is there
-/// meanwhile, and a card that has one is not tried. Nobody waits for it but
+/// `timed`: it must also be quick. With `marks`, folders, a [`Mark`] is in
+/// the first that takes one meanwhile, and a card that has one is not tried. Nobody waits for it but
 /// [`Trial::passed`].
-pub fn trial(adapter: &wgpu::Adapter, timed: bool, marks: Option<&Path>) -> Trial {
+pub fn trial(adapter: &wgpu::Adapter, timed: bool, marks: Option<&[PathBuf]>) -> Trial {
     let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
     let name = name_of(adapter, timed);
     if let Some(answer) = tried.get_or_insert_default().get(&name) {
         return Trial(answer.clone());
     }
-    let mark = match marks.map(|folder| Mark::leave(folder, &name)).transpose() {
+    let mark = match marks.map(|folders| Mark::leave_in(folders, &name)).transpose() {
         Ok(mark) => mark,
         Err(why) => {
             // Not kept: another engine may be at it, and be done by the next export.
@@ -399,13 +427,13 @@ mod tests {
         let there = || std::fs::read_dir(&folder).unwrap().count();
         let adapter = adapter();
         // Taken away when the trial is over, whatever it says.
-        assert!(trial(&adapter, true, Some(&folder)).passed(Duration::from_secs(60)).is_some());
+        assert!(trial(&adapter, true, Some(&[folder.join("not there"), folder.clone()])).passed(Duration::from_secs(60)).is_some());
         assert_eq!(there(), 0);
         TRIED.lock().unwrap().take();
         // Left by an engine that ended: the card is not touched, and the mark stays.
         let left = Mark::leave(&folder, &name_of(&adapter, true)).unwrap();
         left.lost();
-        assert_eq!(trial(&adapter, true, Some(&folder)).passed(Duration::ZERO), Some(false));
+        assert_eq!(trial(&adapter, true, Some(&[folder.clone()])).passed(Duration::ZERO), Some(false));
         leaving();
         assert_eq!(there(), 1);
         // Another driver is another card. One under way goes when the engine ends as it should.
@@ -416,7 +444,7 @@ mod tests {
         assert_eq!(there(), 1);
         other.sound();
         // Where no note can be kept the card is not tried either.
-        assert!(Mark::leave(&folder.join("not there"), "true a card").is_err());
+        assert!(Mark::leave_in(&[folder.join("not there")], "true a card").is_err() && Mark::leave_in(&[], "true a card").is_err());
         let _ = std::fs::remove_dir_all(&folder);
         for (words, lost) in [("Parent device is lost", true), ("3 of 9 pixels differ", false)] {
             assert_eq!(Failed::from(words.to_string()).lost, lost);

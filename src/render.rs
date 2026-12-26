@@ -1024,7 +1024,7 @@ impl Renderer {
 
     /// Begin to try out whether the card makes the colours of videos as FFmpeg does, and with
     /// `timed` whether it is quick at it. See [`yuv_pass::trial`].
-    pub(crate) fn try_colours(&self, timed: bool, marks: Option<&std::path::Path>) -> yuv_pass::Trial {
+    pub(crate) fn try_colours(&self, timed: bool, marks: Option<&[std::path::PathBuf]>) -> yuv_pass::Trial {
         yuv_pass::trial(&self.card, timed, marks)
     }
 

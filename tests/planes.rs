@@ -265,7 +265,9 @@ fn a_film_larger_than_the_cache_keeps_its_beginning() {
     let (bytes, entries) = whole(&mut roomy);
     assert_eq!(entries, 60, "a film that fits is kept whole");
     let small = || Workspace::with_cache(&dir.0, CacheConfig { dir: Some(dir.0.join("small")), max_bytes: bytes * 2 / 5 }).unwrap();
-    let first = export(&mut small(), true, "first.mkv");
+    let mut ws = small();
+    let first = export(&mut ws, true, "first.mkv");
+    assert!(ws.planes_decoders_started() > 0);
     assert_eq!((first.reuse.reused, &first.frame_hashes), (0, &before.frame_hashes));
     let mut last = 0;
     for turn in 0..3 {

@@ -2186,7 +2186,9 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, planes_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), forms: Default::default(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        let root = Root::new(root.as_ref())?;
+        OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Workspace { root, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, planes_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), forms: Default::default(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -4513,16 +4515,15 @@ impl Workspace {
         // the cache. Where there is no place for one it is not tried: a driver that takes the engine
         // down would do so at every export.
         let own = crate::session::local().map(|dir| dir.join("cards")).filter(|dir| std::fs::create_dir_all(dir).is_ok());
-        let marks = own.or_else(|| self.cache.as_ref().map(|cache| cache.dir().to_path_buf()));
-        if marks.is_none() && said != "1" {
-            return Ok(None);
-        }
+        let marks: Vec<PathBuf> = own.into_iter().chain(self.cache.as_ref().map(|cache| cache.dir().to_path_buf())).collect();
+        // Forced it leaves no note.
+        let marks = (said != "1").then_some(&marks[..]);
         let renderer = self.renderer()?;
         // A card that is the processor itself has nothing to give.
         if renderer.adapter().software && said != "1" {
             return Ok(None);
         }
-        let trial = renderer.try_colours(said != "1", marks.as_deref());
+        let trial = renderer.try_colours(said != "1", marks);
         Ok(Some((trial, self.forms.ask(files))))
     }
 
@@ -6979,10 +6980,15 @@ impl Workspace {
     }
 }
 
+/// How many workspaces this process has.
+static OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 impl Drop for Workspace {
     fn drop(&mut self) {
-        // A program that ends now has not crashed over a card.
-        crate::render::leaving();
+        // A program that has no other and ends now has not crashed over a card.
+        if OPEN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            crate::render::leaving();
+        }
         // Let a GPU still starting finish: a process that ends while the
         // driver is part-way through starting it can crash on the way out.
         if let Some(starting) = self.gpu_starting.take() {
