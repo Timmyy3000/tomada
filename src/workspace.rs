@@ -1863,19 +1863,19 @@ impl Scene {
         let mut next = 0;
         for (n, (i, seat)) in seated.iter().enumerate() {
             while next < plates.len() && next < *seat {
-                items.push(whole::Item { path: plates[next].0, place: whole::Place::Plate(next), bounds: &*lie[next], tied: plates[next].2, shutter: plates[next].3 });
+                items.push(whole::Item { path: plates[next].0, place: whole::Place::Plate(next), bounds: &*lie[next], tied: plates[next].2, shutter: plates[next].3, blends: false });
                 next += 1;
             }
             // One that is off screen lies between nothing.
             if frame.is_none_or(|k| self.layers[*i].covers(k)) {
-                items.push(whole::Item { path: self.paths[*i].as_deref(), place: whole::Place::Group(n), bounds: &*boxes[n], tied: false, shutter: self.layers[*i].poser.as_ref().map_or((None, false), Poser::shutter) });
+                items.push(whole::Item { path: self.paths[*i].as_deref(), place: whole::Place::Group(n), bounds: &*boxes[n], tied: false, shutter: self.layers[*i].poser.as_ref().map_or((None, false), Poser::shutter), blends: self.layers[*i].stack.as_ref().is_some_and(|s| !s.blend.is_normal()) });
             }
         }
         for (p, lie) in plates.iter().zip(&lie).enumerate().skip(next).map(|(i, x)| ((i, x.0), x.1)) {
-            items.push(whole::Item { path: p.1.0, place: whole::Place::Plate(p.0), bounds: &**lie, tied: p.1.2, shutter: p.1.3 });
+            items.push(whole::Item { path: p.1.0, place: whole::Place::Plate(p.0), bounds: &**lie, tied: p.1.2, shutter: p.1.3, blends: false });
         }
         if let Some(cue) = self.captions.iter().find(|c| frame.is_some_and(|k| c.covers(k))) {
-            items.push(whole::Item { path: cue.group.as_deref(), place: whole::Place::Caption(seated.len()), bounds: &anywhere, tied: false, shutter: (None, false) });
+            items.push(whole::Item { path: cue.group.as_deref(), place: whole::Place::Caption(seated.len()), bounds: &anywhere, tied: false, shutter: (None, false), blends: false });
         }
         self.wholes.plan(&items, frame.zip(self.rate), &self.files)
     }
@@ -3151,10 +3151,8 @@ impl Workspace {
     /// Commit a batch at the tip of a branch. `expected_revision` must be that tip.
     pub fn edit_apply_on(&mut self, project: &str, branch: &str, expected_revision: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>) -> Result<Commit> {
         let author = self.author.clone();
-        let (ops, measured) = self.followed(project, expected_revision, ops)?;
-        let mut done = self.committing(project, |conn| store::commit(conn, branch, expected_revision, &ops, batch_id, label, author.as_deref()), |c| c.revision)?;
-        done.notes.extend(measured);
-        Ok(done)
+        let measured = self.followed(project, branch, expected_revision, ops, batch_id)?;
+        Ok(self.committing(project, |conn| store::commit_seen(conn, branch, expected_revision, ops, measured.as_ref(), batch_id, label, author.as_deref()), |c| c.0.revision)?.0)
     }
 
     /// Run a commit with the watch list held, and mark what it made as this
@@ -6775,12 +6773,11 @@ impl Workspace {
             Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
                 let (branch, author) = (branch.as_deref().unwrap_or(store::MAIN), self.author.clone());
-                let (stored, measured) = self.followed(&project, expected_revision, &ops)?;
-                let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &stored, batch_id.as_deref(), label.as_deref(), author.as_deref());
-                let (mut commit, seen) = self.committing(&project, made, |c| c.0.revision)?;
-                commit.notes.extend(measured);
+                let measured = self.followed(&project, branch, expected_revision, &ops, batch_id.as_deref())?;
+                let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &ops, measured.as_ref(), batch_id.as_deref(), label.as_deref(), author.as_deref());
+                let (commit, seen) = self.committing(&project, made, |c| c.0.revision)?;
                 // Of what was measured, the notes say enough: there can be a key for every frame.
-                let brief = if measured.is_empty() { brief::ops(&stored, &commit, seen.as_ref()) } else { Some(serde_json::json!(ops)) };
+                let brief = if measured.is_none() { brief::ops(&ops, &commit, seen.as_ref()) } else { Some(serde_json::json!(ops)) };
                 let (layers, more_layers) = self.where_landed(&project, &commit, seen.map(|s| s.0));
                 let mut reply = out(Applied { commit, layers, more_layers })?;
                 if let Some(ops) = brief {

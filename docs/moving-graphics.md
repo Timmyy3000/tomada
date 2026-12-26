@@ -52,10 +52,10 @@ A counter that ticks from 001 to 003 is three text layers in one place, one afte
 ```
 
 - `x` and `y` are canvas pixels from the top left, as in the frame at `at`, in timeline seconds. The layer keeps the distance to the point that it has there, so place it first, in an edit before. `follow` goes in an edit of its own.
-- **Take a point with something to go by:** a corner, an edge, a pattern, writing. What is followed is the piece of picture round it, about a twentieth of its width. A plain place is refused. On a pattern that repeats evenly, such as a fence or stripes, it can jump to the next one: take a point beside it.
+- **Take a point with something to go by:** a corner, an edge, a pattern, writing. What is followed is the piece of picture round it, about 40 pixels where the picture is 960 wide. A plain place is refused. On a pattern that repeats evenly, such as a fence or stripes, it can jump to the next one: take a point beside it.
 - **It is measured once,** on the processor, for the time both are on screen, and stored as `position` keys, as few as keep within a third of a pixel. Preview and export draw them like any keys, they can be corrected by hand, and one undo takes them back. `follow` in the state says what they were measured from.
 - **The note in the reply says** from when to when it held, when the point was lost, from where on the layer stands still, and from when it no longer looks as it did at first: look at frames from there on. Things that turn, change shape or go behind others are lost sooner.
-- **It does not follow the edit.** When the clip is later moved, trimmed, sped up or framed anew, the keys stay as they are. The same `follow` again measures anew.
+- **It does not follow the edit.** When the clip is later moved, trimmed, sped up or framed anew, or the layer's own `start` changes, the keys stay as they are. Then take them off with `clear_keyframes`, put the layer where it belongs in one frame, and send `follow` again. With keys still there, it keeps the distance they give it at `at`.
 - The place is followed, not the turn or the size.
 - At most 3600 frames of the video.
 
@@ -70,7 +70,7 @@ A counter that ticks from 001 to 003 is three text layers in one place, one afte
 | `screen` | Added without ever passing white: softer, for haze and light over a bright picture. |
 | `multiply` | It darkens what is below, as ink does: shadows, paper, stains. White is nothing. |
 
-It works on the colours as they are stored, as in other editors. In a group that is drawn as [one picture](groups.md#one-picture) a layer blends with what is below it in the group. Clips and groups have no blend of their own yet.
+It works on the colours as they are stored, as in other editors. In a group with an effect, a layer blends with what is below it in that group, and not with the film under the group: `multiply` over an empty part of it shows nothing. So does one in a group with a `shutter`, while keys move the group. When a group with a blended layer fades, each thing in it fades by itself, and goes on blending with the film. Clips and groups have no blend of their own yet.
 
 ## Between the clips
 

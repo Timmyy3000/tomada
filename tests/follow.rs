@@ -126,6 +126,33 @@ fn a_layer_keeps_its_place_on_what_moves_under_it() {
     assert!(desk.ws.render_frame_pixels(P, None, 75).unwrap().1 == a);
 }
 
+/// In a group that moves both, on a clip that goes backwards, and asked twice.
+#[test]
+fn it_starts_where_the_point_is_seen() {
+    let mut desk = Desk::new("seen");
+    let then = card(1.0);
+    desk.edit(json!([{ "op": "set_speed", "clip": "card", "speed": -1 }])).unwrap();
+    desk.edit(json!([
+        { "op": "group_range", "group": "both", "clips": ["card"], "layers": ["label"] },
+        { "op": "set_group", "group": "both", "keyframes": [{ "property": "position", "keys": [{ "at": 0, "value": { "x": 60, "y": 20 } }, { "at": 4, "value": { "x": -60, "y": 20 } }] }] } ]))
+        .unwrap();
+    // Backwards, the clip's third second is the video's first: at 3 s it shows 1 s. There the group has gone 30 to the left.
+    let ops: Vec<Op> = serde_json::from_value(json!([{ "op": "set_layer", "layer": "label", "follow": { "clip": "card", "x": then.0 + 40.0 - 30.0, "y": then.1 + 60.0 + 20.0, "at": 3 } }])).unwrap();
+    let old = desk.ws.edit_apply(P, desk.head - 1, &ops, Some("once"), None).unwrap_err();
+    assert_eq!(old.code, Code::StaleRevision, "{old}");
+    let first = desk.ws.edit_apply(P, desk.head, &ops, Some("once"), None).unwrap();
+    // Within its group the label goes as the card does there, and the group moves both.
+    for t in [0.9, 1.0, 1.4, 1.9] {
+        let (now, got) = (card(t), desk.at(4.0 - t));
+        let want = (200.0 + now.0 - then.0, 60.0 + now.1 - then.1);
+        assert!((got.0 - want.0).abs() < 2.5 && (got.1 - want.1).abs() < 2.5, "{t} s: {got:?}, not {want:?}");
+    }
+    // A retry has its answer without the file.
+    std::fs::rename(desk.root.join("card.mkv"), desk.root.join("gone.mkv")).unwrap();
+    let again = desk.ws.edit_apply(P, desk.head, &ops, Some("once"), None).unwrap();
+    assert!(again.retried && again.revision == first.revision && again.notes == first.notes, "{:?} {:?}", again.notes, first.notes);
+}
+
 #[test]
 fn what_cannot_be_followed_is_told_and_changes_nothing() {
     let mut desk = Desk::new("refused");

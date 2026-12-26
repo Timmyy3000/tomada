@@ -1,8 +1,6 @@
 //! `set_layer` with `follow`: where a point of a clip goes is measured before
 //! the edit, and the edit is the keys it comes to. See [`crate::follow`].
 
-use std::borrow::Cow;
-
 use super::{Source, Workspace};
 use crate::contract::*;
 use crate::follow::{needed, Follower, Grey, Seen};
@@ -10,6 +8,8 @@ use crate::{groups, media, pose, shutter, store, timeline, zoom};
 
 /// Most source frames looked at for one layer.
 const MOST_FRAMES: i64 = 3600;
+/// Frames asked for at once: each is named in what FFmpeg is told, which Windows allows 32,767 characters.
+const READ: i64 = 400;
 /// Frames read at once when going back, which are held meanwhile.
 const HELD: i64 = 48;
 /// How near the keys keep to what was measured, in canvas pixels.
@@ -26,15 +26,19 @@ fn at_frame(k: i64, rate: Time) -> Result<String> {
 
 impl Workspace {
     /// The ops with every `follow` in them worked out, and what to say of it.
-    pub(super) fn followed<'a>(&mut self, project: &str, revision: i64, ops: &'a [Op]) -> Result<(Cow<'a, [Op]>, Vec<String>)> {
+    /// `None`: there is none, or this is a retry of an edit that was made.
+    pub(super) fn followed(&mut self, project: &str, branch: &str, revision: i64, ops: &[Op], batch_id: Option<&str>) -> Result<Option<store::Measured>> {
         let asks = |op: &Op| matches!(op, Op::SetLayer { follow: Some(Some(_)), .. });
         if !ops.iter().any(asks) {
-            return Ok((Cow::Borrowed(ops), Vec::new()));
+            return Ok(None);
         }
         if !ops.iter().all(asks) {
             return Err(invalid("follow is measured on the film as it is: send it in an edit of its own, once the clip and the layer are there. Nothing was committed"));
         }
         let conn = self.open(project)?;
+        if store::answered(&conn, branch, revision, batch_id)? {
+            return Ok(None);
+        }
         let (_, state, _) = store::replay(&conn, Some(revision))?;
         let library = self.library(&conn)?;
         drop(conn);
@@ -53,7 +57,7 @@ impl Workspace {
             out.push(keys);
             notes.push(format!("ops[{i}]: {note}"));
         }
-        Ok((Cow::Owned(out), notes))
+        Ok(Some(store::Measured { ops: out, notes }))
     }
 
     fn follow_one(&mut self, state: &State, library: &timeline::Library, op: &Op) -> Result<(Op, String)> {
@@ -98,7 +102,8 @@ impl Workspace {
         }
 
         // The point in the picture as it was filmed.
-        let t = lies(time(from)?)?;
+        // It is named as it is seen, with all that moves the clip.
+        let t = zoom::lies(shown_tl, shown_clip, time(from)?)?.0;
         let seen = zoom::turned((asked.x - canvas.0 / 2.0 - t.x, asked.y - canvas.1 / 2.0 - t.y), -t.rotation);
         let in_source = |on: f64, size: f64, pixels: u32| (on / t.scale / size + 0.5) * pixels as f64;
         let point = (in_source(seen.0, size.0, video.width), in_source(seen.1, size.1, video.height));
@@ -107,7 +112,7 @@ impl Workspace {
         }
 
         let index = &library[&clip.media].index;
-        let source_of = |k: i64| -> Result<i64> { index.frame_at(clip.source_at(time(k)?.minus(clip.start)?)?.max(Time::ZERO)) };
+        let source_of = |k: i64| -> Result<i64> { clip.frame_at(index, time(k)?.minus(clip.start)?) };
         let ks = first.min(from)..end.max(from + 1);
         let sources = ks.clone().map(source_of).collect::<Result<Vec<_>>>()?;
         let begin = source_of(from)?;
@@ -126,24 +131,35 @@ impl Workspace {
         let mut places: Vec<Option<Seen>> = vec![None; (high - low + 1) as usize];
         let mut follower = None;
         let mut on = None;
-        read(&(begin..=high).collect::<Vec<_>>(), &mut |i, frame| {
-            let seen = match &mut on {
-                None => {
-                    follower = Follower::new(&frame, point.0, point.1);
-                    on = follower.clone();
-                    on.as_ref().map(|_| Seen { x: point.0, y: point.1, alike: 1.0 })
-                }
-                Some(f) => f.next(&frame),
-            };
-            places[(begin - low) as usize + i] = seen;
-            seen.is_some()
-        })?;
-        job.check()?;
+        let total = (high - low + 1) as f64;
+        let mut start = begin;
+        let mut held_on = true;
+        while held_on && start <= high {
+            let some = (start..=high.min(start + READ - 1)).collect::<Vec<_>>();
+            job.progress((start - begin) as f64 / total, "following the point");
+            read(&some, &mut |i, frame| {
+                let seen = match &mut on {
+                    None => {
+                        follower = Follower::new(&frame, point.0, point.1);
+                        on = follower.clone();
+                        on.as_ref().map(|_| Seen { x: point.0, y: point.1, alike: 1.0 })
+                    }
+                    Some(f) => f.next(&frame),
+                };
+                places[(start - low) as usize + i] = seen;
+                held_on = seen.is_some();
+                held_on
+            })?;
+            job.check()?;
+            start += READ;
+        }
         let Some(mut back) = follower else {
             return Err(invalid(format!("there is nothing to go by at x {}, y {} in the frame at {} s: it is plain round there. Take a point with an edge or a pattern", asked.x, asked.y, asked.at)));
         };
+        let repeats = back.repeats;
         let mut until = begin;
         while until > low {
+            job.progress((high - until) as f64 / total, "following the point");
             let start = (until - HELD).max(low);
             let mut held = Vec::new();
             read(&(start..until).collect::<Vec<_>>(), &mut |_, frame| {
@@ -218,7 +234,10 @@ impl Workspace {
         if let Some(k) = doubt.min_by_key(|k| (k - from).abs()) {
             told.push(format!("At {} it no longer looks as it did at first, so it may have slid off: look at frames from there on", at_frame(k, tl.frame_rate)?));
         }
-        told.push("The keys stay as they are when the clip is later moved, trimmed, sped up or framed anew: send follow again then, which measures anew".into());
+        if repeats {
+            told.push("What is round the point repeats evenly near it, as a fence or stripes do, so it may have jumped to the next one: look at frames, or take a point beside it".into());
+        }
+        told.push("The keys stay as they are when the clip or the layer's start is later moved, or the clip is trimmed, sped up or framed anew. Then clear_keyframes of position, put the layer where it belongs, and send follow again".into());
         let set = Op::SetKeyframes { clip: None, layer: Some(id.clone()), property: Animated::Position, effect: None, param: None, keys };
         Ok((set, told.join(". ")))
     }

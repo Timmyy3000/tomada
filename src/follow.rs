@@ -17,6 +17,8 @@ const SLID: f32 = 0.2;
 const DOUBT: f32 = 0.5;
 /// So sure of the first piece, its place is taken and not that of the frame before.
 const SURE: f32 = 0.8;
+/// As alike as this, another place near the first is the same to look at.
+const REPEATS: f32 = 0.85;
 
 /// How light a frame is, made smaller.
 pub struct Grey {
@@ -113,6 +115,8 @@ pub struct Follower {
     going: (f64, f64),
     /// How many frames it has looked like something else.
     slid: usize,
+    /// Close by it looks the same again, so one can be taken for the other.
+    pub repeats: bool,
 }
 
 impl Follower {
@@ -123,7 +127,15 @@ impl Follower {
         let at = ((x + 0.5) / by - 0.5, (y + 0.5) / by - 0.5);
         let r = (frame.width.min(frame.height) / 6).clamp(4, 20) as isize;
         let first = frame.piece(at, r);
-        (first.deviation >= 2.5).then(|| Follower { last: first.clone(), first, r, at, going: (0.0, 0.0), slid: 0 })
+        if first.deviation < 2.5 {
+            return None;
+        }
+        // As far as it is looked for, but for the place itself.
+        let reach = (frame.width as isize / 40).max(6);
+        let far = (r / 4).max(3);
+        let places = (-reach..=reach).flat_map(|dy| (-reach..=reach).map(move |dx| (dx, dy))).filter(|(dx, dy)| dx.abs() > far || dy.abs() > far);
+        let repeats = places.into_iter().any(|(dx, dy)| first.alike(&frame.piece((at.0 + dx as f64, at.1 + dy as f64), r)) > REPEATS);
+        Some(Follower { last: first.clone(), first, r, at, going: (0.0, 0.0), slid: 0, repeats })
     }
 
     /// The best place within `reach` steps of `round`, and how alike it is there.
@@ -223,6 +235,7 @@ mod tests {
             let grey = |k: usize, covered| Grey::new(&scene(w, h, way(k), covered), w, h);
             let off = (4.0, -3.0);
             let mut f = Follower::new(&grey(0, false), way(0).0 + off.0, way(0).1 + off.1).unwrap();
+            assert!(!f.repeats);
             for k in 1..if w > 1000 { 12 } else { 40 } {
                 let seen = f.next(&grey(k, false)).unwrap_or_else(|| panic!("lost at {k}"));
                 let away = (seen.x - way(k).0 - off.0).hypot(seen.y - way(k).1 - off.1);
@@ -238,6 +251,8 @@ mod tests {
     fn a_plain_place_is_nothing_to_go_by() {
         let plain = Grey::new(&[90; 200 * 100 * 3], 200, 100);
         assert!(Follower::new(&plain, 50.0, 50.0).is_none());
+        let fence: Vec<u8> = (0..320 * 180).flat_map(|i| [if i % 320 % 12 < 5 { 200 } else { 60 }; 3]).collect();
+        assert!(Follower::new(&Grey::new(&fence, 320, 180), 160.0, 90.0).unwrap().repeats);
     }
 
     #[test]

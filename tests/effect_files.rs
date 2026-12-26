@@ -2033,8 +2033,37 @@ fn a_layer_can_be_nothing_but_what_an_effect_draws() {
     assert!(refused(&mut ws, json!([{ "op": "add_vector", "path": "M0 0H9V9H0Z", "params": { "radius": 3 } }])).message.contains("params with effect"));
     let lit = edit(&mut ws, json!([{ "op": "add_vector", "id": "bar", "path": "M20 20H60V40H20Z", "effect": "glow", "params": { "radius": 9 } }]));
     let state = ws.project_status(P, None).unwrap().state;
-    assert_eq!((state.layers.len(), state.layers[0].staging().unwrap().effects[0].id.as_str()), (1, "glow"));
+    assert_eq!((state.layers.len(), state.layers[0].staging().unwrap().effects[0].id.as_str()), (1, "bar"));
     assert_eq!(at(&frame(&mut ws, lit, 10), 40, 30), [255; 3]);
+}
+
+/// A group that fades keeps its light on the film: no frame differs in kind
+/// from the one before.
+#[test]
+fn a_blend_goes_on_while_its_group_fades() {
+    let root = Root::new("fading");
+    let mut ws = root.workspace();
+    let (_, busy) = project(&mut ws);
+    assert!(!busy.is_empty());
+    let bare = ws.project_status(P, None).unwrap().revision;
+    for blend in ["add", "multiply"] {
+        let made = edit(
+            &mut ws,
+            json!([
+                { "op": "add_vector", "id": "a", "path": "M20 10H100V60H20Z", "fill": "#404040", "group": "g" },
+                { "op": "add_vector", "id": "b", "path": "M60 5H70V65H60Z", "fill": "#a0a0a0", "group": "g" },
+                { "op": "set_layer", "layer": "a", "blend": blend },
+                { "op": "set_group", "group": "g", "keyframes": [{ "property": "opacity", "keys": [{ "at": 0, "value": 1 }, { "at": 2, "value": 0 }] }] } ]),
+        );
+        for k in [0i64, 1, 20, 40] {
+            let (below, seen) = (frame(&mut ws, bare, k), frame(&mut ws, made, k));
+            let faded = 1.0 - k as f64 / 60.0;
+            let (was, s) = (at(&below, 30, 30).map(|v| v as f64 / 255.0), 64.0 / 255.0);
+            let want = was.map(|b| if blend == "add" { b + s * faded } else { b * (1.0 - faded + s * faded) }.min(1.0) * 255.0);
+            assert!(near(at(&seen, 30, 30), want, 1.6), "{blend}, frame {k}: {:?}, not {want:?}", at(&seen, 30, 30));
+        }
+        edit(&mut ws, json!([{ "op": "remove_group", "group": "g" }]));
+    }
 }
 
 /// Each blend is the sum it is known by, on the picture and inside a group

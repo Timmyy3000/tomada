@@ -1113,7 +1113,7 @@ fn advance(conn: &Connection, branch: &str, from: i64, to: i64) -> Result<()> {
 /// `author` names who made it, such as the MCP client's name; it is kept
 /// beside the history, not in it, and changes no state or hash.
 pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>, author: Option<&str>) -> Result<Commit> {
-    Ok(commit_seen(conn, branch, expected, ops, batch_id, label, author)?.0)
+    Ok(commit_seen(conn, branch, expected, ops, None, batch_id, label, author)?.0)
 }
 
 /// The state before a commit and the one it made.
@@ -1123,15 +1123,33 @@ pub(crate) type BeforeAfter = (State, State);
 /// stored op which of the ops that were asked for it came of.
 pub(crate) type Seen = (BeforeAfter, Vec<usize>);
 
+/// Edits that were worked out before the commit from those that were asked
+/// for, and what to say of them. A retry is known by what was asked.
+pub(crate) struct Measured {
+    pub ops: Vec<Op>,
+    pub notes: Vec<String>,
+}
+
+/// Whether edits that are to be measured first need no measuring: a retry has
+/// its answer already. A revision that is not the tip is refused.
+pub(crate) fn answered(conn: &Connection, branch: &str, expected: i64, batch_id: Option<&str>) -> Result<bool> {
+    let made = batch_id.map(|b| conn.query_row("SELECT 1 FROM revisions WHERE batch_id = ?1", [b], |_| Ok(())).optional().map_err(db)).transpose()?.flatten();
+    if made.is_some() {
+        return Ok(true);
+    }
+    let head = tip(conn, branch)?;
+    if head == expected { Ok(false) } else { Err(stale(branch, expected, head)) }
+}
+
 /// [`commit`], with what is known of it, unless it was made earlier.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>, author: Option<&str>) -> Result<(Commit, Option<Seen>)> {
-    committed(conn, branch, expected, ops, batch_id, label, author, true)
+pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], measured: Option<&Measured>, batch_id: Option<&str>, label: Option<&str>, author: Option<&str>) -> Result<(Commit, Option<Seen>)> {
+    committed(conn, branch, expected, ops, measured, batch_id, label, author, true)
 }
 
 /// What [`commit`] would say to these edits, refusals too. Nothing is written.
 pub(crate) fn rehearse(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op]) -> Result<Commit> {
-    Ok(committed(conn, branch, expected, ops, None, None, None, false)?.0)
+    Ok(committed(conn, branch, expected, ops, None, None, None, None, false)?.0)
 }
 
 /// Read-only answers about what a project holds, for edits that are thought through before they are made.
@@ -1140,7 +1158,7 @@ pub(crate) fn asset_check(conn: &Connection) -> impl AssetCheck + '_ {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>, author: Option<&str>, write: bool) -> Result<(Commit, Option<Seen>)> {
+fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], measured: Option<&Measured>, batch_id: Option<&str>, label: Option<&str>, author: Option<&str>, write: bool) -> Result<(Commit, Option<Seen>)> {
     if ops.is_empty() {
         return Err(Error::new(Code::InvalidOp, "ops is empty"));
     }
@@ -1181,6 +1199,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], bat
     if expected != head {
         return Err(stale(branch, expected, head));
     }
+    let ops = measured.map_or(ops, |m| &m.ops);
     let base = rebuild(&tx, Some(head), true)?;
     let mut state = base.state.clone();
     let revision = next_revision(&tx)?;
@@ -1325,6 +1344,9 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], bat
     let mut said = crate::notes::few(along);
     said.extend(crate::notes::of(&base.state, &state));
     said.extend(crate::bare::notes(&base.state, &state, &Check(&tx)));
+    if let Some(m) = measured {
+        said.extend(m.notes.iter().cloned());
+    }
     told |= !said.is_empty();
     notes.extend(said);
     // A batch that changes nothing at all makes no revision, and nothing to undo.
