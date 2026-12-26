@@ -139,4 +139,4 @@ Drawing a group so takes another canvas on the graphics card, 17 MB at 1920 x 10
 
 What is set on a group stays when its last layer leaves, for the next one to enter; `remove_group` clears it.
 
-Contract 0.44.0, 0.52.0 for clips and captions in groups, 0.54.0 for keyframes of a group with clips and for effects on a group, and 0.55.0 for its motion blur. An older engine answers `newer_format` for a project that uses them. Projects that don't are read, hashed and drawn as before.
+Contract 0.44.0, 0.52.0 for clips and captions in groups, 0.54.0 for keyframes of a group with clips and for effects on a group, 0.55.0 for its motion blur, and 0.65.0 for `follow`. An older engine answers `newer_format` for a project that uses them. Projects that don't are read, hashed and drawn as before.

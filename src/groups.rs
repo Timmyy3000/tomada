@@ -852,7 +852,7 @@ pub(crate) fn enters(op: &Op) -> Option<&str> {
 /// The group an op edits as a whole. Its hide and lock can always be changed.
 pub(crate) fn edits(op: &Op) -> Option<&str> {
     match op {
-        Op::SetGroup { group, anchor, keyframes, .. } if anchor.is_some() || !keyframes.is_empty() => Some(group),
+        Op::SetGroup { group, anchor, keyframes, follow, .. } if anchor.is_some() || !keyframes.is_empty() || follow.is_some() => Some(group),
         Op::MoveGroup { group, .. } | Op::TrimGroup { group, .. } | Op::RenameGroup { group, .. } | Op::RemoveGroup { group } => Some(group),
         Op::AddEffect { group, .. } | Op::UpdateEffect { group, .. } | Op::RemoveEffect { group, .. } => group.as_deref(),
         Op::SetShutter { group, .. } => group.as_deref(),

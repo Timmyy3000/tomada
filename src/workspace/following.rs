@@ -57,7 +57,13 @@ impl Who<'_> {
         match self {
             Who::Layer(l, _) => Ok(pose::span(l, rate)?.map_or((0, None), |s| (s.first, s.end))),
             Who::Group(path) => {
-                let (start, end) = groups::span(state, path)?.ok_or_else(|| invalid(format!("there is nothing in group {path:?}")))?;
+                // Sound is not seen, and captions stay where they are.
+                let layers = state.layers.iter().filter(|l| l.staging().and_then(|s| s.group.as_deref()).is_some_and(|g| groups::within(g, path)));
+                let layers = layers.map(|l| l.time().unwrap_or((Time::ZERO, None))).map(|(start, long)| Ok((start, long.map(|d| start.plus(d)).transpose()?)));
+                let clips = crate::footage::clips_in(state, path).filter(|c| c.stream == Stream::Video).map(|c| Ok((c.start, Some(c.start.plus(c.duration)?))));
+                let all = layers.chain(clips).collect::<Result<Vec<(Time, Option<Time>)>>>()?;
+                let whole = all.into_iter().reduce(|(s, e), (start, end)| (s.min(start), e.zip(end).map(|(a, b)| a.max(b))));
+                let (start, end) = whole.ok_or_else(|| invalid(format!("group {path:?} has no layer and no video clip in it, which is what its keys move")))?;
                 Ok((timeline::frame_at_or_after(timeline::of(state)?, start)?, end.map(|e| timeline::frame_at_or_after(timeline::of(state)?, e)).transpose()?))
             }
         }
@@ -96,7 +102,7 @@ impl Workspace {
         if store::answered(&conn, branch, revision, batch_id)? {
             return Ok(None);
         }
-        let (_, state, _) = store::replay(&conn, Some(revision))?;
+        let (_, mut state, _) = store::replay(&conn, Some(revision))?;
         let library = self.library(&conn)?;
         drop(conn);
         let (mut out, mut of, mut notes) = (Vec::new(), Vec::new(), Vec::new());
@@ -120,6 +126,13 @@ impl Workspace {
                 }
                 _ => unreachable!("only these ask"),
             };
+            // The next is measured with this one done: a group that follows takes along what is in it.
+            for made in &set {
+                match crate::state::apply(&mut state, made, revision + 1, i, None) {
+                    Err(e) if !crate::state::unchanged(&e) => return Err(told(e)),
+                    _ => {}
+                }
+            }
             of.extend(set.iter().map(|_| i));
             out.extend(set);
             notes.push(format!("ops[{i}]: {note}"));
@@ -152,13 +165,21 @@ impl Workspace {
                 return Err(invalid(format!("clip {:?} is in {name} itself, which would run after its own tail: take it out with group_range, group null", clip.id)));
             }
         }
+        if let Who::Group(path) = &who {
+            let moved = |f: &Option<Follow>, lanes: &[Keyframes]| f.is_some() && lanes.iter().any(|l| l.property == Animated::Position);
+            let layer = state.layers.iter().filter_map(|l| Some((l.id(), l.staging()?))).find(|(_, s)| s.group.as_deref().is_some_and(|g| groups::within(g, path)) && moved(&s.follow, &s.keyframes));
+            let inner = state.layer_groups.iter().find(|g| g.group != **path && groups::within(&g.group, path) && moved(&g.follow, &g.keyframes));
+            if let Some(what) = layer.map(|(id, _)| format!("layer {id:?}")).or_else(|| inner.map(|g| format!("group {:?}", g.group))) {
+                return Err(invalid(format!("{what} in {name} follows a point already, and would go twice as far: clear its position keys and put it where it belongs, in an edit before")));
+            }
+        }
         // Groups that move the clip count. One that moves both is left out for both.
         let moves = |g: &&groups::LayerGroup| g.keyframes.iter().any(|l| shutter::moves(l.property));
         let moving = |of: Option<&str>| groups::around(state, of).filter(moves).map(|g| g.group.clone()).collect::<Vec<_>>();
         let (round_layer, round_clip) = (moving(who.round()), moving(clip.group.as_deref()));
         let together = !round_layer.is_empty() && round_layer == round_clip;
         if !round_layer.is_empty() && !together {
-            return Err(invalid(format!("{name} is in group {:?}, which keys move: take it out of that, or put the clip in the same group", round_layer[0])));
+            return Err(invalid(format!("{name} is in group {:?}, which keys move: and not the clip alike: take it out of that, or put the clip in the same groups", round_layer[0])));
         }
         let shown = zoom::moved(state);
         let shown_tl = timeline::of(&shown)?;
@@ -276,7 +297,7 @@ impl Workspace {
         let base = match who.keys(state) {
             Some(lane) => {
                 told.push(format!("The {} position keys it had are replaced; its distance to the point is what it was at {} s", lane.keys.len(), asked.at));
-                match timeline::value_at(&lane.keys, asked.at.minus(who.since())?)? {
+                match timeline::value_at(&lane.keys, time(from)?.minus(who.since())?)? {
                     KeyValue::Point { x, y } => (x, y),
                     _ => rest,
                 }
@@ -289,7 +310,7 @@ impl Workspace {
             way.push((k as f64, base.0 + x - origin.0, base.1 + y - origin.1));
         }
         if way.is_empty() {
-            return Err(invalid(format!("the point is lost before the layer is on screen: take it in a frame that shows {name}")));
+            return Err(invalid(format!("the point is lost before that is on screen: take it in a frame that shows {name}")));
         }
         let hundredth = |v: f64| (v * 100.0).round() / 100.0 + 0.0;
         let kept = needed(&way, NEAR);
@@ -311,10 +332,15 @@ impl Workspace {
             let sure = if k > from { format!("only until {}", at_frame(k - 1, tl.frame_rate)?) } else { format!("only from {} on", at_frame(k + 1, tl.frame_rate)?) };
             told.insert(1, format!("It is SURE of that {sure}: past it, it no longer looks as it did at first and may have slid off. Look at frames there"));
         }
+        if let Who::Group(path) = &who {
+            if state.layer_groups.iter().any(|g| g.group == *path && g.anchor.is_none() && g.keyframes.iter().any(|l| matches!(l.property, Animated::Scale | Animated::Rotation))) {
+                told.push("The group also grows or turns, about the middle of the canvas, which takes it off the point: give it an anchor on the thing".into());
+            }
+        }
         if repeats {
             told.push("What is round the point repeats evenly near it, as a fence or stripes do, so it may have jumped to the next one: look at frames, or take a point beside it".into());
         }
-        told.push("The keys stay as they are when the clip or what follows it is later moved in time, or the clip is trimmed, sped up or framed anew. Then clear those keys, put it where it belongs, and send follow again".into());
+        told.push("The keys stay as they are when the clip or what follows it is later moved in time, or the clip is trimmed, sped up or framed anew. Then clear those keys (clear_keyframes, or for a group set_group with position and no keys), put it where it belongs, and send follow again".into());
         Ok((keys, told.join(". ")))
     }
 }

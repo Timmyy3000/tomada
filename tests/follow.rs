@@ -191,6 +191,24 @@ fn a_group_follows_as_one() {
     desk.head = undone;
     assert!(desk.state().layer_groups.is_empty());
 
+    // Nothing goes twice as far: not in one edit, and not when one in it follows by itself.
+    let both = json!([{ "op": "set_group", "group": "tag", "follow": follow }, { "op": "set_layer", "layer": "label", "follow": follow }]);
+    let e = desk.edit(both).unwrap_err();
+    assert!(e.message.contains("ops[1]") && e.message.contains("which keys move"), "{e}");
+    desk.edit(json!([{ "op": "set_layer", "layer": "label", "follow": follow }])).unwrap();
+    let e = desk.edit(json!([{ "op": "set_group", "group": "tag", "follow": follow }])).unwrap_err();
+    assert!(e.message.contains("layer \"label\" in group \"tag\" follows a point already"), "{e}");
+    let undone = desk.ws.edit_undo(P, desk.head).unwrap().revision;
+    desk.head = undone;
+    // A lock keeps what it follows too.
+    desk.edit(json!([{ "op": "set_group", "group": "tag", "follow": follow }, ])).unwrap();
+    desk.edit(json!([{ "op": "set_group", "group": "tag", "locked": true }])).unwrap();
+    assert!(desk.edit(json!([{ "op": "set_group", "group": "tag", "follow": null }])).unwrap_err().message.contains("locked"));
+    for _ in 0..2 {
+        let undone = desk.ws.edit_undo(P, desk.head).unwrap().revision;
+        desk.head = undone;
+    }
+
     let e = desk.edit(json!([{ "op": "set_group", "group": "tag", "follow": { "clip": "inset", "x": 120, "y": 180, "at": 2 } }])).unwrap_err();
     assert!(e.message.contains("is in group \"tag\" itself"), "{e}");
     // A refusal that comes only with the edit names the op as it was sent.
