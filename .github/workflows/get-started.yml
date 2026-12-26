@@ -79,7 +79,8 @@ jobs:
         with:
           persist-credentials: false
       # From 0.9.0 on a release counts how it is used: nothing of a trial may get there.
-      - run: printf '0.0.0.0 usage.tomada.video\n:: usage.tomada.video\n' | sudo tee -a /etc/hosts && sudo dscacheutil -flushcache && ! curl -sm 5 -o /dev/null https://usage.tomada.video/
+      - run: |
+          printf '0.0.0.0 usage.tomada.video\n:: usage.tomada.video\n' | sudo tee -a /etc/hosts && sudo dscacheutil -flushcache && ! curl -sm 5 -o /dev/null https://usage.tomada.video/
       - run: gh run download 51991482887 -R ${{ github.repository }} -n tomada-mac -D /tmp/tomada-mac && bash try/mac.sh ${{ matrix.who }} /tmp/tomada-mac
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
