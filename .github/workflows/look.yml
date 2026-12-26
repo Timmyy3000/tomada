@@ -30,10 +30,10 @@ jobs:
           New-Item -ItemType Directory -Force C:\in | Out-Null; Push-Location C:\in
           npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1 | Out-Null
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f | Out-Null
-          gh run download 52012092704 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
+          gh run download 52016428480 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
           $f = Get-ChildItem C:\in -Recurse -Filter *setup.exe | Select-Object -First 1
           $h = (Get-FileHash $f.FullName).Hash.ToLower(); "installer $($f.Name) $h"
-          if ($h -ne '49c4f3576cd438c5e2601b68072e217f27af79e07311673cbf81ee8f343fe4df') { throw 'another installer than the one meant' }
+          if ($h -ne 'd0202a59335d9cf98129f15cc7516ff342a5cde24fa914a89ab4c6f8e1ce3fed') { throw 'another installer than the one meant' }
           # Nothing of a trial may be counted.
           Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n0.0.0.0 usage.tomada.video`n:: usage.tomada.video"; ipconfig /flushdns | Out-Null
           if ((Resolve-DnsName usage.tomada.video -ea 0 | ? { $_.IPAddress -and $_.IPAddress -notin '0.0.0.0', '::' })) { throw 'usage.tomada.video can still be reached' }
