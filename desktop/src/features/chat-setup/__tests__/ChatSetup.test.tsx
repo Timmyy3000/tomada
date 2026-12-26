@@ -146,6 +146,80 @@ describe("Setting up the chat", () => {
     expect(screen.getByRole("heading", { name: "Sign in to Claude" })).toBeInTheDocument();
   });
 
+  it("offers the other one to who has one, and to sign in again, which ends only when they say so", async () => {
+    programs.claude = READY;
+    const store = createEditorStore(Object.assign(new FixtureClient(), { chatProgram: async (p: "claude" | "codex") => (looks++, programs[p]) }));
+    act(() => store.getState().setProviderConnected("claude", true));
+    render(
+      <StoreContext.Provider value={store}>
+        <ChatSetupHost />
+      </StoreContext.Provider>,
+    );
+    act(() => openChatSetup());
+    await wait();
+    expect(screen.getByRole("radio", { name: /^Codex/ })).toBeChecked();
+    expect(screen.getByText(/The chat works with Claude\. Add the other one/)).toBeInTheDocument();
+    expect(screen.getByText("Connected")).toBeInTheDocument();
+    await press("Continue");
+    expect(screen.getByRole("heading", { name: "Install Codex" })).toBeInTheDocument();
+
+    await press("Back");
+    fireEvent.click(screen.getByRole("radio", { name: /^Claude/ }));
+    await press("Continue");
+    await wait(10_000);
+    expect(screen.getByRole("heading", { name: "Sign in to Claude again" })).toBeInTheDocument();
+    expect(screen.getByText(/You’re signed in\. To use another account/)).toBeInTheDocument();
+    expect(screen.queryByRole("status")).toBeNull();
+    await press("Back");
+    expect(screen.getByText("Connected")).toBeInTheDocument();
+    await press("Continue");
+    await press("Done");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.getState().agentProviders.claude).toEqual({ connected: true, signedOut: false });
+
+    // Both.
+    programs.codex = READY;
+    act(() => store.getState().setProviderConnected("codex", true));
+    act(() => openChatSetup());
+    await wait();
+    expect(screen.getByText(/The chat works with both/)).toBeInTheDocument();
+    expect(screen.getAllByText("Connected")).toHaveLength(2);
+  });
+
+  it("doesn't call one working that has just refused the person, nor offer it to sign in again", async () => {
+    programs.claude = READY;
+    const store = createEditorStore(Object.assign(new FixtureClient(), { chatProgram: async (p: "claude" | "codex") => programs[p] }));
+    act(() => store.getState().setProviderConnected("claude", true));
+    render(
+      <StoreContext.Provider value={store}>
+        <ChatSetupHost />
+      </StoreContext.Provider>,
+    );
+    act(() => openChatSetup({ provider: "claude", refused: "plan" }));
+    await wait();
+    await press("Back");
+    expect(screen.getByText(/The chat works with one of these two/)).toBeInTheDocument();
+    expect(screen.queryByText("Connected")).toBeNull();
+    await press("Continue");
+    expect(screen.getByRole("status")).toHaveTextContent("this account can’t use Claude Code");
+  });
+
+  it("leads an old one to its update, though it is in use", async () => {
+    programs.claude = { installed: true, signedIn: null, old: true };
+    const store = createEditorStore(Object.assign(new FixtureClient(), { chatProgram: async (p: "claude" | "codex") => programs[p] }));
+    act(() => store.getState().setProviderConnected("claude", true));
+    render(
+      <StoreContext.Provider value={store}>
+        <ChatSetupHost />
+      </StoreContext.Provider>,
+    );
+    act(() => openChatSetup());
+    await wait();
+    fireEvent.click(screen.getByRole("radio", { name: /^Claude/ }));
+    await press("Continue");
+    expect(screen.getByRole("heading", { name: "Update Claude Code" })).toBeInTheDocument();
+  });
+
   it("stops looking when it's closed", async () => {
     setup();
     await wait();

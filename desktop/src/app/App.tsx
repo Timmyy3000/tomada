@@ -53,7 +53,7 @@ function SavesOnClose() {
   useEffect(() => {
     let gone = false;
     let stop = () => {};
-    void onClosing(() => api.getState().settle()).then((s) => (gone ? s() : (stop = s)));
+    void onClosing(async () => void (await api.getState().settle())).then((s) => (gone ? s() : (stop = s)));
     return () => {
       gone = true;
       stop();
