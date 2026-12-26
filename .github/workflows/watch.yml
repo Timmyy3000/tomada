@@ -21,6 +21,8 @@ jobs:
           $run = (Get-Content try/runs.txt)[0]
           gh run download $run -R $env:R -n tomada-windows-installer -D setup
           (Start-Process (Get-Item setup\*setup.exe).FullName -ArgumentList "/S" -Wait -PassThru).ExitCode
+          pip install -q psutil
+          npm pack @openai/codex@0.180.0-win32-x64 --silent; New-Item -ItemType Directory "$env:RUNNER_TEMP\codex" | Out-Null; tar -xf (Get-Item *codex*.tgz) -C "$env:RUNNER_TEMP\codex"
           python try/watch.py "$env:LOCALAPPDATA\Tomada" "$env:RUNNER_TEMP\out"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
@@ -40,6 +42,7 @@ jobs:
           run=$(sed -n 2p try/runs.txt | tr -d '\r')
           gh run download "$run" -R "$R" -n tomada-mac -D new
           hdiutil attach -quiet new/*.dmg && ditto /Volumes/Tomada/Tomada.app /Applications/Tomada.app
+          npm pack @openai/codex@0.180.0-darwin-arm64 --silent; mkdir "$RUNNER_TEMP/codex"; tar -xf ./*codex*.tgz -C "$RUNNER_TEMP/codex"
           python3 try/watch.py /Applications/Tomada.app/Contents/MacOS "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}

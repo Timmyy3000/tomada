@@ -116,8 +116,8 @@ def light(name, w):
 
 
 def press(w, name):
-    r = ps("press.ps1", w[5], name) if WIN else run(f"{OUT}/ax", "tomada-desktop", "press" if name != "-" else "dump", *([] if name == "-" else [name]))
-    say("  ", (r if name != "-" else r.replace("\n", " | "))[:900])
+    r = ps("press.ps1", w[5], name) if WIN else run(f"{OUT}/ax", "tomada-desktop", "press" if name != "list" else "dump", *([] if name == "list" else [name]))
+    say("  ", (r if name != "list" else r.replace("\n", " | "))[:900])
     return r
 
 
@@ -230,7 +230,7 @@ picture("paused")
 l = light("paused", w)
 check("the paused film is there, in colour", l.get("SATAVG", 0) > 25 and l.get("YMAX", 0) > 150, str(l))
 check("and it stands still", len(seen(w)) == 1)
-has = press(w, "-")
+has = press(w, "list")
 press(w, "Play")
 time.sleep(2)
 for k in range(3):
@@ -304,13 +304,66 @@ w = small()
 check("it says why, small", a.get("shown") is False and bool(w) and not editor(), json.dumps(a, ensure_ascii=False))
 picture("broken")
 if w:
-    press(w, "-")
+    press(w, "list")
     press(w, "Close the preview")
 for _ in range(30):
     if not running():
         break
     time.sleep(0.5)
 check("the small window closed, Tomada ends", not running())
+def ends(sec=20):
+    for _ in range(sec * 2):
+        if not running():
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def ask(*a, env={}, before=(), t=70):
+    """The engine's command as an agent runs it: with pipes, and words in the environment that are only for agents."""
+    t0 = time.time()
+    r = subprocess.run([*before, f"{APP}/tomada-mcp{X}", "watch", *a], capture_output=True, text=True, encoding="utf8", errors="replace", timeout=t, cwd=FILMS, env=dict(os.environ, CLAUDECODE="1", **env))
+    say(f"   {time.time() - t0:.1f} s, exit {r.returncode}:", (r.stdout + r.stderr).strip().replace("\n", " / ")[:700])
+    return r
+
+
+if "watch" in run(f"{APP}/tomada-mcp{X}", "--help"):
+    say("== the engine's command")
+    typist.front()
+    r = ask("Moves.toma", "--at", "12")
+    check("it opens the film, given from the folder it is run in", r.returncode == 0 and "Moves" in r.stdout and "0:12" in r.stdout)
+    lost, _, is_front = typist.on(4)
+    check("the app lives on, with the keyboard left alone and no editor", running() and bool(small()) and not editor() and not lost and is_front, f"{lost} {is_front} {windows()}")
+    seen(small()); picture("by-command")
+    if WIN:
+        import psutil
+        env = next(p for p in psutil.process_iter(["name"]) if p.info["name"] == "tomada-desktop.exe").environ()
+        kept = "CLAUDECODE" in env, "PATH" in {k.upper() for k in env}, "LOCALAPPDATA" in env
+    else:
+        said = run("ps", "eww", "-o", "command=", "-p", run("pgrep", "-f", "Tomada.app/Contents/MacOS/tomada-desktop").split()[0])
+        kept = "CLAUDECODE" in said, "PATH=" in said, "HOME=" in said
+    check("the agent's own environment stays with the agent", kept == (False, True, True), str(kept))
+    r = ask(FILM, "--at", "30")
+    check("asked again it goes there", r.returncode == 0 and "0:30" in r.stdout)
+    r = ask(OTHER)
+    check("another film is refused in one sentence", r.returncode == 1 and "another film open" in r.stderr and not r.stdout)
+    r = ask(f"{FILMS}/Not there.toma")
+    check("a film that isn't there too", r.returncode == 1 and "no film" in r.stderr)
+    press(small(), "Close the preview")
+    check("closed, it ends", ends())
+    codex = glob.glob(os.environ["RUNNER_TEMP"] + f"/codex/**/codex{X}", recursive=True)
+    if check("Codex is here", bool(codex)):
+        r = ask(FILM, before=(codex[0], "sandbox", *(["windows"] if WIN else ["macos"]), "--"))
+        time.sleep(3)
+        check("from Codex's sandbox: said, with the person's own line, and nothing is left unseen", (r.returncode == 1 and "PowerShell" in r.stderr + r.stdout or "Terminal" in r.stderr + r.stdout) and not running() or r.returncode == 0 and bool(small()), f"runs: {running()} {windows()}")
+        if running():
+            press(small(), "Close the preview") if small() else None
+            ends()
+    mark = HOME + "/app.json"
+    os.rename(mark, mark + ".x")
+    r = ask(FILM)
+    check("an older app: said", r.returncode == 1 and "too old" in r.stderr and not running())
+    os.rename(mark + ".x", mark)
 if WIN:
     open(f"{OUT}/end", "w").close()
 say("== the log")
