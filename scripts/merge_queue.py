@@ -5,6 +5,7 @@
     python3 scripts/merge_queue.py withdraw <branch>
     python3 scripts/merge_queue.py status
     python3 scripts/merge_queue.py run [--once]               # the queue itself, one process
+    python3 scripts/merge_queue.py numbers                    # whether the contract's number is given everywhere here
 
 It puts what is ready on top of `next`, one after the other, and has CI run in full on the result. When that is green,
 `next` moves there. When it is red it finds the branch that did it, lets the others in and leaves that one out. How it
@@ -28,6 +29,13 @@ WORKFLOWS = {"ci.yml": None, "windows.yml": "engine"}
 MOST = 8
 CONTRACT = "src/contract.rs"
 NUMBER = re.compile(r'^(pub const CONTRACT_VERSION: &str = ")(\d+\.\d+\.\d+)(";)$', re.M)
+# What a branch writes for the number it doesn't know yet, in the contract, the docs, the tests and the app: a version
+# above every other, so that all of it works on the branch as it will later. Written in two parts here, as this isn't one.
+OPEN = "0." + "999.0"
+# The same as three numbers with commas, as a program can have it.
+OPEN_PARTS = re.compile(r"\b0(\s*,\s*)999(\s*,\s*)0\b")
+# The page that explains it.
+EXPLAINS = "docs/development.md"
 HUNK = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]*\n", re.M | re.S)
 TOPICS = re.compile(r'"How-tos and trouble\. Topics: [^"]*"')
 # Made by a script from other files: whatever a branch has there is made anew.
@@ -83,13 +91,19 @@ def choose(red, files, parts, tests):
 
 # ------------------------------------------------------------------ git
 
+def open_in(folder):
+    """The files of a tree, as they lie there, that have a contract number that isn't given yet."""
+    done = subprocess.run(["git", "grep", "-z", "-l", "-I", "-E", r"(^|[^0-9.])0\.999\.0([^0-9]|$)|(^|[^0-9])0[[:space:]]*,[[:space:]]*999[[:space:]]*,[[:space:]]*0([^0-9]|$)", "--", ".", f":!{EXPLAINS}"], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="surrogateescape")
+    if done.returncode not in (0, 1):
+        raise subprocess.CalledProcessError(done.returncode, done.args, done.stdout, done.stderr)
+    return done.stdout.split("\0")[:-1]
+
+
 class Repo:
     """A clone of the queue's own, so that nobody's work is in its way."""
 
     def __init__(self, folder, url):
         self.folder = pathlib.Path(folder)
-        # What a person should look at after a merge, though it needs nobody.
-        self.named = []
         if not (self.folder / ".git").exists():
             subprocess.run(["git", "clone", "-q", "--no-checkout", url, str(self.folder)], check=True)
         # New lines of both sides, one after the other. Only here: a person who merges by hand sees the clash.
@@ -185,42 +199,37 @@ class Repo:
         return f'"How-tos and trouble. Topics: {", ".join(names)}"'
 
     def number(self, onto, commit, base):
-        """The contract's number is given here: a branch that raised it, to whatever, gets the next one."""
+        """The contract's number is given here: the next one, wherever the branch left it open."""
         of = lambda text: (NUMBER.search(text) or [None] * 3)[2]
         was, theirs, ours = (of(self.at(c, CONTRACT)) for c in (base, commit, onto))
         path = self.folder / CONTRACT
         if not (theirs and ours and path.is_file()):
             return
-        major, minor, _ = ours.split(".")
-        new = ours if theirs == was else f"{major}.{int(minor) + 1}.0"
+        if theirs not in (was, OPEN):
+            raise Clash(f"it raises the contract to {theirs}: the queue gives the number, so write {OPEN} there and wherever else it stands")
+        new = ours
+        if theirs == OPEN:
+            major, minor, _ = ours.split(".")
+            new = f"{major}.{int(minor) + 1}.0"
         text, count = NUMBER.subn(rf"\g<1>{new}\g<3>", path.read_text(encoding="utf-8"))
         if count != 1:
             raise Clash(f"{CONTRACT} has {count} contract numbers")
         path.write_text(text, encoding="utf-8")
-        if new != theirs and theirs != was:
-            self.renumber(base, commit, theirs, new)
-
-    def renumber(self, base, commit, theirs, new):
-        """The same number where the branch wrote it in a text, such as its page in docs/. Not in what it didn't write; and in
-        a program it can mean something else, such as from when on a thing is there, so those are only named."""
-        token = re.compile(rf"(?<![\d.]){re.escape(theirs)}(?![\d]|\.\d)")
-        file, lines = None, collections.defaultdict(set)
-        for line in self.git("diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, commit).splitlines():
-            if line.startswith("+++ "):
-                file = line[6:] if line.startswith("+++ b/") else None
-            elif line.startswith("+") and file and token.search(line):
-                lines[file].add(line[1:])
-        for file, wrote in lines.items():
-            path = self.folder / file
-            # The pin names an engine that is there already.
-            if file in (CONTRACT, "desktop/engine-pin.json") or not path.is_file():
-                continue
-            if path.suffix != ".md":
-                self.named.append(f"{file} has {theirs}, and the contract is {new} now")
-                continue
+        for name in self.open():
+            if theirs != OPEN:
+                raise Clash(f"{name} has {OPEN}, and the branch doesn't raise the contract in {CONTRACT}")
+            path = self.folder / name
             text = path.read_text(encoding="utf-8", errors="surrogateescape")
-            out = "".join(token.sub(new, l) if l.rstrip("\r\n") in wrote else l for l in text.splitlines(keepends=True))
-            path.write_text(out, encoding="utf-8", errors="surrogateescape")
+            text = OPEN_PARTS.sub(lambda m: m[1].join(["0", new.split(".")[1]]) + m[2] + "0", re.sub(rf"(?<![\d.]){re.escape(OPEN)}(?!\d)", new, text))
+            path.write_text(text, encoding="utf-8", errors="surrogateescape", newline="")
+        left = self.open()
+        if left:
+            raise Clash(f"{OPEN} is still in {', '.join(left)}")
+
+    def open(self):
+        """The files that have a number that isn't given yet."""
+        self.git("add", "-A")
+        return open_in(self.folder)
 
     def stack(self, onto, marks, title):
         """All of them on top of each other: the last commit, those that are in it, and those that aren't, each with why."""
@@ -388,9 +397,6 @@ class Queue:
         tip, inside, out = self.repo.stack(head, marks, lambda m: f"Merge {m.branch} into {self.target}")
         for mark, why in out:
             self.leave_out(mark, why)
-        for what in self.repo.named:
-            self.tell(f"LOOK: {what}")
-        self.repo.named.clear()
         if marks and tip == head:
             # Nothing new in any of them.
             for mark in inside:
@@ -484,7 +490,7 @@ def ready(repo, branch, commit, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("do", choices=["ready", "withdraw", "status", "run"])
+    parser.add_argument("do", choices=["ready", "withdraw", "status", "run", "numbers"])
     parser.add_argument("what", nargs="*")
     parser.add_argument("--next", default=os.environ.get("TOMADA_NEXT", "next"), help="the branch the others go into (TOMADA_NEXT)")
     parser.add_argument("--folder", default=os.environ.get("TOMADA_QUEUE", "~/.cache/tomada-merge-queue"), help="the queue's own clone and what it remembers (TOMADA_QUEUE)")
@@ -492,6 +498,9 @@ def main():
     parser.add_argument("--every", type=int, default=60, help="seconds between two looks")
     parser.add_argument("--tell", help="a program that gets each message on its input, beside the log")
     args = parser.parse_args()
+    if args.do == "numbers":
+        left = open_in(pathlib.Path(__file__).resolve().parent.parent)
+        sys.exit(f"error: {OPEN}, which stands for a contract number the merge queue gives, is in {', '.join(left)}" if left else 0)
     folder = pathlib.Path(args.folder).expanduser()
     folder.mkdir(parents=True, exist_ok=True)
     here = pathlib.Path(__file__).resolve().parent

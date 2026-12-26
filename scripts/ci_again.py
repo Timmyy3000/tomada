@@ -107,6 +107,7 @@ def main():
     parser.add_argument("--results", type=pathlib.Path)
     parser.add_argument("--again", type=pathlib.Path)
     parser.add_argument("--least", type=int, default=1)
+    parser.add_argument("--decide", action="store_true", help="a second try is no yes by itself")
     args = parser.parse_args(args)
     if args.do == "engine":
         return engine(command, args.junit)
@@ -114,9 +115,13 @@ def main():
         return app(command, args.results, args.again)
     if args.do == "counted":
         return counted(args.results, args.again, args.least)
-    for file in sorted(args.where.rglob("chance.json")) if args.where.is_dir() else []:
-        for test in json.loads(file.read_text(encoding="utf-8")):
-            note("warning", NOTE, test)
+    tests = [t for file in sorted(args.where.rglob("chance.json")) for t in json.loads(file.read_text(encoding="utf-8"))] if args.where.is_dir() else []
+    for test in tests:
+        note("warning", NOTE, test)
+    if tests and args.decide:
+        print("On a release branch a second try hides nothing: somebody decides about each of these tests. If this is no "
+              "fault of the release, \"Re-run failed jobs\" on this run's page says so, and the answer is yes then.")
+        return 1
     return 0
 
 

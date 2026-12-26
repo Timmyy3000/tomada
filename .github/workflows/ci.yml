@@ -59,6 +59,10 @@ jobs:
       - name: The guide for agents is made from the engine's
         if: ${{ !cancelled() }}
         run: python3 scripts/agent_guide.py --check && python3 scripts/telemetry_docs.py
+      # On other branches it may still be open: the merge queue gives it.
+      - name: The contract's number is given
+        if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/queue/')) }}
+        run: python3 scripts/merge_queue.py numbers
 
   # The tests inside the engine's own source that need neither ffmpeg nor a graphics driver: a second or two, right after
   # the build, so that a small slip is known within two minutes. A new test counts as one of these; when it needs either,
@@ -353,4 +357,7 @@ jobs:
       # In one place, where scripts/ci_chance.py makes its list from.
       - name: What passed on its second try
         if: ${{ !cancelled() }}
-        run: mkdir -p results && python3 scripts/ci_again.py list results
+        env:
+          # Where a release is made of, a person decides about it, once: see there.
+          DECIDE: ${{ (startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/main') && github.run_attempt == 1 && '--decide' || '' }}
+        run: mkdir -p results && python3 scripts/ci_again.py list results $DECIDE

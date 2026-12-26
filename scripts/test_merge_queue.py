@@ -201,27 +201,42 @@ class Trial(unittest.TestCase):
 
     def test_the_contracts_number_is_given_at_the_merge(self):
         w = self.world()
-        raised = lambda new, op: lambda text: text.replace("0.72.0", new).replace("}\n", f"    {op},\n}}\n")
-        w.branch("a", {"src/contract.rs": raised("0.73.0", "A"), "docs/a.md": "**Contract 0.73.0.** Needs 10.73.0 and 0.73.01.\nSince 0.72.0.\n"})
-        # The same number: git sees no clash there, and there is one.
-        w.branch("b", {"src/contract.rs": lambda t: t.replace("0.72.0", "0.73.0"), "docs/b.md": "Contract 0.73.0\n"})
-        w.branch("c", {"src/contract.rs": lambda t: t.replace("0.72.0", "0.99.0"), "docs/c.md": "Contract 0.99.0\n"})
+        raised = lambda op: lambda text: text.replace("0.72.0", mq.OPEN).replace("}\n", f"    {op},\n}}\n")
+        for op in "AB":
+            w.branch(op.lower(), {
+                "src/contract.rs": raised(op) if op == "A" else (lambda t: t.replace("0.72.0", mq.OPEN)),
+                f"docs/{op}.md": f"**New in contract {mq.OPEN}.** Not 1{mq.OPEN} nor {mq.OPEN}1.\nSince 0.72.0.\n",
+                f"desktop/src/{op}.ts": f'return this.olderThan("{mq.OPEN}") ? OLD : null; // ({mq.OPEN})\n',
+                f"scripts/{op}.py": "FIRST = (0, " + "999, 0)\nOTHER = (10, 999, 0)\n",
+                f"tests/{op}.rs": f'assert_eq!(v, "{mq.OPEN}");\r\n',
+            })
         w.branch("d", {"src/d.rs": "0.72.0"})
         w.run()
-        self.assertIn('"0.75.0"', w.next("src/contract.rs"))
-        self.assertEqual(w.next("docs/a.md"), "**Contract 0.73.0.** Needs 10.73.0 and 0.73.01.\nSince 0.72.0.")
-        self.assertEqual((w.next("docs/b.md"), w.next("docs/c.md"), w.next("src/d.rs")), ("Contract 0.74.0", "Contract 0.75.0", "0.72.0"))
-        self.assertIn("0.70.0", w.next("desktop/engine-pin.json"))
+        self.assertEqual([s for s in w.said if "LEFT" in s], [])
+        self.assertIn('"0.74.0"', w.next("src/contract.rs"))
         self.assertIn("    A,", w.next("src/contract.rs"))
-        self.assertEqual(w.said and [s for s in w.said if "LEFT" in s], [])
+        for op, new in (("A", "0.73.0"), ("B", "0.74.0")):
+            self.assertEqual(w.next(f"docs/{op}.md"), f"**New in contract {new}.** Not 1{mq.OPEN} nor {mq.OPEN}1.\nSince 0.72.0.")
+            self.assertEqual(w.next(f"desktop/src/{op}.ts"), f'return this.olderThan("{new}") ? OLD : null; // ({new})')
+            self.assertEqual(w.next(f"scripts/{op}.py"), f"FIRST = (0, {new[2:4]}, 0)\nOTHER = (10, 999, 0)")
+        self.assertIn("0.70.0", w.next("desktop/engine-pin.json"))
+        self.assertEqual(w.git("cat-file", "-p", "origin/next:tests/A.rs"), 'assert_eq!(v, "0.73.0");')
+        w.git("checkout", "-q", "--detach", "origin/next")
+        self.assertEqual(mq.open_in(w.work), [])
 
-    def test_a_number_in_a_program_is_named_and_left(self):
+    def test_a_number_that_cannot_be_given_keeps_the_branch_out(self):
         w = self.world()
-        w.branch("a", {"src/contract.rs": lambda t: t.replace("0.72.0", "0.73.0"), "src/a.rs": "a"})
-        w.branch("b", {"src/contract.rs": lambda t: t.replace("0.72.0", "0.73.0"), "scripts/since.py": "FIRST = '0.73.0'\n"})
+        w.branch("own", {"src/contract.rs": lambda t: t.replace("0.72.0", "0.73.0")})
+        w.branch("docs-only", {"docs/x.md": f"New in contract {mq.OPEN}.\n"})
+        w.branch("good", {"src/good.rs": "x", mq.EXPLAINS: f"Write {mq.OPEN}.\n"})
         w.run()
-        self.assertEqual(w.next("scripts/since.py"), "FIRST = '0.73.0'")
-        self.said(w, "LOOK: scripts/since.py has 0.73.0, and the contract is 0.74.0 now")
+        self.said(w, "LEFT OUT: own at", "raises the contract to 0.73.0", mq.OPEN)
+        self.said(w, "LEFT OUT: docs-only at", "docs/x.md", "doesn't raise the contract")
+        self.assertIn('"0.72.0"', w.next("src/contract.rs"))
+        self.assertIn(mq.OPEN, w.next(mq.EXPLAINS))
+        self.assertEqual(len(w.ci.started), 1)
+        w.git("checkout", "-q", "--detach", "origin/next"); w.write({"docs/x.md": mq.OPEN})
+        self.assertEqual(mq.open_in(w.work), ["docs/x.md"])
 
     def test_made_pages_and_the_changelog_never_clash(self):
         w = self.world()

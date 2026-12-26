@@ -190,6 +190,11 @@ class Again(unittest.TestCase):
         self.assertEqual(json.loads(chance.read_text()), ["tomada::b y::z"])
         listed = subprocess.run([sys.executable, str(ROOT / "scripts/ci_again.py"), "list", str(self.folder)], stdout=subprocess.PIPE, text=True).stdout
         self.assertIn("::warning title=Passed on its second try::tomada::b y::z", listed)
+        # Where a person decides it is no yes, and still named. With nothing to decide it is one.
+        done = subprocess.run([sys.executable, str(ROOT / "scripts/ci_again.py"), "list", str(self.folder), "--decide"], stdout=subprocess.PIPE, text=True)
+        self.assertEqual((done.returncode, "::warning title=Passed on its second try::tomada::b y::z" in done.stdout), (1, True))
+        chance.write_text("[]")
+        self.assertEqual(subprocess.run([sys.executable, str(ROOT / "scripts/ci_again.py"), "list", str(self.folder), "--decide"]).returncode, 0)
 
     def test_what_fails_twice_is_red(self):
         code, _, said = self.engine([("b", "y", False), ("c", "z", False)], [("b", "y", True), ("c", "z", False)])
