@@ -755,8 +755,9 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
       id: "cc",
       style,
       cues: [
-        { id: "q1", start: 0, end: 30, text: "Welcome back.", heard: "Welcome back" },
-        { id: "q2", start: 45, end: 70, text: "Two\nlines.", style: { position: "top" } },
+        // Nobody said when its words are spoken: they share its time by their length.
+        { id: "q1", start: 0, end: 30, text: "Welcome back.", heard: "Welcome back", words: [0, 19] },
+        { id: "q2", start: 45, end: 70, text: "Two\nlines.", style: { position: "top" }, words: [0, 11] },
       ],
     });
 

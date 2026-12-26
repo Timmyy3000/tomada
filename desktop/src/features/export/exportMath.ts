@@ -58,17 +58,20 @@ export function timeLeft(percent: number, elapsedMs: number): string | null {
  * lacks: an original only another version uses has no place on this timeline, and one that changed isn't missing.
  */
 export function missingOriginals(project: Project, lacking: LackingOriginal[] = []): { assetId: Id; name: string; ranges: string[]; changed?: true }[] {
-  const { clips, fps } = project.sequence;
+  const { clips, layers = [], fps } = project.sequence;
   const out: { assetId: Id; name: string; ranges: string[]; changed?: true }[] = [];
   for (const m of project.media) {
     const named = lacking.find((l) => l.assetId === m.id);
     if (m.status !== "missing" && !named?.changed) continue;
-    const used = clips.filter((c: Clip) => c.assetId === m.id).sort((a, b) => a.start - b.start);
+    const used = [
+      ...clips.filter((c: Clip) => c.assetId === m.id).map((c) => ({ start: c.start, end: clipEnd(c) })),
+      ...layers.filter((l) => l.shows?.includes(m.id)),
+    ].sort((a, b) => a.start - b.start);
     if (!used.length && !named) continue;
     out.push({
       assetId: m.id,
       name: m.name,
-      ranges: used.map((c) => `${formatCompact(c.start, fps)} – ${formatCompact(clipEnd(c), fps)}`),
+      ranges: used.map((u) => `${formatCompact(u.start, fps)} – ${formatCompact(u.end, fps)}`),
       ...(m.status !== "missing" ? { changed: true as const } : {}),
     });
   }

@@ -13,7 +13,7 @@ import { markParts } from "../../domain/parts";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportQuality, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient, FramePart, FrameParts } from "../client";
-import { CAPTION_FONT, CAPTION_LOOK, CLIP_GROUPS, CLIP_SPEED, exportOutsideRoot, graphicsEnd, HELD_KEYS, LAYER_STATE, LINKS, layerGroupsOf, layersOf, mergeLocal, momentsOf, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { CAPTION_FONT, CAPTION_LOOK, CLIP_GROUPS, CLIP_SPEED, exportOutsideRoot, graphicsEnd, HELD_KEYS, LAYER_STATE, LINKS, layerGroupsOf, layersOf, mediaInLayers, mergeLocal, momentsOf, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, toNumber, type Rational, framesToTime } from "./time";
@@ -614,12 +614,12 @@ export class EngineClient implements TomadaClient {
   }
 
   /**
-   * Whether a clip uses a file the user hasn't allowed, or one not heard of yet. The engine must not draw or play the timeline then: it looks for
+   * Whether a clip, or a video in a 3D scene, uses a file the user hasn't allowed, or one not heard of yet. The engine must not draw or play the timeline then: it looks for
    * the file's folder before it refuses one outside its root.
    */
   private held(p: Open): boolean {
-    return p.timeline.clips.some((c) => {
-      const m = p.media.get(c.media);
+    return [...p.timeline.clips.map((c) => c.media), ...mediaInLayers(p.state.layers)].some((hash) => {
+      const m = p.media.get(hash);
       return !m || this.unlooked(p, m);
     });
   }
@@ -1317,7 +1317,7 @@ export class EngineClient implements TomadaClient {
     if (sequenceDuration(p.seq) === 0) throw new EngineError("invalid_request", "There’s nothing on the timeline to export yet.");
     const revision = p.head;
     // A missing original is named before anything starts, as Media names it.
-    for (const hash of new Set(p.seq.clips.map((c) => c.assetId))) {
+    for (const hash of new Set([...p.seq.clips.map((c) => c.assetId), ...mediaInLayers(p.state.layers)])) {
       const m = p.media.get(hash);
       if (!m) continue;
       // Not "missing": the engine would refuse it as not found, though it is there (it's outside this app's root).
