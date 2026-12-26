@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.64.0";
+pub const CONTRACT_VERSION: &str = "0.66.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -402,6 +402,9 @@ pub struct Vector {
     /// How the layer's strokes are drawn over time. Absent: it stays as placed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<Motion>,
+    /// What its parts do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figure: Option<crate::figure::Figure>,
     #[serde(flatten)]
     pub staging: Staging,
 }
@@ -654,6 +657,10 @@ pub enum Animated {
     /// [`Clip::gain_db`] is without keys. Between two keys it moves in
     /// decibels, and every sample takes the level at its own time.
     Gain,
+    /// Of a part: how much of its strokes is drawn, its shape by name, and the pose it is in.
+    Trim,
+    Shape,
+    Pose,
 }
 
 /// How a value changes on its way into a key, over the progress `p` from 0
@@ -719,6 +726,8 @@ pub enum KeyValue {
     Number(f64),
     Point { x: f64, y: f64 },
     Color(Rgb),
+    /// A pose or a shape.
+    Name(crate::figure::Name),
 }
 
 /// One key of a lane.
@@ -1927,6 +1936,12 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         param: Option<EffectParam>,
         keys: Vec<Keyframe>,
+        /// A part of a vector layer: an element of its SVG, by its id. See [`crate::figure`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<String>,
+        /// The keys of a part or of poses so many times, one round after another. Stored written out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repeat: Option<u32>,
     },
     /// Gives a video clip a mask, replaces the one it has, or removes it with
     /// `null`. See [`Mask`]. A new mask keeps the keys of the one it replaces;
@@ -2607,6 +2622,16 @@ pub enum Op {
         fill: Option<Option<String>>,
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         opacity: Option<Option<f64>>,
+    },
+    /// What the parts of a vector layer turn about, the shapes they can take,
+    /// and the poses they lie in together. Only what is named changes; `null`
+    /// takes a part's settings, or a pose, back. See [`crate::figure`].
+    SetFigure {
+        layer: String,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        parts: std::collections::BTreeMap<String, Option<crate::figure::PartSet>>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        poses: std::collections::BTreeMap<String, Option<std::collections::BTreeMap<String, crate::figure::Held>>>,
     },
     /// Gives a text or vector layer a motion, replaces the one it has, or
     /// with `null` removes it. The whole motion is replaced: read it from
