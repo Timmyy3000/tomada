@@ -2,8 +2,8 @@
 //! hands over to it. The page only says which version: where it comes from and whose signature it must carry are fixed
 //! here. Until `update_install` nothing on the computer has changed.
 //!
-//! The key that must have signed it is `plugins.updater.pubkey` in tauri.conf.json. Without one, as in a developer's build,
-//! the app only links the release page.
+//! The key that must have signed it is `plugins.updater.pubkey` in tauri.conf.json. Where this can't be used, as in a
+//! developer's build or on a Mac, the person's browser downloads the installer instead (reveal.rs).
 
 use serde::Serialize;
 use std::path::Path;
@@ -29,6 +29,8 @@ pub enum Why {
     Wrong,
     /// Windows didn't start the installer.
     Refused,
+    /// No room on the disk for it.
+    Full,
     Stopped,
 }
 
@@ -38,6 +40,7 @@ impl From<Error> for Why {
         match e {
             Error::Minisign(_) | Error::Base64(_) | Error::SignatureUtf8(_) | Error::MissingSignedVersion | Error::SignedVersionMismatch { .. } => Why::Wrong,
             Error::Reqwest(_) | Error::Network(_) => Why::Offline,
+            Error::Io(e) if e.kind() == std::io::ErrorKind::StorageFull => Why::Full,
             Error::Io(_) => Why::Refused,
             _ => Why::Missing,
         }
@@ -71,10 +74,13 @@ fn says(version: &str) -> Result<tauri::Url, Why> {
     format!("{}/latest.json", page.replacen("/releases/tag/", "/releases/download/", 1)).parse().map_err(|_| Why::Missing)
 }
 
+/// The installed app's own name. A copy of another name beside it must not put the public one in its place.
+const PUBLIC: &str = "dev.tomada.desktop";
+
 /// Whether this Tomada can update itself.
 #[tauri::command]
 pub fn update_possible(app: AppHandle) -> bool {
-    cfg!(all(windows, not(feature = "dev-app"))) && app.config().plugins.0.get("updater").and_then(|u| u.get("pubkey")?.as_str()).is_some_and(|k| !k.is_empty())
+    cfg!(all(windows, not(debug_assertions), not(feature = "dev-app"))) && app.config().identifier == PUBLIC && app.config().plugins.0.get("updater").and_then(|u| u.get("pubkey")?.as_str()).is_some_and(|k| !k.is_empty())
 }
 
 /// Downloads that version's installer and checks its signature. `on` hears how much of it is here, in percent.
@@ -176,6 +182,13 @@ mod tests {
         for bad in ["", "0.6", "../../evil", "0.6.0/../../x", "0.6.0?x", "v0.6.0"] {
             assert_eq!(says(bad), Err(Why::Missing), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_full_disk_is_told_from_a_refusal() {
+        let io = |kind| Why::from(Error::Io(std::io::Error::from(kind)));
+        assert_eq!(io(std::io::ErrorKind::StorageFull), Why::Full);
+        assert_eq!(io(std::io::ErrorKind::PermissionDenied), Why::Refused);
     }
 
     #[test]

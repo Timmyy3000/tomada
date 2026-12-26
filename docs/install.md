@@ -29,7 +29,8 @@ Apple silicon, see [the npm package](https://www.npmjs.com/package/tomada).
   Tomada, wherever it is. Uninstalling removes this.
 - Adds a Start menu entry and an uninstaller (Settings → Apps → Installed apps → Tomada).
 
-The alpha has no automatic updates. To update, run a newer installer over the old one.
+To update, press **Update** in the top bar when a newer version is out, or run its installer over the old one. See
+[updates](updates.md).
 
 ## "Windows protected your PC"
 
