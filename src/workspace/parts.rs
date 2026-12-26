@@ -356,12 +356,17 @@ impl Workspace {
         let through = keyed.map_or(svg::IDENTITY, |p| p.map());
         let straight = through[1] == 0.0 && through[2] == 0.0;
         // A motion moves the parts of a layer, and a turned outline is not the box of a turned box.
-        let bounds = if ((drawn.rig.is_some() || drawn.telling.is_some()) && frame.is_some()) || !straight {
-            match drawn.made(frame)? {
+        let bounds = if ((drawn.rig.is_some() || drawn.figure.is_some() || drawn.telling.is_some()) && frame.is_some()) || !straight {
+            let made = match drawn.made(frame) {
+                // Too much to work out where nobody looks: then where it lies at rest.
+                Err(_) if drawn.figure.is_some() => None,
+                made => Some(made?),
+            };
+            match made.flatten() {
                 // Letters that have not begun to appear are nowhere to be seen, though they have a place.
                 Some(posed) if posed.clear() => None,
                 Some(posed) => posed.bounds(),
-                None => drawn.outline(),
+                None => drawn.outline().map(|r| pose::map_rect(through, r)),
             }
         } else {
             drawn.outline().map(|r| pose::map_rect(through, r))
