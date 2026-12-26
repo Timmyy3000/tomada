@@ -19,6 +19,7 @@ export function useSharing(): { sharing: Sharing | null; problem: string | null;
   const mine = () => useKnown.getState().of === client;
   useEffect(() => {
     if (!mine()) useKnown.setState({ of: client, sharing: null, problem: null });
+    if (client.unsupported("sharing") !== null) return;
     void client.sharing?.().then((s) => mine() && useKnown.setState({ sharing: s }), () => {});
   }, [client]); // eslint-disable-line react-hooks/exhaustive-deps
   const change = (patch: Partial<Sharing>) => {

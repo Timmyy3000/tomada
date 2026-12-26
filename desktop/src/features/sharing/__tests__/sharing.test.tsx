@@ -13,7 +13,7 @@ function setup(start: Partial<Sharing> | null = {}, sent: SentFeedback[] = []) {
   const client = new FixtureClient();
   let now: Sharing = { usage: true, feedback: true, told: false, ...start };
   const set = vi.fn(async (patch: Partial<Sharing>) => (now = { ...now, ...patch }));
-  if (start) Object.assign(client, { sharing: async () => now, setSharing: set, feedbackSent: async () => sent });
+  if (start) Object.assign(client, { unsupported: () => null, sharing: async () => now, setSharing: set, feedbackSent: async () => sent });
   const store = createEditorStore(client);
   const show = () =>
     render(

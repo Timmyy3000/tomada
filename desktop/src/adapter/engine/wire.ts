@@ -1,3 +1,4 @@
+import type { SentFeedback } from "../../domain/sharing";
 /**
  * The slice of the engine contract this client reads and writes. Times are
  * exact seconds as strings ("3/2"); see time.ts. Fields the client ignores are
@@ -205,6 +206,17 @@ export interface EngineMedia {
   video?: { width: number; height: number; frame_rate: string; frames: number; start: Time; end: Time; codec: string; /** A picture (0.48.0). `clear`: some of it is transparent. */ still?: { clear: boolean; turned: number } };
   audio?: { sample_rate: number; channels: number; samples: number; start: Time; end: Time; codec: string };
   warnings?: string[];
+}
+
+/** What is sent to us and whether it may be (0.69.0, docs/telemetry.md). */
+export interface EngineTelemetry {
+  usage: boolean;
+  feedback: boolean;
+  /** Off whatever the two say: a variable on this computer, or a development build. */
+  forced_off: "environment" | "development" | null;
+  notice_shown: boolean;
+  /** The newest first. */
+  sent?: { at: string; kind: SentFeedback["kind"]; text: string }[];
 }
 
 export interface EngineStatus {

@@ -20,7 +20,8 @@ import { parseTime, toNumber, type Rational, framesToTime } from "./time";
 import { enginePeaks } from "../peakSource";
 import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
-import type { EngineClip, EngineCommit, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineStatus, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
+import type { SentFeedback, Sharing } from "../../domain/sharing";
+import type { EngineClip, EngineCommit, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
 import { compareVersions, EXPECTED_ENGINE_CONTRACT, parseVersion } from "../host/engineVersion";
 
 /** The only engine contract this client speaks. */
@@ -242,6 +243,8 @@ const keepsLater = (g: Lost): boolean => g.steps.every((s) => s.restores === und
 let counter = 0;
 const defaultId = () =>
   typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `b-${Date.now().toString(36)}-${(counter++).toString(36)}`;
+
+const sharingOf = (t: EngineTelemetry): Sharing => ({ usage: t.usage, feedback: t.feedback, told: t.notice_shown, ...(t.forced_off ? { off: t.forced_off === "development" ? ("test" as const) : ("variable" as const) } : {}) });
 
 /**
  * TomadaClient backed by the local engine over MCP. The engine owns the
@@ -580,6 +583,28 @@ export class EngineClient implements TomadaClient {
     return { ink_bounds: r.ink_bounds ?? null, mid: b ? { x: b.x0 + (b.x1 - b.x0) * x, y: b.y0 + (b.y1 - b.y0) * y } : null };
   }
 
+  /** Everything about what is sent to us goes through one tool, which answers how things are (0.69.0, docs/telemetry.md). */
+  private async telemetry(set: { usage?: boolean; feedback?: boolean; notice_shown?: true; models?: readonly string[] } = {}): Promise<EngineTelemetry> {
+    return this.mcp.callTool<EngineTelemetry>("telemetry", set);
+  }
+
+  async sharing(): Promise<Sharing> {
+    return sharingOf(await this.telemetry());
+  }
+
+  async setSharing({ usage, feedback, told }: Partial<Pick<Sharing, "usage" | "feedback" | "told">>): Promise<Sharing> {
+    return sharingOf(await this.telemetry({ ...(usage === undefined ? {} : { usage }), ...(feedback === undefined ? {} : { feedback }), ...(told ? { notice_shown: true as const } : {}) }));
+  }
+
+  async feedbackSent(): Promise<SentFeedback[]> {
+    return ((await this.telemetry()).sent ?? []).map(({ at, kind, text }) => ({ at: Date.parse(at), kind, text }));
+  }
+
+  modelsUsed(models: readonly string[]): void {
+    // Only counted: no answer is held up or fails for it.
+    if (models.length && !this.unsupported("sharing")) void this.telemetry({ models }).catch(() => {});
+  }
+
   async allowEffects(projectId: Id): Promise<void> {
     const p = await this.require(projectId);
     const r = await this.mcp.callTool<{ notes?: string[] }>("effect_allow", { project: p.rel });
@@ -634,6 +659,8 @@ export class EngineClient implements TomadaClient {
       case "layers":
       case "removeLayers":
         return this.layersTooOld();
+      case "sharing":
+        return this.olderThan("0.69.0") ? "This Tomada’s engine sends nothing." : null;
       case "blend":
         return this.olderThan("0.63.0") ? "This Tomada’s engine is too old for this. Update Tomada." : null;
       case "layerState":

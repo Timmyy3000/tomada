@@ -79,7 +79,7 @@ export function SettingsDialog({ page, onPage, onClose }: { page: SettingsPage; 
   });
   const newer = useNewer();
   // Only the installed app can ask Windows, and only Windows is asked so far.
-  const known = PAGES.filter((p) => (p.id === "monitoring" ? isNativeWindows() : p.id !== "privacy" || !!api.getState().client.sharing));
+  const known = PAGES.filter((p) => (p.id === "monitoring" ? isNativeWindows() : p.id !== "privacy" || api.getState().unsupported("sharing") === null));
   const pages = project ? [{ id: "project" as const, label: "Project", icon: Clapperboard }, ...known] : known;
   const at = pages.some((p) => p.id === page) ? page : "general";
   const close = project ? form.dismiss : onClose;

@@ -1914,7 +1914,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           }
           release();
           apply(e);
-          if (e.type !== "turn.done" || !provider) return;
+          if (e.type !== "turn.done") return;
+          if (e.models) client.modelsUsed?.(e.models);
+          if (!provider) return;
           const signedOut = e.rejected === "signIn" ? true : e.status === "completed" ? false : null;
           const providers = get().agentProviders;
           if (signedOut !== null && signedOut !== providers[provider].signedOut) set({ agentProviders: { ...providers, [provider]: { ...providers[provider], signedOut } } });

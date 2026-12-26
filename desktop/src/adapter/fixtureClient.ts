@@ -64,6 +64,7 @@ export class FixtureClient implements TomadaClient {
   readonly defaultFolder = "~/Tomada";
 
   unsupported(cap: Capability): string | null {
+    if (cap === "sharing") return "Demo mode sends nothing.";
     if (cap === "importPaths") return "Demo mode imports files chosen in the browser.";
     return null;
   }

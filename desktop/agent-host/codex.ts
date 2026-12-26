@@ -170,11 +170,14 @@ class CodexSession implements AgentSession {
     private readonly options: SessionOptions,
     /** Its release (major.minor) when it is newer than those Tomada was checked with. */
     private readonly newer: string | null,
-    /** Starts or resumes the thread, locked: its id, and whether Codex runs on a key. */
-    private readonly thread: () => Promise<{ id: string; keyed: boolean }>,
+    /** Starts or resumes the thread, locked: its id, whether Codex runs on a key, and the model that answers. */
+    private readonly thread: () => Promise<{ id: string; keyed: boolean; model?: string | undefined }>,
   ) {
     this.untried = newer !== options.tried ? newer : null;
   }
+
+  /** The model of this thread, as Codex names it. */
+  private answers: string | undefined;
 
   /** The thread, at once; for a newer release nobody said yes to only after that yes. */
   async open(): Promise<void> {
@@ -184,7 +187,7 @@ class CodexSession implements AgentSession {
   /** One start at a time: a request stopped meanwhile leaves it to the next. */
   private begun(): Promise<void> {
     return (this.starting ??= this.thread()
-      .then(({ id, keyed }) => void ([this.threadId, this.keyed] = [id, keyed]))
+      .then(({ id, keyed, model }) => void ([this.threadId, this.keyed, this.answers] = [id, keyed, model]))
       .finally(() => (this.starting = null)));
   }
 
@@ -320,7 +323,7 @@ class CodexSession implements AgentSession {
     // However it ended: what Codex did against the rules is the reason, and the next turn starts without it.
     if (this.forbidden) [status, error, noModel] = ["failed", this.forbidden, false];
     this.forbidden = null;
-    turn.emit({ type: "turn.done", turnId: turn.id ?? "", status, ...(error ? failure("codex", error, this.keyed, this.options.model, noModel) : {}) });
+    turn.emit({ type: "turn.done", turnId: turn.id ?? "", status, ...(this.answers && status === "completed" ? { models: [this.answers] } : {}), ...(error ? failure("codex", error, this.keyed, this.options.model, noModel) : {}) });
     turn.done();
   }
 
@@ -394,6 +397,7 @@ class CodexSession implements AgentSession {
 /** What Codex says of a thread it started or resumed, as far as Tomada reads it. */
 interface ThreadStarted {
   thread: { id: string };
+  model?: string;
   sandbox?: { type: string; networkAccess?: unknown };
   approvalPolicy?: unknown;
 }
@@ -512,7 +516,7 @@ export class CodexProvider implements AgentProvider {
         };
         const r = await (options.resume ? peer.request<ThreadStarted>("thread/resume", { threadId: options.resume, ...params }) : peer.request<ThreadStarted>("thread/start", params));
         await checkLocked(peer, r, newer !== null);
-        return { id: r.thread.id, keyed: codexKeyed(read.config) };
+        return { id: r.thread.id, keyed: codexKeyed(read.config), model: r.model };
       };
       session = new CodexSession(peer, proc, options, newer, thread);
       await session.open();

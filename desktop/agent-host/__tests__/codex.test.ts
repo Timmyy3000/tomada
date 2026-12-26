@@ -46,6 +46,17 @@ const flush = async () => {
 };
 
 describe("Codex through codex app-server", () => {
+  it("says which model answered, as Codex named it for the thread", async () => {
+    const codex = fakeCodex(undefined, undefined, undefined, undefined, { "thread/start": { thread: { id: "th-1" }, model: "gpt-5.5", sandbox: { type: "readOnly", networkAccess: false }, approvalPolicy: "on-request" } });
+    const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
+    const events: ProviderEvent[] = [];
+    const sent = session.send("hi", (e) => void events.push(e));
+    await flush();
+    codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "completed", error: null } });
+    await sent;
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "tu-1", status: "completed", models: ["gpt-5.5"] });
+  });
+
   it("starts a read-only thread with no shell and only Tomada's MCP, and maps a turn to the event stream", async () => {
     const codex = fakeCodex();
     const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", model: "gpt-5.5", mcp: { command: "tomada-mcp", args: ["--root", "C:/work"] } });
