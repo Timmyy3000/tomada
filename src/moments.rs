@@ -207,7 +207,16 @@ fn find(tl: &Timeline, was: &[Clip], m: &Moment, follows: &Follows, parts: &[Str
             Some(c) => Ok(Ok((if *edge == Edge::Start { c.start } else { end(c)? }, follows.clone()))),
             None => lost(format!("clip {clip:?} is gone")),
         },
-        Follows::Source { media, source, .. } => {
+        Follows::Source { clip, media, source } => {
+            // A picture made again shows at a place what the one before showed there.
+            let again = tl.clips.iter().find(|c| c.id == *clip && c.media != *media && c.stream == Stream::Video && !c.holds() && !c.still);
+            if let Some(c) = again {
+                let (first, last) = timeline::source_range(tl, c)?;
+                if *source < first || last < *source {
+                    return lost(format!("clip {clip:?} has another file now and does not play {source} s of it"));
+                }
+                return Ok(Ok((c.shows_at(*source)?, Follows::Source { clip: clip.clone(), media: c.media.clone(), source: *source })));
+            }
             let mut found = Vec::new();
             for c in tl.clips.iter().filter(|c| c.media == *media && !c.holds() && !c.still) {
                 let (first, last) = timeline::source_range(tl, c)?;
@@ -224,8 +233,10 @@ fn find(tl: &Timeline, was: &[Clip], m: &Moment, follows: &Follows, parts: &[Str
         }
         Follows::Word { text, clip, track, media, from, until, edge, before, after, nth, of } => {
             let sounds = || tl.clips.iter().filter(|c| c.stream == Stream::Audio);
+            // The very clip has another file now: that is the take, whatever else plays the old one.
+            let retaken = sounds().any(|c| c.id == *clip && c.media != *media);
             let mut found = Vec::new();
-            for c in sounds().filter(|c| c.media == *media) {
+            for c in sounds().filter(|c| c.media == *media && !retaken) {
                 if let Some(span) = plays_word(tl, c, *from, *until)? {
                     found.push((false, c, edge_of(span, *edge)));
                 }
@@ -237,7 +248,7 @@ fn find(tl: &Timeline, was: &[Clip], m: &Moment, follows: &Follows, parts: &[Str
                 }
                 return Ok(Ok((at, now)));
             }
-            if sounds().any(|c| c.media == *media) {
+            if !retaken && sounds().any(|c| c.media == *media) {
                 return lost(format!("the word {text:?} was cut out"));
             }
             // Another take: the clip of that name, or what came to its track. What was there
@@ -280,7 +291,17 @@ fn find(tl: &Timeline, was: &[Clip], m: &Moment, follows: &Follows, parts: &[Str
                 }
             }
             match all.len() {
-                0 => lost(format!("the word {text:?} is not said in what came in its place")),
+                0 => {
+                    // A longer take in a clip as long as before: it is there, and not played.
+                    for c in sounds().filter(came) {
+                        let words = heard.words(&c.media)?;
+                        if let Some(w) = words.iter().flat_map(|w| w.iter()).find(|w| plain(&w.text) == plain(text)) {
+                            let (first, last) = timeline::source_range(tl, c)?;
+                            return lost(format!("the word {text:?} is said at {:.3} s of {:?}, and clip {:?} plays {:.3} s to {:.3} s of it: move its edge with trim_clip", w.from.as_f64(), heard.name(&c.media), c.id, first.as_f64(), last.as_f64()));
+                        }
+                    }
+                    lost(format!("the word {text:?} is not said in what came in its place"))
+                }
                 1 => Ok(Ok(all.remove(0).1.follows(text.clone(), *edge))),
                 n => {
                     all.sort_by_key(|(_, p)| p.span);
@@ -777,6 +798,11 @@ pub(crate) fn follow(before: &State, after: &State, done: &[Op], heard: &dyn Hea
         let old = after.moments.iter().find(|o| o.id == m.id);
         if let Some(why) = why.filter(|_| old.is_none_or(|o| !o.lost || (&o.waits_for, &o.looks_in) != (&m.waits_for, &m.looks_in))) {
             notes.push(format!("moment {:?} is lost: {why}. It stays at {} s, with what hangs on it", m.id, m.at));
+        }
+        if let (Some(Follows::Source { media: was, .. }), Some(Follows::Source { media, clip, source })) = (old.and_then(|o| o.follows.as_ref()), &m.follows) {
+            if was != media {
+                notes.push(format!("moment {:?} stays at {source} s of clip {clip:?}, which has another file now: look whether that is still the place", m.id));
+            }
         }
         there.moments.push(m);
     }
