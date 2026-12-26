@@ -1292,7 +1292,12 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
             None => op,
         };
         // An edit of a linked clip is one of each it is linked with.
-        let steps = match links.spread(&state, op, revision, i, &Check(&tx)) {
+        let spread = match plotted(&tx, &state, op) {
+            Ok(None) => links.spread(&state, op, revision, i, &Check(&tx)),
+            Ok(Some(steps)) => Ok(steps),
+            Err(e) => Err(e),
+        };
+        let steps = match spread {
             Ok(steps) => steps,
             // Seen before anything was changed.
             Err(e) if state::unchanged(&e) => {
@@ -1454,6 +1459,19 @@ fn with_file(tx: &Connection, state: &State, op: &Op) -> Result<Option<Op>> {
         (*left, *top) = (x + corner.0 * scale, y + corner.1 * scale);
     }
     Ok(Some(made))
+}
+
+/// The edits a graph comes to, with its drawings in the project. `None`: the op is something else.
+fn plotted(tx: &Connection, state: &State, op: &Op) -> Result<Option<Vec<crate::links::Step>>> {
+    let Op::SetPlot { group, y, x, range, frame, start, draw, duration, color, ink } = op else { return Ok(None) };
+    let asked = crate::plot::Asked { y: y.clone(), x: x.clone(), range: range.clone(), frame: *frame, start: *start, draw: *draw, duration: *duration, color: color.clone(), ink: ink.clone() };
+    let embed = |file: &str| Ok(embed(tx, "graph.svg", AssetKind::Svg, file.as_bytes())?.hash);
+    let ops = crate::plot::steps(state, group, &asked, |hash| asset_bytes(tx, hash), embed)?;
+    let steps = ops.into_iter().map(|op| {
+        let op = with_file(tx, state, &op)?.unwrap_or(op);
+        Ok(crate::links::Step { op: with_fonts(tx, &op)?.unwrap_or(op), partner: None })
+    });
+    steps.collect::<Result<_>>().map(Some)
 }
 
 /// A line of text whose fonts are given by name: the same op with their

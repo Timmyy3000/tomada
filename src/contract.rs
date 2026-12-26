@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.74.0";
+pub const CONTRACT_VERSION: &str = "0.75.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -2754,6 +2754,30 @@ pub enum Op {
         parts: std::collections::BTreeMap<String, Option<crate::figure::PartSet>>,
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         poses: std::collections::BTreeMap<String, Option<std::collections::BTreeMap<String, crate::figure::Held>>>,
+    },
+    /// A formula as a graph that draws itself: layers in `group`, which are made anew when it
+    /// is asked for again, with what is left out as it was. Never stored: it comes to those
+    /// layers. See [`crate::plot::Asked`] for the fields.
+    SetPlot {
+        group: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<[crate::plot::Amount; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<[crate::plot::Amount; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<crate::plot::Frame>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draw: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ink: Option<String>,
     },
     /// Gives a text or vector layer a motion, replaces the one it has, or
     /// with `null` removes it. The whole motion is replaced: read it from
