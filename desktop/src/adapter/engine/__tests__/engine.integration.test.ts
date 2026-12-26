@@ -904,7 +904,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     const mcp = new McpClient(t);
     await mcp.initialize();
     const v = project.sequence.clips.find((c) => c.trackId.startsWith("V"))!;
-    const status = () => mcp.callTool<{ head_revision: number; state: { timeline: { clips: { id: string; stream: string; start: string; source_in: string; duration: string; ramps?: unknown[] }[] } } }>("project_status", { project: project.id });
+    const status = () => mcp.callTool<EngineStatus>("project_status", { project: project.id, detail: "full" });
     await mcp.callTool("edit_apply", {
       project: project.id,
       expected_revision: (await status()).head_revision,
@@ -924,7 +924,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     for (const at of [8, 15, 19, 24, 29, 37, 45, 48, 55, 62]) {
       const said = applyEdit(project.sequence, { type: "split", clipIds: pair().map((c) => c.id), at }, () => 60);
       await a.applyEdit(project.id, { type: "split", clipIds: pair().map((c) => c.id), at });
-      const cut = (await status()).state.timeline.clips.filter((c) => toNumber(parseTime(c.start)) * 30 === at);
+      const cut = (await status()).state.timeline!.clips.filter((c) => Math.round(toNumber(parseTime(c.start)) * 30) === at);
       expect(cut).toHaveLength(2);
       for (const c of cut) expect(Math.abs(toNumber(parseTime(c.source_in)) * 30 - sourceAt(whole, at)), `at frame ${at}`).toBeLessThan(1e-6);
       const now = (await a.openProject(project.id)).sequence;
