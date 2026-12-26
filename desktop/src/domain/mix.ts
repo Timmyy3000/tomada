@@ -84,9 +84,12 @@ export function heard(seq: Sequence, trackId: Id): boolean {
 /** A part of the film that is hidden is silent, and nothing ducks under it. */
 const silenced = (seq: Sequence, c: Clip) => heldBy(seq.layerGroups, c.group, "hidden");
 
-/** Whether a clip that is heard goes at another speed than it was recorded: only the engine plays that. */
-export const heardAtSpeed = (seq: Sequence, at?: Frames): boolean =>
-  seq.clips.some((c) => !asFilmed(c) && heard(seq, c.trackId) && !silenced(seq, c) && (at === undefined || (at >= c.start && at < clipEnd(c))));
+/** Only the engine plays it: at another speed than it was recorded, made from a recipe, or with effects on its sound. */
+const byEngine = (c: Clip) => !asFilmed(c) || !!c.made || !!c.effects?.some((e) => !e.bypass);
+
+/** Whether a clip is heard that only the engine can play. */
+export const heardByEngine = (seq: Sequence, at?: Frames): boolean =>
+  seq.clips.some((c) => byEngine(c) && heard(seq, c.trackId) && !silenced(seq, c) && (at === undefined || (at >= c.start && at < clipEnd(c))));
 
 /** The engine's levels, or the demo's per-clip sound in the same terms. */
 export function levelsOf(c: Clip, fps: number, frame: Frames): ClipLevels {
@@ -180,8 +183,8 @@ export function mixAt(seq: Sequence, media: MediaAsset[], frame: Frames): { voic
     if (!isSoundTrack(track)) continue;
     const gain = levelAt(seq, c, t);
     if (gain <= 0) continue;
-    // Only the engine plays sound at another speed (heardAtSpeed); without it there is none, not the wrong one.
-    if (!asFilmed(c)) continue;
+    // Without the engine there is no sound of it, not the wrong one.
+    if (byEngine(c)) continue;
     voices.push({ clip: c, asset, time: (frame - c.start + c.sourceIn) / seq.fps, gain });
   }
   voices.sort((a, b) => b.gain - a.gain);

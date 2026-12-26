@@ -57,7 +57,7 @@ describe("effect files (docs/effect-files.md)", () => {
     const edit = vi.fn(async () => true);
     store.setState({ edit });
     const clip = { ...store.getState().project!.sequence.clips[0]!, effects: [{ id: "d", effect: "film_look", radius: 0 }] };
-    render(<StoreContext.Provider value={store}><EffectsSection clip={clip} name="Street" locked={false} /></StoreContext.Provider>);
+    render(<StoreContext.Provider value={store}><EffectsSection clip={clip} name="Street" locked={false} picture /></StoreContext.Provider>);
     expect(screen.getByText("Film look")).toBeInTheDocument();
     expect(screen.queryByText("Blur")).toBeNull();
     expect(screen.queryByRole("slider")).toBeNull();

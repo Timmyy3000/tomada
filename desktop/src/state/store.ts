@@ -14,6 +14,7 @@ import type { BroughtStep, ChatProgram, TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ExportProgress, ExportQuality, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
+import { assetOf } from "../domain/clips";
 import { audioStamp, captionTrack, cuesFromWords } from "../domain/captions";
 import { follow, type Layer } from "../domain/layers";
 import { ROLE_LABEL } from "../features/timeline/trackStyle";
@@ -592,7 +593,7 @@ export function settingsRefusal(p: Project, message: string): string | null {
   const m = /clip "([^"]+)" is [^ ]+ s long and would hold no (frame|sample)/.exec(message);
   if (!m) return null;
   const clip = p.sequence.clips.find((c) => c.id === m[1]);
-  const asset = clip && p.media.find((a) => a.id === clip.assetId);
+  const asset = clip && assetOf(p.media, clip);
   const ref = clip && p.sequence.tracks.find((t) => t.id === clip.trackId)?.ref;
   const who = asset ? `${asset.name}${ref ? ` on ${ref}` : ""}` : "A clip";
   return `${who} is too short to hold a ${m[2] === "frame" ? "frame" : "sound sample"} at that rate. Lengthen or remove it first.`;

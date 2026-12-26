@@ -17,6 +17,7 @@ import { CAPTION_FONT, CAPTION_LOOK, CLIP_GROUPS, CLIP_SPEED, exportOutsideRoot,
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, toNumber, type Rational, framesToTime } from "./time";
+import { madeSeconds } from "../../domain/clips";
 import { enginePeaks } from "../peakSource";
 import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
@@ -618,7 +619,9 @@ export class EngineClient implements TomadaClient {
    * the file's folder before it refuses one outside its root.
    */
   private held(p: Open): boolean {
-    return [...p.timeline.clips.map((c) => c.media), ...mediaInLayers(p.state.layers)].some((hash) => {
+    // One that is made has no file to look for. But only where its hash is none of a file: else a film could call one so to get past this.
+    const files = p.timeline.clips.filter((c) => !c.sound || p.media.has(c.media)).map((c) => c.media);
+    return [...files, ...mediaInLayers(p.state.layers)].some((hash) => {
       const m = p.media.get(hash);
       return !m || this.unlooked(p, m);
     });
@@ -1533,11 +1536,17 @@ export class EngineClient implements TomadaClient {
     if (layers.length) p.seq.layers = layers;
     if (groups.length) p.seq.layerGroups = groups;
     const moments = momentsOf(p.state.moments as EngineMoment[] | undefined, p.fps, (clip) => {
+      const c = p.seq.clips.find((x) => x.id === clip);
+      if (c?.made) return c.made.asset.name;
       const path = p.media.get(p.clips.get(clip)?.media ?? "")?.path;
       return path && basename(path);
     });
     if (moments.length) p.seq.moments = moments;
     p.seq = markParts(p.seq);
+    for (const { assetId, made } of p.seq.clips) {
+      const url = made?.asset.url;
+      if (url && !p.media.has(assetId)) enginePeaks.set(url, () => this.mediaPeaks(p.rel, assetId, Number(url.split("/").at(-1))));
+    }
   }
 
   /* ------------------------------------------------------ live refresh */
@@ -1697,10 +1706,11 @@ export class EngineClient implements TomadaClient {
     };
   }
 
-  /** A media file's sound as 1000 peak levels a second, read by the engine (0.26 media_peaks): the whole file, cached there. */
-  async mediaPeaks(rel: string, hash: string): Promise<Peaks> {
+  /** A media file's sound as 1000 peak levels a second, read by the engine (0.26 media_peaks): the whole file, cached there. Of a sound that is made, the first `seconds`. */
+  async mediaPeaks(rel: string, hash: string, seconds?: number): Promise<Peaks> {
     const mcp = await this.peaksMcp();
-    const r = await mcp.callTool<EnginePeaks>("media_peaks", { project: rel, media: hash }, PEAKS_TIMEOUT_MS);
+    const r = await mcp.callTool<EnginePeaks>("media_peaks", { project: rel, media: hash, ...(seconds ? { end_s: seconds } : {}) }, PEAKS_TIMEOUT_MS);
+    if (seconds && r.duration_s) madeSeconds.set(hash, r.duration_s);
     if (!r.has_audio || !r.peaks) throw new EngineError("unsupported", r.note ?? "This file has no sound.");
     const bytes = Uint8Array.from(atob(r.peaks), (ch) => ch.charCodeAt(0));
     // Little-endian 16-bit, as every platform the app runs on stores them.

@@ -36,6 +36,8 @@ export interface EngineClip {
   mask?: unknown;
   /** One lane per animated property (0.31.0); of an audio clip only its gain. Absent when empty. */
   keyframes?: EngineKeyLane[];
+  /** Audio only (0.74.0, docs/sounds.md): its media is no file but this sound, made from a recipe. */
+  sound?: { name: string; hash: string; params?: Record<string, unknown>; point?: string; start_on?: EngineTie };
   /** Video only (0.48.0, docs/pictures.md): its media is a picture, so it is as long as it is wanted. Its `source_in` is a clock its effects go by, which a trim or split moves (0.49.0) and which may be below 0. The engine sets it. */
   still?: boolean;
   /** How fast it goes through its source, where that isn't as filmed (0.51.0, docs/speed.md): 0 holds a frame, below 0 goes back from `source_in`. */
@@ -293,6 +295,8 @@ export interface EnginePeaks {
   /** Source time of the first level: a clip's source_in counts from the file's zero, the levels from here. */
   source_start?: Time;
   bins_per_second: number;
+  /** Of the whole sound, also when fewer levels came. */
+  duration_s?: number;
   /** 16-bit little-endian signed levels, base64. */
   peaks?: string;
 }
