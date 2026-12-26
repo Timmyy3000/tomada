@@ -65,11 +65,35 @@ The **CI** workflow (`.github/workflows/ci.yml`) tests every push to `main`, `re
 
 - **Engine:** four jobs share the files of `tests/`, by the times in `scripts/ci_test_times.json`; each builds the engine and its own files. The unit tests in `src/` that need neither ffmpeg nor a graphics driver run first, right after the build, and answer within two minutes; the others follow in a job of their own. A file that isn't in the times runs all the same; when the jobs drift far apart, download the `engine-results-*` artifacts of a run and write the file again with `python3 scripts/ci_shards.py times --junit $(find . -name junit.xml)`.
 - **App:** the types, the tests without an engine and the build in one job; the tests against this tree's engine and the last release's in another.
-- **What is left out:** `scripts/ci_plan.py` compares the commit with an earlier one where CI passed. If only words differ (`docs/`, and the `.md` files no program reads), nothing else runs. If only `desktop/` differs, `feat/**` and `ci/**` leave out the engine's own tests. `main`, `feat/redesign` and `release/**` always run everything, and so does a run started by hand or started again.
+- **A test that fails gets one second try,** alone (`scripts/ci_again.py`); in the app its whole file runs again. If it passes then, the job is green, and the run says "Passed on its second try". There is none when more than five fail at once, or when anything but a test failed as well. `python3 scripts/ci_chance.py` lists the tests of the last days that needed one, the most frequent first. Each is a fault, of the test or of what it tests, and stays on the list until it is mended. On `main` and `release/**` such a run is red, with the test named: somebody decides, and **Re-run failed jobs** is the yes to every test named so far. Another one that needs a second try then is asked about again.
+- **What is left out:** `scripts/ci_plan.py` compares the commit with an earlier one where CI passed. If only words differ (`docs/`, and the `.md` files no program reads), nothing else runs. If only `desktop/` differs, `feat/**` and `ci/**` leave out the engine's own tests. If of the engine only files of `tests/` differ, those branches run just these files, in as few jobs as they fill. `main`, `feat/redesign` and `release/**` always run everything, and so does a run started by hand or started again. `next` starts from commits that the merge queue had tested in full, so a branch from there is compared with those.
 
-Only a test marked `retry` gets a second try by itself, and the run then warns about it. **Re-run failed jobs** on the run's page runs only the job it was in.
+**Re-run failed jobs** on the run's page runs only the jobs that were red.
 
 The **Installer** workflow is described in [install.md](install.md#how-the-installer-is-built).
+
+
+## The merge queue
+
+`scripts/merge_queue.py` merges branches that were read, and has CI run once on several of them together. One process does it, on a computer of the maintainers.
+
+```sh
+python3 scripts/merge_queue.py ready feat/x 1a2b3c4d   # this commit of the branch was read, and may go in
+python3 scripts/merge_queue.py withdraw feat/x
+python3 scripts/merge_queue.py status
+python3 scripts/merge_queue.py run                     # the queue itself
+```
+
+`--next`, or `TOMADA_NEXT`, names another branch to merge into than `next`: `next/0.9`, for example. A mark is for one of them. One queue runs at a time, so that only one full run does.
+
+- **Ready** means one commit, not a branch: what is pushed later stays out until it is marked as well. Only who may push to this repository can mark, and only commits of its own branches count, never those of a pull request from elsewhere.
+- **A round:** all that is ready goes on top of `next`, in the order it was marked, on a branch `queue/next/<n>`. There **CI** and the **Windows check** run in full. When both are green, `next` moves to exactly that commit. When somebody moves `next` by hand meanwhile, the round is cancelled and begins again.
+- **When it is red,** the queue looks for the branch that did it: it leaves out the one that looks most like it, by what failed and what each branch changed, and halves when none does. What is green goes in at once. The one that is left is tried alone before it is blamed, and a second time when no test failed, as a machine can break too. Then it stays out, with the failed tests named. Mend it, and have it marked again. When `next` itself is red, nobody is blamed: the queue stops and says so.
+- **The contract's number** is given at the merge. A branch that changes the contract writes `0.999.0` for it, in `src/contract.rs` and wherever else it stands: the docs, the tests, and the app where it asks how old an engine is (`olderThan("0.999.0")`). That is a version above every other, so all of it works on the branch. The queue puts the next number in every one of these places. **Keep `0.999.0` when you merge `next` into your branch,** also where that has a real number by now. A branch that picks a number itself stays out, and so does one that leaves `0.999.0` anywhere it can't be filled in. CI refuses it on `main` and on release branches.
+- **What it settles by itself:** `docs/agent-guide.md` is made anew. When two branches change the list of topics in `src/tools.json`, it comes from `src/guide.txt`. New lines in `CHANGELOG.md` go under the heading they were written under, so what is new stays under "Unreleased" when a release came in between. Any other clash leaves the later branch out, without a run: merge `next` into it and have it marked again.
+- **Addresses:** a branch with a commit whose author or committer has another address than one of `…@users.noreply.github.com` stays out, as everyone can read them. The queue's own merges have such an address, whatever git is set to on its computer.
+- **It runs no program of a branch** on the computer it is on, and takes none that adds a symbolic link. A branch that changes `scripts/agent_guide.py` brings its page along.
+- It never forces a push, and moves no branch but `next` or `next/…`.
 
 ## A new Codex
 
