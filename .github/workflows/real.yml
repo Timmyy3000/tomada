@@ -27,7 +27,8 @@ jobs:
           New-Item -ItemType Directory -Force "$D\files", C:\in, C:\out, C:\Films | Out-Null; Copy-Item trial\* C:\in -Recurse
           gh release download $P.old -R $env:R -p "*setup.exe" -O "$D\old-setup.exe"; gh release download $P.old -R $env:R -p latest.json -O "$D\old-latest.json"
           if ((Get-FileHash "$D\old-setup.exe").Hash.ToLower() -ne $P.old_sha256) { throw "not the public one" }
-          if ($P.run) { gh run download $P.run -R $env:R -n tomada-windows-installer -D "$D\files"; gh run download $P.run -R $env:R -n tomada-latest-json -D "$D\files" }
+          if ($P.public) { gh release download "v$($P.version)" -R $env:R -p "*setup.exe" -p latest.json -D "$D\files" }
+          elseif ($P.run) { gh run download $P.run -R $env:R -n tomada-windows-installer -D "$D\files"; gh run download $P.run -R $env:R -n tomada-latest-json -D "$D\files" }
           cmd /c "gh api repos/%R%/releases?per_page=20 > $D\releases.json"
           python trial/files.py $D.Replace("\", "/"); if ($LASTEXITCODE) { throw "the files aren't right" }
           7z x -y -bso0 -bsp0 -oC:\old "$D\old-setup.exe"; 7z x -y -bso0 -bsp0 -oC:\new "$D\files\Tomada_$($P.version)_x64-setup.exe"
@@ -36,9 +37,10 @@ jobs:
           python C:\in\installfilms.py C:\old C:\old "$env:USERPROFILE\Documents\Tomada" C:\Films
       - name: GitHub is this machine
         run: |
+          if ((Get-Content trial/plan.json | ConvertFrom-Json).public) { "THE TRUE GITHUB"; exit 0 }
           $c = New-SelfSignedCertificate -DnsName github.com, api.github.com -CertStoreLocation Cert:\LocalMachine\My -NotAfter (Get-Date).AddDays(2)
-          $w = ConvertTo-SecureString trial -AsPlainText -Force; Export-PfxCertificate $c -FilePath C:\upd\cert.pfx -Password $w | Out-Null
-          Export-Certificate $c -FilePath C:\upd\cert.cer | Out-Null; Import-Certificate C:\upd\cert.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          $w = ConvertTo-SecureString trial -AsPlainText -Force; Export-PfxCertificate -Cert $c -FilePath C:\upd\cert.pfx -Password $w | Out-Null
+          Export-Certificate -Cert $c -FilePath C:\upd\cert.cer | Out-Null; Import-Certificate C:\upd\cert.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
           $v = (Get-Content trial/plan.json | ConvertFrom-Json).version
           Start-Process C:\in\node.exe -ArgumentList "C:\in\github.mjs", "C:\upd", $v -WindowStyle Hidden
           Add-Content "$env:windir\System32\drivers\etc\hosts" "`r`n127.0.0.1 github.com`r`n127.0.0.1 api.github.com"; ipconfig /flushdns | Out-Null; Start-Sleep 2
@@ -49,12 +51,12 @@ jobs:
           function sand($l, $steps) { C:\in\node.exe C:\in\sand.mjs $l @steps; Get-Content "C:\out\$l.txt" }
           "INSTALLED exit $((Start-Process C:\upd\old-setup.exe -ArgumentList '/S' -Wait -PassThru).ExitCode)"
           python C:\in\agent.py save C:\old C:\out\before.json @films
-          if ($P.run) { sand "real" @("start", "offer", "file=$film", "offer", "press=good", "comesback=From 060,$($P.version)", "about", "through", "keeplog", "close") }
+          if ($P.run -or $P.public) { sand "real" @("start", "offer", "file=$film", "offer", "press=good", "comesback=From 060,$($P.version)", "about", "through", "keeplog", "close") }
           else { sand "rehearsal" @("start", "offer", "file=$film", "offer", "press=good", "about", "keeplog", "close") }
           "VERSION $((Get-Item "$A\tomada-desktop.exe").VersionInfo.ProductVersion)"
           foreach ($f in "tomada-desktop.exe", "tomada-mcp.exe", "tomada-agent.exe", "ffmpeg.exe") { $is = (Get-FileHash "$A\$f").Hash; "HASH $f new $($is -eq (Get-FileHash C:\new\$f).Hash) old $($is -eq (Get-FileHash C:\old\$f).Hash)" }
           python C:\in\agent.py save $A C:\out\after.json @films; python C:\in\agent.py diff C:\out\before.json C:\out\after.json
-          "SERVER"; Get-Content C:\upd\server.txt
+          "SERVER"; Get-Content C:\upd\server.txt -ea 0
       - if: ${{ always() }}
         run: Set-Content "$env:windir\System32\drivers\etc\hosts" ""; ipconfig /flushdns | Out-Null
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

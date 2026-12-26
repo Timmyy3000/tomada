@@ -5,12 +5,12 @@ D = sys.argv[1]
 plan = json.load(open("trial/plan.json"))
 v, F = plan["version"], D + "/files"
 name = f"Tomada_{v}_x64-setup.exe"
-if plan["run"]:
+if plan["run"] or plan["public"]:
     said = json.load(open(F + "/latest.json"))
     assert said["version"] == v and said["platforms"]["windows-x86_64"]["url"].endswith(f"/v{v}/{name}"), said
     have = hashlib.sha256(open(f"{F}/{name}", "rb").read()).hexdigest()
     assert have == said["sha256"], have
-    print("NEW the signed files of the tag's run", plan["run"], have)
+    print("NEW the signed files of the tag's run", plan["run"] or "public", have)
 else:
     old = plan["old"].lstrip("v")
     shutil.copy(f"{D}/old-setup.exe", f"{F}/{name}")
