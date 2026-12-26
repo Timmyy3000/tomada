@@ -92,6 +92,7 @@ pub mod timeline;
 pub mod timing;
 pub mod together;
 pub mod watch;
+pub mod watching;
 mod workspace;
 pub mod whole;
 mod zoom;

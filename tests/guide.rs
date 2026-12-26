@@ -198,5 +198,6 @@ each! {
     shots: "shots",
     sound: "sound",
     checking: "checking",
+    watching: "watching",
     going_back: "going back",
 }
