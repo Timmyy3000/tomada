@@ -119,7 +119,7 @@ if (part === "undo") {
     check("Undo, twice", (await undo()) === H[1] && (await undo()) === H[0]); check("Redo, twice", (await undo("Control+Shift+z")) === H[1] && (await undo("Control+Shift+z")) === H[2]);
     await p.keyboard.press("Control+h"); const tree = p.getByRole("tree", { name: "Steps, the newest first" }); await tree.waitFor(); await sleep(1500); await shot("history"); console.log("PAGE history", (await words(tree)).slice(0, 700));
     await tree.getByRole("treeitem", { name: /Sunset/ }).first().click(); await sleep(500); await btn("Go back here").first().click(); await sleep(3000); await shot("gone-back"); check("going to a step goes there", (await hash()) === H[1]); check("one Undo takes that back", (await undo()) === H[2]);
-    await tree.getByRole("treeitem").last().click(); await sleep(500); const start = btn("Go back here"); if (await start.count()) { await start.first().click(); await sleep(3000); check("going to the start", (await hash()) === A[0], await hash()); check("and one Undo back", (await undo()) === H[2]); }
+    await tree.getByRole("treeitem", { name: /^Clips/ }).last().click(); await sleep(500); const start = btn("Go back here"); if (await start.count()) { await start.first().click(); await sleep(3000); check("going to the film as it was opened", (await hash()) === A[0], await hash()); check("and one Undo back", (await undo()) === H[2]); }
   });
 }
 if (part === "settings") {
