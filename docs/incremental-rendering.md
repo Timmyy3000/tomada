@@ -134,6 +134,10 @@ What these do not show: with a full cache the remaining time is decoding the cac
 | Preview | Still files and single frames. There is no playback surface. |
 | Tested | Linux with Mesa llvmpipe only. |
 
+## A film larger than the cache
+
+An export stores its frames until they fill the cache, and then no more: the first part of the film stays, and what other films left goes first. Exported again, that part is read and the rest is drawn. A film that fits is kept whole. When frames become clearly smaller on the way, as with plain cards after footage, they take the place of the largest, so that more are kept. To see that, one frame in sixteen is still packed.
+
 ## Who makes the colours
 
 A decoder gives a video's frames as a plane of brightness and two of colour, mostly at half the size. FFmpeg's scaler makes RGB8 of them in whole numbers. In an export the graphics card can do that instead: the planes go to the card as they are, for most video half as many bytes, and a shader does the scaler's sums. The result is the same to the last bit, so a frame has the same key and the same bytes whoever made its colours, and either finds what the other left in the cache.
@@ -148,4 +152,6 @@ The card does it when all of this holds; otherwise FFmpeg does, as it does for p
 
 A file can change its form on the way, from limited to full range, say. FFmpeg says of each frame what it is. At the first that is not what the file began with, the clip is read once more from its start by the command that is used without the card, and that engine does not try the file again.
 
-The file, the trial frame and the card are asked beside the render, which waits for the answers two seconds at most, and only where a decoder is opened that could use them. `src/yuv.rs` has the sums, `src/yuv_pass.rs` the card's part.
+The file, the trial frame and the card are asked beside the render, which waits for the answers two seconds at most, and only where a decoder is opened that could use them. While a card is tried, a small file `card-….trying` lies beside the cache. A driver that takes the engine or the computer down leaves it behind. The card is then not tried again until its driver is another or the file is deleted, and FFmpeg makes the colours. An engine without a cache doesn't try the card.
+
+`src/yuv.rs` has the sums, `src/yuv_pass.rs` the card's part.

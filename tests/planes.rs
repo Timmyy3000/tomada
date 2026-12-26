@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::json;
 use tomada::yuv::{Kind, Shape};
-use tomada::{contract::*, Workspace};
+use tomada::{contract::*, CacheConfig, Workspace};
 
 const P: &str = "planes.toma";
 const FFMPEG: &str = "TOMADA_FFMPEG";
@@ -189,6 +189,11 @@ fn op(value: serde_json::Value) -> Op {
     serde_json::from_value(value).unwrap()
 }
 
+/// Clip `a` goes over to `speed` within a third of a second.
+fn ramp_op(at: &str, speed: &str) -> Op {
+    op(json!({ "op": "set_speed", "clip": "a", "at": at, "speed": speed, "duration": "1/3" }))
+}
+
 /// Films of one file, in every way a clip is read: from the middle of the
 /// file, faster, twice at once, with frames that go out as they are, and
 /// again after the card had too little memory.
@@ -205,7 +210,9 @@ fn it_is_the_same_wherever_a_clip_begins() {
     };
     // What is made of the file, and how many decoders it takes: all, and those that give planes.
     type Film = fn(&str, &dyn Fn(&str) -> Op, &dyn Fn(&str, &str, u32, i64, i64, i64) -> Op) -> Vec<Op>;
-    let films: [(&str, Film, (u64, u64)); 4] = [
+    let films: [(&str, Film, (u64, u64)); 6] = [
+        ("slower on the way, and faster again", |m, small, clip| vec![clip("a", m, 0, 0, 20, 40), small("a"), ramp_op("1/5", "1/3"), ramp_op("4/5", "2")], (1, 1)),
+        ("very fast on the way", |m, small, clip| vec![clip("a", m, 0, 0, 0, 90), small("a"), ramp_op("1/5", "5")], (1, 1)),
         ("from the middle", |m, small, clip| vec![clip("a", m, 0, 0, 61, 12), small("a"), clip("b", m, 0, 12, 7, 12), small("b")], (2, 2)),
         ("three times as fast", |m, small, clip| vec![clip("a", m, 0, 0, 10, 36), small("a"), op(json!({ "op": "set_speed", "clip": "a", "speed": 3 }))], (1, 1)),
         ("two shots of it at once", |m, small, clip| vec![clip("a", m, 0, 0, 0, 12), clip("b", m, 1, 0, 70, 12), small("b")], (2, 2)),
@@ -226,6 +233,50 @@ fn it_is_the_same_wherever_a_clip_begins() {
         ws.fail_gpu(5, tomada::render::GpuFault::Memory);
         let again = export(&mut ws, true, "again.mkv");
         assert_eq!(before.frame_hashes, again.frame_hashes, "{name}, after the card had too little memory");
+    }
+    by("0");
+}
+
+/// Of a film that is larger than the cache the first part is kept, export after export, and
+/// none of its frames is another.
+#[test]
+fn a_film_larger_than_the_cache_keeps_its_beginning() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Dir::new("larger");
+    assert!(film(&dir.0.join("shot.mp4"), "640x360", &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast"]));
+    let mut clean = Workspace::without_cache(&dir.0).unwrap();
+    clean.project_create_timeline(P, 640, 360, Time::int(30), Some(48000)).unwrap();
+    let media = clean.media_import(P, "shot.mp4").unwrap().hash;
+    let ops: Vec<Op> = (0..3)
+        .flat_map(|n| {
+            let id = format!("c{n}");
+            [
+                op(json!({ "op": "add_clip", "id": id, "media": media, "stream": "video", "track": 0, "start": format!("{}/30", n * 20), "source_in": 0, "duration": "20/30" })),
+                op(json!({ "op": "set_transform", "clip": id, "scale": 0.9, "x": n * 7 })),
+            ]
+        })
+        .collect();
+    clean.edit_apply(P, 0, &ops, None, None).unwrap();
+    let before = export(&mut clean, false, "before.mkv");
+    // How large they are, and then a cache for some of them.
+    let whole = |ws: &mut Workspace| (ws.cache_status().bytes, ws.cache_status().entries);
+    let mut roomy = Workspace::new(&dir.0).unwrap();
+    export(&mut roomy, true, "roomy.mkv");
+    let (bytes, entries) = whole(&mut roomy);
+    assert_eq!(entries, 60, "a film that fits is kept whole");
+    let small = || Workspace::with_cache(&dir.0, CacheConfig { dir: Some(dir.0.join("small")), max_bytes: bytes * 2 / 5 }).unwrap();
+    let first = export(&mut small(), true, "first.mkv");
+    assert_eq!((first.reuse.reused, &first.frame_hashes), (0, &before.frame_hashes));
+    let mut last = 0;
+    for turn in 0..3 {
+        let mut ws = small();
+        let again = export(&mut ws, turn % 2 == 0, "again.mkv");
+        assert_eq!(again.frame_hashes, before.frame_hashes);
+        assert!(again.reuse.reused >= 20, "{:?}", again.reuse);
+        assert_eq!(again.reuse.reused_frames[0][0], 0, "from the beginning: {:?}", again.reuse);
+        assert!(turn == 0 || again.reuse.reused >= last, "no fewer than the time before");
+        assert!(whole(&mut ws).0 <= bytes * 2 / 5);
+        last = again.reuse.reused;
     }
     by("0");
 }

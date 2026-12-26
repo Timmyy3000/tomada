@@ -197,6 +197,7 @@ fn main() {
     }
     let input = std::io::BufReader::new(std::io::stdin());
     let served = if live { tomada::live::serve(&mut workspace, input, std::io::stdout()) } else { tomada::mcp::serve(&mut workspace, input, std::io::stdout()) };
+    tomada::render::leaving();
     if workspace.gpu_abandoned() {
         // The card is still busy with an effect that took too long, and the
         // driver would wait for it on the way out. Every file is closed or

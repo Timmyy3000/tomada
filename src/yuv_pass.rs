@@ -5,8 +5,12 @@
 //! error. A driver that loses the card over it takes it from everyone.
 
 use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+
+use sha2::{Digest, Sha256};
 
 use crate::yuv::{Kind, Shape};
 
@@ -85,16 +89,37 @@ impl Pipe {
 /// The longest a frame of 1080p may take the card. FFmpeg's own conversion takes about 7 ms of it.
 const QUICK: Duration = Duration::from_millis(5);
 
+/// Why a card is not used, and whether it was lost over the trial.
+#[derive(Debug, PartialEq)]
+struct Failed {
+    words: String,
+    lost: bool,
+}
+
+impl From<String> for Failed {
+    fn from(words: String) -> Failed {
+        let lower = words.to_lowercase();
+        Failed { lost: ["device is lost", "device lost"].iter().any(|w| lower.contains(w)), words }
+    }
+}
+
 /// Convert a trial frame of every kind on `adapter` and hold it against what
 /// the processor makes of it. The error says what differs. With `timed`, `false`
 /// when all is right but it takes longer than [`QUICK`].
-fn try_out(adapter: &wgpu::Adapter, source: &str, timed: bool) -> Result<bool, String> {
+fn try_out(adapter: &wgpu::Adapter, source: &str, timed: bool) -> Result<bool, Failed> {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("tomada trial"), ..Default::default() }, None)).map_err(|e| e.to_string())?;
     let wrong: Arc<Mutex<Option<String>>> = Arc::default();
     let heard = wrong.clone();
     device.on_uncaptured_error(Box::new(move |e| {
         heard.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(e.to_string());
     }));
+    let heard = wrong.clone();
+    device.set_device_lost_callback(move |reason, words| {
+        // It also speaks when the device is let go.
+        if reason == wgpu::DeviceLostReason::Unknown {
+            *heard.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("device lost: {words}"));
+        }
+    });
     let pipe = Pipe::from(&device, source);
     // Every kind at a small size with odd sides, and the far ends of large ones.
     let any = || Kind::all().step_by(7);
@@ -138,7 +163,7 @@ fn try_out(adapter: &wgpu::Adapter, source: &str, timed: bool) -> Result<bool, S
         .collect();
     let _ = device.poll(wgpu::Maintain::Wait);
     if let Some(words) = wrong.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        return Err(words);
+        return Err(words.into());
     }
     for ((shape, (want, read, row)), mapped) in shapes.iter().zip(&drawn).zip(mapped) {
         mapped.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
@@ -146,7 +171,7 @@ fn try_out(adapter: &wgpu::Adapter, source: &str, timed: bool) -> Result<bool, S
         let rows = got.chunks_exact(*row).flat_map(|line| line[..shape.width as usize * 4].chunks_exact(4));
         let off = rows.zip(want.chunks_exact(3)).filter(|(got, want)| got[..3] != **want || got[3] != 255).count();
         if off > 0 {
-            return Err(format!("{off} of {} pixels of {}x{} {:?} differ", want.len() / 3, shape.width, shape.height, shape.kind));
+            return Err(format!("{off} of {} pixels of {}x{} {:?} differ", want.len() / 3, shape.width, shape.height, shape.kind).into());
         }
     }
     if timed {
@@ -154,6 +179,9 @@ fn try_out(adapter: &wgpu::Adapter, source: &str, timed: bool) -> Result<bool, S
         if took > QUICK {
             eprintln!("[tomada] FFmpeg makes the colours of videos: the graphics card takes {:.1} ms for a frame of 1080p", took.as_secs_f64() * 1000.0);
             return Ok(false);
+        }
+        if let Some(words) = wrong.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            return Err(words.into());
         }
     }
     Ok(true)
@@ -197,12 +225,77 @@ type Answer = Arc<(Mutex<Option<bool>>, Condvar)>;
 
 static TRIED: Mutex<Option<HashMap<String, Answer>>> = Mutex::new(None);
 
+/// The marks of trials under way, to take away when the engine ends as it should.
+static MARKS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// A file that is there while a card is tried out, named after the card and its
+/// driver. A driver that takes the engine down with it, or the computer, leaves
+/// it behind: the next engine then keeps off that card.
+struct Mark(PathBuf);
+
+impl Mark {
+    /// `Err`: there is one already, or none can be made. Says so.
+    fn leave(folder: &Path, card: &str) -> Result<Mark, String> {
+        let name: String = Sha256::digest(card).iter().take(8).map(|b| format!("{b:02x}")).collect();
+        let path = folder.join(format!("card-{name}.trying"));
+        let make = || -> std::io::Result<()> {
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(crate::cache::unlinked(&path)?)?;
+            // Listed before anything can go wrong, and on the disk before the card is touched.
+            MARKS.lock().unwrap_or_else(|e| e.into_inner()).push(path.clone());
+            file.write_all(format!("Tomada is trying this graphics card out. If it ended meanwhile, the card is not tried again until this file is deleted or the driver is another.\n{card}\n").as_bytes())?;
+            file.sync_all()
+        };
+        match make() {
+            Ok(()) => Ok(Mark(path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!("an engine ended while it tried this graphics card out, or is trying it now; to have it tried again delete {}", path.display())),
+            Err(e) => {
+                Mark(path).sound();
+                Err(format!("no note of the trial can be kept: {e}"))
+            }
+        }
+    }
+
+    /// The trial is over, and the card is still there.
+    fn sound(self) {
+        let mut marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+        // Only one of ours.
+        if let Some(at) = marks.iter().position(|m| *m == self.0) {
+            let _ = std::fs::remove_file(marks.swap_remove(at));
+        }
+    }
+
+    /// It stays behind.
+    fn lost(self) {
+        MARKS.lock().unwrap_or_else(|e| e.into_inner()).retain(|m| *m != self.0);
+    }
+}
+
+/// The engine ends as it should: a trial still under way is no crash.
+pub fn leaving() {
+    for mark in MARKS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+        let _ = std::fs::remove_file(mark);
+    }
+}
+
 /// Try `adapter` out on a thread of its own, once for each card in a process;
 /// one that was slow, as while a game runs, again the next time.
-/// `timed`: it must also be quick. Nobody waits for it but [`Trial::passed`].
-pub fn trial(adapter: &wgpu::Adapter, timed: bool) -> Trial {
+/// `timed`: it must also be quick. With `marks`, a folder, a [`Mark`] is there
+/// meanwhile, and a card that has one is not tried. Nobody waits for it but
+/// [`Trial::passed`].
+pub fn trial(adapter: &wgpu::Adapter, timed: bool, marks: Option<&Path>) -> Trial {
     let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
     let name = format!("{timed} {:?}", adapter.get_info());
+    if let Some(answer) = tried.get_or_insert_default().get(&name) {
+        return Trial(answer.clone());
+    }
+    let mark = match marks.map(|folder| Mark::leave(folder, &name)).transpose() {
+        Ok(mark) => mark,
+        Err(why) => {
+            // Not kept: another engine may be at it, and be done by the next export.
+            eprintln!("[tomada] FFmpeg makes the colours of videos: {why}");
+            return Trial(Arc::new((Mutex::new(Some(false)), Condvar::new())));
+        }
+    };
     let answer = tried.get_or_insert_default().entry(name.clone()).or_insert_with(|| {
         let answer = Answer::default();
         let (given, adapter) = (answer.clone(), adapter.clone());
@@ -210,9 +303,14 @@ pub fn trial(adapter: &wgpu::Adapter, timed: bool) -> Trial {
         let _ = std::thread::Builder::new().name("tomada-card-trial".into()).spawn(move || {
             let clock = crate::timing::start();
             // wgpu panics where it has no way to report.
-            let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| try_out(&adapter, SOURCE, timed))).unwrap_or_else(|_| Err("the trial fell over".into()));
+            let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| try_out(&adapter, SOURCE, timed))).unwrap_or_else(|_| Err(Failed { words: "the trial fell over".into(), lost: true }));
+            match (mark, &said) {
+                (Some(mark), Err(Failed { lost: true, .. })) => mark.lost(),
+                (Some(mark), _) => mark.sound(),
+                (None, _) => {}
+            }
             crate::timing::add("beside: try the card's colours out", clock);
-            if let Err(words) = &said {
+            if let Err(Failed { words, .. }) = &said {
                 eprintln!("[tomada] this graphics card does not make the colours of videos, FFmpeg does: {}", words.trim());
             }
             if said == Ok(false) {
@@ -254,9 +352,9 @@ mod tests {
         let quick = try_out(&adapter, SOURCE, true);
         println!("quick: {quick:?}");
         assert!(quick.is_ok());
-        assert_eq!(trial(&adapter, false).passed(Duration::from_secs(60)), Some(true));
+        assert_eq!(trial(&adapter, false, None).passed(Duration::from_secs(60)), Some(true));
         // Known by now.
-        assert_eq!(trial(&adapter, false).passed(Duration::ZERO), Some(true));
+        assert_eq!(trial(&adapter, false, None).passed(Duration::ZERO), Some(true));
     }
 
     #[test]
@@ -264,9 +362,40 @@ mod tests {
         let adapter = adapter();
         for (right, slightly) in [("(1 << 21)", "(1 << 21) - 4096"), ("s.across + i", "s.across + min(i, 2u)"), ("vec2i(32767)", "vec2i(16000)")] {
             assert!(SOURCE.contains(right), "{right}");
-            assert!(try_out(&adapter, &SOURCE.replace(right, slightly), false).unwrap_err().contains("differ"), "{slightly}");
+            assert!(try_out(&adapter, &SOURCE.replace(right, slightly), false).unwrap_err().words.contains("differ"), "{slightly}");
         }
         assert!(try_out(&adapter, "this is no shader", false).is_err());
+    }
+
+    #[test]
+    fn gpu_a_card_the_engine_ended_over_is_not_tried_again() {
+        let folder = std::env::temp_dir().join(format!("tomada-marks-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let there = || std::fs::read_dir(&folder).unwrap().count();
+        let adapter = adapter();
+        // Taken away when the trial is over, whatever it says.
+        assert!(trial(&adapter, true, Some(&folder)).passed(Duration::from_secs(60)).is_some());
+        assert_eq!(there(), 0);
+        TRIED.lock().unwrap().take();
+        // Left by an engine that ended: the card is not touched, and the mark stays.
+        let left = Mark::leave(&folder, &format!("true {:?}", adapter.get_info())).unwrap();
+        left.lost();
+        assert_eq!(trial(&adapter, true, Some(&folder)).passed(Duration::ZERO), Some(false));
+        leaving();
+        assert_eq!(there(), 1);
+        // Another driver is another card. One under way goes when the engine ends as it should.
+        let other = Mark::leave(&folder, "true another driver").unwrap();
+        assert!(Mark::leave(&folder, "true another driver").is_err());
+        assert_eq!(there(), 2);
+        leaving();
+        assert_eq!(there(), 1);
+        other.sound();
+        // Where no note can be kept the card is not tried either.
+        assert!(Mark::leave(&folder.join("not there"), "true a card").is_err());
+        let _ = std::fs::remove_dir_all(&folder);
+        for (words, lost) in [("Parent device is lost", true), ("3 of 9 pixels differ", false)] {
+            assert_eq!(Failed::from(words.to_string()).lost, lost);
+        }
     }
 
     #[test]

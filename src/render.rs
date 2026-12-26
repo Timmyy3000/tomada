@@ -745,6 +745,11 @@ fn err(msg: impl Into<String>) -> Error {
     Error::new(Code::Render, msg)
 }
 
+/// To be called before the engine ends as it should: what is under way on the card then is no crash of it.
+pub fn leaving() {
+    yuv_pass::leaving();
+}
+
 fn whole(texture: &wgpu::Texture) -> wgpu::TexelCopyTextureInfo<'_> {
     wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All }
 }
@@ -1019,8 +1024,8 @@ impl Renderer {
 
     /// Begin to try out whether the card makes the colours of videos as FFmpeg does, and with
     /// `timed` whether it is quick at it. See [`yuv_pass::trial`].
-    pub(crate) fn try_colours(&self, timed: bool) -> yuv_pass::Trial {
-        yuv_pass::trial(&self.card, timed)
+    pub(crate) fn try_colours(&self, timed: bool, marks: Option<&std::path::Path>) -> yuv_pass::Trial {
+        yuv_pass::trial(&self.card, timed, marks)
     }
 
     /// Draw one frame. Returns packed RGB8, `width * height * 3` bytes.

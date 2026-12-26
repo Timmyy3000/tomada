@@ -4509,12 +4509,18 @@ impl Workspace {
         if files.is_empty() {
             return Ok(None);
         }
+        // The note that a card is being tried is kept beside the cache. Without one it is not tried: a
+        // driver that takes the engine down would do so at every export.
+        let marks = self.cache.as_ref().map(|cache| cache.dir().to_path_buf());
+        if marks.is_none() && said != "1" {
+            return Ok(None);
+        }
         let renderer = self.renderer()?;
         // A card that is the processor itself has nothing to give.
         if renderer.adapter().software && said != "1" {
             return Ok(None);
         }
-        let trial = renderer.try_colours(said != "1");
+        let trial = renderer.try_colours(said != "1", marks.as_deref());
         Ok(Some((trial, self.forms.ask(files))))
     }
 

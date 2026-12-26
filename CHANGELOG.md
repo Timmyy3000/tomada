@@ -3,7 +3,7 @@
 ## Unreleased
 
 - The frame cache packs and reads its frames a little faster: an export made again is 3 to 6 % quicker in our measurements. Frames kept by an earlier version are drawn again once.
-- **Exports of video are faster**, above all of 4K: the graphics card makes the colours of most footage, which FFmpeg did before. The pictures are the same to the last bit. See [who makes the colours](docs/incremental-rendering.md#who-makes-the-colours).
+- **Exports of video are faster**, above all of 4K: the graphics card makes the colours of most footage, which FFmpeg did before. The pictures are the same to the last bit. A long film also exports faster, as frames that don't fit into the cache are no longer packed for it. See [who makes the colours](docs/incremental-rendering.md#who-makes-the-colours).
 - **`npx tomada setup` gives your agent the engine itself, not `npx`.** Agents start their servers in the project's folder, and `npx` and `bunx` take packages and settings from there, so a folder from somebody else could run its own program in place of Tomada. `setup` now copies the engine to Tomada's own folder, and the agent starts it, with FFmpeg, by its whole path. **If you ran `setup` before, run `npx tomada@latest setup` once more,** outside of folders from others. See [the npm package](npm/tomada/README.md#run-npx-outside-of-folders-from-others).
 - `npx tomada setup --print` prints the entry for an MCP client that `setup` doesn't know: the engine and FFmpeg by their whole paths, without `npx`.
 - Messages and the guide no longer tell an agent to run `npx` in a project. They ask for the person to run it elsewhere.
