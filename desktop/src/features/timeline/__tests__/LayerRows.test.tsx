@@ -1103,6 +1103,39 @@ it("puts moments on the ruler, says when one is lost, and goes to one on a press
   fireEvent.pointerUp(window);
 });
 
+it("moves a moment that follows nothing by hand, with what starts on it, and none that follows a word", async () => {
+  const { store } = await setup(null, [{ id: "price", kind: "text", text: "Today", x: 0, y: 0, start: "1", duration: "2", start_on: { moment: "boom" } }]);
+  const moments = [{ id: "boom", at: 30 }, { id: "sale", at: 90, follows: "the word “today”" }];
+  await act(async () => store.setState((s) => ({ snapping: false, project: { ...s.project!, sequence: { ...s.project!.sequence, moments } } })));
+  const mark = (id: string) => document.querySelector<HTMLElement>(`[data-moment="${id}"]`)!;
+  const left = () => parseFloat(screen.getByRole("button", { name: /^Today, text/ }).style.left);
+  const was = { mark: parseFloat(mark("boom").style.left), bar: left(), frame: store.getState().frame };
+  const edit = vi.spyOn(store.getState(), "edit").mockResolvedValue(true);
+  // Let go of with Esc it is where it was.
+  fireEvent.pointerDown(mark("boom"), { button: 0, clientX: 300 });
+  fireEvent.pointerMove(window, { clientX: 500 });
+  const by = parseFloat(mark("boom").style.left) - was.mark;
+  expect(by).toBeGreaterThan(100);
+  expect(left() - was.bar).toBeCloseTo(by, 3);
+  expect(store.getState().frame).toBe(was.frame);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(parseFloat(mark("boom").style.left)).toBe(was.mark);
+  expect(edit).not.toHaveBeenCalled();
+
+  fireEvent.pointerDown(mark("boom"), { button: 0, clientX: 300 });
+  fireEvent.pointerMove(window, { clientX: 500 });
+  await act(async () => void fireEvent.pointerUp(window));
+  expect(edit.mock.calls).toEqual([[{ type: "moveMoments", ids: ["boom"], at: expect.any(Number) }, expect.stringMatching(/^Moved boom .* later$/), "Move boom", "p-walkthrough"]]);
+  // A press goes to it, and one that follows a word stays with that.
+  fireEvent.pointerDown(mark("boom"), { button: 0, clientX: 300 });
+  fireEvent.pointerUp(window);
+  expect(store.getState().frame).toBe(30);
+  fireEvent.pointerDown(mark("sale"), { button: 0, clientX: 300 });
+  fireEvent.pointerMove(window, { clientX: 500 });
+  fireEvent.pointerUp(window);
+  expect(edit).toHaveBeenCalledTimes(1);
+});
+
 it("says which clip a label sticks to, and selects it", async () => {
   const label = { id: "label", kind: "text", text: "Here", x: 0, y: 0, start: "1", duration: "2" };
   const { store, agent } = await setup(null, [label]);

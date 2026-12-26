@@ -130,7 +130,7 @@ it("shows an agent's work on what is in a scene, and says what became of a momen
 
 it("opens a film with values of a shape it doesn't know", () => {
   for (const raw of [{ ...scene, scene: { parts: { a: null, b: { shape: { box: 1 } } } } }, { ...sparks, effects: [{ id: "x" }] }, { id: "k", kind: null, text: "Hi" }, { ...scene, scene: null }, { ...sparks, blend: "soft_light" }, { ...sparks, effects: [null] }, { ...scene, keyframes: [{ keys: [] }, { property: "scene", param: { a: 1 }, keys: [{ at: "0" }, { at: "1" }] }] }]) expect(() => one(raw)).not.toThrow();
-  expect(momentsOf([{ id: "a", at: "1", follows: "beat" }, { id: "b" }, { id: "c", at: null }, { id: "a", at: "1", follows: { word: null } }] as never, FPS, () => undefined)).toEqual([{ id: "a", at: 30 }, { id: "a", at: 30 }]);
+  expect(momentsOf([{ id: "a", at: "1", follows: "beat" }, { id: "b" }, { id: "c", at: null }, { id: "a", at: "1", follows: { word: null } }] as never, FPS, () => undefined)).toEqual([{ id: "a", at: 30, follows: expect.stringMatching(/doesn’t know/) }, { id: "a", at: 30, follows: expect.stringMatching(/doesn’t know/) }]);
 });
 
 const ctxOf = (raws: object[], groups: Parameters<typeof layerGroupsOf>[0], more: Partial<Sequence>) => {

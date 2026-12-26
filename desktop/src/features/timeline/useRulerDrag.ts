@@ -1,7 +1,9 @@
-import { useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useState, type Dispatch, type PointerEvent as ReactPointerEvent, type SetStateAction } from "react";
 import type { StoreApi } from "zustand";
+import { freeAt } from "../../domain/moments";
 import type { Frames } from "../../domain/types";
 import type { EditorStore } from "../../state/store";
+import { moveLabel, nearestSnap, snapTargets, type DragContext } from "./editMath";
 import { rulerPickRange } from "./trackStyle";
 import { track } from "./track";
 import type { At, Drag } from "./useClipDrag";
@@ -11,8 +13,8 @@ export interface Span {
   end: Frames;
 }
 
-/** The pointer on the ruler and the playhead: seek, mark a range (Shift), or pick one for the Agent. */
-export function useRulerDrag(api: StoreApi<EditorStore>, fps: number, frameAtClient: (clientX: number) => Frames, setDrag: (drag: Drag | null) => void) {
+/** The pointer on the ruler and the playhead: seek, mark a range (Shift), pick one for the Agent, or move the name of a time. */
+export function useRulerDrag(api: StoreApi<EditorStore>, fps: number, frameAtClient: (clientX: number) => Frames, setDrag: Dispatch<SetStateAction<Drag | null>>, ctx: () => DragContext) {
   const [range, setRange] = useState<Span | null>(null);
   const [pickDrag, setPickDrag] = useState<(Span & At) | null>(null);
 
@@ -20,6 +22,35 @@ export function useRulerDrag(api: StoreApi<EditorStore>, fps: number, frameAtCli
     const s = api.getState();
     if (s.playTarget === "source") s.backToTimeline();
     api.getState().seek(f);
+  };
+
+  /** The names of a time in the hand, with what hangs on them. A press alone goes to that time. */
+  const moveNames = (e: ReactPointerEvent, ids: string[], start: Frames) => {
+    const { id: project } = api.getState().project!;
+    const from = e.clientX;
+    let now: Extract<Drag, { kind: "moments" }> | null = null;
+    track(
+      (ev) => {
+        if (!now && Math.abs(ev.clientX - from) < 3) return;
+        const raw = Math.max(0, start + frameAtClient(ev.clientX) - frameAtClient(from));
+        const c = ctx();
+        const edges = (c.seq.layers ?? []).filter((l) => !l.startsOn || !ids.includes(l.startsOn.moment)).flatMap((l) => [l.start, l.end]);
+        const targets = [...snapTargets(c.seq, c.media, [], c.playhead), ...[...edges, ...(c.seq.moments ?? []).map((m) => m.at)].map((frame) => ({ frame, label: "" }))];
+        const snap = c.snapping ? nearestSnap([raw], targets.filter((t) => t.frame !== start), c.threshold) : null;
+        const at = raw + (snap?.offset ?? 0);
+        now = { kind: "moments", ids, at, by: at - start, snap: snap?.target ?? null, x: ev.clientX, y: ev.clientY };
+        setDrag(now);
+      },
+      () => {
+        if (!now) return seekTimeline(start);
+        if (!now.by) return setDrag(null);
+        const left: Drag = { ...now, snap: null, let: true };
+        setDrag(left);
+        const name = ids.join(" and ");
+        void api.getState().edit({ type: "moveMoments", ids, at: now.at }, moveLabel([name], now.by, fps), `Move ${name}`, project).finally(() => setDrag((d) => (d === left ? null : d)));
+      },
+      () => setDrag(null),
+    );
   };
 
   const onRulerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -67,6 +98,8 @@ export function useRulerDrag(api: StoreApi<EditorStore>, fps: number, frameAtCli
     setRange(null);
     // On a moment's name it goes to that time exactly, which can be far from the pointer: only a real drag goes on from there.
     const named = (e.target as Element).closest<HTMLElement>("[data-moment]")?.dataset.at;
+    const free = named === undefined ? [] : freeAt(api.getState().project?.sequence.moments, Number(named));
+    if (free.length && !api.getState().unsupported("moveMoments")) return moveNames(e, free, Number(named));
     const from = e.clientX;
     let drags = named === undefined;
     seekTimeline(named === undefined ? at : Number(named));

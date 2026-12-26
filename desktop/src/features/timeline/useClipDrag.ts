@@ -24,6 +24,8 @@ export type Drag = At &
     | { kind: "range"; start: Frames; end: Frames }
     /** A part of the film: how far it goes from `start`, and what stops it there. */
     | { kind: "part"; path: string; start: Frames; by: Frames; stop: string | null; snap: SnapTarget | null }
+    /** Names of a time on the ruler, `at` its new one. `let`: let go, and there until it is saved. */
+    | { kind: "moments"; ids: Id[]; at: Frames; by: Frames; snap: SnapTarget | null; let?: true }
   );
 
 /** Row under the pointer: a track id, "new" for a ghost row of `kind`, or undefined. */
