@@ -1103,6 +1103,52 @@ it("puts moments on the ruler, says when one is lost, and goes to one on a press
   fireEvent.pointerUp(window);
 });
 
+it("moves a moment that follows nothing by hand, with what starts on it, and none that follows a word", async () => {
+  const { store } = await setup(null, [{ id: "price", kind: "text", text: "Today", x: 0, y: 0, start: "1", duration: "2", start_on: { moment: "boom" } }]);
+  const moments = [{ id: "boom", at: 30 }, { id: "sale", at: 90, follows: "the word “today”" }];
+  await act(async () => store.setState((s) => ({ snapping: false, project: { ...s.project!, sequence: { ...s.project!.sequence, moments } } })));
+  const mark = (id: string) => document.querySelector<HTMLElement>(`[data-moment="${id}"]`)!;
+  const left = () => parseFloat(screen.getByRole("button", { name: /^Today, text/ }).style.left);
+  const was = { mark: parseFloat(mark("boom").style.left), bar: left(), frame: store.getState().frame };
+  const edit = vi.spyOn(store.getState(), "edit").mockResolvedValue(true);
+  // Let go of with Esc it is where it was.
+  fireEvent.pointerDown(mark("boom"), { button: 0, clientX: 300 });
+  fireEvent.pointerMove(window, { clientX: 500 });
+  const by = parseFloat(mark("boom").style.left) - was.mark;
+  expect(by).toBeGreaterThan(100);
+  expect(left() - was.bar).toBeCloseTo(by, 3);
+  expect(store.getState().frame).toBe(was.frame);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(parseFloat(mark("boom").style.left)).toBe(was.mark);
+  expect(edit).not.toHaveBeenCalled();
+
+  fireEvent.pointerDown(mark("boom"), { button: 0, clientX: 300 });
+  fireEvent.pointerMove(window, { clientX: 500 });
+  await act(async () => void fireEvent.pointerUp(window));
+  expect(edit.mock.calls).toEqual([[{ type: "moveMoments", ids: ["boom"], at: expect.any(Number) }, expect.stringMatching(/^Moved boom .* later$/), "Move boom", "p-walkthrough"]]);
+  // Until it is saved a second grab does nothing: the project has it elsewhere still.
+  let saved = (_: boolean) => {};
+  edit.mockReturnValueOnce(new Promise((r) => (saved = r)));
+  const drag = () => {
+    fireEvent.pointerDown(mark("boom"), { button: 0, clientX: 300 });
+    fireEvent.pointerMove(window, { clientX: 500 });
+    fireEvent.pointerUp(window);
+  };
+  drag();
+  drag();
+  expect(edit).toHaveBeenCalledTimes(2);
+  expect(store.getState().frame).toBe(was.frame);
+  await act(async () => saved(true));
+  // A press goes to it, and one that follows a word stays with that.
+  fireEvent.pointerDown(mark("boom"), { button: 0, clientX: 300 });
+  fireEvent.pointerUp(window);
+  expect(store.getState().frame).toBe(30);
+  fireEvent.pointerDown(mark("sale"), { button: 0, clientX: 300 });
+  fireEvent.pointerMove(window, { clientX: 500 });
+  fireEvent.pointerUp(window);
+  expect(edit).toHaveBeenCalledTimes(2);
+});
+
 it("says which clip a label sticks to, and selects it", async () => {
   const label = { id: "label", kind: "text", text: "Here", x: 0, y: 0, start: "1", duration: "2" };
   const { store, agent } = await setup(null, [label]);
@@ -1126,4 +1172,16 @@ it("says which clip a group sticks to", async () => {
   fireEvent.keyDown(screen.getByRole("button", { name: /^Sign, 2 layers/ }), { key: "Enter" });
   fireEvent.click(within(screen.getByText("Follows").parentElement!).getByRole("button"));
   expect(store.getState().selectedClipIds).toContain(first);
+});
+
+it("says of a file in Media that a 3D scene shows it, and selects that scene", async () => {
+  const { store, agent } = await setup(null, []);
+  const { id } = store.getState().project!.media.find((m) => !store.getState().project!.sequence.clips.some((c) => c.assetId === m.id))!;
+  act(() => store.getState().selectAsset(id));
+  expect(screen.getByText("Not yet")).toBeInTheDocument();
+  await agent([{ kind: "scene", id: "advert", start: "1", duration: "2", scene: { parts: { screen: { shape: "box", video: { media: id } } } } }]);
+  act(() => store.getState().selectAsset(id));
+  expect(screen.queryByText("Not yet")).toBeNull();
+  fireEvent.click(within(screen.getByRole("list", { name: "On the timeline" })).getByRole("button", { name: /Advert/ }));
+  expect(store.getState().selectedLayerIds).toEqual(["advert"]);
 });

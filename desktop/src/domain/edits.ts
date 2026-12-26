@@ -3,6 +3,7 @@ import { flagged, ownState, withGroups, within as inGroup } from "./layers";
 import { applyEffectOp, effectsOf } from "./effects";
 import { clearKeyframes, editValue, effectOfTarget, keyframeAt, moveKeyframe, patchClip, radiusTarget, removeKeyframe, resetSection, setKeyframe, shiftKeyframes, type ClipPatch } from "./properties";
 import type { LevelChange } from "./mix";
+import { movedMoments } from "./moments";
 import { applyPartOp, layersOnly, layerTargets, markParts, type PartOp } from "./parts";
 import { applyHold, applySpeed, goingOn, holds, room, type HoldOp, type SpeedOp } from "./speed";
 import { settleTransitions, transitionProblem, transitionsOf } from "./transitions";
@@ -75,6 +76,8 @@ export type EditOp =
   /** Text and graphics changed by hand (domain/layerEdits.ts). Worked out from the layers as they are when it is applied. */
   | { type: "layers"; ids: Id[]; /** All of this group of the project, as one. */ group?: string | undefined; act: LayerAct }
   | { type: "removeLayers"; ids: Id[]; group?: string | undefined }
+  /** Names of times put at another time, with all that hangs on them (domain/moments.ts). */
+  | { type: "moveMoments"; ids: Id[]; at: Frames }
   /** Project settings (engine 0.24): null clears the title or the target. Nothing is trimmed or padded. */
   | { type: "settings"; patch: SettingsPatch }
   /**
@@ -202,6 +205,14 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
       const left = layers?.filter((l) => !op.ids.includes(l.id) && !(group !== undefined && inGroup(l.group, group)));
       const groups = group === undefined ? rest.layerGroups : rest.layerGroups?.filter((g) => !inGroup(g.path, group));
       return { ...rest, ...(groups ? { layerGroups: groups } : {}), ...(left?.length ? { layers: left } : {}) };
+    }
+    case "moveMoments": {
+      if (!seq.moments) return seq;
+      // ponytail: only the layers that start on one; the engine moves every key that hangs on it too.
+      const by = new Map(seq.moments.filter((m) => op.ids.includes(m.id)).map((m) => [m.id, op.at - m.at]));
+      const later = (on: Id | undefined) => (on === undefined ? 0 : (by.get(on) ?? 0));
+      const layers = seq.layers?.map((l) => (later(l.startsOn?.moment) ? { ...l, start: l.start + later(l.startsOn?.moment), end: l.end + later(l.startsOn?.moment) } : l));
+      return { ...seq, moments: movedMoments(seq.moments, op.ids, op.at), ...(layers ? { layers } : {}) };
     }
     case "layerState": {
       if (!seq.layers) return seq;

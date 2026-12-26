@@ -122,7 +122,7 @@ impl Workspace {
             None => {
                 let samples = timeline::duration(state)?.times(Time::int(tl.audio_rate as i64))?.ceil();
                 let heard = Self::heard(tl, library, 0, samples, None)?;
-                let mut clips: Vec<&Clip> = tl.clips.iter().filter(|c| c.stream == Stream::Audio && heard.spans.iter().any(|s| s.clip == c.id)).collect();
+                let mut clips: Vec<&Clip> = tl.clips.iter().filter(|c| c.stream == Stream::Audio && c.sound.is_none() && heard.spans.iter().any(|s| s.clip == c.id)).collect();
                 clips.sort_by(|a, b| (a.start, a.track, &a.id).cmp(&(b.start, b.track, &b.id)));
                 clips
             }

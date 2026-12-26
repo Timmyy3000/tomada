@@ -117,6 +117,15 @@ describe("McpClient", () => {
     }
   });
 
+  it("passes on what a call carries along, with its own token in it", async () => {
+    const t = new FakeTransport();
+    const mcp = new McpClient(t);
+    void mcp.forward("tools/call", { name: "edit_undo", _meta: { progressToken: "theirs", "tomada/request": "c/1" } }, undefined, () => {}).catch(() => {});
+    await flush();
+    const sent = t.sent.at(-1)!;
+    expect(sent.params).toEqual({ name: "edit_undo", _meta: { progressToken: sent.id, "tomada/request": "c/1" } });
+  });
+
   it("fails pending and later calls cleanly when the process exits, with the stderr tail", async () => {
     const t = new FakeTransport();
     const mcp = new McpClient(t);

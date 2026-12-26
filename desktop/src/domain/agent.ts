@@ -32,8 +32,14 @@ export function applyAgentEvent(m: ChatMessage, e: ProviderEvent, by?: ProviderI
         text: m.text && !m.text.endsWith("\n\n") ? `${m.text.trimEnd()}\n\n` : m.text,
       };
     }
+    case "tool.progress": {
+      // The engine takes one call after the other: it is the first of those that run. Every call ends at 100, also one that says nothing else.
+      const step = a.steps.find((s) => s.state === "running" && s.server === "tomada" && s.tool === e.name);
+      if (!step || e.percent < 1 || e.percent >= 100 || (step.at?.percent === e.percent && step.at.stage === e.stage)) return m;
+      return activity({ steps: a.steps.map((s) => (s === step ? { ...s, at: { percent: e.percent, stage: e.stage } } : s)) });
+    }
     case "tool.finished":
-      return activity({ steps: a.steps.map((s) => (s.id === e.toolId ? { ...s, state: e.ok ? "done" : "failed", ...(e.error ? { error: e.error } : {}) } : s)) });
+      return activity({ steps: a.steps.map(({ at, ...s }) => (s.id !== e.toolId ? { ...s, ...(at ? { at } : {}) } : { ...s, state: e.ok ? "done" : "failed", ...(e.error ? { error: e.error } : {}) })) });
     case "approval.needed":
       return activity({ asks: [...a.asks, { id: e.approvalId, title: e.title, ...(e.detail ? { detail: e.detail } : {}) }] });
     case "edit.landed":
@@ -42,7 +48,7 @@ export function applyAgentEvent(m: ChatMessage, e: ProviderEvent, by?: ProviderI
       // Whatever was still running or unanswered ended with the turn.
       return activity({
         status: ENDED[e.status],
-        steps: a.steps.map((s) => (s.state === "running" ? { ...s, state: e.status === "completed" ? "done" : "failed" } : s)),
+        steps: a.steps.map(({ at: _, ...s }) => (s.state === "running" ? { ...s, state: e.status === "completed" ? "done" : "failed" } : s)),
         asks: a.asks.map((q) => (q.answer ? q : { ...q, answer: "declined" })),
         ...(e.error ? { error: e.error } : {}),
         ...(by && (e.rejected === "signIn" || e.rejected === "plan") ? { refused: { by, why: e.rejected } } : {}),

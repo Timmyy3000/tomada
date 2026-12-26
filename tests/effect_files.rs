@@ -1501,12 +1501,19 @@ fn an_agent_makes_a_look_over_mcp() {
             ("green_screen", "built_in"),
             ("sparks", "built_in"),
             ("grade", "built_in"),
+            ("impact", "built_in"),
+            ("whoosh", "built_in"),
+            ("rise", "built_in"),
+            ("heartbeat", "built_in"),
+            ("phone", "built_in"),
+            ("filter", "built_in"),
+            ("room", "built_in"),
             ("dusk", "library"),
             ("half_done", "library")
         ]
     );
-    assert!(listed["effects"][9]["problem"].as_str().unwrap().contains("manifest"));
-    let created = s.call("effect_create", json!({ "project": P, "path": listed["effects"][8]["path"] })).unwrap();
+    assert!(listed["effects"][16]["problem"].as_str().unwrap().contains("manifest"));
+    let created = s.call("effect_create", json!({ "project": P, "path": listed["effects"][15]["path"] })).unwrap();
     assert_eq!((&created["name"], created["params"].as_array().unwrap().len()), (&json!("dusk"), 5));
     let sheet = s
         .call("effect_test", json!({ "project": P, "effect": "dusk", "output": "dusk.png", "clip": "v" }))
@@ -1897,10 +1904,10 @@ fn the_ready_made_effects_pass_their_own_test() {
 }
 
 /// A film with `below` on the lowest track and a thing before a screen above it.
-fn before_a_screen(root: &Root, ws: &mut Workspace, screen: &str) -> i64 {
+fn before_a_screen(root: &Root, ws: &mut Workspace, screen: &str, more: &str) -> i64 {
     let made = Command::new("ffmpeg")
         .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
-        .arg(format!("color={screen}:size=128x72:rate=30:duration=3,format=rgb24,drawbox=x=40:y=20:w=40:h=30:color=0xd08040:t=fill"))
+        .arg(format!("color={screen}:size=128x72:rate=30:duration=3,format=rgb24,drawbox=x=40:y=20:w=40:h=30:color=0xd08040:t=fill{more}"))
         .args(["-c:v", "ffv1"])
         .arg(root.0.join("screen.mkv"))
         .status()
@@ -1918,7 +1925,7 @@ fn a_green_or_blue_screen_goes_and_what_stands_before_it_stays() {
     for (screen, key) in [("0x00b140", "#00b140"), ("0x1c7038", "#00b140"), ("0x1030c0", "#0047bb")] {
         let root = Root::new(&format!("screen-{screen}"));
         let mut ws = root.workspace();
-        before_a_screen(&root, &mut ws, screen);
+        before_a_screen(&root, &mut ws, screen, "");
         let on = edit(&mut ws, json!([{ "op": "add_effect", "clip": "v", "effect": "green_screen", "id": "k", "params": { "key": key } }]));
         let seen = frame(&mut ws, on, 10);
         for (x, y) in [(3, 3), (20, 40), (120, 60)] {
@@ -1929,6 +1936,25 @@ fn a_green_or_blue_screen_goes_and_what_stands_before_it_stays() {
         let matte = frame(&mut ws, matte, 10);
         assert_eq!((at(&matte, 3, 3), at(&matte, 60, 35)), ([0; 3], [255; 3]), "{screen}");
     }
+}
+
+/// A thing in shade that is green like the screen, as dark metal before it is.
+#[test]
+fn what_mirrors_the_screen_dimly_stays_when_asked() {
+    let root = Root::new("mirror");
+    let mut ws = root.workspace();
+    let more = ",drawbox=x=96:y=20:w=16:h=16:color=0x0e4018:t=fill";
+    before_a_screen(&root, &mut ws, "0x00b140", more);
+    let (screen, dull, thing) = ((3, 3), (104, 28), (45, 25));
+    let mut look = |ops: Value| {
+        let on = edit(&mut ws, ops);
+        frame(&mut ws, on, 10)
+    };
+    let three = |f: &[u8]| [screen, dull, thing].map(|(x, y)| at(f, x, y));
+    let plain = look(json!([{ "op": "add_effect", "clip": "v", "effect": "green_screen", "id": "k", "params": { "key": "#00b140", "view": "matte" } }]));
+    assert_eq!(three(&plain), [[0; 3], [0; 3], [255; 3]], "as before");
+    let shade = look(json!([{ "op": "update_effect", "clip": "v", "id": "k", "params": { "shade": 0.6 } }]));
+    assert_eq!(three(&shade), [[0; 3], [255; 3], [255; 3]], "the dull thing");
 }
 
 /// A burst belongs to its layer: it moves with it, and each frame is the same
@@ -1958,6 +1984,40 @@ fn sparks_follow_from_the_seed_and_the_time_alone() {
     let blue = frame(&mut ws, blue, 34);
     let sum = |f: &[u8], c: usize| (0..W * H).filter(|i| i / W > 42).map(|i| f[i * 3 + c] as i64).sum::<i64>();
     assert!(sum(&blue, 2) > sum(&forward[7], 2) && sum(&blue, 0) < sum(&forward[7], 0));
+}
+
+/// Sparks fall on a ground, leap up from it and never go below.
+#[test]
+fn sparks_bounce_on_the_ground() {
+    let root = Root::new("ground");
+    let mut ws = root.workspace();
+    card(&root, &mut ws);
+    let bare = edit(&mut ws, json!([{ "op": "remove_layer", "id": "card" }]));
+    let below = frame(&mut ws, bare, 10);
+    let rows = |f: &[u8]| (0..H).map(|y| (0..W).filter(|x| { let i = (y * W + x) * 3; f[i..i + 3] != below[i..i + 3] }).count()).collect::<Vec<_>>();
+    // All of them thrown down, from a sixth of the way.
+    let params = json!({ "at": { "x": 0.5, "y": 0.17 }, "direction": 180, "spread": 60, "speed": 0.5, "gravity": 1.5, "life": 3, "thickness": 10 });
+    let on = edit(&mut ws, json!([{ "op": "add_vector", "id": "s", "effect": "sparks", "params": params, "duration": 3 }]));
+    let through = rows(&frame(&mut ws, on, 24));
+    assert!(through[50..].iter().sum::<usize>() > 10, "without one they are past it: {through:?}");
+    let on = edit(&mut ws, json!([{ "op": "update_effect", "layer": "s", "id": "s", "params": { "ground": 0.5 } }]));
+    let mut leapt = 0;
+    for k in [15, 18, 21, 24, 30, 45, 54] {
+        let seen = rows(&frame(&mut ws, on, k));
+        // The ground is row 36, and the light of a spark on it reaches a little farther.
+        assert_eq!(seen[41..].iter().sum::<usize>(), 0, "frame {k}: {seen:?}");
+        // By then the slowest have landed.
+        leapt += if k >= 24 { seen[..33].iter().sum::<usize>() } else { 0 };
+    }
+    assert!(leapt > 10, "they leap up from it");
+    let there = frame(&mut ws, on, 24);
+    ws.cache_clear();
+    assert!(frame(&mut ws, on, 24) == there, "each frame by itself");
+    // With hardly any weight they leap higher than they ever flew in the air, and none is cut off.
+    let light = json!({ "at": { "x": 0.5, "y": 0.95 }, "ground": 0.95, "speed": 1.2, "gravity": 0.05, "life": 6, "count": 200, "thickness": 5 });
+    let on = edit(&mut ws, json!([{ "op": "update_effect", "layer": "s", "id": "s", "params": light }]));
+    let seen = rows(&frame(&mut ws, on, 48));
+    assert!(seen[..9].iter().sum::<usize>() > 3, "{seen:?}");
 }
 
 #[test]
