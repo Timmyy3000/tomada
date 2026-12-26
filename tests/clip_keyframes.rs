@@ -277,7 +277,7 @@ fn key_times_are_bounded_so_every_frame_can_be_worked_out() {
     let made = ws.edit_apply(P, 0, &[add("w", &white, 0), Op::AddEffect { clip: Some("w".into()), layer: None, group: None, effect: EffectKind::Blur, hash: None, radius: Some(0.0), params: None, id: Some("fx".into()), index: None, bypass: false, keyframes: vec![] }, key("w", Animated::Opacity, Time::ZERO, Some(1.0), None)], None, None).unwrap();
     let before = lanes(&mut ws, "w");
     let k = |at: Time| Keyframe { at, value: KeyValue::Number(0.5), ease: KeyEase::Linear, on: None };
-    let lane = |keys: Vec<Keyframe>| Op::SetKeyframes { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, keys };
+    let lane = |keys: Vec<Keyframe>| Op::SetKeyframes { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, keys, part: None, repeat: None };
     let far = Time::new(9_000_000_000_000_000_000, 1).unwrap();
     for (op, why) in [
         (lane(vec![k(Time::ZERO), k(far)]), "a key 9e18 s on"),
