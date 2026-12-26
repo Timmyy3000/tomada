@@ -8,6 +8,30 @@ import type { Frames, Id, KeyTrack, ReferenceTarget } from "./types";
  * layers in none, those `groupsOf` reads from their names, times and drawing order.
  */
 
+/** A thing in a 3D scene, or a pose of a character. */
+export interface ScenePart {
+  /** What the engine calls it; only of a thing in a scene. */
+  id?: string;
+  name: string;
+  what: string;
+  /** #rrggbb. Absent for a model that keeps its own colours. */
+  color?: string;
+  /** Its colour is in keys. */
+  colorMoves?: true;
+  /** A picture or a video lies on it: its colour shows at the sides, and where that is clear. */
+  covered?: true;
+  /** The file of Media its surface shows, and the second of that it begins with. */
+  video?: Id;
+  from?: number;
+  /** The model it is. */
+  model?: Id;
+  /** The colours that were given to single materials of it, by their names in the file. */
+  painted?: Record<string, string>;
+}
+
+/** What a hand changes of a thing in a scene: the file on its surface (`again`: from its beginning), its colour, or that of one material of its model. */
+export type PartSet = { video: Id; again?: true } | { color: string } | { material: string; color: string };
+
 export interface Layer {
   id: Id;
   /** Text and drawings have a place and a size of their own; any other kind fills the picture (`fills`). */
@@ -15,7 +39,7 @@ export interface Layer {
   /** What it is called where that is neither text nor a graphic: "3D scene", "Effect". */
   what?: string;
   /** What a 3D scene holds, or the poses of a character, by name. */
-  parts?: { name: string; what: string }[];
+  parts?: ScenePart[];
   /** The files of Media it shows, as a video on a part of a scene. */
   shows?: Id[];
   /** What the app has no controls for, as it is stored: only to see that it changed. */

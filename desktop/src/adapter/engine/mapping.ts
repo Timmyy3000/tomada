@@ -4,7 +4,7 @@ import type { ClipLevels } from "../../domain/mix";
 import { captionWords, DEFAULT_CAPTION_STYLE, guessedStarts } from "../../domain/captions";
 import { VARIES } from "../../domain/speed";
 import { effectProblem } from "../../domain/effects";
-import { flagged, groupName, within, withGroups, type Layer, type LayerGroup } from "../../domain/layers";
+import { flagged, groupName, within, withGroups, type Layer, type LayerGroup, type ScenePart } from "../../domain/layers";
 import { momentsOn, type Hangs, type Moment } from "../../domain/moments";
 import { animationOf, laneKey, lanesOf, movesOf, type RawFigure, type RawLane, type RawMotion } from "./layerMotion";
 import { changesIn, groupChange } from "../../domain/layerEdits";
@@ -157,6 +157,29 @@ const FILTERS = new Set(["blur", "colour_adjust", "glow", "soft_shadow", "green_
 /** "green_screen" as people say it. */
 const spoken = (name: unknown) => String(name ?? "").replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 
+/** What the engine paints a thing without a colour of its own. */
+const BARE = "#dadada";
+const hex = (c: unknown): string | undefined => (typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : undefined);
+
+/** One thing in a 3D scene. */
+function scenePart(id: string, p: RawPart | null, moves: boolean): ScenePart {
+  const model = typeof p?.model === "string" ? p.model : undefined;
+  const color = hex(p?.color) ?? (model ? undefined : BARE);
+  const video = typeof p?.video?.media === "string" ? p.video.media : undefined;
+  const painted = Object.entries(p?.materials ?? {}).flatMap(([name, m]): [string, string][] => (hex(m?.color) ? [[name, hex(m!.color)!]] : []));
+  return {
+    id,
+    name: spoken(id),
+    what: p?.word !== undefined ? `“${p.word}”` : model !== undefined ? "Model" : typeof p?.shape === "string" ? spoken(p.shape) : "Shape",
+    ...(color ? { color } : {}),
+    ...(moves ? { colorMoves: true as const } : {}),
+    ...(video || typeof p?.picture === "string" ? { covered: true as const } : {}),
+    ...(video ? { video, from: seconds((p!.video!.from as Time | undefined) ?? "0") } : {}),
+    ...(model ? { model } : {}),
+    ...(painted.length ? { painted: Object.fromEntries(painted) } : {}),
+  };
+}
+
 /** What a layer is besides text or a drawing, and what is in it. */
 function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; scene?: RawScene; figure?: RawFigure | null; effects?: { id: string; effect: string; bypass?: boolean; params?: unknown }[]; blend?: string; paths?: unknown[]; motion?: unknown }): Partial<Layer> & Pick<Layer, "kind"> {
   const kind = l.kind ?? "text";
@@ -181,7 +204,7 @@ function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; s
     return { kind: "vector", ...(effect ? { what: "Effect" } : {}), ...shared, ...params };
   }
   if (kind === "scene") {
-    const parts = Object.entries(l.scene?.parts ?? {}).map(([name, p]) => ({ name: spoken(name), what: p?.word !== undefined ? `“${p.word}”` : p?.model !== undefined ? "Model" : typeof p?.shape === "string" ? spoken(p.shape) : "Shape" }));
+    const parts = Object.entries(l.scene?.parts ?? {}).map(([id, p]) => scenePart(id, p, lanes.some((k) => k.property === "scene" && k.param === `${id}.color`)));
     const shows = mediaInLayers([l]);
     return { kind: "scene", what: "3D scene", ...shared, inside: JSON.stringify([l.scene, l.effects, lanes]), ...(parts.length ? { parts } : {}), ...(shows.length ? { shows } : {}) };
   }
@@ -191,7 +214,16 @@ function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; s
 }
 interface RawScene {
   /** `video` shows a file of the project's media on a part (docs/scenes.md of the engine). */
-  parts?: Record<string, { word?: string; model?: string; shape?: unknown; video?: { media?: unknown } | null } | null>;
+  parts?: Record<string, RawPart | null>;
+}
+interface RawPart {
+  word?: string;
+  model?: string;
+  shape?: unknown;
+  color?: unknown;
+  picture?: unknown;
+  video?: { media?: unknown; from?: unknown } | null;
+  materials?: Record<string, { color?: unknown } | null>;
 }
 
 /** The files of the project's media that layers show: those on the parts of 3D scenes. By their hashes, each once. */

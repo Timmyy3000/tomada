@@ -20,6 +20,7 @@ import { useEditor, useEditorApi } from "../../state/store";
 import { useLayerState } from "../timeline/LayerState";
 import css from "./LayerProperties.module.css";
 import { clock, Fact, Fold, Head, HeadSwitch, Held, Item, Items, Main, More, seconds, tenths, Times, Value, Why } from "./parts";
+import { materialName, SceneParts } from "./SceneParts";
 import { FollowsRow } from "./FollowsRow";
 import { GroupRow } from "./GroupRow";
 import { AroundFields, ColorField, WordsField } from "./TextFields";
@@ -338,11 +339,28 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
         )}
         {one && last.parts && (
           <Fold id="inside" title={holds} state={`${last.parts.length}`}>
-            <Items label={holds}>
-              {last.parts.map((p) => (
-                <Item key={p.name} name={p.name} detail={full ? p.what : undefined} />
-              ))}
-            </Items>
+            {last.kind === "scene" ? (
+              <SceneParts
+                label={holds}
+                project={api.getState().project!.id}
+                layer={last.id}
+                parts={last.parts}
+                media={media}
+                fps={seq.fps}
+                disabled={!!blocked}
+                onSet={(part, set, began) => {
+                  const file = "video" in set && (media.find((m) => m.id === set.video)?.name ?? "another file");
+                  const what = "material" in set ? `${materialName(set.material, 40)} of ${part.name}` : part.name;
+                  return act({ do: "part", part: part.id!, set }, file ? `Put ${file} on ${part.name}` : `Set the colour of ${what} to ${(set as { color: string }).color.toUpperCase()}`, file ? `Change the video on ${part.name}` : `Set the colour of ${what}`, began ?? { project: api.getState().project!.id });
+                }}
+              />
+            ) : (
+              <Items label={holds}>
+                {last.parts.map((p) => (
+                  <Item key={p.name} name={p.name} />
+                ))}
+              </Items>
+            )}
           </Fold>
         )}
         {one && last.effects && (
