@@ -55,8 +55,8 @@ pub fn leave() -> Start {
             }
         }
     }
-    // The helper that reads effect files starts no program, and has the engine's own PATH.
-    let helper = std::env::args_os().nth(1).is_some_and(|a| a == crate::effects::apart::FLAG);
+    // The helper that reads effect files and the guard start no program, and have the engine's own PATH.
+    let helper = std::env::args_os().nth(1).is_some_and(|a| a == crate::effects::apart::FLAG || a == crate::together::FLAG);
     if let Some(path) = std::env::var_os("PATH").filter(|_| !helper) {
         match whole_entries(&path, start.began.as_deref()) {
             Some(kept) => std::env::set_var("PATH", kept),

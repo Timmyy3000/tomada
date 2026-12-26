@@ -5,7 +5,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tomada::effects::apart;
-use tomada::{memory, CacheConfig, Workspace};
+use tomada::{leftovers, memory, together, CacheConfig, Workspace};
 
 /// The system's allocator, which ends the process when a helper that checks
 /// an effect file holds more than it may. Everywhere else it passes on, and
@@ -110,6 +110,10 @@ fn main() {
         MOST.store(apart::MEMORY, Ordering::Relaxed);
         return apart::serve_checks();
     }
+    if std::env::args().nth(1).as_deref() == Some(together::FLAG) {
+        return together::serve();
+    }
+    together::end_with_me(start.program.clone());
     if let Some(program) = &start.program {
         apart::check_with(program.clone());
     }
@@ -162,6 +166,10 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // A preview writes no output, and the app has an engine beside it that does.
+    if let Some(dir) = tomada::session::local().filter(|_| !live) {
+        leftovers::keep_in(dir.join("writing"));
+    }
     // Small copies of footage are the app's own, and stay out of the person's folders.
     if let Some(dir) = tomada::session::local().filter(|_| live) {
         workspace.keep_copies(&dir.join("copies"));
@@ -193,10 +201,12 @@ fn main() {
         // The card is still busy with an effect that took too long, and the
         // driver would wait for it on the way out. Every file is closed or
         // was renamed into place, so nothing is lost by not waiting.
+        together::end();
         leave(0);
     }
     // Dropped first: it waits for a GPU still starting, which must not be torn down mid-start.
     drop(workspace);
+    together::end();
     if let Err(e) = served {
         eprintln!("[tomada] {e}");
         std::process::exit(1);

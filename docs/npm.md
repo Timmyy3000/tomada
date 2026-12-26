@@ -8,6 +8,7 @@ An agent starts its servers in the project's folder, which can come from anyone,
 
 - The copy is compared with the package's engine and started once before it gets its name and before any settings change, so half a copy, or an engine that doesn't run here, is never given to an agent.
 - Each version has a folder of its own. The next `setup` removes those that neither an agent's settings nor a note for undo names, except the one it just replaced and any that is running. `setup --undo` removes them all, except one that is running, which it names. If an agent's settings can't be read, both leave the copies and say so.
+- `setup --print` makes the same copy and prints the entry for another MCP client. Where that ends up can't be seen, so `setup.json` notes that it was printed: no `setup` removes that copy, and `setup --undo` without an agent's name asks first.
 - The notes for undo (`setup.json`) are kept for each settings file, so `CLAUDE_CONFIG_DIR` or `CODEX_HOME` can name a second one.
 - A message that an agent can read never tells it to run `npx`: it says to ask the person, outside the project's folder.
 - `npm/test/planted.mjs` starts what `setup` wrote in a folder full of planted files.

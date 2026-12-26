@@ -1,7 +1,7 @@
 name: Windows check
 
-# The engine is tested on Linux (ci.yml). This compiles what is only for Windows, and runs the one test that is about
-# how Windows looks for libraries and programs.
+# The engine is tested on Linux (ci.yml). This compiles what is only for Windows, and runs the tests that are about
+# how Windows looks for libraries and programs, and ends them.
 on:
   push:
     branches: [main, "ci/**", "!ci/mac-**"]
@@ -51,5 +51,5 @@ jobs:
           $loader = "$env:SystemRoot\System32\vulkan-1.dll"
           if (Test-Path $loader) { takeown /f $loader; icacls $loader /grant "*S-1-5-32-544:F"; Remove-Item -Force $loader }
           if (Test-Path $loader) { throw "the loader is still there" }
-      - run: cargo test --locked --target x86_64-pc-windows-msvc --test own_folder
-      - run: "cargo test --locked --target x86_64-pc-windows-msvc --lib folder::"
+      - run: cargo test --locked --target x86_64-pc-windows-msvc --test own_folder --test ends_with_engine
+      - run: "cargo test --locked --target x86_64-pc-windows-msvc --lib -- folder:: leftovers::"

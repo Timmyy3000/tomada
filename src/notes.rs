@@ -44,7 +44,7 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
 /// picture where there is no sound.
 fn left_behind(before: &State, after: &State) -> Option<String> {
     let (was, now) = (before.timeline.as_ref()?, after.timeline.as_ref()?);
-    if !now.clips.iter().any(|c| was.clips.iter().find(|b| b.id == c.id).map_or(c.speed.is_some(), |b| b.speed != c.speed)) {
+    if !now.clips.iter().any(|c| was.clips.iter().find(|b| b.id == c.id).map_or(c.speed.is_some() || c.ramped(), |b| b.pacing() != c.pacing())) {
         return None;
     }
     let cues = &was.captions.as_ref()?.cues;

@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.60.0";
+pub const CONTRACT_VERSION: &str = "0.61.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -598,6 +598,11 @@ pub struct Clip {
     /// `source_in` for as long as the clip lasts. See [`Op::SetSpeed`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<Time>,
+    /// Where it goes over to another speed, in order. `speed` is then the one
+    /// before the first. Each part of a cut clip has them all, those outside it
+    /// too, and with them exactly the frames and samples of the whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ramps: Vec<Ramp>,
     /// Video clips: how long the shutter is open, in degrees of a frame. The
     /// clip's own keys then blur it as they move it. Absent: no motion blur.
     /// See [`Op::SetShutter`].
@@ -607,6 +612,20 @@ pub struct Clip {
     /// moved as one. See [`Op::GroupRange`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+}
+
+/// A clip goes from the speed before it to another. In between the speed
+/// follows `3x² - 2x³`, which begins and ends level: what the ramp covers of
+/// the source is `duration` times half of both speeds together.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Ramp {
+    /// Seconds after the clip's start. Below 0 where a cut took its beginning.
+    pub at: Time,
+    pub duration: Time,
+    /// The speed from its end on.
+    pub to: Time,
+    /// The source time it begins at.
+    pub from: Time,
 }
 
 pub use crate::mask::Mask;
@@ -2287,6 +2306,10 @@ pub enum Op {
     /// backwards: `speed` as many times as filmed, or `duration`, the time it is to last. It keeps its start
     /// and what of the source it plays. Keys, fades and level changes keep their
     /// place in the source.
+    ///
+    /// With `at`, a time of the timeline, the clip goes over to `speed` from there on,
+    /// within `duration` seconds, by default half a second. Times are those of the timeline as the edits
+    /// before this one have left it, and nothing before `at` moves.
     ///
     /// Or hold one frame of a video clip: `speed` 0, with `at`, the timeline time
     /// of the frame, and `duration`. The hold is a clip of its own, with the
@@ -4074,7 +4097,9 @@ pub struct AudioSpan {
     /// converted sound, not of the file, and for one with a speed of the sound
     /// at that speed. Backwards, the ones after it are those before that sample.
     pub source_first_sample: i64,
-    /// The clip's, when it has one.
+    /// The clip's, when it has one. Of a clip with ramps, the one before the
+    /// first of them, and `source_first_sample` is then a sample of the file's sound
+    /// as filmed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<Time>,
 }

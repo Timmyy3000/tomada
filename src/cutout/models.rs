@@ -414,6 +414,7 @@ fn unpack(archive: &Path, library: &Path) -> Result<()> {
     c.arg("-xf").arg(archive).arg("-C").arg(archive.parent().expect("an archive has a folder"));
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    crate::together::with_engine(&mut c);
     let out = c.output().map_err(|e| io("running tar on", archive, e))?;
     if !out.status.success() || !library.is_file() {
         let said = String::from_utf8_lossy(&out.stderr);

@@ -16,6 +16,7 @@ use crate::frames::Frames;
 use crate::live::budget;
 use crate::media::{Ahead, Encoder, Format, FrameReader, SoundReader};
 use crate::pose::{self, Pose, Poser};
+use crate::ramp;
 use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
 use crate::paths::{from_beside, placed, portable_name, room_for, Kept, Root};
@@ -110,6 +111,9 @@ const READ_AHEAD_BYTES: usize = 128 << 20;
 
 /// Samples of a file's sound in memory at once while it is resampled.
 const SOURCE_AT_ONCE: i64 = 1 << 20;
+
+/// How many samples of a clip with speed ramps one thread makes at least.
+const RAMPED_AT_ONCE: i64 = 4_096;
 
 /// How long a frame of a clip that goes backwards waits for a small copy that is being made:
 /// decoders started in the meantime would only hold that up.
@@ -4155,7 +4159,7 @@ impl Workspace {
                 };
                 // Of frames apart from each other only those are read, however large, on a thread that
                 // a cancel can end while it is still on its way to the next.
-                let apart = these.is_some() || tl.clips[clip].pace() >= Time::int(2);
+                let apart = these.is_some() || tl.clips[clip].speeds()?.1 >= Time::int(2);
                 if waiting > 0 || (apart && !preview) {
                     let rising = |mut frames: Vec<i64>| {
                         frames.sort_unstable();
@@ -4628,6 +4632,67 @@ impl Workspace {
         }
     }
 
+    /// The sound of a clip with speed ramps in output samples `first .. end`, made from
+    /// that of its file as it is, some of it at a time.
+    fn ramped_sound(&mut self, info: &MediaInfo, clip: &Clip, rate: u32, first: i64, end: i64, clean: bool) -> Result<(Vec<f32>, bool, bool)> {
+        // Its decoder is held from one part to the next, however long making them takes.
+        let mine = self.mixing.is_none();
+        if mine {
+            self.mixing = Some(Vec::new());
+        }
+        let made = self.ramped_parts(info, clip, rate, first, end, clean);
+        if mine {
+            for (media, reader) in self.mixing.take().into_iter().flatten() {
+                self.warm.keep_sound(media, reader);
+            }
+        }
+        made
+    }
+
+    fn ramped_parts(&mut self, info: &MediaInfo, clip: &Clip, rate: u32, first: i64, end: i64, clean: bool) -> Result<(Vec<f32>, bool, bool)> {
+        let audio = info.audio.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no audio index", clip.media)))?;
+        let way = clip.way()?;
+        let reader = ramp::Reader { way: &way, source_rate: audio.sample_rate, source_start: audio.start, rate };
+        let into = |n: i64| Time::int(n).over(Time::int(rate as i64))?.minus(clip.start);
+        let whole = audio.end.minus(audio.start)?.times(Time::int(audio.sample_rate as i64))?.ceil();
+        let step = (SOURCE_AT_ONCE as f64 / reader.fastest()) as i64;
+        let (mut out, mut fresh, mut exact, mut at) = (Vec::with_capacity((end - first) as usize * 2), false, true, first);
+        while at < end {
+            self.job.check()?;
+            let to = (at + step.max(1)).min(end);
+            // Before the file and behind it there is silence.
+            let (a, b) = reader.needs(into(at)?, into(to - 1)?)?;
+            let (a, b) = (a.clamp(0, whole), b.clamp(0, whole));
+            let source = match a < b {
+                true => {
+                    let (pcm, decoded, from_start) = self.sound(info, audio.sample_rate, None, a, b - a, clean)?;
+                    fresh |= decoded;
+                    exact &= from_start;
+                    pcm
+                }
+                false => Vec::new(),
+            };
+            // Each sample is made by itself, so several threads make the same ones as one.
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8) as i64;
+            let part = ((to - at) / threads + 1).max(RAMPED_AT_ONCE);
+            let made = |from: i64| reader.run(&source, a, (from..(from + part).min(to)).map(into));
+            let starts: Vec<i64> = (at..to).step_by(part as usize).collect();
+            let parts: Vec<Result<Vec<f32>>> = match starts.len() {
+                1 => vec![made(at)],
+                _ => std::thread::scope(|scope| {
+                    let made = &made;
+                    let running: Vec<_> = starts.iter().map(|from| scope.spawn(move || made(*from))).collect();
+                    running.into_iter().map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+                }),
+            };
+            for part in parts {
+                out.extend(part?);
+            }
+            at = to;
+        }
+        Ok((out, fresh, exact))
+    }
+
     /// [`Workspace::sound`] for several ranges at once, keyed by the first
     /// of each: whatever has to be decoded is decoded side by side.
     fn sounds_together(&mut self, wanted: &[(usize, &MediaInfo, Option<Time>, i64, i64)], rate: u32, clean: bool) -> Result<Vec<(usize, (Vec<f32>, bool, bool))>> {
@@ -4907,8 +4972,12 @@ impl Workspace {
         let (mut out, mut written) = (vec![0f32; count * 2], vec![false; count]);
         let (mut reused, mut decoded) = (0, 0);
         let job = self.job.clone();
+        let ramped: HashMap<&str, &Clip> = tl.clips.iter().filter(|c| c.stream == Stream::Audio && c.ramped()).map(|c| (c.id.as_str(), c)).collect();
         // Source positions before the first sample are silence.
         let reach = |span: &AudioSpan| {
+            if ramped.contains_key(span.clip.as_str()) {
+                return (0, span.end_sample - span.first_sample);
+            }
             if span.speed.is_some_and(Time::is_negative) {
                 return (0, (span.end_sample - span.first_sample).min(span.source_first_sample + 1));
             }
@@ -4933,7 +5002,7 @@ impl Workspace {
                 continue;
             }
             if !ahead.contains_key(&done) {
-                let short = |span: &AudioSpan| reach(span).1 > 0 && reach(span).1 <= PARALLEL_SOUND_SECONDS * tl.audio_rate as i64;
+                let short = |span: &AudioSpan| !ramped.contains_key(span.clip.as_str()) && reach(span).1 > 0 && reach(span).1 <= PARALLEL_SOUND_SECONDS * tl.audio_rate as i64;
                 // Not one that is read already and waits for its turn: read again it would be from the cache.
                 let mut batch: Vec<usize> = if short(span) { (done..spans.len()).filter(|i| short(&spans[*i]) && !ahead.contains_key(i)).take(PARALLEL_SOUNDS).collect() } else { vec![] };
                 if self.mixing.is_some() {
@@ -4946,9 +5015,10 @@ impl Workspace {
                     ahead.extend(self.sounds_together(&batch.iter().map(|i| (*i, &library[&spans[*i].media].info, spans[*i].speed, from(&spans[*i]), reach(&spans[*i]).1)).collect::<Vec<_>>(), tl.audio_rate, clean)?);
                 }
             }
-            let (mut pcm, fresh, from_start) = match ahead.remove(&done) {
-                Some(got) => got,
-                None => self.sound(info, tl.audio_rate, span.speed, from(span), length, clean)?,
+            let (mut pcm, fresh, from_start) = match (ahead.remove(&done), ramped.get(span.clip.as_str())) {
+                (Some(got), _) => got,
+                (None, Some(clip)) => self.ramped_sound(info, clip, tl.audio_rate, span.first_sample, span.end_sample, clean)?,
+                (None, None) => self.sound(info, tl.audio_rate, span.speed, from(span), length, clean)?,
             };
             if span.speed.is_some_and(Time::is_negative) {
                 pcm.reverse();

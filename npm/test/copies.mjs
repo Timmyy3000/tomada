@@ -8,7 +8,7 @@
  * It also takes over what 0.6.0 put in, which it gets from npm's own registry.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { WINDOWS, check, claude, codex, copies, done, env, fresh, home, mine, other, project, put, run, saved, servers, start, toml, trusted, untouched } from "./home.mjs";
@@ -161,6 +161,52 @@ writeFileSync(codex, toml);
 said = run(`${start} setup --undo --yes`);
 check("the next one removes it", said.ok && !copies().length, `${copies().join()}\n${said.text}`);
 (WINDOWS ? rmdirSync : unlinkSync)(link.TOMADA_NPM_HOME);
+
+// For a client that setup doesn't know. Its entry can't be seen, so its engine goes only when somebody says so.
+fresh({ other });
+const print = (more = "") => {
+  const { status, stdout, stderr } = spawnSync(`${start} setup --print ${more}`, { shell: true, env, cwd: project, encoding: "utf8", timeout: 120000 });
+  return { ok: status === 0, out: stdout, text: `${stdout}${stderr}` };
+};
+said = print(`--root "${project}"`);
+check("print gives the entry as JSON and nothing else", said.ok && isDeepStrictEqual(JSON.parse(said.out), { mcpServers: { tomada: { command: newest.command, args: ["--root", project], env: newest.env } } }), said.text);
+const noted = () => JSON.parse(readFileSync(saved, "utf8"));
+check("and changes no agent's settings, but notes it", untouched({ other }) && isDeepStrictEqual(noted(), { printed: [newest.command] }));
+engine = await running(newest.command);
+check("the engine it names answers", await engine.answers());
+await engine.end();
+check("print doesn't mix with undo or a name", !print("--undo").ok && !print("claude").ok && existsSync(newest.command));
+// As if a newer version came after it.
+twin(dirname(newest.command), older);
+writeFileSync(saved, JSON.stringify({ printed: [was.command] }));
+for (const _ of [1, 2]) said = print();
+check("a newer one is noted beside the older, once", said.ok && isDeepStrictEqual(noted(), { printed: [was.command, newest.command] }), said.text);
+for (const _ of [1, 2]) said = run(`${start} setup claude --yes`);
+check("setup never removes a copy that was printed", said.ok && existsSync(was.command), said.text);
+said = run(`${start} setup claude --undo --yes`);
+check("nor does the undo for one agent", said.ok && isDeepStrictEqual(servers(), { other }) && copies().length === 2, said.text);
+said = run(`${start} setup --undo --dry-run`);
+check("undo says what it would remove", said.ok && said.text.includes(was.command) && existsSync(was.command), said.text);
+said = run(`${start} setup --undo`);
+check("and doesn't without an answer", !said.ok && said.text.includes(was.command) && existsSync(was.command), said.text);
+// An agent that is gone since doesn't stand in the way.
+writeFileSync(saved, JSON.stringify({ ...noted(), codex: { file: codex, put: newest, before: null } }));
+const bare = join(home, "bare");
+if (!WINDOWS) {
+  mkdirSync(bare);
+  for (const name of ["node", "npx", "sh"]) symlinkSync(realpathSync(run(`command -v ${name}`).text.trim()), join(bare, name));
+  said = run(`${start} setup --undo`, { PATH: bare });
+  check("an agent that isn't installed any more is left out", !said.ok && /Codex\n  Left alone/.test(said.text) && said.text.includes(was.command), said.text);
+}
+writeFileSync(saved, JSON.stringify({ printed: noted().printed }));
+said = run(`${start} setup --undo --yes`);
+check("with one it does", said.ok && said.text.includes(was.command) && !copies().length, said.text);
+if (!WINDOWS) {
+  // With a note of up to 0.7.1, which doesn't say for which settings file it is.
+  writeFileSync(saved, JSON.stringify({ codex: { put: npx, before: mine } }));
+  said = run(`${start} setup --undo --yes`, { PATH: bare });
+  check("and undo doesn't call it done, nor forget what was there", !said.ok && /Codex\n  Left alone/.test(said.text) && isDeepStrictEqual(noted().codex.before, mine), said.text);
+}
 
 // The entry of 0.6.0, which goes through npx.
 fresh({ other });

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Let a clip change its speed on the way: ask your agent to slow down at a moment and speed up again after it. Picture and sound follow smoothly, and the timeline, the preview and Properties show the change. See [speed ramps](docs/speed.md#speed-ramps).
+- Stopping an export leaves no hidden file beside your films.
+
 ## 0.8.0 (26 December 2026)
 
 Tomada helps you get started, and your agent can zoom in on what you point at.
