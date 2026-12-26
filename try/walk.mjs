@@ -108,5 +108,15 @@ if (part === "float") await step("float", async () => {
   fs.writeFileSync("C:/out/Shopping list.txt", "For the trip on Saturday\r\n\r\n- sandwiches\r\n- lemonade\r\n- sun cream\r\n- towels\r\n- the good camera\r\n");
   spawn("notepad.exe", ["C:\\out\\Shopping list.txt"], { detached: true, stdio: "ignore" }).unref(); await sleep(3000); file("try/hand.ps1");
 });
+if (part === "again") {
+  await sleep(4000); await sharp(); await sleep(1500);
+  await step("help", async () => { console.log("BUTTONS", await p.locator("header button, [role=menubar] *").evaluateAll((l) => l.slice(0, 25).map((e) => `${e.getAttribute("role") ?? e.tagName}:${e.getAttribute("aria-label") ?? e.textContent}`).join("; "))); await p.getByText("By the sea", { exact: true }).first().click(); await sleep(900); await shot("menu"); await p.getByRole("menuitem", { name: /Help/ }).first().click(); await sleep(900); await shot("help", { chat: p.getByRole("menuitem", { name: "Set up the chat" }) }); await p.getByRole("menuitem", { name: "Set up the chat" }).click(); await sleep(1500); console.log("OPENS", await words(dialog())); await p.keyboard.press("Escape"); });
+  await step("connect", connect);
+  for (const [i, t] of JSON.parse(fs.readFileSync("try/old-turns.json", "utf8")).slice(0, 4).entries()) await step("turn" + (i + 1), async () => {
+    await request().click(); await p.keyboard.insertText(t.ask); await sleep(800); await p.keyboard.press("Enter");
+    const end = t.say.replace(/[*|`]/g, "").trim().split("\n").at(-1).slice(-30); for (let k = 0; k < 300 && !(await words(panel())).includes(end); k++) await sleep(300);
+    if (i < 3) return sleep(2500); await sleep(3500); await at(3); for (const s of [1, 5, 10, 20]) { await sleep(s * 1000); await shot(`turn4-${s}`); }
+  });
+}
 fs.writeFileSync(`C:/out/${part}-boxes.json`, JSON.stringify(boxes, null, 1));
 process.exit(0);
