@@ -1,9 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.9.1 (26 December 2026)
+
+Ask your agent for sounds, such as an impact or a whoosh, for a voice through a phone, or for your film on a 3D screen. Drag moments on the timeline, and see in the chat how far a long step is.
 
 - Let your agent make sounds: an impact, a whoosh, a rise or a heartbeat. They can be changed afterwards ("heavier", "half a second later") and stay on the moment they belong to when you cut. See [sounds](docs/sounds.md).
 - Let someone be heard through a phone, from behind a wall or in a room. Works on recordings too.
+- Let a video play on something in a 3D scene, such as a phone, a screen or a poster: ask your agent which video, from which second and how fast. Its sound stays a clip of its own. See [a video on a surface](docs/scenes.md#a-video-on-a-surface).
+- Change the colour of one material of a 3D model, such as the cup but not the coffee in it.
+- Drag a moment on the ruler, and what starts on it goes along.
+- See in the chat how far a long step is, such as a 3D shot.
+- **Settings** is calmer: a line of help stands only where it helps you decide.
+- A video in a 3D scene that lies outside the project's folder waits for your yes, as every other file does. An export says which one is missing.
 - A font made to keep Tomada busy for hours, in a film from somebody else, is refused at once, in titles, text, captions and 3D words.
 - Let sparks bounce on a floor: `sparks` has a `ground`.
 - Keep dark metal and glass whole before a green screen, where they mirror it: `green_screen` has a `shade`.
