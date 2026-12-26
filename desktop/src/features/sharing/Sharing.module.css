@@ -20,5 +20,5 @@
 .heading { margin: 0 0 var(--space-8); font-size: var(--type-ui-size); font-weight: var(--weight-semibold); }
 .sent { margin: 0; padding: 0; list-style: none; }
 .sent li { padding: var(--space-12) 0; border-top: 1px solid var(--color-rule); }
-.sent p { margin: 0; overflow-wrap: anywhere; }
+.sent p { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
 .sent .meta { margin-bottom: 2px; color: var(--color-text-dim); }
