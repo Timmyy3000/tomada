@@ -16,6 +16,11 @@ describe("the spoken word (0.72.0)", () => {
   it("knows when each word was said, and else shares the time by their length", () => {
     expect(cuesFromWords([{ text: "New York", start: 1, end: 1.6 }, { text: "calls.", start: 1.7, end: 2 }], 30)[0]).toMatchObject({ start: 30, words: [0, 0, 21] });
     expect(guessedStarts("Welcome back.", 22 / 15)).toEqual([0, 0.89]);
+    // As the engine counts, a thousandth lost in the subtraction and all: its last word is a frame before 650.
+    expect(Math.ceil((17.696 + guessedStarts("one two three four five six seven", 22.46 - 17.696).at(-1)!) * 30)).toBe(649);
+    // Never backwards, however it was heard.
+    expect(cuesFromWords([{ text: "a", start: 1, end: 1.2 }, { text: "b", start: 1.5, end: 1.6 }, { text: "c", start: 1.4, end: 2 }], 30)[0]!.words).toEqual([0, 15, 15]);
+    expect(spokenFrom({ ...cue("a", 0, 60, "a\ufeffb cc"), words: [0, 20] }, 30)).toEqual([0, 20]);
     expect(spokenFrom({ ...cue("a", 30, 74, "Welcome back."), words: [0, 10] }, 30)).toEqual([30, 40]);
     // Times for other words than it has say nothing.
     expect(spokenFrom({ ...cue("a", 30, 74, "Welcome back."), words: [0, 10, 20] }, 30)).toEqual([30, 57]);

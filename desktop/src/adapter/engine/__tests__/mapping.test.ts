@@ -286,6 +286,10 @@ describe("UI edits -> engine ops", () => {
     const back = (toEngineOps({ type: "setCaptions", captions: { ...track, cues: [...track.cues, { id: "new", start: 90, end: 120, text: "And stop", words: [0, 40] }] } }, { ...c, cues: [{ id: "q1", start: "1/3", end: "2", text: "Here we go" }] })[0] as unknown as { captions: { cues: object[]; style: object } }).captions;
     expect(back.style).toMatchObject(own);
     expect(back.cues[0]).toEqual({ id: "q1", start: "1/3", end: "2", text: "Here we go", style: { look: "box" } });
+    // One that lies between two frames stays there, or its words would come a frame later.
+    const between = ctx([], { captions: { cues: [{ id: "q1", start: "101/100", end: "201/100", text: "Here", words: ["0"] }] } });
+    const sent = (toEngineOps({ type: "setCaptions", captions: between.seq.captions! }, { ...between, cues: [{ id: "q1", start: "101/100", end: "201/100", text: "Here" }] })[0] as unknown as { captions: { cues: object[] } }).captions;
+    expect(sent.cues[0]).toMatchObject({ start: "101/100", end: "201/100" });
     // One made here from speech brings its own, each while it is there.
     expect(back.cues[1]).toMatchObject({ id: "new", words: ["0", "29/30"] });
     expect(toEngineOps({ type: "captionStyle", patch: { look: "color", highlight: "#00ff00" } }, c)).toEqual([{ op: "set_caption_style", look: "color", highlight: "#00ff00" }]);

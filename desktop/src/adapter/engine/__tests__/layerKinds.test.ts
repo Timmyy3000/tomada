@@ -15,7 +15,7 @@ const one = (raw: object) => layersOf([raw], FPS, 300)[0]!;
 it("names what a layer is, also one this version doesn't know", () => {
   expect(one(scene)).toMatchObject({ kind: "scene", what: "3D scene", start: 30, end: 150, opacity: 100, parts: [{ name: "Cup", what: "Shape" }, { name: "The box", what: "Box" }, { name: "Title", what: "“New”" }, { name: "Phone", what: "Model" }] });
   expect(one(sparks)).toMatchObject({ kind: "vector", what: "Effect", blend: "add", effects: [{ name: "Sparks" }] });
-  expect(one({ kind: "plot", id: "curve", start: "0", plot: { fn: "x^2" } })).toMatchObject({ kind: "other", what: "Graph" });
+  expect(one({ kind: "plot", id: "curve", start: "0", plot: { fn: "x^2" } })).toMatchObject({ kind: "other", what: "Plot" });
   expect(one({ kind: "paper_fold", id: "x-1" })).toMatchObject({ kind: "other", what: "Paper fold", open: true });
   // A drawing with a filter on it, and one with two effects, stay graphics; a title has no kind.
   expect(whatIs(one({ ...sparks, effects: [{ id: "burst", effect: "glow" }] }))).toBe("Graphic");

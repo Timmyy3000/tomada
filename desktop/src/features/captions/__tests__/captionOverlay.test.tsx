@@ -100,6 +100,47 @@ describe("Viewer caption (18C, 18F)", () => {
     expect(said(svg())).toEqual([["One", "#ffffff", "0"], ["two", "#ffffff", "40"]]);
   });
 
+  it("counts words, not pieces: one broken at its hyphen is said once", () => {
+    let at = 0;
+    vi.spyOn(window, "getComputedStyle").mockReturnValue({ lineHeight: "125px", fontSize: "100px", font: "" } as CSSStyleDeclaration);
+    // "a well-" and "known man".
+    const box = () => (at < 7 ? { left: at * 10, right: at * 10 + 10, top: 0, bottom: 125 } : { left: (at - 7) * 10, right: (at - 7) * 10 + 10, top: 125, bottom: 250 });
+    vi.spyOn(document, "createRange").mockReturnValue({ selectNodeContents: () => (at = 0), setStart: (_: Node, i: number) => (at = i), setEnd() {}, getClientRects: () => [box()] } as unknown as Range);
+    const film = (look: "color" | "pop") => seq({ ...track, style: { ...track.style, look }, cues: [{ id: "q", start: 0, end: 90, text: "a well-known man", words: [0, 30, 60] }] });
+    const { rerender } = render(<CaptionOverlay seq={film("color")} frame={40} />);
+    const lit = () => said(svg()).filter(([, fill]) => fill === "#ffd60a").map(([text]) => text);
+    expect(lit()).toEqual(["well-", "known"]);
+    rerender(<CaptionOverlay seq={film("color")} frame={60} />);
+    expect(lit()).toEqual(["man"]);
+    rerender(<CaptionOverlay seq={film("pop")} frame={40} />);
+    expect(said(svg()).map(([text]) => text)).toEqual(["a", "well-", "known"]);
+  });
+
+  it("keeps the comma of a word read to the left on its side", () => {
+    laid();
+    render(<CaptionOverlay seq={seq({ ...track, style: { ...track.style, look: "color" }, cues: [{ id: "q", start: 0, end: 90, text: "\u05e9\u05dc\u05d5\u05dd, hi", words: [0, 30] }] })} frame={40} />);
+    expect(said(svg()).map(([text]) => text)).toEqual(["\u200f\u05e9\u05dc\u05d5\u05dd,\u200f", "hi"]);
+  });
+
+  it("goes to its own place, from a place that leaves room at the sides", () => {
+    laid();
+    // The frame is shown at half its size: its place is 90% of 960 across, the text 200 by 50 there.
+    const rect = (width: number, height: number) => ({ width, height, left: 0, top: 0, right: width, bottom: height }) as DOMRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.position ? rect(864, 540) : rect(200, 50);
+    });
+    const at = (x: number, y: number, more: Partial<CaptionStyle> = {}) => {
+      const { unmount } = render(<CaptionOverlay seq={spoken({ position: { x, y }, ...more })} frame={30} />);
+      const { translate } = (screen.getByTestId("viewer-caption").firstElementChild as HTMLElement).style;
+      unmount();
+      return translate;
+    };
+    expect(at(960, 800)).toBe("0px 375px");
+    expect(at(500, 300)).toBe("-230px 125px");
+    // Away from the corner: 5%, half its size, and the box round it, which is 25 px in the frame.
+    expect(at(5000, 5000, { background: "box" })).toBe(`${(1920 * 0.95 - 200 - 25) / 2 - 480}px ${(1080 * 0.95 - 50 - 25) / 2 - 25}px`);
+  });
+
   it("uses a cue's own style over the track's, and nothing between cues or when hidden", () => {
     const { rerender } = render(<CaptionOverlay seq={seq(track)} frame={45} />);
     expect(screen.getByTestId("viewer-caption")).toHaveAttribute("data-position", "top");

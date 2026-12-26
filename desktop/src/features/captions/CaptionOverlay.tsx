@@ -48,6 +48,8 @@ export interface DrawnLine {
   width: number;
   /** Its type size, px. */
   size: number;
+  /** Which of the caption's words it is, or its first: one that is broken at a hyphen is two of these. */
+  word: number;
 }
 
 /**
@@ -70,24 +72,30 @@ function linesOf(el: HTMLElement, apart = false): DrawnLine[] {
   const down = tall / 2 + (m ? (m.fontBoundingBoxAscent - m.fontBoundingBoxDescent) / 2 : 0);
   const lines: (DrawnLine & { row: number })[] = [];
   let between = true;
+  let word = -1;
   for (let i = 0; i < words.length; i++) {
     range.setStart(words, i);
     range.setEnd(words, i + 1);
     const r = range.getClientRects()[0];
     const char = words.data[i]!;
     let line = lines.at(-1);
-    if (r && /\S/.test(char)) {
+    const space = /\p{White_Space}/u.test(char);
+    if (between && !space) word++;
+    if (r && !space) {
       const row = Math.round(((r.top + r.bottom) / 2 - box.top) / tall - 0.5);
-      if (line?.row !== row || (apart && between)) lines.push((line = { row, text: "", x: Infinity, y: row * tall + down, width: 0, size: parseFloat(css.fontSize) || 0 }));
+      if (line?.row !== row || (apart && between)) lines.push((line = { row, text: "", x: Infinity, y: row * tall + down, width: 0, size: parseFloat(css.fontSize) || 0, word }));
       const right = Math.max(line.width ? line.x + line.width : -Infinity, r.right - box.left);
       line.x = Math.min(line.x, r.left - box.left);
       line.width = right - line.x;
     }
-    between = /\s/.test(char);
+    between = space;
     if (line) line.text += char;
   }
-  return lines.map(({ text, x, y, width, size }) => ({ text: text.trimEnd(), x, y, width, size }));
+  return lines.map(({ row: _row, text, ...at }) => ({ ...at, text: text.trimEnd() }));
 }
+
+/** A word drawn by itself: one that is read to the left keeps its comma on that side, as in its line. */
+const apart = (word: string) => (/[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/.test(/\p{L}/u.exec(word)?.[0] ?? "") ? `\u200f${word}\u200f` : word);
 
 /** Seconds a word takes to pop in, and of those the ones it fades in. */
 const POP = 0.2;
@@ -100,14 +108,15 @@ function Spoken({ words, style: s, starts, frame, fps }: { words: DrawnLine[]; s
   const now = starts.findLastIndex((at) => at <= frame);
   const [outline, under, letters, over]: [ReactNode[], ReactNode[], ReactNode[], ReactNode[]] = [[], [], [], []];
   words.forEach((w, i) => {
+    const spoken = w.word === now;
     const text = (
       <text key={i} x={w.x} y={w.y}>
-        {w.text}
+        {apart(w.text)}
       </text>
     );
     const round = (more: SVGProps<SVGGElement> = {}) => s.outline > 0 && <g key={i} className={styles.outline} fill={s.outlineColor} stroke={s.outlineColor} {...more}>{text}</g>;
     // How long it has been there, this frame counted.
-    const age = (frame - (starts[i] ?? 0) + 1) / fps;
+    const age = (frame - (starts[w.word] ?? 0) + 1) / fps;
     if (s.look === "pop" && age <= 0) return;
     if (s.look === "pop" && age < POP) {
       // A little too large on its way, about its own middle.
@@ -116,11 +125,11 @@ function Spoken({ words, style: s, starts, frame, fps }: { words: DrawnLine[]; s
       const comes = { opacity: Math.min(1, age / FADE), transform: `translate(${x} ${y}) scale(${0.5 + 0.5 * (1 + 3.2 * u ** 3 + 2.2 * u ** 2)}) translate(${-x} ${-y})` };
       under.push(round(comes));
       over.push(
-        <g key={i} fill={i === now ? lit : s.color} {...comes}>
+        <g key={i} fill={spoken ? lit : s.color} {...comes}>
           {text}
         </g>,
       );
-    } else if (s.look === "box" && i === now) {
+    } else if (s.look === "box" && spoken) {
       under.push(<rect key={i} x={w.x - 0.12 * size} y={w.y - 0.86 * size} width={w.width + 0.24 * size} height={1.16 * size} rx={0.16 * size} fill={lit} />);
       over.push(
         <g key={i} fill={onColour(lit)}>
@@ -129,8 +138,8 @@ function Spoken({ words, style: s, starts, frame, fps }: { words: DrawnLine[]; s
       );
     } else {
       outline.push(round());
-      (i === now && s.look !== "box" ? over : letters).push(
-        <g key={i} fill={i === now && s.look !== "box" ? lit : s.color}>
+      (spoken && s.look !== "box" ? over : letters).push(
+        <g key={i} fill={spoken && s.look !== "box" ? lit : s.color}>
           {text}
         </g>,
       );
@@ -169,12 +178,14 @@ export function CaptionOverlay({ seq, frame }: { seq: Sequence; frame: Frames })
       el.style.translate = "";
       const frame = free && el.parentElement?.getBoundingClientRect();
       if (free && frame && frame.width > 0) {
-        const px = frame.width / seq.frame.width;
+        // Its place leaves 5% on either side, which is where lines break.
+        const across = frame.width / 0.9;
+        const px = across / seq.frame.width;
         const { width, height } = el.getBoundingClientRect();
         const around = Math.max(s!.outline + (s!.background === "box" ? 0.25 * s!.size : 0), look === "box" ? 0.12 * s!.size : 0);
         const at = placedMiddle(free, { width: width / px, height: height / px }, around, seq.frame);
         // From the top, in the middle across, which is where its place has it.
-        el.style.translate = `${at.x * px - frame.width / 2}px ${at.y * px - height / 2}px`;
+        el.style.translate = `${at.x * px - across / 2}px ${at.y * px - height / 2}px`;
       }
       setLines((was) => (outlined || look ? linesOf(el, !!look) : was.length ? [] : was));
     };

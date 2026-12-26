@@ -24,15 +24,15 @@ export const cuesOf = (seq: Sequence): Cue[] => seq.captions?.cues ?? [];
 export const cueAt = (seq: Sequence, frame: Frames): Cue | undefined => cuesOf(seq).find((c) => c.start <= frame && frame < c.end && !heldBy(seq.layerGroups, c.group, "hidden"));
 
 /** The words of a caption: what stands between white space. */
-export const captionWords = (text: string): string[] => text.split(/\s+/).filter(Boolean);
+export const captionWords = (text: string): string[] => text.split(/\p{White_Space}+/u).filter(Boolean);
 /** The seconds each word begins at when nobody has said: they share `length` seconds by how long they are, as the engine has them. */
 export function guessedStarts(text: string, length: number): number[] {
   const weights = captionWords(text).map((w) => 2 * [...w].filter((c) => /[\p{Alphabetic}\p{N}]/u.test(c)).length + 3);
   const all = weights.reduce((a, b) => a + b, 0);
-  const until = Math.max(0, Math.floor(length * 1000 + 1e-6));
+  const until = Math.max(0, Math.floor(length * 1000));
   let gone = 0;
   return weights.map((w) => {
-    const at = Math.floor((until * gone) / all + 1e-9);
+    const at = Math.floor((until * gone) / all);
     gone += w;
     return at / 1000;
   });
@@ -96,7 +96,8 @@ export function cuesFromWords(words: TimedWord[], fps: number): Cue[] {
     const text = l.map((x) => x.text).join(" ");
     const start = Math.round(l[0]!.start * fps);
     // A word as recognition gives it can be several, as "New York".
-    const spoken = l.flatMap((x) => captionWords(x.text).map(() => Math.max(0, Math.round(x.start * fps) - start)));
+    let last = 0;
+    const spoken = l.flatMap((x) => captionWords(x.text).map(() => (last = Math.max(last, Math.round(x.start * fps) - start))));
     return { id: newCueId(), start, end: Math.max(start + 1, Math.round(l[l.length - 1]!.end * fps)), text, heard: text, words: spoken };
   });
   for (const [i, c] of cues.entries()) {

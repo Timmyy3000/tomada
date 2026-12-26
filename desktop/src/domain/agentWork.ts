@@ -1,8 +1,8 @@
 import { sameWay, sourceSpan } from "./speed";
-import { cuesOf } from "./captions";
+import { cuesOf, styleOf } from "./captions";
 import { groupName, groupsOf, type Layer } from "./layers";
 import { framesText } from "./time";
-import type { Clip, Frames, Id, KeyTrack, MediaAsset, Sequence, Track } from "./types";
+import type { Clip, Cue, Frames, Id, KeyTrack, MediaAsset, Sequence, Track } from "./types";
 
 /*
  * What an agent's change did to the film, worked out from the film before and after it: which part of which piece is new
@@ -304,6 +304,12 @@ function motionMark(old: Layer, l: Layer): Mark {
   return keys.length ? { keys } : {};
 }
 
+/** A caption as it is seen: when its words are said shows only with a look that follows them. */
+function shownOf({ captions }: Sequence, { words, ...cue }: Cue): Cue {
+  const look = captions && styleOf(captions, cue).look;
+  return look && look !== "none" && words ? { ...cue, words } : cue;
+}
+
 /** What `now` has that `from` hasn't. Null when nothing a person would see is different. */
 export function workOf(from: Sequence, now: Sequence, media: readonly MediaAsset[], trackName: TrackName = (t) => t.ref): Work | null {
   if (from === now) return null;
@@ -315,7 +321,7 @@ export function workOf(from: Sequence, now: Sequence, media: readonly MediaAsset
   const [cues, had] = [new Map(cuesOf(now).map((c) => [c.id, c])), new Map(cuesOf(from).map((c) => [c.id, c]))];
   for (const c of cues.values()) {
     const old = had.get(c.id);
-    if (old && same(old, c)) continue;
+    if (old && same(shownOf(from, old), shownOf(now, c))) continue;
     if (old && (old.start !== c.start || old.end !== c.end)) items.set(c.id, retimed(c.id, { start: old.start, end: old.end }, { start: c.start, end: c.end }, work));
     else {
       work.marks.set(c.id, {});
@@ -351,7 +357,7 @@ function settings(from: Sequence, now: Sequence): string | null {
   if (!same(from.tracks, now.tracks)) return onTracks(from, now) ?? "changed the tracks";
   const louder = (now.masterGainDb ?? 0) - (from.masterGainDb ?? 0);
   if (louder) return `made the whole film ${loudness(louder)}`;
-  const rest = ({ clips: _c, layers: _l, layerGroups: _g, graphicsEnd: _e, moments: _m, ...r }: Sequence) => r;
+  const rest = ({ clips: _c, layers: _l, layerGroups: _g, graphicsEnd: _e, moments: _m, ...r }: Sequence) => (r.captions ? { ...r, captions: { ...r.captions, cues: r.captions.cues.map(({ words: _w, ...c }) => c) } } : r);
   if (!same(rest(from), rest(now))) return "changed the film’s settings";
   const [was, is] = [from.moments ?? [], now.moments ?? []];
   if (same(was, is)) return null;
