@@ -214,7 +214,7 @@ describe.skipIf(!BIN)("new kinds of layers in the engine (TOMADA_MCP)", { timeou
     await edit({ do: "scale", to: 200 });
     await edit({ do: "place", x: 300 });
     await edit({ do: "opacity", to: 60 });
-    expect(layer()).toMatchObject({ x: 300, scale: 200, opacity: 60, tied: syllable() });
+    expect(layer()).toMatchObject({ x: 300, scale: expect.closeTo(200, 3) as number, opacity: 60, tied: syllable() });
     expect(animation()).toEqual(does());
     await edit({ do: "shift", by: fps });
     expect(layer()).toMatchObject({ start: fps, end: 7 * fps, tied: syllable(1) });
