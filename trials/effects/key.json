@@ -1,0 +1,366 @@
+[
+ {
+  "tool": "project_create",
+  "args": {
+   "project": "shot.toma",
+   "width": 1280,
+   "height": 720,
+   "frame_rate": 25
+  }
+ },
+ {
+  "tool": "media_import",
+  "args": {
+   "project": "shot.toma",
+   "path": "robot.mp4"
+  },
+  "keep": {
+   "robot": "hash"
+  }
+ },
+ {
+  "tool": "edit_apply",
+  "args": {
+   "project": "shot.toma",
+   "expected_revision": "$rev",
+   "ops": [
+    {
+     "op": "add_clip",
+     "id": "robot",
+     "media": "$robot",
+     "stream": "video",
+     "track": 1,
+     "start": 0,
+     "source_in": 1,
+     "duration": 5
+    },
+    {
+     "op": "add_effect",
+     "clip": "robot",
+     "id": "key",
+     "effect": "green_screen",
+     "params": {
+      "key": "#1da04e",
+      "spill": 1.7
+     }
+    }
+   ]
+  }
+ },
+ {
+  "tool": "media_import",
+  "args": {
+   "project": "shot.toma",
+   "path": "train.webm"
+  },
+  "keep": {
+   "train": "hash"
+  }
+ },
+ {
+  "tool": "edit_apply",
+  "args": {
+   "project": "shot.toma",
+   "expected_revision": "$rev",
+   "ops": [
+    {
+     "op": "add_clip",
+     "id": "train",
+     "media": "$train",
+     "stream": "video",
+     "track": 0,
+     "start": 0,
+     "source_in": 3,
+     "duration": 5
+    }
+   ]
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 10,
+   "output": "stills/a-as-before-10.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 40,
+   "output": "stills/a-as-before-40.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 70,
+   "output": "stills/a-as-before-70.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 110,
+   "output": "stills/a-as-before-110.png"
+  }
+ },
+ {
+  "tool": "edit_apply",
+  "args": {
+   "project": "shot.toma",
+   "expected_revision": "$rev",
+   "ops": [
+    {
+     "op": "update_effect",
+     "clip": "robot",
+     "id": "key",
+     "params": {
+      "shade": 0.6
+     }
+    }
+   ]
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 10,
+   "output": "stills/b-shade-10.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 40,
+   "output": "stills/b-shade-40.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 70,
+   "output": "stills/b-shade-70.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 110,
+   "output": "stills/b-shade-110.png"
+  }
+ },
+ {
+  "tool": "edit_apply",
+  "args": {
+   "project": "shot.toma",
+   "expected_revision": "$rev",
+   "ops": [
+    {
+     "op": "update_effect",
+     "clip": "robot",
+     "id": "key",
+     "params": {
+      "reflections": 20
+     }
+    }
+   ]
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 10,
+   "output": "stills/c-both-20-10.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 40,
+   "output": "stills/c-both-20-40.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 70,
+   "output": "stills/c-both-20-70.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 110,
+   "output": "stills/c-both-20-110.png"
+  }
+ },
+ {
+  "tool": "edit_apply",
+  "args": {
+   "project": "shot.toma",
+   "expected_revision": "$rev",
+   "ops": [
+    {
+     "op": "update_effect",
+     "clip": "robot",
+     "id": "key",
+     "params": {
+      "reflections": 28
+     }
+    }
+   ]
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 10,
+   "output": "stills/d-both-28-10.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 40,
+   "output": "stills/d-both-28-40.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 70,
+   "output": "stills/d-both-28-70.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 110,
+   "output": "stills/d-both-28-110.png"
+  }
+ },
+ {
+  "tool": "edit_apply",
+  "args": {
+   "project": "shot.toma",
+   "expected_revision": "$rev",
+   "ops": [
+    {
+     "op": "update_effect",
+     "clip": "robot",
+     "id": "key",
+     "params": {
+      "reflections": 40
+     }
+    }
+   ]
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 10,
+   "output": "stills/e-both-40-10.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 40,
+   "output": "stills/e-both-40-40.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 70,
+   "output": "stills/e-both-40-70.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 110,
+   "output": "stills/e-both-40-110.png"
+  }
+ },
+ {
+  "tool": "edit_apply",
+  "args": {
+   "project": "shot.toma",
+   "expected_revision": "$rev",
+   "ops": [
+    {
+     "op": "update_effect",
+     "clip": "robot",
+     "id": "key",
+     "params": {
+      "reflections": 28,
+      "view": "matte"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 40,
+   "output": "stills/f-matte-40.png"
+  }
+ },
+ {
+  "tool": "edit_apply",
+  "args": {
+   "project": "shot.toma",
+   "expected_revision": "$rev",
+   "ops": [
+    {
+     "op": "update_effect",
+     "clip": "robot",
+     "id": "key",
+     "params": {
+      "view": "result"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "tool": "render_range",
+  "args": {
+   "project": "shot.toma",
+   "output": "kept.mp4"
+  }
+ },
+ {
+  "tool": "effect_test",
+  "args": {
+   "project": "shot.toma",
+   "effect": "green_screen",
+   "output": "stills/sheet.png",
+   "clip": "robot"
+  }
+ }
+]
