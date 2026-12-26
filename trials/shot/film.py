@@ -40,11 +40,14 @@ own_python = python_for(HERE / "rings.py")
 note("python_and_packages_s", round(time.time() - began, 1))
 tools = {
     "blender 5.2.6": lambda source, settings, frames: ([blender, "-b", "--factory-startup", "--offline-mode", "--disable-autoexec", "--python-exit-code", "1", "--python", source, "--", settings, frames], {}),
+    "baku 0.7.5": lambda source, settings, frames: ([sys.executable, HERE / "baku_shot.py", blender, source, settings, frames], {}),
     "python 3.13": lambda source, settings, frames: ([own_python, source, settings, frames], {}),
 }
 
 
 def around(command, folders):
+    if "baku_shot.py" in command[1]:
+        return command  # it puts up the walls itself, round Blender's side
     work = str(folders[0])
     read = [str(pathlib.Path(blender).resolve().parent), str(own_python.parent.parent), str(ROOT.parent / "uv-python")]
     return [sys.executable, str(HERE / "walls.py"), *[x for f in read for x in ("--read", f)], "--write", work, "--", *command]
@@ -52,6 +55,9 @@ def around(command, folders):
 
 maker = Maker(ROOT / "shots", tools, around=around)
 cup = {"tool": "blender 5.2.6", "source": HERE / "cup.py", "settings": {"cup_colour": "#c0392b", "turns": 0.5}, "seconds": 2, "fps": 24}
+BAKU = pathlib.Path(blender).stem == "ba"
+if BAKU:
+    cup.update(tool="baku 0.7.5", source=HERE / "cup.js")
 rings = {"tool": "python 3.13", "source": HERE / "rings.py", "settings": {"ring_colour": "#f4d35e", "rings": 5}, "seconds": 2, "fps": 24}
 
 subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "gradients=size=960x540:rate=24:duration=6:seed=3:speed=0.02", "-f", "lavfi", "-i", "sine=frequency=330:duration=6", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", ROOT / "floor.mp4"], check=True)
@@ -137,7 +143,7 @@ try:
 except RuntimeError as e:
     note("shorter_shot", str(e)[:300])
 broken = ROOT / "broken.py"
-broken.write_text("raise SystemExit('no')")
+broken.write_text("throw new Error('no')" if BAKU else "raise SystemExit('no')")
 try:
     maker.make({**cup, "source": broken}, "preview")
 except RuntimeError as e:
