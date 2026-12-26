@@ -60,6 +60,7 @@ if (part === "sounds") {
     const was = [await at(), await box(title), await box(p.getByRole("button", { name: /^Impact, A3/ }))], r = await mark.boundingBox();
     await p.mouse.move(r.x + 4, r.y + 8); await p.mouse.down(); for (let i = 1; i <= 12; i++) { await p.mouse.move(r.x + 4 + i * 10, r.y + 8); await sleep(30); } await sleep(500);
     await shot("drag"); check("the title goes along in the hand", (await box(title)) - was[1] > 90, String((await box(title)) - was[1]));
+    const hitNow = await box(p.getByRole("button", { name: /^Impact, A3/ })); check("and so does the hit", Math.abs(hitNow - was[2] - ((await box(title)) - was[1])) < 3, String(hitNow - was[2]));
     await p.mouse.up(); await sleep(4000); await shot("dragged");
     const now = [await at(), await box(title), await box(p.getByRole("button", { name: /^Impact, A3/ }))]; console.log("MOVED", JSON.stringify([was, now]));
     check("the moment, the title and the hit are later by as much", now[0] > was[0] && Math.abs(now[1] - was[1] - (now[2] - was[2])) < 3 && now[1] - was[1] > 90);
@@ -74,12 +75,31 @@ if (part === "shot") {
     const seen = [], T0 = Date.now(); let open = false;
     while (Date.now() - T0 < 12 * 60000) {
       const line = await panel.locator("article[aria-busy=true] summary").last().innerText({ timeout: 2000 }).catch(() => ""), at = +(/(\d+)%/.exec(line)?.[1] ?? NaN);
-      if (at && at !== seen.at(-1)) { seen.push(at); if (seen.length === 3 || (at > 45 && !open)) { if (at > 45) { open = true; await panel.locator("article[aria-busy=true] summary").last().click(); await sleep(150); } await shot(`percent-${at}`); console.log("LINE", await words(panel.locator("article").last())); } }
+      if (at && at !== seen.at(-1)) { seen.push(at); if (seen.length === 3 || (at > 45 && !open)) { if (at > 45) { open = true; await panel.locator("article[aria-busy=true] summary").last().click(); await sleep(150); } globalThis.gap = await panel.locator("article[aria-busy=true] summary").last().evaluate((l) => { const t = [...l.querySelectorAll("span")].filter((e) => !e.children.length && /^(\d+%|\d+:\d\d)$/.test(e.textContent.trim())).map((e) => e.getBoundingClientRect()); return t.length === 2 ? Math.round(t[1].left - t[0].right) : -1; }).catch(() => undefined); await shot(`percent-${at}`); console.log("LINE", await words(panel.locator("article").last())); } }
       if (/The cup is ready/.test(await words(panel))) break;
       await sleep(120);
     }
+    const gap = globalThis.gap; if (gap !== undefined) check("the percent stands beside the time", gap >= 0 && gap < 24, `${gap} px`);
     console.log("SEEN", seen.join(" ")); await sleep(1500); await shot("done"); const end = await words(panel.locator("article").last()); console.log("END", end);
-    check("it showed how far it was, on the way up", seen.length > 5 && seen.every((x, i) => !i || x > seen[i - 1])); check("nothing of it stays", !/%/.test(end)); check("the shot is there", fs.existsSync(`${T}\\shots`), fs.existsSync(`${T}\\shots`) ? fs.readdirSync(`${T}\\shots`).join(" ") : "");
+    check("it showed how far it was, on the way up", seen.length > 5 && seen.every((x, i) => !i || x > seen[i - 1])); check("nothing of it stays", !/\d%/.test(end)); check("a refused step says why in a sentence", /Blender is not here yet/.test(end) && !/\{"error"/.test(end)); check("the shot is there", fs.existsSync(`${T}\\shots`), fs.existsSync(`${T}\\shots`) ? fs.readdirSync(`${T}\\shots`).join(" ") : "");
   });
+}
+if (part === "settings") {
+  const nav = () => p.getByRole("navigation", { name: "Settings pages" });
+  for (const theme of ["Dark", "Light"]) {
+    await step(`pages ${theme}`, async () => {
+      await p.keyboard.press("Control+Comma"); await nav().waitFor(); await nav().getByRole("button", { name: "General", exact: true }).click(); await p.getByRole("dialog").getByText(theme, { exact: true }).click(); await sleep(1200);
+      for (const page of ["Project", "General", "Chat", "Keyboard shortcuts", "Monitoring", "Privacy", "About"]) {
+        await nav().getByRole("button", { name: page === "About" ? /^About/ : page, exact: page !== "About" }).click(); await sleep(page === "Monitoring" ? 9000 : 900);
+        if (page === "About") { await p.getByRole("button", { name: "Check for updates" }).click(); await p.getByText(/checked today at/).waitFor({ timeout: 30000 }); await sleep(600); }
+        await shot(`${page.toLowerCase().replace(/ /g, "-")}-${theme.toLowerCase()}`); console.log("PAGE", page, await words(p.getByRole("dialog").locator("main")));
+        if (page === "General") { await p.getByText("Play video without the graphics card", { exact: true }).last().scrollIntoViewIfNeeded(); await sleep(400); await shot(`general-foot-${theme.toLowerCase()}`); }
+      }
+      const back = p.getByRole("button", { name: /^Go back to/ });
+      if (await back.count()) { await back.click(); await sleep(600); await shot(`back-${theme.toLowerCase()}`); const q = p.getByRole("alertdialog"); console.log("PAGE question", await words(q)); check("it says what may not open there, before the download", /may not open in/.test(await words(q))); await q.getByRole("button", { name: "Cancel" }).click(); await sleep(400); check("Settings is still there", (await nav().count()) === 1); } else check("there is a way back", false);
+      check("the log button says what the log holds", /Never the names of your files/.test((await btn("Open log folder").getAttribute("title")) ?? ""));
+      await p.keyboard.press("Escape"); await sleep(700);
+    });
+  }
 }
 console.log(bad ? `${bad} WRONG` : "ALL GOOD"); process.exit(bad ? 1 : 0);
