@@ -1089,7 +1089,7 @@ impl AssetCheck for Check<'_> {
         // Without its frame index, which is long and no edit asks for.
         let info: Option<String> = self.0.query_row("SELECT info FROM media WHERE hash = ?1", [hash], |r| r.get(0)).optional().map_err(db)?;
         match info {
-            Some(info) => media_info(&info).map(Some),
+            Some(info) => media_info(hash, &info).map(Some),
             None => effects::made(self.0, hash)?.map(|(sound, params)| sound.info(&params)).transpose(),
         }
     }
@@ -1356,7 +1356,8 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
         }
     }
     // Last, when everything is where the edit puts it.
-    if !stored.is_empty() && (!state.moments.is_empty() || !base.state.moments.is_empty()) {
+    // A clip put in whole can name a moment in a film that has none.
+    if !stored.is_empty() && (!state.moments.is_empty() || !base.state.moments.is_empty() || !crate::moments::ties(&state).is_empty()) {
         let refused = |e: Error| Error::new(e.code, format!("what hangs on a moment would go along with it, and {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message));
         let (op, said) = crate::moments::follow(&base.state, &state, &stored, &heard).map_err(refused)?;
         told |= !said.is_empty();
@@ -1647,8 +1648,14 @@ const ADD_AGAIN: &str = "this video has transparency. A clip of it that an older
 
 /// A media record. In one 0.4.0 or 0.4.1 made only a warning says that a video
 /// has transparency; in an older one nothing does.
-fn media_info(record: &str) -> Result<MediaInfo> {
+///
+/// `hash`: what the project finds it under. The record has to say the same, or a
+/// clip would play another file than the one that is listed.
+fn media_info(hash: &str, record: &str) -> Result<MediaInfo> {
     let mut info: MediaInfo = json(record, "media record")?;
+    if info.hash != hash {
+        return Err(corrupt(format!("the media record of {hash:?} is that of {:?}", info.hash)));
+    }
     if let (Some(video), Some(told)) = (info.video.as_mut(), info.warnings.iter_mut().find(|w| w.starts_with(NOT_DRAWN))) {
         video.clear = Some(true);
         *told = ADD_AGAIN.to_string();
@@ -1669,30 +1676,31 @@ pub fn tell_of_older_clips(conn: &Connection, info: &mut MediaInfo) -> Result<()
         return Ok(());
     }
     let known: Option<String> = conn.query_row("SELECT info FROM media WHERE hash = ?1", [&info.hash], |r| r.get(0)).optional().map_err(db)?;
-    let known = known.map(|k| media_info(&k)).transpose()?;
+    let known = known.map(|k| media_info(&info.hash, &k)).transpose()?;
     if known.is_some_and(|k| unasked(&k) || k.warnings.iter().any(|w| w == ADD_AGAIN)) {
         info.warnings.push(ADD_AGAIN.to_string());
     }
     Ok(())
 }
 
-fn media_row(info: String, index: String) -> Result<Media> {
-    Ok(Media { info: media_info(&info)?, index: Arc::new(json(&index, "media index")?) })
+fn media_row(hash: &str, info: &str, index: &str) -> Result<Media> {
+    Ok(Media { info: media_info(hash, info)?, index: Arc::new(json(index, "media index")?) })
 }
 
 fn media_one(conn: &Connection, hash: &str) -> Result<Option<Media>> {
     let row: Option<(String, String)> = conn.query_row("SELECT info, video_index FROM media WHERE hash = ?1", [hash], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db)?;
-    row.map(|(info, index)| media_row(info, index)).transpose()
+    row.map(|(info, index)| media_row(hash, &info, &index)).transpose()
 }
 
 /// Every linked media file's record, without its frame index: cheap to
 /// read however long the media are.
 pub fn media_infos(conn: &Connection) -> Result<Vec<MediaInfo>> {
-    let mut q = conn.prepare("SELECT info FROM media ORDER BY hash").map_err(db)?;
-    let rows = q.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
+    let mut q = conn.prepare("SELECT hash, info FROM media ORDER BY hash").map_err(db)?;
+    let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(db)?;
     let mut out = Vec::new();
     for row in rows {
-        out.push(media_info(&row.map_err(db)?)?);
+        let (hash, info) = row.map_err(db)?;
+        out.push(media_info(&hash, &info)?);
     }
     Ok(out)
 }
@@ -1756,7 +1764,7 @@ pub fn media_library(conn: &Connection) -> Result<Library> {
         while held.next_if(|was| was.hash.as_str() < hash).is_some() {}
         now.push(match held.next_if(|was| was.hash == hash) {
             Some(was) if was.info == info && was.index == index => was.clone(),
-            _ => Arc::new(MediaRow { hash: hash.into(), info: info.into(), index: index.into(), media: Arc::new(media_row(info.into(), index.into())?) }),
+            _ => Arc::new(MediaRow { hash: hash.into(), info: info.into(), index: index.into(), media: Arc::new(media_row(hash, info, index)?) }),
         });
     }
     let out = now.iter().map(|row| (row.hash.clone(), row.media.clone())).collect();

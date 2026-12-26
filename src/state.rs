@@ -889,11 +889,30 @@ pub(crate) fn no_recipe(media: &MediaInfo) -> Result<()> {
     Ok(())
 }
 
+/// A clip that names the sound it was made of plays that one, with those values: whole clips can
+/// come from anybody, and `set_sound` goes on from what is said here.
+fn says_what_it_plays(clip: &mut Clip, check: &dyn AssetCheck) -> Result<()> {
+    let Some(sound) = &clip.sound else { return Ok(()) };
+    if clip.stream != Stream::Audio {
+        return Err(invalid(format!("clip {:?} is a video clip and names the sound {:?}; only an audio clip can be made by set_sound", clip.id, sound.name)));
+    }
+    let mut ready = check.sound(&sound.name, Some(&sound.hash), &Default::default(), &sound.params)?;
+    if ready.media.hash != clip.media {
+        return Err(invalid(format!("clip {:?} names the sound {:?} and does not play it with these values: change it with set_sound, or leave sound out for a file", clip.id, sound.name)));
+    }
+    (ready.made.point, ready.made.start_on) = (sound.point.clone(), sound.start_on.clone());
+    // Refused when there is no such point.
+    ready.point()?;
+    clip.sound = Some(ready.made);
+    Ok(())
+}
+
 /// Rules that need the media index. Skipped during replay. Fills in the
 /// clip's resampler: the engine's own when the source is at another rate.
 /// A clip marked `clear` stays so only where its media has transparency.
 fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result<()> {
     let clear = std::mem::take(&mut clip.clear);
+    says_what_it_plays(clip, check)?;
     let Some(media) = check.media(&clip.media)? else {
         let asset = check.kind(&clip.media)?.map(|_| "that is an asset, and a clip plays media: ").unwrap_or_default();
         return Err(invalid(format!("media {:?} is not imported; {asset}call media_import with the file first, a video, a sound or a picture", clip.media)));

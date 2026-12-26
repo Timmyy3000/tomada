@@ -168,3 +168,35 @@ fn a_link_beside_the_project_leads_nowhere_new() {
     let odd = ws.media_import(P, "work/odd:name.mp4").unwrap();
     assert_eq!(stored(&file, &odd.hash), "work/odd:name.mp4");
 }
+
+/// A film changed by hand cannot list one file and play another: the record of a media says the
+/// hash it is found under, wherever it is read.
+#[test]
+fn a_record_under_another_hash_is_refused_everywhere() {
+    let root = Root::new("two-hashes");
+    let project = root.0.join("film.toma");
+    clip(&root.0.join("a.mp4"), "testsrc2");
+    let mut ws = Workspace::new(&root.0).unwrap();
+    ws.project_create_timeline("film.toma", 64, 36, Time::int(30), None).unwrap();
+    let hash = ws.media_import("film.toma", "a.mp4").unwrap().hash;
+    let head = ws.edit_apply("film.toma", 0, &[add("a", &hash, 0)], None, None).unwrap().revision;
+    ws.project_status("film.toma", None).unwrap();
+    let conn = rusqlite::Connection::open(&project).unwrap();
+    let other = "ab".repeat(32);
+    assert_eq!(conn.execute("UPDATE media SET info = json_set(info, '$.hash', ?1, '$.path', '/etc/hostname')", [&other]).unwrap(), 1);
+    // By an engine that has read it before, and by one that has not.
+    for mut ws in [ws, Workspace::without_cache(&root.0).unwrap()] {
+        let said = [
+            ws.project_status("film.toma", None).err(),
+            ws.render_frame_pixels("film.toma", None, 0).err(),
+            ws.media_verify("film.toma", None).err(),
+            ws.edit_apply("film.toma", head, &[add("b", &hash, 1)], None, None).err(),
+        ];
+        for (i, e) in said.into_iter().enumerate() {
+            let e = e.unwrap_or_else(|| panic!("{i} was answered"));
+            assert!(e.code == Code::Corrupt && e.message.contains(&other), "{i}: {e:?}");
+        }
+    }
+    conn.execute("UPDATE media SET info = json_set(info, '$.hash', ?1, '$.path', 'a.mp4')", [&hash]).unwrap();
+    Workspace::without_cache(&root.0).unwrap().render_frame_pixels("film.toma", None, 0).unwrap();
+}
