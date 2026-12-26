@@ -29,6 +29,8 @@ describe.skipIf(!BIN)("graphs in the engine (TOMADA_MCP)", { timeout: 60_000 }, 
     procs.push(t2);
     const mcp = new McpClient(t2);
     await mcp.initialize();
+    // As the app does while it is open: an agent's edit then is no new opening, where Undo would stop.
+    client.showing(id);
     let seq = (await client.openProject(id)).sequence;
     const { fps } = seq;
     const plot = async (more: object) => {
