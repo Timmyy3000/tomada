@@ -169,7 +169,7 @@ fn ink_matches(seen: &Inspection) {
 }
 
 fn text(id: &str, text: &str, font: &str, fallback: &[&str], size_px: f64, x: f64, y: f64) -> Op {
-    Op::AddText { start_on: None, number: None, word_times: Vec::new(), 
+    Op::AddText { start_on: None, number: None, word_times: Vec::new(),
         id: Some(id.into()),
         index: None,
         text: text.into(),

@@ -1973,7 +1973,10 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             // As a split left them: the second's keys are the first's, moved by the first's length.
             let mut shifted = b.clone();
             shift_keys(&mut shifted, a.duration)?;
-            if shifted.keyframes != a.keyframes {
+            // One that hangs on a moment is the same one wherever that puts it in either half.
+            let same = |a: &Keyframe, b: &Keyframe| a == b || a.on.is_some() && (&a.on, a.value, a.ease) == (&b.on, b.value, b.ease);
+            let lanes = |a: &Keyframes, b: &Keyframes| (a.property, &a.effect, a.param) == (b.property, &b.effect, b.param) && a.keys.len() == b.keys.len() && a.keys.iter().zip(&b.keys).all(|(a, b)| same(a, b));
+            if a.keyframes.len() != shifted.keyframes.len() || !a.keyframes.iter().zip(&shifted.keyframes).all(|(a, b)| lanes(a, b)) {
                 return Err(apart("their keyframes differ; a split leaves both halves the same keys, and these have been changed since".into()));
             }
             let mut joined = Clip { link: link.clone().or(a.link.clone()), duration: a.duration.plus(b.duration)?, fade_out: b.fade_out, ..a.clone() };

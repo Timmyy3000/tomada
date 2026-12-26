@@ -43,7 +43,7 @@ At the end of every edit each moment is looked for once, and what hangs on it is
 - **Cut in two:** the end of a clip goes on being the end of its last part.
 - **Another take:** when no sound of the old file is on the timeline any more, the word is looked for in the clip with the same id, or else in what came to the same track. Of several places it is the one with the same words beside it. A clip that was there before is never taken for the new take, and one that comes in a later edit only when a word right beside it is the same too.
 - **Lost:** when the word was cut out, was not found, or fits at several places, the moment stays where it was, with `lost` in the state, and the edit's notes say why. It never guesses. It is found again when an edit brings the word back. A new file that was not transcribed yet is remembered: transcribe it, and the next edit finds the word.
-- **Time taken out** with `take_out` or `speech_tighten`: a moment that follows nothing moves up like the layers. When `push` or `move_group` moves everything that hangs on it, it goes along too.
+- **Time taken out** with `take_out` or `speech_tighten`: a moment that follows nothing moves up like the layers. When `push` or `move_group` moves everything that hangs on it, it goes along too, if one operation does it.
 - **Locked:** an edit that would move something in a locked layer, track or group is refused.
 - **Played backwards:** keys of a property that all hang on moments stay where they are in the film, with their eases.
 - **Keys that go past others** of the same property are put in order, and the notes say so. Two never share one time: the one that hangs steps aside by a millionth of a second.

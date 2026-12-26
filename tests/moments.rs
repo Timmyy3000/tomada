@@ -75,6 +75,10 @@ fn asked(ops: Value) -> Vec<Op> {
 
 impl Film {
     fn new(name: &str) -> Film {
+        Film::at(name, Time::int(25))
+    }
+
+    fn at(name: &str, rate: Time) -> Film {
         let dir = std::env::temp_dir().join(format!("tomada-moments-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -83,7 +87,7 @@ impl Film {
         ffmpeg(&["-f", "lavfi", "-i", "testsrc2=size=64x36:rate=25:duration=8", "-c:v", "ffv1", "shot.mkv"]);
         ffmpeg(&["-f", "lavfi", "-i", "sine=frequency=330:sample_rate=16000:duration=8", "-c:a", "pcm_s16le", "music.wav"]);
         let mut ws = Workspace::without_cache(&root.0).unwrap();
-        ws.project_create_timeline(P, 64, 36, Time::int(25), Some(RATE as u32)).unwrap();
+        ws.project_create_timeline(P, 64, 36, rate, Some(RATE as u32)).unwrap();
         Film { root, ws, head: 0 }
     }
 
@@ -165,7 +169,11 @@ impl Film {
 
     /// The voice, a shot, music, and all of it on the word: a line of text appears, the shot shakes, the music dips.
     fn explosion(name: &str) -> Film {
-        let mut f = Film::new(name);
+        Film::explosion_at(name, Time::int(25))
+    }
+
+    fn explosion_at(name: &str, rate: Time) -> Film {
+        let mut f = Film::at(name, rate);
         let (voice, shot, music) = (f.take("first.wav", FIRST, true), f.import("shot.mkv"), f.import("music.wav"));
         f.edit(json!([
             { "op": "add_clip", "id": "voice", "media": voice, "stream": "audio", "track": 0, "start": 1, "duration": 3 },
@@ -501,4 +509,70 @@ fn restored_retried_and_on_a_branch_it_is_the_same() {
     f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 3 }]));
     f.lands(t(107, 25));
     f.replays();
+}
+
+#[test]
+fn at_other_frame_rates_a_trim_a_cut_and_a_join_are_undone_too() {
+    for (name, rate) in [("30", Time::int(30)), ("2997", t(30000, 1001)), ("23976", t(24000, 1001))] {
+        let mut f = Film::explosion_at(name, rate);
+        // A free key at the time of a tied one, which steps aside by a millionth.
+        f.edit(json!([{ "op": "set_keyframe", "clip": "shot", "property": "position", "at": "57/25", "value": { "x": 9, "y": 0 } }]));
+        f.edit(json!([{ "op": "move_clip", "id": "voice", "start": "10001/10000" }]));
+        f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 1 }]));
+        let (hash, frame) = (f.hash(), Time::int(1).over(rate).unwrap());
+        let at = |n: i64| frame.times(Time::int(n)).unwrap();
+        f.edit(json!([{ "op": "trim_clip", "id": "shot", "edge": "start", "to": at(1) }]));
+        f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
+        assert_eq!(f.hash(), hash, "{name}");
+        f.edit(json!([{ "op": "split_clip", "id": "shot", "at": at(7), "new_id": "rest" }]));
+        f.edit(json!([{ "op": "join_clips", "id": "shot", "next": "rest" }]));
+        f.edit(json!([{ "op": "trim_clip", "id": "shot", "edge": "start", "to": at(1) }, { "op": "remove_moment", "id": "boom" }]));
+        for _ in 0..3 {
+            f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
+        }
+        assert_eq!(f.hash(), hash, "{name}");
+        f.replays();
+    }
+}
+
+#[test]
+fn keys_set_in_the_edit_that_moves_the_word_are_the_ones_meant() {
+    let mut f = Film::explosion("same");
+    f.edit(json!([
+        { "op": "move_clip", "id": "voice", "start": 2 },
+        { "op": "set_keyframe", "clip": "music", "property": "gain", "at": { "moment": "boom" }, "value": -20 },
+        { "op": "set_keyframe", "layer": "title", "property": "opacity", "at": { "moment": "boom", "offset": "1/2" }, "value": 1 },
+        { "op": "move_keyframe", "layer": "title", "property": "opacity", "from": "1/5", "to": "2/5" },
+    ]));
+    let word = t(82, 25);
+    let off = |n, d| word.plus(t(n, d)).unwrap();
+    assert_eq!(f.keys("music", Animated::Gain), [off(-1, 10), word, off(1, 1), off(3, 2)], "changed, and not one more");
+    assert_eq!(f.layer("title"), (word, vec![word, off(2, 5), off(1, 2)]));
+    // A layer that begins with a clip of its group is trimmed with it.
+    f.edit(json!([
+        { "op": "set_moment", "id": "in", "clip": "shot", "edge": "start" },
+        { "op": "add_text", "id": "top", "text": "TOP", "font": "DM Sans", "size_px": 20, "x": 4, "y": 30, "start": { "moment": "in" }, "duration": 2 },
+        { "op": "group_range", "group": "card", "start": 0, "end": 8 },
+    ]));
+    f.edit(json!([{ "op": "trim_group", "group": "card", "edge": "start", "to": 1 }]));
+    assert_eq!(f.layer("top").0, Time::int(1));
+    f.replays();
+}
+
+#[test]
+fn a_place_stays_with_its_clip_when_another_plays_it_too_and_a_later_clip_needs_its_words() {
+    let mut f = Film::explosion("which");
+    let shot = f.import("shot.mkv");
+    f.edit(json!([{ "op": "trim_clip", "id": "shot", "edge": "end", "to": 5 }, { "op": "add_clip", "id": "b", "media": shot, "stream": "video", "track": 0, "start": 20, "source_in": 4, "duration": 4 }]));
+    f.edit(json!([{ "op": "set_moment", "id": "x", "clip": "shot", "source": 5 }]));
+    assert_eq!(f.moment("x").at, Time::int(5));
+
+    let other: &Line = &[("an", 160), ("Explosion!", 160), ("happened", 800)];
+    let media = f.take("other.wav", other, false);
+    f.edit(json!([{ "op": "remove_clip", "id": "voice" }]));
+    f.edit(json!([{ "op": "add_clip", "id": "news", "media": media, "stream": "audio", "track": 0, "start": 1, "duration": 2 }]));
+    f.listen(&media, other);
+    f.edit(json!([{ "op": "set_master_gain", "gain_db": -1 }]));
+    assert!(f.moment("boom").lost);
+    assert_eq!(f.layer("title").0, t(WORD.0, WORD.1));
 }
