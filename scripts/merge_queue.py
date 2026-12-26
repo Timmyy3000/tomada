@@ -43,6 +43,10 @@ TOPICS = re.compile(r'"How-tos and trouble\. Topics: [^"]*"')
 # Made by a script from other files: whatever a branch has there is made anew.
 MADE = {"docs/agent-guide.md": "scripts/agent_guide.py"}
 CHANGES = "CHANGELOG.md"
+# Whose the merges are. Said here, so that no setting of the computer counts: everyone can read what is in a commit.
+NAME, ADDRESS = "Timmyy3000", "59262737+Timmyy3000@users.noreply.github.com"
+WHO = {"GIT_AUTHOR_NAME": NAME, "GIT_AUTHOR_EMAIL": ADDRESS, "GIT_COMMITTER_NAME": NAME, "GIT_COMMITTER_EMAIL": ADDRESS}
+PUBLIC = "@users.noreply.github.com"
 
 Mark = collections.namedtuple("Mark", "branch commit ref")
 
@@ -187,7 +191,7 @@ class Repo:
         self.notes = []
 
     def git(self, *args, ok=(0,)):
-        done = subprocess.run(["git", "-c", "merge.conflictStyle=merge", "-c", "core.hooksPath=/dev/null", *args], cwd=self.folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="surrogateescape", timeout=600, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        done = subprocess.run(["git", "-c", "merge.conflictStyle=merge", "-c", "core.hooksPath=/dev/null", *args], cwd=self.folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="surrogateescape", timeout=600, env={**os.environ, **WHO, "GIT_TERMINAL_PROMPT": "0"})
         if done.returncode not in ok:
             raise subprocess.CalledProcessError(done.returncode, done.args, done.stdout, done.stderr)
         return done.stdout
@@ -225,6 +229,12 @@ class Repo:
         """The branches there are that a queue for `target` tried something on, by their number."""
         refs = self.git("for-each-ref", "--format=%(refname:lstrip=3)", f"refs/remotes/origin/{TRIAL}{plain(target)}/").split()
         return {int(ref.rsplit("/", 1)[1]): ref for ref in refs if ref.rsplit("/", 1)[1].isdecimal()}
+
+    def private(self, commit, onto):
+        """What is wrong with the addresses in the commits that would come in, without saying one: this is printed."""
+        lines = [line.split("\0") for line in self.git("log", "--no-mailmap", "--format=%h%x00%ae%x00%ce", commit, f"^{onto}").splitlines()]
+        found = [short for short, *both in lines if not all(address.endswith(PUBLIC) for address in both)]
+        return f"{len(found)} of its commits, {', '.join(found[:3])}{' and more' if len(found) > 3 else ''}, name an address that isn't one of ...{PUBLIC}, which everyone could read then" if found else ""
 
     def files(self, commit, onto):
         """What a commit changes since it left `onto`."""
@@ -354,6 +364,8 @@ class Repo:
                 if self.before(mark.commit, tip):
                     inside.append(mark)
                     continue
+                if wrong := self.private(mark.commit, tip):
+                    raise Clash(wrong)
                 tip = self.merge(tip, mark, title(mark), onto)
                 inside.append(mark)
             except Clash as e:
@@ -672,6 +684,8 @@ def ready(repo, branch, commit, target):
         raise Stop(f"{commit} isn't on {branch}")
     if repo.before(whole, repo.head(target) or whole + "^"):
         raise Stop(f"{commit[:10]} is in {target} already")
+    if repo.head(target) and (wrong := repo.private(whole, repo.head(target))):
+        raise Stop(wrong)
     old = [m for m in repo.marks(target) if m.branch == branch]
     repo.push(whole, f"{READY}{plain(target)}/{datetime.datetime.now(datetime.timezone.utc):%Y%m%dT%H%M%S%f}Z/{branch}")
     for mark in old:

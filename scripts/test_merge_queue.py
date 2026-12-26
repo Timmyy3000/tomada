@@ -56,7 +56,7 @@ class World:
     def __init__(self, folder, rules=()):
         self.folder = pathlib.Path(folder)
         self.env = {**os.environ, "GIT_CONFIG_GLOBAL": str(self.folder / "gitconfig"), "GIT_CONFIG_SYSTEM": os.devnull}
-        (self.folder / "gitconfig").write_text("[user]\n name = T\n email = t@example.com\n[init]\n defaultBranch = main\n[advice]\n detachedHead = false\n")
+        (self.folder / "gitconfig").write_text("[user]\n name = T\n email = 1+t@users.noreply.github.com\n[init]\n defaultBranch = main\n[advice]\n detachedHead = false\n")
         os.environ.update(GIT_CONFIG_GLOBAL=self.env["GIT_CONFIG_GLOBAL"], GIT_CONFIG_SYSTEM=os.devnull)
         self.origin = self.folder / "origin.git"
         self.git("init", "-q", "--bare", str(self.origin), at=self.folder)
@@ -478,6 +478,37 @@ class Trial(unittest.TestCase):
         self.said(w, "LEFT OUT: odd at", "can't be merged")
         self.said(w, "LEFT OUT: gone at")
         self.assertLessEqual({"src/good.rs", "src/guide.txt"}, w.names())
+
+    def test_the_merges_name_the_address_that_is_meant_for_it(self):
+        w = self.world()
+        w.branch("a", {"src/a.rs": "a"})
+        # Whatever the computer says.
+        (w.folder / "gitconfig").write_text("[user]\n name = Private\n email = private@example.com\n")
+        with unittest.mock.patch.dict(os.environ, GIT_AUTHOR_EMAIL="private@example.com", GIT_COMMITTER_EMAIL="private@example.com", GIT_AUTHOR_NAME="Private", EMAIL="private@example.com"):
+            w.run()
+        w.git("fetch", "-q", "origin")
+        self.assertEqual(w.git("log", "-1", "--format=%s|%an|%ae|%cn|%ce", "origin/next"), f"Merge a into next|{mq.NAME}|{mq.ADDRESS}|{mq.NAME}|{mq.ADDRESS}")
+        self.assertNotIn("private", w.git("log", "--format=%an%ae%cn%ce", "origin/next").lower())
+        self.assertTrue(mq.ADDRESS.endswith(mq.PUBLIC))
+
+    def test_a_branch_with_another_address_stays_out_and_it_is_not_said(self):
+        w = self.world()
+        for who in ("AUTHOR", "COMMITTER"):
+            with unittest.mock.patch.dict(os.environ, {f"GIT_{who}_EMAIL": "private@example.com"}):
+                first = w.branch(who, {f"src/{who}.rs": "x"}, ready=False)
+            # Also when it is only an earlier commit of the branch.
+            last = w.branch(who, {"src/later.rs": "x"}, ready=False, since=first)
+            with self.assertRaisesRegex(mq.Stop, f"1 of its commits, {first[:7]}") as refused:
+                mq.ready(w.repo, who, last, "next")
+            self.assertNotIn("private@", str(refused.exception))
+            w.git("push", "-q", "origin", f"{last}:{mq.READY}next/20270101T000000000000Z/{who}")
+        w.branch("good", {"src/good.rs": "x"})
+        w.run()
+        for who in ("AUTHOR", "COMMITTER"):
+            self.said(w, f"LEFT OUT: {who} at", "name an address")
+            self.assertNotIn(f"src/{who}.rs", w.names())
+        self.assertIn("src/good.rs", w.names())
+        self.assertFalse([s for s in w.said if "private@" in s])
 
     def test_moved_by_hand_to_what_is_tried_is_not_green(self):
         w = self.world()
