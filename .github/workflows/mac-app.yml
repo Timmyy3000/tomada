@@ -43,12 +43,14 @@ jobs:
       # The engine at the pin, as in the Windows installer, built once and then restored.
       - name: Read the engine pin
         id: pin
-        run: echo "commit=$(jq -r .engineCommit engine-pin.json)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "commit=$(jq -r .engineCommit engine-pin.json)" >> "$GITHUB_OUTPUT"
+          echo "version=$(cd .. && python3 scripts/installer_plan.py --version)" >> "$GITHUB_OUTPUT"
       - id: engine
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/tomada-engine/tomada-mcp
-          key: tomada-mcp-mac-${{ steps.pin.outputs.commit }}
+          key: tomada-mcp-mac-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.version }}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: steps.engine.outputs.cache-hit != 'true'
         with:
@@ -59,12 +61,14 @@ jobs:
         working-directory: engine-pin
         env:
           MACOSX_DEPLOYMENT_TARGET: "13.0"
+          TOMADA_RELEASE: tomada-release:${{ steps.pin.outputs.version }}:app
         run: |
           rustup toolchain install 1.91.1 --profile minimal --target "$TRIPLE"
           cargo +1.91.1 build --locked --release --bin tomada-mcp --target "$TRIPLE"
           mkdir -p ~/tomada-engine && cp "target/$TRIPLE/release/tomada-mcp" ~/tomada-engine/
       - name: The programs beside the app
         run: |
+          python3 ../scripts/engine_release.py ~/tomada-engine/tomada-mcp "${{ steps.pin.outputs.version }}" app
           mkdir -p src-tauri/binaries
           cp ~/tomada-engine/tomada-mcp "src-tauri/binaries/tomada-mcp-$TRIPLE"
           for f in ffmpeg ffprobe; do cp "${{ steps.ffmpeg.outputs.dir }}/$f" "src-tauri/binaries/$f-$TRIPLE"; done

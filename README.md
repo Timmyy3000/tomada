@@ -101,6 +101,10 @@ A `.toma` file is a SQLite database containing the timeline, edit history and em
 
 For integration work, start with the [MCP tools and Rust SDK](docs/reference.md#operations). For development, see the [test guide](docs/development.md), [rendering and caching](docs/incremental-rendering.md) and [fixture credits and licences](docs/development.md#fixtures-and-licences).
 
+## Feedback and usage counts
+
+Tomada sends anonymous usage counts, and lets agents report problems with Tomada. Reports are cleaned of names and paths, but are free text. There is a notice before anything is sent, and you can turn each off. [What is sent, and how to turn it off](docs/telemetry.md)
+
 ## Community
 
 See the [contribution guide](CONTRIBUTING.md) to report a bug, suggest an edit or send a pull request. Read the [Code of Conduct](CODE_OF_CONDUCT.md) and [security policy](SECURITY.md).

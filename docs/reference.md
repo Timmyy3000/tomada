@@ -29,6 +29,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `render_compare` | Render two revisions and report differing frames, affected frames and whether the sound is identical. |
 | `render_verify` | Render a range incrementally and clean, and report whether every frame is identical. |
 | `guide` | For an agent: how to do the common things, a `topic` at a time, and `trouble` for what people run into. Without a topic it lists them. The same text is in [Tomada for agents](agent-guide.md). |
+| `feedback` | An agent's report of a `bug`, a `problem` or an `idea` about Tomada, as a `text` without the film's content. Cleaned of names, sent to Tomada's makers, and shown in the reply as it is sent. Does nothing where it is turned off. See [feedback and usage counts](telemetry.md). |
 | `cache_status` | The frame cache: directory, limit, size and counts since the server started. |
 | `cache_clear` | Delete every cached frame, all cached decoded sound and all cached peaks. |
 | `render_audio` | Mix a range of the sound, or only some tracks, to a 32-bit float `.wav` cut at exact samples, at a fixed level or at one level that brings the whole programme to a loudness target under a true-peak ceiling. With `limiter`, only the peaks over the ceiling are taken down, and the reply says where ([docs/audio.md](audio.md#the-limiter-a-few-loud-moments-in-the-way)). |
