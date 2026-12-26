@@ -291,6 +291,7 @@ if WIN:
     ps("press.ps1", small()[5], "Close the preview")
     subprocess.run(["powershell", "-NoProfile", "-c", "Get-Process tomada-desktop | % { [void]$_.CloseMainWindow() }"])
 else:
+    # With the small window open too: Cmd+Q ends all of it.
     run("/usr/bin/open", "-a", "/Applications/Tomada.app"); time.sleep(1)
     run("/usr/bin/osascript", "-e", 'tell application "System Events" to keystroke "q" using command down')
 for _ in range(30):
@@ -359,6 +360,9 @@ if "watch" in run(f"{APP}/tomada-mcp{X}", "--help"):
     said = [subprocess.Popen([os.path.normpath(f"{APP}/tomada-mcp{X}"), "watch", f], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8") for f in (FILM, OTHER, FILM)]
     said = [(p.communicate(timeout=70)[0].strip(), p.returncode) for p in said]
     films = record().get("projects", [])
+    if not WIN:
+        n = run("pgrep", "-f", "Tomada.app/Contents/MacOS/tomada-desktop").split()
+        check("one Tomada runs", len(n) == 1, str(n))
     check("three at once from nothing: each gets its own answer", sorted(c for _, c in said) in ([0, 0, 1], [0, 1, 1]) and len(films) == 1 and bool(small()) and not editor() and all("second" not in s for s, _ in said), json.dumps(said, ensure_ascii=False))
     press(small(), "Close the preview") if small() else None
     check("closed, it ends again", ends())
