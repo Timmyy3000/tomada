@@ -260,6 +260,27 @@ fn it_keeps_to_its_time_and_stops_when_told() {
     assert!(shots.is_empty() && left_over().is_empty(), "{shots:?} {:?}", left_over());
 }
 
+/// Shared memory isn't counted against RLIMIT_DATA on Linux, so the real size is watched instead.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "downloads Blender"]
+fn shared_memory_beyond_the_cap_is_caught() {
+    if !tomada::shots_available() {
+        return;
+    }
+    let root = Root::new("shm");
+    let mut ws = root.workspace(320, 180);
+    std::env::set_var("TOMADA_SHOT_MEMORY", "900000000");
+    // Hold about a gigabyte, touched so it is resident: over the 900 MB cap the watch sees, but under Baku's own
+    // multi-gigabyte heap cap, so only the real-size watch can catch it. Chunks stay within one array's length limit.
+    let script = format!("{SCENE}\nconst keep = []; for (let i = 0; i < 256; i++) {{ const a = new Uint8Array(4000000); for (let j = 0; j < a.length; j += 4096) a[j] = 1; keep.push(a); }}");
+    let e = make(&mut ws, &order("shm", &script)).unwrap_err();
+    std::env::remove_var("TOMADA_SHOT_MEMORY");
+    println!("{e}");
+    assert_eq!(e.code, Code::OutOfMemory, "{e}");
+    make(&mut ws, &order("small", SCENE)).unwrap();
+}
+
 /// More than it may hold: it ends, the engine doesn't, and says why.
 #[test]
 #[ignore = "downloads Blender"]
