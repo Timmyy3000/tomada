@@ -1,0 +1,19 @@
+name: One job
+on:
+  push:
+    branches: [lab/scene-3d-video]
+permissions:
+  contents: read
+concurrency:
+  group: one-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  one:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { shared-key: scene3d }
+      - uses: ./.github/actions/media-tools
+      - run: cargo test --lib --test scenes --test guide -- solid scene video 3d guide staging state mcp
