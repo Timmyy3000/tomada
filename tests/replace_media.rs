@@ -239,3 +239,25 @@ fn what_is_linked_ends_by_its_own_end() {
     f.edit(json!([{ "op": "replace_media", "clip": "a", "media": new }]));
     assert_eq!((f.clip("a")["duration"].clone(), f.clip(&sound)["duration"].clone()), (json!("4"), json!("5")));
 }
+
+#[test]
+fn a_longer_take_says_what_is_left_of_it_and_fine_keys_are_no_hindrance() {
+    let mut f = Film::new("longer");
+    let (old, long) = (f.take("one.mov", 4, Some(300)), f.take("two.mov", 6, Some(500)));
+    // 24 frames a second: a frame off the start makes a key in millionths finer than one may be.
+    f.edit(json!([
+        { "op": "add_clip", "id": "a", "media": old, "stream": "video", "track": 0, "start": 0, "duration": 4 },
+        { "op": "set_keyframes", "clip": "a", "property": "opacity", "keys": [{ "at": "1234567/1000000", "value": 0.5 }] },
+    ]));
+    f.edit(json!([{ "op": "trim_clip", "id": "a", "edge": "start", "to": "1/24" }]));
+    let before = f.hash();
+    let said = f.edit(json!([{ "op": "replace_media", "clip": "a", "media": long }]));
+    assert!(said.notes.iter().any(|n| n.contains("goes on for 2.00 s") && n.contains("trim_clip")), "{:?}", said.notes);
+    f.ws.project_replay(P).unwrap();
+    f.undo();
+    assert_eq!(f.hash(), before);
+    // One that was cut before its end on purpose is cut there again, and nothing is said.
+    f.edit(json!([{ "op": "trim_clip", "id": "a", "edge": "end", "to": 2 }]));
+    let said = f.edit(json!([{ "op": "replace_media", "clip": "a", "media": long }]));
+    assert!(!said.notes.iter().any(|n| n.contains("goes on for")), "{:?}", said.notes);
+}

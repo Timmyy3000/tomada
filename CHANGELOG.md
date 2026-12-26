@@ -5,10 +5,26 @@
 - Watch the film while you talk with your agent: ask it to open the film for you, and Tomada shows it in the small window over your chat, without the editor. It follows every edit.
 - Put a new take in a clip: ask your agent to replace the file, also with one you made in another program. Trims, effects, movements, level, group and transitions stay, and what hangs on a word finds it in the new take.
 - Tie titles, movements and level changes to a word: ask your agent to let them land on it. They stay on it when you cut, or replace the take. See [moments](docs/moments.md).
+- Ask your agent for a 3D shot, such as a cup that turns or a logo in space, and place it over your video. Blender draws it on your computer from a script, shut in: it can't open your files or use the internet. Say "make it blue" and it makes the shot again. The first time it asks you before it downloads Blender (200 to 340 MB). It draws on the processor for now, so finished shots take minutes, long or large ones hours. See [3D shots](docs/shots.md).
 - Let a clip change its speed on the way: ask your agent to slow down at a moment and speed up again after it. Picture and sound follow smoothly, and the timeline, the preview and Properties show the change. See [speed ramps](docs/speed.md#speed-ramps).
+- Put what was filmed before a green or blue screen into another scene, let sparks burst from a point, and give a whole film one look, with shadows, midtones and highlights of their own. Ask your agent: the effects are `green_screen`, `sparks` and `grade`.
+- Let graphics add light to what is below them, or darken it. See [blends](docs/moving-graphics.md#how-it-lies-on-what-is-below).
+- Let a label stick to something that moves in a video. See [following a point](docs/moving-graphics.md#following-a-point).
+- An effect file can draw from nothing, as a `generator`. See [effect files](docs/effect-files.md#generators).
 - Stopping an export leaves no hidden file beside your films.
 - The chat's setup says what the last words of the installers mean, and when to close the old window.
 - **Export** says where the file really goes, such as **Documents > Tomada > exports**.
+
+## 0.8.1 (26 December 2026)
+
+Later versions come with one press.
+
+- Press **Update** at the top when a newer Tomada is out. On Windows, Tomada downloads it, checks that we made it, installs it and opens again with your project. It waits for an export, your agent or files being added, and asks first if you go on working. On a Mac, and where an update didn't work, your browser downloads the file and Tomada says what to do next. See [updates](docs/updates.md).
+- Put an update off for a week with the **x** beside it.
+- Find the chat's setup at the top of **Settings > Chat**, also when the chat works already: to add Claude or Codex, or to sign in with another account.
+- **Help** at Home says its name.
+
+**You install 0.8.1 itself by hand,** because 0.8.0 and older can't update themselves. The version after it is the first that comes with one press.
 
 ## 0.8.0 (26 December 2026)
 

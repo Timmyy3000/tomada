@@ -222,8 +222,8 @@ function clipsChanged(from: Sequence, to: Sequence, work: Work, items: Map<strin
       continue;
     }
     // A link to its sound can be made anew without anything being different.
-    const { keyframes: k0, levels: l0, sound: s0, linkId: _a, group: _in, ...a } = old;
-    const { keyframes: k1, levels: l1, sound: s1, linkId: _b, group: _now, ...b } = c;
+    const { keyframes: k0, levels: l0, sound: s0, linkId: _a, group: _in, tied: _t, ...a } = old;
+    const { keyframes: k1, levels: l1, sound: s1, linkId: _b, group: _now, tied: _u, ...b } = c;
     if (!same(a, b)) {
       work.marks.set(c.id, {});
       items.set(c.id, { did: "changed", ...clipSpan(c) });
@@ -258,7 +258,7 @@ function layersChanged(from: Sequence, to: Sequence, work: Work, items: Map<stri
       continue;
     }
     // What its groups do to it is said of them.
-    const split = ({ keys, path, moves, animation, arrives, held: _h, carried: _c, start: _s, end: _e, ...rest }: Layer) => ({ rest, motion: [keys, path, l.open ? undefined : moves, animation, arrives] });
+    const split = ({ keys, path, moves, animation, arrives, held: _h, carried: _c, start: _s, end: _e, startsOn: _o, tied: _t, ...rest }: Layer) => ({ rest, motion: [keys, path, l.open ? undefined : moves, animation, arrives] });
     const [a, b] = [split(old), split(l)];
     const whole = !same(a.rest, b.rest);
     if (!whole && same(a.motion, b.motion)) continue;
@@ -351,8 +351,12 @@ function settings(from: Sequence, now: Sequence): string | null {
   if (!same(from.tracks, now.tracks)) return onTracks(from, now) ?? "changed the tracks";
   const louder = (now.masterGainDb ?? 0) - (from.masterGainDb ?? 0);
   if (louder) return `made the whole film ${loudness(louder)}`;
-  const rest = ({ clips: _c, layers: _l, layerGroups: _g, graphicsEnd: _e, ...r }: Sequence) => r;
-  return same(rest(from), rest(now)) ? null : "changed the film’s settings";
+  const rest = ({ clips: _c, layers: _l, layerGroups: _g, graphicsEnd: _e, moments: _m, ...r }: Sequence) => r;
+  if (!same(rest(from), rest(now))) return "changed the film’s settings";
+  const [was, is] = [from.moments ?? [], now.moments ?? []];
+  if (same(was, is)) return null;
+  const more = is.filter((m) => !was.some((w) => w.id === m.id)).length;
+  return more ? (more === 1 ? "named a moment" : `named ${more} moments`) : is.length < was.length ? "took out a moment’s name" : "moved a moment";
 }
 
 const SWITCHES = { muted: ["muted", "unmuted"], soloed: ["soloed", "stopped soloing"], hidden: ["hid", "showed"], locked: ["locked", "unlocked"] } as const;

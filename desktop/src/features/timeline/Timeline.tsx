@@ -467,6 +467,7 @@ function TimelineBody({ project }: { project: Project }) {
             empty={empty}
             liveRange={liveRange}
             marking={drag?.kind === "range"}
+            moments={seq.moments}
             onRulerPointerDown={onRulerPointerDown}
             onPlayheadPointerDown={onPlayheadPointerDown}
           >

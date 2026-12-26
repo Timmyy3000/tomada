@@ -299,6 +299,9 @@ class Projects {
   private all(): DesktopEngineClient[] {
     return [this.base, ...[...this.live.values()].map((f) => f.client)];
   }
+  signedInAnew(provider: "claude" | "codex"): void {
+    for (const c of this.all()) c.signedInAnew(provider);
+  }
   close(): void {
     for (const c of this.all()) c.close();
   }

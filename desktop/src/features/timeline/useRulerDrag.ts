@@ -65,8 +65,19 @@ export function useRulerDrag(api: StoreApi<EditorStore>, fps: number, frameAtCli
       return;
     }
     setRange(null);
-    seekTimeline(at);
-    track((ev) => api.getState().seek(frameAtClient(ev.clientX)), () => {}, () => {});
+    // On a moment's name it goes to that time exactly, which can be far from the pointer: only a real drag goes on from there.
+    const named = (e.target as Element).closest<HTMLElement>("[data-moment]")?.dataset.at;
+    const from = e.clientX;
+    let drags = named === undefined;
+    seekTimeline(named === undefined ? at : Number(named));
+    track(
+      (ev) => {
+        drags ||= Math.abs(ev.clientX - from) >= 3;
+        if (drags) api.getState().seek(frameAtClient(ev.clientX));
+      },
+      () => {},
+      () => {},
+    );
   };
 
   const onPlayheadPointerDown = (e: ReactPointerEvent<HTMLElement>) => {

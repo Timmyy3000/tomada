@@ -34,11 +34,13 @@ use crate::{cutout, groups, locks, mask, order, audio, export, image, media, lim
 
 mod brief;
 mod effects;
+mod following;
 mod landed;
 mod live;
 mod parts;
 mod cueing;
 mod sheet;
+mod shots;
 mod speech;
 mod start;
 mod tightening;
@@ -1486,7 +1488,7 @@ impl CueDrawn {
         }
         if !cast.is_empty() {
             // Outlines lie over each other. Laid black and faded as one, their shadow is as dark there as anywhere.
-            let looks = Looks { steps: Vec::new(), place: look::Place::whole(0, 0), fade: 0.5 };
+            let looks = Looks { steps: Vec::new(), place: look::Place::whole(0, 0), fade: 0.5, blend: Default::default() };
             out.push(Group { paints: vec![Paint { shapes: cast.iter().collect(), color: [0.0, 0.0, 0.0, 1.0], even_odd: false, ..Default::default() }], blur: self.laid.softness(), over, looks: Some(looks), smear: Vec::new() });
         }
         let letters = Paint { shapes: glyphs(&self.laid.lines), color: rgba(self.laid.color, 1.0), even_odd: false, ..Default::default() };
@@ -1531,6 +1533,7 @@ struct LayerStack {
     bounds: Rect,
     /// The layer's own opacity. It comes after the effects.
     opacity: f32,
+    blend: Blend,
 }
 
 enum Rig {
@@ -1633,7 +1636,7 @@ impl Drawn {
         // Seconds since the layer appeared: moving it in time changes no picture.
         let steps = look::stack(&stack.effects, &stack.lanes, at, at.map_or(0.0, |t| t.as_f64()), files)?;
         let place = look::Place::layer(stack.bounds, pose.map_or(svg::IDENTITY, |p| p.map()));
-        Ok(Some(Looks { steps, place, fade: pose.map_or(stack.opacity, |p| p.opacity as f32) }))
+        Ok(Some(Looks { steps, place, fade: pose.map_or(stack.opacity, |p| p.opacity as f32), blend: stack.blend }))
     }
 
     /// The layer as it appears in a frame.
@@ -1861,19 +1864,19 @@ impl Scene {
         let mut next = 0;
         for (n, (i, seat)) in seated.iter().enumerate() {
             while next < plates.len() && next < *seat {
-                items.push(whole::Item { path: plates[next].0, place: whole::Place::Plate(next), bounds: &*lie[next], tied: plates[next].2, shutter: plates[next].3 });
+                items.push(whole::Item { path: plates[next].0, place: whole::Place::Plate(next), bounds: &*lie[next], tied: plates[next].2, shutter: plates[next].3, blends: false });
                 next += 1;
             }
             // One that is off screen lies between nothing.
             if frame.is_none_or(|k| self.layers[*i].covers(k)) {
-                items.push(whole::Item { path: self.paths[*i].as_deref(), place: whole::Place::Group(n), bounds: &*boxes[n], tied: false, shutter: self.layers[*i].poser.as_ref().map_or((None, false), Poser::shutter) });
+                items.push(whole::Item { path: self.paths[*i].as_deref(), place: whole::Place::Group(n), bounds: &*boxes[n], tied: false, shutter: self.layers[*i].poser.as_ref().map_or((None, false), Poser::shutter), blends: self.layers[*i].stack.as_ref().is_some_and(|s| !s.blend.is_normal()) });
             }
         }
         for (p, lie) in plates.iter().zip(&lie).enumerate().skip(next).map(|(i, x)| ((i, x.0), x.1)) {
-            items.push(whole::Item { path: p.1.0, place: whole::Place::Plate(p.0), bounds: &**lie, tied: p.1.2, shutter: p.1.3 });
+            items.push(whole::Item { path: p.1.0, place: whole::Place::Plate(p.0), bounds: &**lie, tied: p.1.2, shutter: p.1.3, blends: false });
         }
         if let Some(cue) = self.captions.iter().find(|c| frame.is_some_and(|k| c.covers(k))) {
-            items.push(whole::Item { path: cue.group.as_deref(), place: whole::Place::Caption(seated.len()), bounds: &anywhere, tied: false, shutter: (None, false) });
+            items.push(whole::Item { path: cue.group.as_deref(), place: whole::Place::Caption(seated.len()), bounds: &anywhere, tied: false, shutter: (None, false), blends: false });
         }
         self.wholes.plan(&items, frame.zip(self.rate), &self.files)
     }
@@ -3149,7 +3152,8 @@ impl Workspace {
     /// Commit a batch at the tip of a branch. `expected_revision` must be that tip.
     pub fn edit_apply_on(&mut self, project: &str, branch: &str, expected_revision: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>) -> Result<Commit> {
         let author = self.author.clone();
-        self.committing(project, |conn| store::commit(conn, branch, expected_revision, ops, batch_id, label, author.as_deref()), |c| c.revision)
+        let measured = self.followed(project, branch, expected_revision, ops, batch_id)?;
+        Ok(self.committing(project, |conn| store::commit_seen(conn, branch, expected_revision, ops, measured.as_ref(), batch_id, label, author.as_deref()), |c| c.0.revision)?.0)
     }
 
     /// Run a commit with the watch list held, and mark what it made as this
@@ -3418,9 +3422,9 @@ impl Workspace {
         };
         let bounds = drawn.line_box(layer);
         drawn.poser = rate.map(|rate| Poser::new(layer, bounds, rate).grouped(state, layer));
-        if let Some(s) = layer.staging().filter(|s| s.effects.iter().any(|e| !e.bypass)) {
+        if let Some(s) = layer.staging().filter(|s| s.effects.iter().any(|e| !e.bypass) || !s.blend.is_normal()) {
             let opacity = std::mem::replace(&mut drawn.color[3], 1.0);
-            drawn.stack = Some(LayerStack { effects: s.effects.clone(), lanes: s.keyframes.clone(), bounds, opacity });
+            drawn.stack = Some(LayerStack { effects: s.effects.clone(), lanes: s.keyframes.clone(), bounds, opacity, blend: s.blend });
         }
         Ok(drawn)
     }
@@ -6758,6 +6762,7 @@ impl Workspace {
             Request::MediaImportMany { project, paths } => out(self.media_import_many(&project, &paths)?),
             Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),
             Request::MediaPeaks { project, media, start_s, end_s, columns, format } => out(self.media_peaks(&project, &media, start_s, end_s, columns, format)?),
+            Request::ShotMake { project, name, script, settings, seconds, quality, minutes, download } => out(self.shot_make(&project, &ShotOrder { name, script, settings, seconds, quality, minutes, download })?),
             Request::MatteMake { project, clip, media, revision, start, end, person, points, download } => out(self.matte_make(&project, &MatteOrder { clip, media, revision, start, end, person, points, download })?),
             Request::Transcribe { project, media, clip, revision, start, end, download } => out(self.transcribe(&project, &SpeechOrder { media, clip, revision, start, end, download })?),
             Request::CaptionsMake { project, expected_revision, branch, clip, start, end, line, words, replace } => {
@@ -6770,9 +6775,11 @@ impl Workspace {
             Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
                 let (branch, author) = (branch.as_deref().unwrap_or(store::MAIN), self.author.clone());
-                let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &ops, batch_id.as_deref(), label.as_deref(), author.as_deref());
+                let measured = self.followed(&project, branch, expected_revision, &ops, batch_id.as_deref())?;
+                let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &ops, measured.as_ref(), batch_id.as_deref(), label.as_deref(), author.as_deref());
                 let (commit, seen) = self.committing(&project, made, |c| c.0.revision)?;
-                let brief = brief::ops(&ops, &commit, seen.as_ref());
+                // Of what was measured, the notes say enough: there can be a key for every frame.
+                let brief = if measured.is_none() { brief::ops(&ops, &commit, seen.as_ref()) } else { Some(serde_json::json!(ops)) };
                 let (layers, more_layers) = self.where_landed(&project, &commit, seen.map(|s| s.0));
                 let mut reply = out(Applied { commit, layers, more_layers })?;
                 if let Some(ops) = brief {

@@ -433,6 +433,7 @@ pub fn run() {
             reveal::reveal_path,
             reveal::play_video,
             reveal::open_release_page,
+            reveal::open_download,
             sidecar::sidecar_start,
             sidecar::sidecar_write,
             sidecar::sidecar_kill,

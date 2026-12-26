@@ -121,6 +121,14 @@ fn entries(m: &Manifest) -> String {
         let _ = writeln!(out, "    params.{} = {value};", p.name());
     }
     let function = &m.passes[0].function;
+    // What a generator makes lies over what it is put on: an empty layer, or a picture.
+    let made = match m.kind {
+        Kind::Generator => {
+            out.push_str("}\nfn tomada_over(c: vec4f, below: vec4f) -> vec4f {\n    if (!all(c - c == vec4f(0.0))) {\n        return c;\n    }\n    let top = clamp(c, vec4f(0.0), vec4f(1.0));\n    return unpremultiply(premultiply(top) + premultiply(below) * (1.0 - top.a));\n");
+            format!("tomada_over({function}(tomada_uv(at.xy)), sample(tomada_uv(at.xy)))")
+        }
+        _ => format!("{function}(tomada_uv(at.xy))"),
+    };
     let _ = write!(
         out,
         "}}
@@ -134,13 +142,13 @@ fn tomada_done(c: vec4f) -> vec4f {{
 @fragment
 fn tomada_draw(@builtin(position) at: vec4f) -> @location(0) vec4f {{
     tomada_ready();
-    return tomada_done({function}(tomada_uv(at.xy)));
+    return tomada_done({made});
 }}
 @group(0) @binding(2) var<storage, read_write> tomada_spent: array<atomic<u32>, {TELLERS}>;
 @fragment
 fn tomada_tell(@builtin(position) at: vec4f) -> @location(0) vec4f {{
     tomada_ready();
-    let c = {function}(tomada_uv(at.xy));
+    let c = {made};
     if (tomada_turns == 0u) {{
         atomicStore(&tomada_spent[u32(tomada_given.clock.w)], 1u);
     }}
@@ -149,7 +157,7 @@ fn tomada_tell(@builtin(position) at: vec4f) -> @location(0) vec4f {{
 @fragment
 fn tomada_raw(@builtin(position) at: vec4f) -> @location(0) vec4f {{
     tomada_ready();
-    var c = {function}(tomada_uv(at.xy));
+    var c = {made};
     if (tomada_turns == 0u) {{
         return vec4f(1.0, 0.0, 1.0, {SPENT:?});
     }}

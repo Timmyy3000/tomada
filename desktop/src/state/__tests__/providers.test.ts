@@ -2,7 +2,7 @@ import type { AgentSendResult } from "../../adapter/client";
 import type { ProviderEvent } from "../../adapter/agent";
 import { FixtureClient } from "../../adapter/fixtureClient";
 import type { AgentConnection, AgentModel } from "../../domain/types";
-import { createEditorStore, MODEL_KEY, PROVIDERS_KEY } from "../store";
+import { chatWorks, createEditorStore, MODEL_KEY, PROVIDERS_KEY } from "../store";
 
 const row = (id: string, label: string, provider: string, more: Partial<AgentModel> = {}): AgentModel => ({ id, label, provider, efforts: [], ...more });
 const CLAUDE = [row("claude:default", "Default", "Claude Code", { isDefault: true }), row("claude:claude-opus-5-6", "Claude Opus 5.6", "Claude Code", { efforts: ["low", "max"] })];
@@ -251,6 +251,40 @@ describe("AI providers (24B, C, M; decision 0041)", () => {
     expect(store.getState().modelId).toBe("claude:claude-opus-5-6");
     await settled();
     expect(store.getState()).toMatchObject({ modelId: "claude:claude-opus-5-6", toast: null });
+  });
+
+  it("leaves the model and the chat where they are when the person signs in again to one of them", async () => {
+    const signedInAnew = vi.fn();
+    const { store } = await setup(Object.assign(new HostClient(), { signedInAnew }));
+    store.getState().setProviderConnected("claude", true);
+    store.getState().setProviderConnected("codex", true);
+    await settled();
+    store.getState().setModel("codex:gpt-a");
+    const saved = localStorage.getItem(MODEL_KEY);
+    for (const again of ["claude", "codex"] as const) {
+      store.getState().chatIsReady(again, true);
+      await settled();
+      expect(store.getState()).toMatchObject({ modelId: "codex:gpt-a", toast: null });
+      expect(localStorage.getItem(MODEL_KEY)).toBe(saved);
+      expect(signedInAnew).toHaveBeenLastCalledWith(again);
+    }
+  });
+
+  it.each([
+    ["connected, nothing more known", {}, undefined, true],
+    ["signed in", {}, { installed: true, signedIn: true }, true],
+    ["one that doesn't say", {}, { installed: true, signedIn: null }, true],
+    ["not connected", { connected: false }, { installed: true, signedIn: true }, false],
+    ["refused", { signedOut: true }, { installed: true, signedIn: true }, false],
+    ["signed out", {}, { installed: true, signedIn: false }, false],
+    ["gone from the computer", {}, { installed: false, signedIn: null }, false],
+  ])("knows whether the chat works: %s", (_, state, program, works) => {
+    const { getState, setState } = createEditorStore(new HostClient());
+    setState({ agentProviders: { ...getState().agentProviders, codex: { connected: true, signedOut: false, ...state } }, programs: program ? { codex: program } : {} });
+    expect(chatWorks(getState(), "codex")).toBe(works);
+    // On a key of their own, "not signed in" says nothing.
+    setState({ connection: { status: "connected", models: [{ ...CODEX[0]!, ownKey: true }] } });
+    expect(chatWorks(getState(), "codex")).toBe(works || program?.signedIn === false);
   });
 
   it("hears of one that was set up while a request ran, once that is done", async () => {

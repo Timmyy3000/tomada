@@ -22,11 +22,12 @@
 //! All colour maths is on sRGB-encoded 8-bit values; targets are never *Srgb.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{Adapter, Code, Error, Result};
+use crate::contract::{Adapter, Blend, Code, Error, Result};
 use crate::effects::look::Step;
 use crate::image::Rgba;
 use crate::mask_pass::{self, Onto};
@@ -679,6 +680,8 @@ pub struct Renderer {
     moving_pipes: [std::cell::OnceCell<wgpu::RenderPipeline>; 4],
     /// On the picture, and on the canvas of a group.
     smear_pipes: [std::cell::OnceCell<wgpu::RenderPipeline>; 2],
+    /// For layers with a blend: by the blend, whether onto a group's canvas, and whether moving.
+    blend_pipes: RefCell<HashMap<(Blend, bool, bool), wgpu::RenderPipeline>>,
     /// Effect files compiled so far, by hash.
     compiled: effects::Compiled,
 }
@@ -925,7 +928,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { deep: None, asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), compiled: Default::default(), masks })
+        Ok(Renderer { deep: None, asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), blend_pipes: Default::default(), compiled: Default::default(), masks })
     }
 
     /// For tiles painted with gradients, onto the picture or a `float` layer.
@@ -2032,7 +2035,14 @@ impl Renderer {
             let (Some(alone), Some(plan)) = (alone, plan) else { continue };
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("paste"), color_attachments: &[attach(onto, wgpu::LoadOp::Load)], ..Default::default() });
             // Without effects there is no opacity to come: the layer as it is.
+            let how = stage.looks.map_or(Blend::Normal, |l| l.blend);
+            let blended = (!how.is_normal()).then(|| {
+                let (onto, smears) = (deep.is_some(), !stage.smear.is_empty());
+                let new = || mask_pass::blended(how, onto, device, &self.tex_layout, &self.shader, if smears { "fs_smear" } else { "fs_paste_faded" });
+                self.blend_pipes.borrow_mut().entry((how, onto, smears)).or_insert_with(new).clone()
+            });
             p.set_pipeline(match (stage.looks.is_some(), deep) {
+                _ if blended.is_some() => blended.as_ref().expect("it is there"),
                 _ if !stage.smear.is_empty() => smear_pipe(deep.is_some()),
                 (true, None) => &self.fade_pipe,
                 (false, None) => &self.paste_pipe,
@@ -2201,7 +2211,7 @@ mod tests {
         let group = |shape, color, blur: f64, looks: Option<Looks>| Group { paints: vec![Paint { shapes: vec![shape], color, even_odd: false, ..Default::default() }], blur, over: 0, looks, smear: Vec::new() };
         let looks = |sigma: f64, at: f64, fade: f32| {
             let place = crate::effects::look::Place::layer(crate::contract::Rect { x0: 0.0, y0: 0.0, x1: 40.0, y1: 40.0 }, [1.0, 0.0, 0.0, 1.0, at, 0.0]);
-            Some(Looks { steps: vec![Step::Blur(sigma)], place, fade })
+            Some(Looks { steps: vec![Step::Blur(sigma)], place, fade, blend: Default::default() })
         };
         let red = [1.0, 0.0, 0.0, 1.0];
         let mut renderer = Renderer::new().unwrap();
@@ -2264,7 +2274,7 @@ mod tests {
         let far = square(30.0, 9.0);
         let textures = |steps: usize| {
             let place = crate::effects::look::Place::whole(64, 48);
-            let looks = Looks { steps: vec![Step::Blur(1.0); steps], place: crate::effects::look::Place { open: true, ..place }, fade: 1.0 };
+            let looks = Looks { steps: vec![Step::Blur(1.0); steps], place: crate::effects::look::Place { open: true, ..place }, fade: 1.0, blend: Default::default() };
             let group = Group { paints: vec![Paint { shapes: vec![&far], color: [1.0; 4], even_odd: false, ..Default::default() }], blur: 0.0, over: 0, looks: Some(looks), smear: Vec::new() };
             let image = picture(64, 48, 1);
             let steps = vec![Step::Blur(1.0); steps];
@@ -2289,7 +2299,7 @@ mod tests {
                 .map(|(i, shape)| {
                     let place = crate::effects::look::Place { open: true, ..crate::effects::look::Place::whole(64, 48) };
                     let blur = if i == 0 { 2.0 } else { 0.0 };
-                    let looks = Some(Looks { steps: vec![Step::Blur(1.0 + i as f64 / 8.0), Step::Blur(1.0)], place, fade: 0.9 });
+                    let looks = Some(Looks { steps: vec![Step::Blur(1.0 + i as f64 / 8.0), Step::Blur(1.0)], place, fade: 0.9, blend: Default::default() });
                     // The first one moves on in every frame.
                     let color = [if i == 0 { moved } else { 0.5 }, i as f32 / 8.0, 0.3, 0.6];
                     Group { paints: vec![Paint { shapes: vec![shape], color, even_odd: false, ..Default::default() }], blur, over: 0, looks, smear: Vec::new() }

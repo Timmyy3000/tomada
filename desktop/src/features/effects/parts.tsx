@@ -4,6 +4,7 @@ import { isVisible } from "../../app/layout/model";
 import { useLayout } from "../../app/layout/store";
 import { Button } from "../../components/Button";
 import { clipName } from "../../domain/clips";
+import { whatIs } from "../../domain/layers";
 import type { Clip, MediaAsset, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { Blank } from "../media/library";
@@ -109,12 +110,12 @@ export function NotAPicture({ project, tool }: { project: Project; tool: string 
   const layer = project.sequence.layers?.find((l) => l.id === layerId);
   if (!clip && !layer) return null;
   const text = clip ? !!clip.text : layer!.kind === "text";
-  const name = clip ? clipName(project.media, clip) : text ? layer!.words || "Text" : "Graphic";
+  const name = clip ? clipName(project.media, clip) : text ? layer!.words || "Text" : whatIs(layer!);
   return (
     <>
       <OnClip name={name} icon={text ? Type : clip ? Music : Shapes} />
       <Blank title={`${tool} on video clips`} actions={<Button onClick={() => api.getState().setDockTab("properties")}>Open Properties</Button>}>
-        <p>{text ? `${name} is text. Its look is in Properties.` : clip ? `${name} is sound here. Its settings are in Properties.` : "This is a graphic. Its look is in Properties."}</p>
+        <p>{text ? `${name} is text. Its look is in Properties.` : clip ? `${name} is sound here. Its settings are in Properties.` : name === "Graphic" ? "This is a graphic. Its look is in Properties." : "This is not a video clip. Its look is in Properties."}</p>
       </Blank>
     </>
   );
