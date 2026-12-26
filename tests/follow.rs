@@ -177,3 +177,31 @@ fn what_cannot_be_followed_is_told_and_changes_nothing() {
     assert!(e.message.contains("an edit of its own"), "{e}");
     assert_eq!(desk.ws.project_status(P, None).unwrap().revision, was);
 }
+
+/// A minute and a half, from its middle both ways: more frames than can be
+/// named to FFmpeg in one go on Windows, which allows 32,767 characters.
+#[test]
+fn a_long_clip_is_followed_in_parts() {
+    let mut desk = Desk::new("long");
+    let made = Command::new("ffmpeg")
+        .current_dir(&desk.root)
+        .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=0x406080:s=160x90:r=30:d=90,format=gbrp", "-f", "lavfi", "-i", "testsrc=s=48x48:r=1:d=1,format=gbrp"])
+        .args(["-filter_complex", "[0][1]overlay=x='50+40*sin(t/5)':y=20:format=gbrp:eof_action=repeat,format=bgr0", "-c:v", "ffv1", "-g", "30", "long.mkv"])
+        .status()
+        .expect("run ffmpeg");
+    assert!(made.success());
+    let long = desk.ws.media_import(P, "long.mkv").unwrap().hash;
+    desk.edit(json!([
+        { "op": "remove_clip", "id": "card" },
+        { "op": "add_clip", "id": "long", "media": long, "stream": "video", "track": 0, "start": 0, "duration": 90 },
+        { "op": "set_layer", "layer": "label", "start": 0 } ]))
+        .unwrap();
+    // Four canvas pixels to each of the video's.
+    let x = |t: f64| (50.0 + 40.0 * (t / 5.0).sin()) * 4.0;
+    let notes = desk.edit(json!([{ "op": "set_layer", "layer": "label", "follow": { "clip": "long", "x": x(45.0) + 96.0, "y": 176, "at": 45 } }])).unwrap();
+    assert!(notes.iter().any(|n| n.contains("from 0.00 s (frame 0) to 89.97 s (frame 2699)")), "{notes:?}");
+    for t in [0.0, 7.0, 13.3, 13.4, 30.0, 44.0, 58.3, 58.4, 75.0, 89.0] {
+        let (got, want) = (desk.at(t).0, 200.0 + x(t) - x(45.0));
+        assert!((got - want).abs() < 8.0, "{t} s: {got}, not {want}");
+    }
+}
