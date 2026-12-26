@@ -605,3 +605,18 @@ fn nothing_goes_within_the_start_of_the_app_that_said_it() {
     c.session("claude-code").call("cache_status", json!({}));
     assert_eq!(server.got("/t/usage").len(), 2);
 }
+
+#[test]
+fn a_session_that_begins_with_feedback_counts_its_program() {
+    let server = Server::new();
+    let c = Computer::new("feedback-first", &server);
+    c.knows();
+    // Forgotten since the notice, so that only this session can say it.
+    let file = c.dir.join("home/telemetry/state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    state["programs"] = json!([]);
+    std::fs::write(&file, state.to_string()).unwrap();
+    c.session("codex").call("feedback", json!({ "kind": "idea", "text": "It works" }));
+    assert_eq!(server.got("/t/usage")[0]["programs"], json!(["codex"]));
+    assert_eq!(server.got("/t/feedback").len(), 1);
+}

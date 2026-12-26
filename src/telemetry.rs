@@ -456,6 +456,8 @@ struct Sending {
     runs: bool,
     /// Something came since it last looked.
     more: bool,
+    /// Programs that were used, and are to be remembered.
+    by: BTreeSet<&'static str>,
 }
 
 impl Telemetry {
@@ -521,7 +523,7 @@ impl Telemetry {
         let dir = self.open()?;
         if self.seen != Some(now) {
             self.seen = Some(now);
-            self.send(&dir, Some(self.program));
+            self.send(&dir, self.program);
         }
         // The app has a notice of its own.
         if self.said || self.program.starts_with("app") {
@@ -581,7 +583,7 @@ impl Telemetry {
             return unsent("it could not be kept. Go on with your work");
         }
         let status = if self.told() { "sending" } else { "waits" };
-        self.send(&dir, None);
+        self.send(&dir, self.program);
         let mut out = json!({ "status": status, "message": message, "note": "This is all that is sent. Paths, names, addresses and keys were taken out as far as Tomada recognised them" });
         if status == "waits" {
             out["note"] = json!("This is all that is sent, from a later session on, unless the person turns it off first. Paths, names, addresses and keys were taken out as far as Tomada recognised them");
@@ -606,13 +608,11 @@ impl Telemetry {
 
     /// Send what is to be sent, if anything, from a thread of its own.
     /// `by`: a program that is used now.
-    fn send(&self, dir: &Path, by: Option<&'static str>) {
-        if by.is_none() && !self.told() {
-            return;
-        }
+    fn send(&self, dir: &Path, by: &'static str) {
         {
             let mut now = held(&self.sending);
             now.more = true;
+            now.by.insert(by);
             if std::mem::replace(&mut now.runs, true) {
                 return;
             }
@@ -627,12 +627,15 @@ impl Telemetry {
                 }
             }
             let over = Over(sending.clone());
-            if let Some(by) = by {
-                used(&dir, &setup, by);
-            }
             loop {
+                // First of all, so that a count says who uses it now.
+                let by = std::mem::take(&mut held(&sending).by);
+                by.iter().for_each(|by| used(&dir, &setup, by));
                 {
                     let mut now = held(&sending);
+                    if !now.by.is_empty() {
+                        continue;
+                    }
                     if !told || !std::mem::take(&mut now.more) {
                         // Under the same hold, so that nothing comes in between.
                         now.runs = false;
