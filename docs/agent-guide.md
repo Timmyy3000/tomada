@@ -14,10 +14,10 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Parts of a film](#parts-of-a-film): move, hide, trim or remove a whole stretch with everything in it
 - [Titles and motion](#titles-and-motion): text, keyframes, words on the beat, counters, shapes, groups
 - [Effects and looks](#effects-and-looks): green screens, sparks, light, one look over a film
-- [3D](#3d): a product, a model, a word with depth or a cup, over footage
+- [3D](#3d): a product, a model, a logo, a word with depth or a cup, over footage
 - [Captions and speech](#captions-and-speech): what is said, cues, their look, .srt files
 - [Cutouts](#cutouts): a person cut out, soft backgrounds, words behind someone
-- [3D shots](#3d-shots): a cup that turns, a logo in space: made by Blender from a script
+- [3D shots](#3d-shots): glass, liquids, full realism: made by Blender from a script
 - [Sound and loudness](#sound-and-loudness): music under a voice, levels, fades, -14 LUFS
 - [Checking your work](#checking-your-work): what to look at before you say it's done
 - [Watching along](#watching-along): the film in a small window over the chat, for the person, while you edit
@@ -267,14 +267,14 @@ render_png {"project":"film.toma","frame":112}
 
 ## 3D
 
-A 3D scene is a layer: a camera, studio light, and parts that stand on the ground. What is round them is clear, so the footage shows.
+A 3D scene is a layer: a camera, light and parts on the ground. Behind them the footage shows.
 
-- **One operation:** `set_scene` with `layer` and `scene`. The first makes the layer; later ones change only what they name, and `null` takes a part away. "Make the cup blue" is `{"parts":{"cup":{"color":"#1d4ed8"}}}`.
-- **A part** is one of: `model` (hash of a .glb from `asset_import` with `kind` `model`; its longest side is made 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup or vase), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
+- **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` takes a part away. A blue cup: `{"parts":{"cup":{"color":"#1d4ed8"}}}`.
+- **A part** is one of: `model` (hash of a .glb from `asset_import` with `kind` `model`; its longest side is made 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
 - **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat` (varnish), each of these three from 0 to 1, and `glow`. `round` and `corner` round the edges of a box; `depth` is that of a word or outline.
-- **A picture on it:** `picture`, the hash of a PNG. With `glow` 1 it is a lit screen. A video can't be on a part yet.
-- **`camera`:** `eye`, `at`, `fov`, and `blur` for a soft background (0.02). Leave `eye` and `at` out, and everything is in view.
-- **`ground`:** `kind` `none` (the default), `shadow` (only the shadow, on the footage) or `table` (a round white slab, with `size` and `color`). **`light`:** `strength`, `color`, `turn`.
+- **A picture on it:** `picture`, the hash of a PNG; with `glow` 1 a lit screen. Not a video yet.
+- **`camera`:** `eye`, `at`, `fov`, and `blur` for a soft background (0.02). Without `eye` and `at` all is in view.
+- **`ground`:** `kind` `none` (the default), `shadow` (only that, on the footage) or `table` (a round white slab, with `size` and `color`). **`light`:** `strength`, `color`, `turn`.
 - **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `cup.turn`, `cup.color`. `set_shutter` 180 blurs what is fast.
 
 Here `film.toma` is at revision 1 and lasts at least 6 s.
@@ -290,12 +290,15 @@ edit_apply {"project":"film.toma","expected_revision":1,"label":"A cup that turn
 render_sheet {"project":"film.toma","of":"product"}
 ```
 
-**Check:** look at a frame large with `render_png`. `layer_inspect` with `frame` says where the parts lie on the canvas (`outline_bounds`).
+**Check:** a large `render_png`. `layer_inspect` says where the parts lie (`outline_bounds`).
+
+**Time:** without a graphics card (a render's reply says so under adapter: software) a 1080p frame takes 3 to 8 s, 10 s of film up to half an hour. Tell the person before a long render.
 
 **Usual mistakes**
-- Several parts that belong together turn each round its own middle: turn the camera round them, or use one model.
-- A thin upright thing from the front looks flat: turn it 20 to 30 degrees.
-- People, liquids, real glass, full realism: topic shots, or any 3D program, and import the clip.
+- `color` colours all of a model, coffee and cup: what keeps its colour needs a part of its own.
+- Parts turn each round its own middle: turn the camera, or use one model.
+- A thin thing looks flat from the front: turn it 20 degrees.
+- People, liquids, glass: topic shots.
 
 ## Captions and speech
 
@@ -367,9 +370,11 @@ render_sheet {"project":"film.toma","moments":"all"}
 
 ## 3D shots
 
+**A product, a cup or a logo that turns, or a word with depth: topic 3d.** That needs no download and changes with one edit. This is for the rest.
+
 `shot_make` runs a script in Blender, shut in on this machine, and links a video with a clear background, for `add_clip` like any other.
 
-1. **The first time it's refused** with the size of a download and a phrase. Ask the person, and tell them what the refusal says of size, licence and speed. If they agree, repeat the call with the phrase as `download`. Never agree for them.
+1. **The first time it's refused** with the size of a download and a phrase. Tell the person what it says of size, licence and speed. If they agree, repeat the call with the phrase as `download`. Never agree for them.
 2. **Make a `preview` first** and look at `sheet`: a quarter of the canvas, seconds of work.
 3. **Then `half` or `final`.** On the processor, so slow. One over `minutes` (default 5) is refused after its first frame, with about how long all of it takes: tell the person before giving more.
 4. **To change it,** call again with the same `name` and only the new `settings`. You get another file; `replace_media` puts it in the clip, all else staying.
@@ -395,7 +400,7 @@ shot_make {"project":"film.toma","name":"cup","settings":{"colour":[0.02,0.12,0.
 **Good to know**
 - Colours are linear, 0 to 1, not `#rrggbb`.
 - Film, sheet, script and settings are in `shots` beside the project. `project_export` takes the film if a clip uses it, not its script and settings: copy the `shots` folder too, or it can't be changed there.
-- A film from the person's own Blender, or any program, is as good: `media_import`, then `add_clip` or `replace_media`. Write each version to a new file.
+- A film from any other program is as good: `media_import`, then `add_clip` or `replace_media`. Each version is a new file.
 - A shot plays and exports on every computer. Only making one needs Blender, on Windows or Linux for now; on a Mac shot_make says it is not available yet.
 
 ## Sound and loudness
