@@ -18,8 +18,9 @@ TIMES = pathlib.Path(__file__).with_name("ci_test_times.json")
 FILE = 2.0
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 NEXTEST = ROOT / ".config/nextest.toml"
-# What a test that has the machine to itself costs a job, against one that shares it.
-ALONE = 1.4
+# What a test that has the machine to itself costs a job, against one that shares it with three others: nextest runs as
+# many as there are processors, and GitHub's machines have four.
+ALONE = 4
 
 
 def listed(paths):

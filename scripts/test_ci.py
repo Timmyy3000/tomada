@@ -103,6 +103,11 @@ class Shards(unittest.TestCase):
             self.assertEqual(sorted(f for _, mine in ci_shards.share(files, times, jobs) for f in mine), files)
         self.assertEqual(ci_shards.share(["a", "b", "c"], {"tomada::c::x": 9}, 2), [(11.0, ["c"]), (4.0, ["a", "b"])])
 
+    def test_what_runs_alone_counts_as_all_that_could_run_beside_it(self):
+        self.assertIn("prewarm", ci_shards.alone()[0])
+        times = {f"tomada::{file}::x": 40 for file in ("prewarm", "a", "b", "c", "d")}
+        self.assertEqual([mine for _, mine in ci_shards.share(["a", "b", "c", "d", "prewarm"], times, 2)], [["prewarm"], ["a", "b", "c", "d"]])
+
     def test_cargo_finds_the_tests_by_itself(self):
         self.assertNotRegex((ROOT / "Cargo.toml").read_text(encoding="utf-8"), r"\[\[(test|bench)\]\]|autotests|\[workspace\]")
 
