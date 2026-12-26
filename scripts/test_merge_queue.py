@@ -613,6 +613,32 @@ class Trial(unittest.TestCase):
         self.assertEqual([w.next(f"docs/{n}.md") for n in "abc"], ["0.73.0", "Also 0.73.0.", "0.74.0"])
         self.assertIn('"0.74.0"', w.next("src/contract.rs"))
 
+    def test_the_open_number_of_the_branch_below_is_not_ones_own(self):
+        """`b` begins on `a` and merges something else into that, so a merge of its own has the number open. Then `a` goes in,
+        and `b` merges `next` with the number that `a` got."""
+        for own, inside in ((False, True), (True, False)):
+            with self.subTest(own_change=own):
+                w = self.world()
+                a = w.branch("a", {"src/contract.rs": lambda t: t.replace("0.72.0", mq.OPEN), "docs/a.md": mq.OPEN})
+                # It changes the contract's file elsewhere, so that the merge differs from both.
+                other = w.branch("other", {"src/contract.rs": lambda t: t + "// other\n"})
+                w.run()
+                w.git("checkout", "-q", "--detach", a); w.git("merge", "-q", "--no-ff", "-m", "other", other)
+                self.assertIn(mq.OPEN, w.read("src/contract.rs"))
+                w.write({"src/b.rs": "b", **({"src/contract.rs": w.read("src/contract.rs").replace("enum Op {\n", "enum Op {\n    B,\n")} if own else {})})
+                w.git("commit", "-qm", "b")
+                w.git("fetch", "-q", "origin")
+                subprocess.run(["git", "merge", "-q", "--no-commit", "origin/next"], cwd=w.work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                settled = w.next("src/contract.rs") + "\n"
+                w.write({"src/contract.rs": settled.replace("enum Op {\n", "enum Op {\n    B,\n") if own else settled, "docs/a.md": w.next("docs/a.md")})
+                w.git("commit", "-qm", "next"); w.git("push", "-q", "origin", "HEAD:refs/heads/b")
+                mq.ready(w.repo, "b", w.git("rev-parse", "HEAD"), "next")
+                w.run()
+                self.assertEqual("src/b.rs" in w.names(), inside, w.said)
+                if not inside:
+                    self.said(w, "LEFT OUT: b at", f"put {mq.OPEN} back")
+                self.assertIn('"0.73.0"', w.next("src/contract.rs"))
+
     def test_what_is_new_stays_unreleased_after_a_release(self):
         w = self.world()
         w.branch("late", {"CHANGELOG.md": lambda t: t.replace("## Unreleased\n\n", "## Unreleased\n\n- Late.\n")})

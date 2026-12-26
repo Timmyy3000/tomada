@@ -318,7 +318,10 @@ class Repo:
         if theirs != OPEN:
             # Also when nothing else is left of the change: the number alone can have been it.
             earlier = self.git("rev-list", "--full-history", f"{onto}..{mark.commit}", "--", CONTRACT).split()
-            if any(of(self.at(c, CONTRACT)) == OPEN for c in earlier):
+            left_open = lambda c: of(self.at(c, CONTRACT)) == OPEN
+            # A branch on top of another one has that one's open number in its commits, which is given by now. Without a change
+            # of its own to the contract, only a commit that brought one in counts.
+            if any(left_open(c) and (changed or not any(map(left_open, self.git("rev-parse", f"{c}^@").split()))) for c in earlier):
                 raise Clash(f"it had {OPEN} for the contract's number, which is {theirs} now: put {OPEN} back, as the queue gives the number. If it doesn't change the contract any more, make it a new branch without those commits")
             if changed:
                 self.notes.append(f"{mark.branch} changes {CONTRACT} and leaves the contract's number")
