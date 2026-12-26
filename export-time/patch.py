@@ -73,7 +73,7 @@ if "yuv_pass" in s:
     s = sub(s, "|to: &wgpu::Texture, bytes: &[u8], row: u32| queue.write_texture(", "|to: &wgpu::Texture, bytes: &[u8], row: u32| if stand_in().is_none() { queue.write_texture(")
     s = sub(s, "layout(row, to.height()), to.size());", "layout(row, to.height()), to.size()) };")
     # It is quick, though the card behind it is a processor.
-    s = sub(s, "yuv_pass::trial(&self.card, timed)", "yuv_pass::trial(&self.card, timed && stand_in().is_none())")
+    s = sub(s, "yuv_pass::trial(&self.card, timed", "yuv_pass::trial(&self.card, timed && stand_in().is_none()")
 else:
     upload = "queue.write_texture(whole(&src), &img.data,"
     assert s.count(upload) == 2, s.count(upload)
