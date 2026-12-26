@@ -23,6 +23,7 @@ import { CaptionLane, CC_LANE } from "./CaptionLane";
 import { KeyLanes, keyLanesHeight } from "../keyframes/KeyLanes";
 import { inView, useViewport } from "./viewport";
 import { assetOf } from "../../domain/clips";
+import { movedMoments } from "../../domain/moments";
 import { LayerRows, usualRow, useLayerRows } from "./LayerRows";
 import { FEW_SOUNDS } from "../mixer/levels";
 import { MasterStrip, MixerBar, stillLoud, type Loud } from "../mixer/Mixer";
@@ -213,7 +214,7 @@ function TimelineBody({ project }: { project: Project }) {
 
   /* Edits, keys and the pointer: each in its own file */
 
-  const { range, setRange, pickDrag, setPickDrag, onRulerPointerDown, onPlayheadPointerDown } = useRulerDrag(api, fps, frameAtClient, setDrag);
+  const { range, setRange, pickDrag, setPickDrag, onRulerPointerDown, onPlayheadPointerDown } = useRulerDrag(api, fps, frameAtClient, setDrag, ctx);
   const { onGain } = useTimelineCommands(api, rootRef, ctx, range, setRange);
   const onPart = usePartDrag(api, { ctx, scaleRef, setDrag });
   const { pickClip, onClipPointerDown, onTrimPointerDown } = useClipDrag(api, { ctx, frameAtClient, scaleRef, setDrag, onPart });
@@ -435,6 +436,7 @@ function TimelineBody({ project }: { project: Project }) {
     },
   };
   const partBy = drag?.kind === "part" ? { path: drag.path, by: drag.by } : null;
+  const layersBy = drag?.kind === "moments" ? { on: drag.ids, by: drag.by } : partBy;
   const opened = folded ? undefined : partNamed(seq, openedPart);
   const assets = useMemo(() => new Map(project.media.map((m) => [m.id, m])), [project.media]);
 
@@ -468,7 +470,7 @@ function TimelineBody({ project }: { project: Project }) {
             empty={empty}
             liveRange={liveRange}
             marking={drag?.kind === "range"}
-            moments={seq.moments}
+            moments={drag?.kind === "moments" ? movedMoments(seq.moments ?? [], drag.ids, drag.at) : seq.moments}
             onRulerPointerDown={onRulerPointerDown}
             onPlayheadPointerDown={onPlayheadPointerDown}
           >
@@ -496,8 +498,8 @@ function TimelineBody({ project }: { project: Project }) {
           {opened && <span className={partStyles.area} style={{ left: heads + timeToX(opened.start, ppf), width: timeToX(opened.end - opened.start, ppf), top: partsTop, height: lastRowBottom - partsTop }} aria-hidden />}
           <PartHandsContext value={partHands}>
             {ccLane && !folded && <CaptionLane seq={seq} top={ccTop} ppf={ppf} width={scale.contentWidth} headerWidth={heads} by={partBy} />}
-            {!empty && !folded && <LayerRows of={layerRows.over} top={layersTop} ppf={ppf} width={scale.contentWidth} headerWidth={heads} fps={fps} view={view} by={partBy} />}
-            {!empty && layersBelow.map((b) => <LayerRows key={b.track} of={layerRows.below.get(b.track)!} top={b.top} ppf={ppf} width={scale.contentWidth} headerWidth={heads} fps={fps} view={view} by={partBy} />)}
+            {!empty && !folded && <LayerRows of={layerRows.over} top={layersTop} ppf={ppf} width={scale.contentWidth} headerWidth={heads} fps={fps} view={view} by={layersBy} />}
+            {!empty && layersBelow.map((b) => <LayerRows key={b.track} of={layerRows.below.get(b.track)!} top={b.top} ppf={ppf} width={scale.contentWidth} headerWidth={heads} fps={fps} view={view} by={layersBy} />)}
           </PartHandsContext>
           {!empty && tracks.map((t, i) => {
             const h = rowHeight(t);

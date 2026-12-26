@@ -639,3 +639,15 @@ fn another_take_in_the_same_clip_takes_everything_along() {
     assert!(f.moment("boom").lost && notes.iter().any(|n| n.contains("\"boom\" is lost")), "{notes:?}");
     f.replays();
 }
+
+#[test]
+fn a_change_of_moments_alone_is_told_to_who_watches() {
+    let mut f = Film::explosion("told");
+    let made = f.head;
+    f.edit(json!([{ "op": "set_moment", "id": "free", "at": "1/2" }]));
+    let at = f.head;
+    f.edit(json!([{ "op": "set_moment", "id": "free", "clip": "voice", "edge": "start" }]));
+    for (from, to) in [(made, at), (at, f.head)] {
+        assert_eq!(f.ws.timeline_diff(P, from, to).unwrap().sections, ["moments"]);
+    }
+}
