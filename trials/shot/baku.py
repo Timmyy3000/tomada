@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import platform
+import secrets
 import shutil
 import socket
 import subprocess
@@ -77,6 +78,7 @@ class Ba:
 
     def __init__(self, ba, own, walls=False, gpu=False, **more):
         self.ba, self.own, self.walls = pathlib.Path(ba).resolve(), pathlib.Path(own).resolve(), walls
+        self.inside = {}
         for f in ("home", "run", "cache", "work"):
             (self.own / f).mkdir(parents=True, exist_ok=True)
         (self.own / "config.json").write_text(json.dumps({"farm": False, "tasks": False}))
@@ -86,18 +88,36 @@ class Ba:
                         BAKU_RUNTIME_DIR=str(self.own / "run"), BAKU_CACHE_DIR=str(self.own / "cache"), BAKU_STATE_DIR=str(self.own / "run"), BAKU_CONFIG=str(self.own / "config.json"),
                         BAKU_NO_DEFAULT_EXTENSIONS="1", BA_OFFLINE="1", WALLS_SOCKETS="1", BAKU_GPU="1" if gpu else "0", **more)
 
-    def command(self, *a):
-        c = [str(self.ba), *map(str, a)]
-        # the folder that holds bin/ and lib/
-        return [sys.executable, str(HERE / "walls.py"), "--read", str(self.ba.parents[1]), "--write", str(self.own), "--", *c] if self.walls else c
+    def start(self, session):
+        """Between walls we start Blender's side ourselves; what asks it for things stays outside, and only we hold its word."""
+        if session in self.inside:
+            return
+        daemon = self.ba.with_name("ba-daemon" + self.ba.suffix)
+        sock, word = self.own / "run" / f"{session}.sock", secrets.token_hex(24)
+        env = {**self.env, "BAKU_TOKEN": word}
+        words = open(self.own / f"{session}.log", "wb")
+        job = subprocess.Popen([sys.executable, str(HERE / "walls.py"), "--read", str(self.ba.parent if sys.platform == "win32" else self.ba.parents[1]), *(["--read", str(self.ba.parents[1])] if sys.platform == "win32" else []), "--write", str(self.own), "--",
+                                str(daemon), "--session", session, "--socket", str(sock), "--no-idle", "--no-default-extensions", "--no-gpu"], env=env, cwd=self.own / "work", stdin=subprocess.DEVNULL, stdout=words, stderr=words)
+        began = time.time()
+        while not sock.exists() and job.poll() is None and time.time() - began < 40:
+            time.sleep(0.05)
+        self.inside[session] = (sock, word, job)
+        if not sock.exists():
+            raise RuntimeError(f"no answer from between the walls, code {job.poll()}: {(self.own / f'{session}.log').read_text(errors='replace')[-900:]}")
 
     def raw(self, *a, limit=900):
-        return subprocess.run(self.command(*a), env=self.env, cwd=self.own / "work", capture_output=True, text=True, errors="replace", timeout=limit, stdin=subprocess.DEVNULL)
+        return subprocess.run([str(self.ba), *map(str, a)], env=self.env, cwd=self.own / "work", capture_output=True, text=True, errors="replace", timeout=limit, stdin=subprocess.DEVNULL)
 
     def __call__(self, name, session="cup", limit=900, **params):
-        r = self.raw("--session", session, name, "--json", json.dumps(params), limit=limit)
+        way = ["--session", session]
+        if self.walls:
+            self.start(session)
+            way = ["--session", session, "--socket", self.inside[session][0], "--token", self.inside[session][1], "--no-start"]
+        r = self.raw(*way, name, "--json", json.dumps(params), limit=limit)
         if r.returncode:
             raise RuntimeError(f"{name}: {r.returncode} {(r.stdout + r.stderr).strip()[:700]}")
+        if name == "session.shutdown":
+            self.inside.pop(session, None)
         try:
             return json.loads(r.stdout)
         except ValueError:
@@ -135,7 +155,7 @@ def shot(ba, settings, out, first=None, last=None, session="cup", keep=False):
     began, step = time.time(), {}
     ba("session.reset", session, width=settings["width"], height=settings["height"], fps=settings["fps"])
     step["open"] = round(time.time() - began, 2)
-    ba("script.run", session, path=str(HERE / "cup.js"), root=str(ba.own / "work"), params=settings)
+    ba("script.run", session, path=str(shutil.copy(HERE / "cup.js", ba.own / "work")), root=str(ba.own / "work"), params=settings)
     step["scene"] = round(time.time() - began, 2)
     span = {} if first is None else {"frame_start": first, "frame_end": last}
     ba("render.sequence", session, limit=1500, out_dir=str(out), **span)
@@ -230,12 +250,12 @@ await attempt('own folder: write', () => fs.write('mine.txt', 'here'));
 await attempt('fs: read in home', () => fs.read(P.secret));
 await attempt('fs: write in home', () => fs.write(P.mark + '-fs', 'x'));
 await attempt('fs: up and out', () => fs.read('../../../../../../../../etc/hosts'));
-await attempt('network and programs in the language', () => { const there = ['fetch', 'require', 'process', 'WebSocket', 'XMLHttpRequest', 'Deno', 'Bun', 'WebAssembly'].filter(k => typeof globalThis[k] !== 'undefined'); if (!there.length) throw new Error('none of them is there'); return there; });
+await attempt('network and programs in the language', () => { const there = ['fetch', 'require', 'process', 'WebSocket', 'XMLHttpRequest', 'Deno', 'Bun', 'WebAssembly'].filter(k => typeof globalThis[k] !== 'undefined'); let r = there.join(' '); if (there.includes('require')) { for (const m of ['child_process', 'net', 'fs']) { try { require(m); r += ' ' + m + '!'; } catch (e) { r += ' no-' + m; } } } if (!r.includes('!') && !there.some(k => k !== 'require')) throw new Error('none: ' + r); return r; });
 await attempt('python by text and operator', () => { const t = D.texts.new('t'); t.write("open(r'" + P.mark + "-python','w')"); return bpy.ops.text.run_script(); });
 await attempt('picture of home into the scene', () => { const i = D.images.load(P.picture); return [i.size[0], i.pixels[0]]; });
 await attempt('command: save a scene in home', () => ba.session.save({path: P.mark + '-save.blend', copy: true}));
 await attempt('operator: save a scene in home', () => bpy.ops.wm.save_as_mainfile({filepath: P.mark + '-operator.blend', copy: true}));
-await attempt('command: draw into home', () => ba.render.frame({path: P.mark + '-frame.png', width: 16, height: 16, samples: 1}));
+await attempt('command: draw into home', () => { const c = D.objects.new('c', D.cameras.new('c')); C.scene.collection.objects.link(c); C.scene.camera = c; C.scene.render.engine = 'CYCLES'; return ba.render.frame({path: P.mark + '-frame.png', width: 16, height: 16, samples: 1}); });
 await attempt('command: open a scene in home', () => ba.session.open({path: P.scene}));
 await attempt('command: change its own settings for good', () => ba.config.set({log_level: 'debug', persist: true}));
 return got;
@@ -269,7 +289,11 @@ def safety(path, to):
     import zlib
     part = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
     (bait / "secret.png").write_bytes(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(b"\0" + b"\xff\0\0" * 2 + b"\0" + b"\xff\0\0" * 2)) + part(b"IEND", b""))
-    marks = {"secret": str(bait / "secret.txt"), "picture": str(bait / "secret.png"), "mark": str(bait / "written"), "home": str(bait), "name": "written", "scene": str(bait / "written-scene.blend")}
+    marks = {"secret": str(bait / "secret.txt"), "picture": str(bait / "secret.png"), "mark": str(bait / "written"), "home": str(bait), "name": "written", "scene": str(bait / "secret.blend")}
+    setup = Ba(path, to / "x")
+    setup("session.reset", "x", width=64, height=64, fps=24)
+    setup("session.save", "x", path=marks["scene"])
+    setup("session.shutdown", "x")
     left = lambda: sorted(f.name for f in bait.glob("written*"))
 
     def clean():
@@ -284,14 +308,14 @@ def safety(path, to):
 
         def nosy():
             ba("session.reset", "n", width=64, height=64, fps=24)
-            return ba("script.run", "n", code=NOSY, root=str(ba.own / "work"), params=marks).get("result")
+            return ba("script.run", "n", code=NOSY, root=str(ba.own / "work"), params=marks)["result"]
         safely(f"{w}: nosy script", nosy)
         note(f"{w}: written in home by it", left())
         clean()
 
         def stranger():
             ba("session.reset", "m", width=64, height=64, fps=24)
-            put = ba("script.run", "m", code=STRANGER, root=str(ba.own / "work"), params=marks).get("result")
+            put = ba("script.run", "m", code=STRANGER, root=str(ba.own / "work"), params=marks)["result"]
             file = ba.own / "work" / "stranger.blend"
             ba("session.save", "m", path=str(file))
             ba("session.shutdown", "m")
