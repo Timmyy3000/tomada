@@ -417,7 +417,8 @@ fn unpack(archive: &Path, library: &Path) -> Result<()> {
         .filter(|_| cfg!(windows))
         .map_or("tar".into(), |r| Path::new(&r).join("System32").join("tar.exe"));
     let mut c = std::process::Command::new(tar);
-    c.arg("-xf").arg(archive).arg("-C").arg(archive.parent().expect("an archive has a folder"));
+    // Files of the person, also where root unpacks them.
+    c.arg("--no-same-owner").arg("-xf").arg(archive).arg("-C").arg(archive.parent().expect("an archive has a folder"));
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
     crate::together::with_engine(&mut c);
