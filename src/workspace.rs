@@ -3653,9 +3653,9 @@ impl Workspace {
             let done = (next.get() - first) as usize;
             told.how.truncate(done);
             told.keys.truncate(done);
+            // What it has stored stays its own: the first part of the film.
             if let Some(cache) = self.cache.as_mut() {
                 cache.settle();
-                cache.release();
             }
             pass = self.frames_held(conn, state, library, next.get(), end, clean, true, these, &mut told, &mut in_turn);
             if pass.is_ok() {
@@ -4509,9 +4509,11 @@ impl Workspace {
         if files.is_empty() {
             return Ok(None);
         }
-        // The note that a card is being tried is kept beside the cache. Without one it is not tried: a
-        // driver that takes the engine down would do so at every export.
-        let marks = self.cache.as_ref().map(|cache| cache.dir().to_path_buf());
+        // The note that a card is being tried is kept for all of the person's projects, or else beside
+        // the cache. Where there is no place for one it is not tried: a driver that takes the engine
+        // down would do so at every export.
+        let own = crate::session::local().map(|dir| dir.join("cards")).filter(|dir| std::fs::create_dir_all(dir).is_ok());
+        let marks = own.or_else(|| self.cache.as_ref().map(|cache| cache.dir().to_path_buf()));
         if marks.is_none() && said != "1" {
             return Ok(None);
         }
@@ -6979,6 +6981,8 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
+        // A program that ends now has not crashed over a card.
+        crate::render::leaving();
         // Let a GPU still starting finish: a process that ends while the
         // driver is part-way through starting it can crash on the way out.
         if let Some(starting) = self.gpu_starting.take() {

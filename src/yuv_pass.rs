@@ -103,6 +103,9 @@ impl From<String> for Failed {
     }
 }
 
+/// No card takes this long for a few of them.
+const STUCK: Duration = Duration::from_millis(1500);
+
 /// Convert a trial frame of every kind on `adapter` and hold it against what
 /// the processor makes of it. The error says what differs. With `timed`, `false`
 /// when all is right but it takes longer than [`QUICK`].
@@ -176,19 +179,24 @@ fn try_out(adapter: &wgpu::Adapter, source: &str, timed: bool) -> Result<bool, F
     }
     if timed {
         let took = time(&device, &queue, &pipe);
+        // A driver that is stuck is reset by the system after a second or two, and the wait for it
+        // ends as if all were well: something small shows whether the card is still there.
+        queue.submit([]);
+        let _ = device.poll(wgpu::Maintain::Wait);
+        if let Some(words) = wrong.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            return Err(words.into());
+        }
+        let Some(took) = took else { return Err(Failed { words: "it was stuck".into(), lost: true }) };
         if took > QUICK {
             eprintln!("[tomada] FFmpeg makes the colours of videos: the graphics card takes {:.1} ms for a frame of 1080p", took.as_secs_f64() * 1000.0);
             return Ok(false);
-        }
-        if let Some(words) = wrong.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            return Err(words.into());
         }
     }
     Ok(true)
 }
 
-/// How long the card takes for a frame of 1080p of the most usual kind.
-fn time(device: &wgpu::Device, queue: &wgpu::Queue, pipe: &Pipe) -> Duration {
+/// How long the card takes for a frame of 1080p of the most usual kind. `None`: it was stuck.
+fn time(device: &wgpu::Device, queue: &wgpu::Queue, pipe: &Pipe) -> Option<Duration> {
     let shape = Shape::new(Kind::of("yuv420p", "bt709", false).expect("one of them"), 1920, 1080);
     let texture = |width, height, format, usage| {
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
@@ -210,13 +218,13 @@ fn time(device: &wgpu::Device, queue: &wgpu::Queue, pipe: &Pipe) -> Duration {
         (0..times).for_each(|_| pipe.draw(&mut enc, &bind, &out));
         queue.submit([enc.finish()]);
         let _ = device.poll(wgpu::Maintain::Wait);
-        begun.elapsed() / times
+        (begun.elapsed() < STUCK).then(|| begun.elapsed() / times)
     };
     // The first wakes the card up and fills its memory. When the next is far too slow, no more of it.
-    draw(1);
-    match draw(1) {
-        next if next > QUICK * 20 => next,
-        _ => (0..3).map(|_| draw(4)).min().expect("three of them"),
+    draw(1)?;
+    match draw(1)? {
+        next if next > QUICK * 20 => Some(next),
+        _ => Some(draw(4)?.min(draw(4)?).min(draw(4)?)),
     }
 }
 
@@ -260,7 +268,7 @@ impl Mark {
         let mut marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
         // Only one of ours.
         if let Some(at) = marks.iter().position(|m| *m == self.0) {
-            let _ = std::fs::remove_file(marks.swap_remove(at));
+            take_away(&marks.swap_remove(at));
         }
     }
 
@@ -273,8 +281,25 @@ impl Mark {
 /// The engine ends as it should: a trial still under way is no crash.
 pub fn leaving() {
     for mark in MARKS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
-        let _ = std::fs::remove_file(mark);
+        take_away(&mark);
     }
+}
+
+/// A scanner may hold a new file for a moment.
+fn take_away(mark: &Path) {
+    for _ in 0..10 {
+        match std::fs::remove_file(mark) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(20)),
+            _ => return,
+        }
+    }
+    eprintln!("[tomada] {} could not be deleted: until it is, the graphics card does not make the colours of videos", mark.display());
+}
+
+/// Names a card with its driver. On a Mac that comes with the system, and wgpu knows no version of it.
+fn name_of(adapter: &wgpu::Adapter, timed: bool) -> String {
+    let system = if cfg!(target_os = "macos") { std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").unwrap_or_default() } else { String::new() };
+    format!("{timed} {:?} {}", adapter.get_info(), system.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// Try `adapter` out on a thread of its own, once for each card in a process;
@@ -284,7 +309,7 @@ pub fn leaving() {
 /// [`Trial::passed`].
 pub fn trial(adapter: &wgpu::Adapter, timed: bool, marks: Option<&Path>) -> Trial {
     let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
-    let name = format!("{timed} {:?}", adapter.get_info());
+    let name = name_of(adapter, timed);
     if let Some(answer) = tried.get_or_insert_default().get(&name) {
         return Trial(answer.clone());
     }
@@ -378,7 +403,7 @@ mod tests {
         assert_eq!(there(), 0);
         TRIED.lock().unwrap().take();
         // Left by an engine that ended: the card is not touched, and the mark stays.
-        let left = Mark::leave(&folder, &format!("true {:?}", adapter.get_info())).unwrap();
+        let left = Mark::leave(&folder, &name_of(&adapter, true)).unwrap();
         left.lost();
         assert_eq!(trial(&adapter, true, Some(&folder)).passed(Duration::ZERO), Some(false));
         leaving();

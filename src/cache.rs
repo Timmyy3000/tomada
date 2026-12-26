@@ -13,7 +13,7 @@
 //! first. Writes are a new file renamed into place, so a reader never sees
 //! half an entry and two processes may share one directory.
 
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use sha2::{Digest, Sha256};
 
@@ -54,6 +54,10 @@ const PEAKS_EXTENSION: &str = "peaks";
 const LOW_WATER: (u64, u64) = (9, 10);
 /// When the frames of one render fill the cache, one in so many is still made an entry of, to see how large they are now.
 const TRY_ONE_IN: u32 = 16;
+/// One goes in for the largest when it is smaller than this part of it.
+const SMALLER: (u64, u64) = (4, 5);
+/// And the directory is read again at most this often.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// A temporary file this old was left by a process that died.
 const STALE_TMP: Duration = Duration::from_secs(600);
 
@@ -101,14 +105,15 @@ pub struct FrameCache {
     known: HashMap<Key, u64>,
     bytes: u64,
     /// Entries the render in progress plans to read, or has stored. They are not evicted.
-    claimed: HashSet<Key>,
+    claimed: HashMap<Key, u64>,
     /// The bytes of those.
     own: u64,
     /// Those it has stored, the largest first.
     drawn: BinaryHeap<(u64, Key)>,
-    drawn_bytes: u64,
     /// Set while its frames fill the cache: how many have been passed by since one was tried.
     full: Option<u32>,
+    /// When the directory was last read because they do. Another engine may have made room.
+    looked: Option<Instant>,
     /// How many of the entries, and of the bytes, are decoded sound.
     sound: (u64, u64),
     /// Whether the directory has been read, so `bytes` is its whole size.
@@ -256,7 +261,7 @@ impl FrameCache {
         // The directory is not read here: opening costs the same however full
         // it is. It is read, and brought under its limit, before the first
         // entry is stored and whenever its size is asked for.
-        Ok(FrameCache { dir, max_bytes, known: HashMap::new(), bytes: 0, claimed: HashSet::new(), own: 0, drawn: BinaryHeap::new(), drawn_bytes: 0, full: None, sound: (0, 0), read: false, session: Session::default(), last: None, later: None })
+        Ok(FrameCache { dir, max_bytes, known: HashMap::new(), bytes: 0, claimed: HashMap::new(), own: 0, looked: None, drawn: BinaryHeap::new(), full: None, sound: (0, 0), read: false, session: Session::default(), last: None, later: None })
     }
 
     pub fn dir(&self) -> &Path {
@@ -309,7 +314,7 @@ impl FrameCache {
                 }
                 false
             };
-            found.retain(|(key, path, size, _)| total <= floor || new == Some(key) || self.claimed.contains(key) || remove(&mut total, path, *size));
+            found.retain(|(key, path, size, _)| total <= floor || new == Some(key) || self.claimed.contains_key(key) || remove(&mut total, path, *size));
             found.retain(|(key, path, size, _)| total <= self.max_bytes || new != Some(key) || remove(&mut total, path, *size));
         }
         self.read = true;
@@ -317,6 +322,10 @@ impl FrameCache {
         self.bytes = found.iter().map(|f| f.2).sum();
         let sound = || found.iter().filter(|f| f.1.extension().is_some_and(|e| e == SOUND_EXTENSION));
         self.sound = (sound().count() as u64, sound().map(|f| f.2).sum());
+        // What another engine took away is no longer this render's.
+        self.claimed.retain(|key, _| self.known.contains_key(key));
+        self.own = self.claimed.values().sum();
+        self.drawn.retain(|(_, key)| self.claimed.contains_key(key));
     }
 
     fn on_its_way(&self, key: &Key) -> Option<&Arc<Vec<u8>>> {
@@ -348,9 +357,9 @@ impl FrameCache {
         let found = self.has(key);
         if found {
             self.touch(key);
-            if self.claimed.insert(*key) {
-                self.own += self.known.get(key).copied().unwrap_or(0);
-            }
+            let size = self.known.get(key).copied().unwrap_or(0);
+            self.own += size;
+            self.own -= self.claimed.insert(*key, size).unwrap_or(0);
         }
         found
     }
@@ -359,7 +368,7 @@ impl FrameCache {
     pub fn release(&mut self) {
         self.claimed.clear();
         self.drawn.clear();
-        (self.own, self.drawn_bytes, self.full) = (0, 0, None);
+        (self.own, self.full, self.looked) = (0, None, None);
     }
 
     /// Whether the render in progress may keep `size` bytes more. What it has kept is not given up
@@ -367,13 +376,18 @@ impl FrameCache {
     /// clearly smaller frames the largest go, so that more are kept.
     fn room(&mut self, size: u64) -> bool {
         while self.own + size > self.max_bytes {
-            let Some((largest, key)) = self.drawn.peek().copied() else { return false };
-            // Two for one, or less than seven tenths of what they are on average.
-            if size * 2 > largest && size * self.drawn.len() as u64 * 10 >= self.drawn_bytes * 7 {
-                return false;
+            let smaller = |largest: u64| size * SMALLER.1 < largest * SMALLER.0;
+            match self.drawn.peek().copied() {
+                Some((largest, key)) if smaller(largest) => {
+                    self.forget(&key);
+                    self.session.evicted += 1;
+                }
+                _ if self.looked.is_none_or(|at| at.elapsed() >= LOOK_AGAIN) => {
+                    self.evict(None);
+                    self.looked = Some(Instant::now());
+                }
+                _ => return false,
             }
-            self.forget(&key);
-            self.session.evicted += 1;
         }
         true
     }
@@ -386,13 +400,9 @@ impl FrameCache {
         remove(&self.path(key));
         let size = self.known.remove(key).unwrap_or(0);
         self.bytes -= size.min(self.bytes);
-        if self.claimed.remove(key) {
-            self.own -= size.min(self.own);
-            let drawn = self.drawn.len();
+        if let Some(size) = self.claimed.remove(key) {
+            self.own -= size;
             self.drawn.retain(|(_, k)| k != key);
-            if self.drawn.len() < drawn {
-                self.drawn_bytes -= size.min(self.drawn_bytes);
-            }
         }
     }
 
@@ -504,7 +514,7 @@ impl FrameCache {
     fn place(&mut self, (key, entry): (Key, Option<(PathBuf, u64)>)) {
         if let Some((tmp, size)) = entry {
             // One that is there already is replaced.
-            if self.claimed.contains(&key) {
+            if self.claimed.contains_key(&key) {
                 self.forget(&key);
             }
             let room = size <= self.max_bytes && self.room(size);
@@ -514,9 +524,9 @@ impl FrameCache {
             } else {
                 self.stored(&key, size);
                 if self.known.contains_key(&key) {
-                    self.claimed.insert(key);
+                    self.claimed.insert(key, size);
                     self.drawn.push((size, key));
-                    (self.own, self.drawn_bytes) = (self.own + size, self.drawn_bytes + size);
+                    self.own += size;
                 }
             }
         }
@@ -931,7 +941,23 @@ mod tests {
         let own = cache.own;
         let one_of = (130..230u8).find(|n| cache.has(&key(*n))).unwrap();
         cache.purge(&key(one_of));
-        assert!(cache.own < own && cache.drawn.iter().map(|d| d.0).sum::<u64>() == cache.drawn_bytes && cache.own == cache.drawn_bytes);
+        let adds_up = |cache: &FrameCache| cache.own == cache.claimed.values().sum::<u64>() && cache.own == cache.drawn.iter().map(|d| d.0).sum::<u64>();
+        assert!(cache.own < own && adds_up(&cache));
+        // Another engine empties the folder: there is room again, and it is used.
+        cache.release();
+        (0..40u8).for_each(|n| store(&mut cache, n, &noise(n)));
+        FrameCache::open(&root.join("a"), limit).unwrap().clear();
+        cache.looked = None;
+        (40..100u8).for_each(|n| store(&mut cache, n, &noise(n)));
+        assert_eq!(kept(&mut cache, 40..100), 20);
+        assert!(adds_up(&cache) && cache.status().bytes <= limit);
+        // Many on their way at once come to the same.
+        cache.clear();
+        cache.release();
+        (0..200u8).for_each(|n| cache.put_later(&key(n), 32, 16, &noise(n)));
+        cache.settle();
+        assert_eq!(kept(&mut cache, 0..200), 20);
+        assert!(kept(&mut cache, 0..20) == 20 && adds_up(&cache));
         let _ = fs::remove_dir_all(&root);
     }
 
