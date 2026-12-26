@@ -82,6 +82,11 @@
 .problem { margin: var(--space-8) 0 0; color: var(--color-error); }
 
 /* Agent */
+.setUp { display: flex; align-items: center; justify-content: space-between; gap: var(--space-16); padding: 14px var(--space-16); border-radius: var(--radius-popover); background: var(--color-field); --control-fill: var(--color-raised); }
+.setUp p { margin: 0; color: var(--color-text); }
+/* It works: the way to the setup steps back. */
+.setUp[data-quiet] { padding: 0; background: none; --control-fill: var(--color-field); }
+.setUp[data-quiet] p { color: var(--color-text-dim); }
 .providers { margin: 0; padding: 0; list-style: none; }
 .provider { display: flex; align-items: center; gap: 14px; min-height: 76px; border-top: 1px solid var(--color-rule); }
 .mark { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 11px; background: var(--color-field); color: var(--color-text); }
@@ -102,12 +107,13 @@
 .aboutText { flex: 1; min-width: 0; }
 .look { margin: 0; color: var(--color-text-dim); }
 /* A newer version: what it is, and the way to it. */
-.release { display: flex; align-items: center; gap: var(--space-16); padding: 14px var(--space-16); border-radius: var(--radius-popover); background: var(--color-field); }
+.release { --control-fill: var(--color-hover); display: flex; align-items: center; gap: var(--space-16); padding: 14px var(--space-16); border-radius: var(--radius-popover); background: var(--color-field); }
 .release > div { flex: 1; min-width: 0; }
 .release h3 { margin: 0 0 2px; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); }
 .release p { margin: 0; color: var(--color-text-muted); }
 .release button { flex: none; }
 /* An update on its way: what it does now, and what the person can do. */
+.way:focus { outline: none; }
 .way { display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-8); max-width: 300px; }
 .way p { text-align: right; }
 .acts { display: flex; gap: var(--space-8); }

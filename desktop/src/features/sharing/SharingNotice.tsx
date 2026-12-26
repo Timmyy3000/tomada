@@ -59,6 +59,7 @@ export function SharingNotice() {
     // This is gone then: the keyboard goes on with Home's first button.
     setTimeout(() => document.querySelector<HTMLElement>("main button")?.focus());
   };
+  if (client.unsupported("sharing") !== null) return null;
   return (
     <>
       <p className="visually-hidden" role="status">

@@ -13,9 +13,9 @@ import { useProjectForm } from "../home/ProjectSettingsDialog";
 // Nightly while Tomada is in alpha, as tauri.release.conf.json packs it. The first Stable takes icons/128x128.png.
 import appIcon from "../../../src-tauri/icons/nightly/128x128.png";
 import { version } from "../../../package.json";
-import { useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type Theme } from "../../state/store";
+import { chatWorks, useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type Theme } from "../../state/store";
 import { PROVIDER_LABEL } from "../../adapter/agent";
-import { isTauri, openLogFolder, openReleasePage, setVideoSetting, videoSetting } from "../../adapter/host/host";
+import { isTauri, openDownload, openLogFolder, openReleasePage, setVideoSetting, videoSetting } from "../../adapter/host/host";
 import { setLivePreview, useLivePreviewOn } from "../../live/setting";
 import { useResolvedDark, useSwitchTheme } from "../../app/themeTransition";
 import { REFERENCE_TABS, referenceRows, spacedKey, type ReferenceTab, type Shortcut } from "../shortcuts/shortcuts";
@@ -23,8 +23,9 @@ import { relativeDay } from "../home/homeLogic";
 import { Monitoring } from "./Monitoring";
 import { PALETTES, SWATCHES, TILES } from "./palettes";
 import { openChatSetup } from "../chat-setup/store";
-import { dropUpdate, install, learnPossible, look, setAuto, update, useDailyLook, useNewer, useUpdates } from "./updates";
 import { Privacy } from "./Privacy";
+import { look, setAuto, useDailyLook, useNewer, useShown, useUpdates } from "./updates";
+import { keepFocus, Updating } from "./Updating";
 import styles from "./SettingsDialog.module.css";
 
 /** Ctrl+, (Cmd+, on a Mac) opens Settings, unless another dialog is open. */
@@ -77,6 +78,10 @@ export function SettingsDialog({ page, onPage, onClose }: { page: SettingsPage; 
     },
     onClose,
   });
+  // Saved only by its own button, and About is a page of the same dialog.
+  const unsaved = useRef(false);
+  unsaved.current = !!project && form.dirty;
+  useEffect(() => api.getState().holdForm(() => (unsaved.current ? "What you typed under Project isn’t saved yet. A restart clears it." : null)), [api]);
   const newer = useNewer();
   // Only the installed app can ask Windows, and only Windows is asked so far.
   const known = PAGES.filter((p) => (p.id === "monitoring" ? isNativeWindows() : p.id !== "privacy" || api.getState().unsupported("sharing") === null));
@@ -238,68 +243,11 @@ function LookButton() {
   );
 }
 
-const TROUBLE = {
-  offline: "The download broke off. Nothing was changed. Try again when you’re online.",
-  missing: "This version can’t be installed from here. Get it from the download page.",
-  wrong: "The download isn’t the file we made, so Tomada threw it away. Nothing was changed. Try again, or get it from the download page.",
-};
-
-/** A newer version, all the way: downloaded, checked, and installed once nothing is under way. */
-function Updating({ version }: { version: string }) {
-  const step = useUpdates((s) => s.step);
-  const api = useEditorApi();
-  // Said again when an export, an agent's turn or a save begins or ends.
-  const waits = useEditor((s) => s.busyWith());
-  if (step?.at === "loading")
-    return (
-      <>
-        <p role="status">Downloading, {step.percent}%</p>
-        <progress className={styles.progress} aria-label={`Downloading Tomada ${version}`} max={100} value={step.percent} />
-        <Button onClick={dropUpdate}>Stop</Button>
-      </>
-    );
-  if (step?.at === "ready" || step?.at === "installing")
-    return (
-      <>
-        <p role="status">
-          {step.at === "installing"
-            ? "Closing Tomada to install it…"
-            : step.refused
-              ? "Windows didn’t let Tomada install it. That can be Smart App Control, or a rule on this PC, because Tomada isn’t signed yet. Nothing was changed. You can keep using this version."
-              : waits
-                ? `Ready to install. ${waits}`
-                : "Ready to install. Tomada closes, installs it and opens again. Your projects and settings stay."}
-        </p>
-        <div className={styles.acts}>
-          <Button variant="primary" disabled={step.at === "installing" || !!waits} onClick={() => void install(() => api.getState().settle(), () => api.getState().busyWith())}>
-            {step.at === "ready" && step.refused ? "Try again" : "Install and restart"}
-          </Button>
-          <Button disabled={step.at === "installing"} onClick={dropUpdate}>
-            Not now
-          </Button>
-        </div>
-      </>
-    );
-  return (
-    <>
-      {step?.at === "failed" && (
-        <p role="alert" className={styles.problem}>
-          {TROUBLE[step.why]}
-        </p>
-      )}
-      <Button variant="primary" onClick={() => void update(version)}>
-        {step ? "Try again" : "Update"}
-      </Button>
-    </>
-  );
-}
-
 /** The newer version that is out, and whether Tomada looks for one by itself. */
 function NewVersion() {
-  const newer = useNewer();
-  const { possible, step, before } = useUpdates();
-  useEffect(() => void learnPossible(), []);
-  const page = (version: string) => void openReleasePage(version).then(() => setProblem(null), (e: Error) => setProblem(e.message));
+  const newer = useShown();
+  const before = useUpdates((s) => s.before);
+  const open = (asked: Promise<void>) => void asked.then(() => setProblem(null), (e: Error) => setProblem(e.message));
   const auto = useUpdates((s) => s.auto);
   const [problem, setProblem] = useState<string | null>(null);
   return (
@@ -309,19 +257,19 @@ function NewVersion() {
           <div>
             <h3>Tomada {newer.version}</h3>
             {newer.says && <p className="selectable">{newer.says}</p>}
+            <p>
+              <button type="button" className={styles.back} onClick={() => open(openReleasePage(newer.version))}>
+                What’s new
+              </button>
+            </p>
             {problem && (
               <p role="alert" className={styles.problem}>
                 {problem}
               </p>
             )}
           </div>
-          <div className={styles.way}>
-            {possible && <Updating version={newer.version} />}
-            {(!possible || step?.at === "failed" || (step?.at === "ready" && step.refused)) && (
-              <Button variant={possible ? "secondary" : "primary"} onClick={() => page(newer.version)}>
-                Open download page
-              </Button>
-            )}
+          <div className={styles.way} data-update="" data-update-card="" tabIndex={-1} onClick={keepFocus}>
+            <Updating version={newer.version} />
           </div>
         </section>
       )}
@@ -331,9 +279,9 @@ function NewVersion() {
           <Switch label="Look for a new version once a day" checked={auto} onChange={setAuto} />
         </div>
         <p className={styles.help}>Tomada asks GitHub which versions there are, and sends nothing about you or your projects. It never downloads or installs anything by itself.</p>
-        {possible && before && (
+        {before && (
           <p className={styles.help}>
-            Trouble with this version? <button type="button" className={styles.back} onClick={() => page(before)}>Get {before}</button> and install it over this one. A project you changed in this version may not open in {before}.
+            Trouble with this version? <button type="button" className={styles.back} onClick={() => open(openDownload(before))}>Download {before}</button> and install it over this one. A project you changed in this version may not open in {before}.
           </p>
         )}
       </section>
@@ -461,6 +409,7 @@ const PROVIDERS: AgentProviderId[] = ["claude", "codex"];
 /**
  * Settings > Providers (24B, C, M): Tomada uses the providers installed and signed in on this PC, never a key of its
  * own, and never opens a login itself (decision 0041): the setup says how. Connecting only lets Tomada use one; disconnecting leaves its CLI signed in.
+ * The way to that setup is always at the top, the one button for it: for the first time, for the other one, and to sign in again.
  */
 function Providers() {
   const installed = useEditor((s) => s.connection?.installed);
@@ -477,8 +426,23 @@ function Providers() {
     window.addEventListener("focus", look);
     return () => window.removeEventListener("focus", look);
   }, [api]);
+  const working = { claude: useEditor((s) => chatWorks(s, "claude")), codex: useEditor((s) => chatWorks(s, "codex")) };
+  const works = PROVIDERS.filter((id) => working[id]);
+  const other = PROVIDERS.find((id) => !works.includes(id));
   return (
     <>
+      <section className={styles.setUp} data-quiet={works.length > 0 || undefined} aria-label="Setup">
+        <p>
+          {works.length === 0
+            ? "Say what to change in your film, and the chat does it. Tomada shows you how to set it up, step by step."
+            : other
+              ? `Add ${PROVIDER_LABEL[other]}, or sign in with another account.`
+              : "Sign in again, or with another account."}
+        </p>
+        <Button variant={works.length ? "secondary" : "primary"} onClick={() => openChatSetup()}>
+          Set up the chat
+        </Button>
+      </section>
       <ul className={styles.providers}>
         {PROVIDERS.map((id) => {
           const label = PROVIDER_LABEL[id];
@@ -499,11 +463,7 @@ function Providers() {
                   {status}
                 </span>
               </span>
-              {looking ? null : missing ? (
-                <Button aria-label={`Set up ${label}`} onClick={() => openChatSetup({ provider: id })}>
-                  Set up
-                </Button>
-              ) : !connected ? (
+              {looking || missing ? null : !connected ? (
                 <Button aria-label={`Connect ${label}`} onClick={() => setConnected(id, true)}>
                   Connect
                 </Button>

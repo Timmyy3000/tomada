@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { Bug, CircleQuestionMark, ExternalLink, Keyboard, MessageSquare } from "lucide-react";
 import { onHelpMenu, openPage } from "../../adapter/host/host";
-import { IconButton } from "../../components/Button";
+import { Button } from "../../components/Button";
 import { Menu, MenuItem, MenuSeparator } from "../../components/Menu";
 import { Popover } from "../../components/Popover";
 import { useEditorApi } from "../../state/store";
 import { openChatSetup } from "../chat-setup/store";
+import styles from "./HelpMenu.module.css";
 
 /** What Help offers, on Home and in the project's menu. A Mac has it in the menu bar too (src-tauri/src/mac.rs). */
 export function useHelp() {
@@ -38,9 +39,10 @@ export function HelpMenu() {
       align="end"
       placement="below"
       trigger={
-        <IconButton label="Help" data-popover-trigger="" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <Button variant="quiet" className={styles.help} aria-label="Help" title="Help" data-popover-trigger="" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
           <CircleQuestionMark size={18} aria-hidden />
-        </IconButton>
+          <span>Help</span>
+        </Button>
       }
     >
       <Menu label="Help">

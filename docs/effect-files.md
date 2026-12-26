@@ -183,7 +183,7 @@ A generator draws from nothing: sparks, light, a moving background. It takes no 
 | `glow` | Light round words and graphics, or from the bright parts of footage. `radius`, `strength`, `tint`, and `threshold`: 0 lets all of it glow, about 0.6 only highlights. |
 | `soft_shadow` | A shadow behind words and graphics, and behind a clip that is smaller than the frame. `radius`, `offset` with `x` and `y`, `opacity` and `color`; in white, with no offset, a light edge round dark words. |
 | `green_screen` | Makes a green or blue screen see-through. `key` is the screen's colour beside the subject, taken from a frame; `tolerance` and `softness` say how much goes and how gradually; `spill` takes the screen's light off the subject. With `view` at `matte`, what stays is white. |
-| `sparks` | A generator: one burst from the point `at`, in fractions of the picture, when its layer begins. `color`, `count`, `speed`, `direction` and `spread`, `gravity`, `life`, `thickness`. |
+| `sparks` | A generator: one burst from the point `at`, in fractions of the picture, when its layer begins. `color`, `count`, `speed`, `direction` and `spread`, `gravity`, `life`, `thickness`, and `heat`, how white they are at first: at 0 they have their own colour throughout. |
 | `grade` | One look for a film: a colour each for `shadows`, `midtones` and `highlights`, where grey changes nothing, and a level each. On a group it is over everything in it. |
 | `block_wipe` | A transition: the next picture opens through a grid of blocks. `blocks` across the frame, `direction` (`right`, `left`, `down`, `up`, `outward`), `scatter` for how far from in order, and `overlap` for how long each takes. |
 

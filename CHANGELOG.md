@@ -13,6 +13,17 @@
 - The chat's setup says what the last words of the installers mean, and when to close the old window.
 - **Export** says where the file really goes, such as **Documents > Tomada > exports**.
 
+## 0.8.1 (26 December 2026)
+
+Later versions come with one press.
+
+- Press **Update** at the top when a newer Tomada is out. On Windows, Tomada downloads it, checks that we made it, installs it and opens again with your project. It waits for an export, your agent or files being added, and asks first if you go on working. On a Mac, and where an update didn't work, your browser downloads the file and Tomada says what to do next. See [updates](docs/updates.md).
+- Put an update off for a week with the **x** beside it.
+- Find the chat's setup at the top of **Settings > Chat**, also when the chat works already: to add Claude or Codex, or to sign in with another account.
+- **Help** at Home says its name.
+
+**You install 0.8.1 itself by hand,** because 0.8.0 and older can't update themselves. The version after it is the first that comes with one press.
+
 ## 0.8.0 (26 December 2026)
 
 Tomada helps you get started, and your agent can zoom in on what you point at.

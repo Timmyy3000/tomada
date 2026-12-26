@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { Gear, useGearLabel } from "../settings/Gear";
+import { UpdateButton } from "../settings/UpdateButton";
 import { Check, CircleAlert, Clapperboard, Ellipsis, Film, FolderOpen, FolderSearch, ListX, LoaderCircle, Play, Plus, Search, Settings, TriangleAlert, Upload, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Chip } from "../../components/Chip";
@@ -356,6 +357,7 @@ export function Home() {
               </div>
             </>
           )}
+          <UpdateButton />
           <span className={styles.gear}>
             <HelpMenu />
             <SettingsButton />

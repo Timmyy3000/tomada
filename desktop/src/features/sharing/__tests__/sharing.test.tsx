@@ -186,4 +186,5 @@ it("has nothing to choose for a client that sends nothing", async () => {
   );
   await pass(0);
   expect(screen.queryByRole("switch")).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
 });

@@ -232,7 +232,8 @@ impl Workspace {
         }
         let doubt = (a..=b).filter(|k| seen_in(*k).is_some_and(|s| s.doubtful()));
         if let Some(k) = doubt.min_by_key(|k| (k - from).abs()) {
-            told.push(format!("At {} it no longer looks as it did at first, so it may have slid off: look at frames from there on", at_frame(k, tl.frame_rate)?));
+            let sure = if k > from { format!("only until {}", at_frame(k - 1, tl.frame_rate)?) } else { format!("only from {} on", at_frame(k + 1, tl.frame_rate)?) };
+            told.insert(1, format!("It is SURE of that {sure}: past it, it no longer looks as it did at first and may have slid off. Look at frames there"));
         }
         if repeats {
             told.push("What is round the point repeats evenly near it, as a fence or stripes do, so it may have jumped to the next one: look at frames, or take a point beside it".into());
