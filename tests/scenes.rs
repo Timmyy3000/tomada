@@ -181,3 +181,52 @@ fn ground_shadow_words_models_and_pictures() {
     assert!(said.contains("takes no motion"), "{said}");
     assert!(s.refused(json!([{ "op": "set_scene", "layer": "a", "scene": {} }])).contains("changes nothing"));
 }
+
+#[test]
+fn a_video_plays_on_a_surface() {
+    let mut s = Studio::new("video");
+    // A second each of red, green and blue.
+    let one = |c: &str| format!("color=c={c}:s=64x36:r=10:d=1");
+    let (r, g, b) = (one("0xff0000"), one("0x00ff00"), one("0x0000ff"));
+    ffmpeg(&s.root, &["-f", "lavfi", "-i", &r, "-f", "lavfi", "-i", &g, "-f", "lavfi", "-i", &b, "-filter_complex", "concat=n=3", "-c:v", "ffv1", "-pix_fmt", "bgr0", "colours.mkv"]);
+    ffmpeg(&s.root, &["-f", "lavfi", "-i", "color=c=0xffff00:s=64x36:r=10:d=3", "-c:v", "ffv1", "-pix_fmt", "bgr0", "new.mkv"]);
+    let film = s.call("media_import", json!({ "path": "colours.mkv" })).unwrap()["hash"].as_str().unwrap().to_string();
+    let new = s.call("media_import", json!({ "path": "new.mkv" })).unwrap()["hash"].as_str().unwrap().to_string();
+    let scene = |video: Value| json!({ "camera": { "eye": [0, 0.5, 3], "at": [0, 0.5, 0] }, "parts": { "screen": { "shape": "box", "size": [1.6, 0.9, 0.05], "glow": 1, "video": video } } });
+    s.edit(json!([{ "op": "set_scene", "layer": "a", "scene": scene(json!({ "media": film, "from": "1/2", "start": "1/2", "speed": 2 })) }]));
+    let main = |px: &[u8]| {
+        let c = at(px, W / 2, H / 2);
+        (0..3).max_by_key(|i| c[*i]).map(|i| (i, c[i] > 200)).unwrap()
+    };
+    // Red stands for half a second; from there half a second of the file goes by in a quarter.
+    let colours: Vec<usize> = [0, 5, 7, 8, 12, 13, 19].map(|k| s.frame(k).1).iter().map(|px| { let (i, bright) = main(px); assert!(bright, "{:?}", at(px, W / 2, H / 2)); i }).collect();
+    assert_eq!(colours, [0, 0, 0, 1, 1, 2, 2]);
+    // The export has the same pictures, also from the middle, in any order and after a restart.
+    let alone: Vec<String> = [3, 9, 15].map(|k| s.frame(k).0).to_vec();
+    let range = s.call("render_range", json!({ "start": 0, "end": 2, "output": "out.mkv", "frame_hashes": true, "overwrite": true, "clean": true })).unwrap();
+    assert_eq!([3, 9, 15].map(|k| range["frame_hashes"][k].as_str().unwrap().to_string()).to_vec(), alone);
+    s.ws = Workspace::new(&s.root).unwrap();
+    assert_eq!(s.frame(9).0, alone[1]);
+    // Round and round, from its beginning again after three seconds of the file.
+    s.edit(json!([{ "op": "set_scene", "layer": "a", "scene": { "parts": { "screen": { "video": { "from": null, "start": null, "speed": 3, "end": "loop" } } } } }]));
+    let round: Vec<usize> = [0, 4, 7, 10, 14, 17].map(|k| main(&s.frame(k).1).0).to_vec();
+    assert_eq!(round, [0, 1, 2, 0, 1, 2]);
+
+    // The clip gets another file: the scene keeps the old one, and that is said.
+    s.edit(json!([{ "op": "add_clip", "id": "take", "media": film, "stream": "video", "track": 1, "start": 0, "duration": 1 }]));
+    let said = s.edit(json!([{ "op": "replace_media", "clip": "take", "media": new }]))["notes"].to_string();
+    assert!(said.contains("3D scene") && said.contains("screen") && said.contains("still shows the old file"), "{said}");
+    // It goes along with the project.
+    s.call("project_export", json!({ "output": "copy" })).unwrap();
+    let there: Vec<String> = std::fs::read_dir(s.root.join("copy/media")).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(there.iter().any(|f| f.contains("colours")), "{there:?}");
+    // A picture is no video, and a file that is gone is named.
+    let still = s.refused(json!([{ "op": "set_scene", "layer": "a", "scene": { "parts": { "screen": { "video": { "media": "0123" } } } } }]));
+    assert!(still.contains("is not imported"), "{still}");
+    let late = s.refused(json!([{ "op": "set_scene", "layer": "a", "scene": { "parts": { "screen": { "video": { "from": 3 } } } } }]));
+    assert!(late.contains("ends at 3 s"), "{late}");
+    std::fs::rename(s.root.join("colours.mkv"), s.root.join("elsewhere")).unwrap();
+    s.ws = Workspace::new(&s.root).unwrap();
+    let gone = s.call("render_png", json!({ "frame": 1, "output": "gone.png" })).unwrap_err();
+    assert!(gone.message.contains("colours.mkv"), "{gone}");
+}

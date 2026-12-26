@@ -1,7 +1,8 @@
 //! The SDK: typed calls over projects inside one workspace root. The MCP
 //! service calls [`Workspace::execute`], which dispatches to these same methods.
 
-use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1247,6 +1248,17 @@ fn field(h: &mut Sha256, name: &str, bytes: &[u8]) {
 /// its transition, and where it is while the shutter is open.
 type Picture = (Arc<image::Rgba>, Placed, Vec<Step>, Option<mask::Image>, Option<(Step, Side)>, Vec<Move>);
 
+/// A video on a part of a 3D scene, over a range of output frames.
+struct Screen {
+    /// The layer, by its place in the scene, and the part.
+    layer: usize,
+    part: String,
+    of: Source,
+    /// Which source frame shows in each output frame. `None`: the layer does not show there.
+    frames: Vec<Option<i64>>,
+    reader: Option<FrameReader>,
+}
+
 /// One picture drawn over [`Under`] with a transform: a decoded frame of a
 /// media file and where it goes.
 struct Over<'a> {
@@ -1278,7 +1290,7 @@ struct Over<'a> {
 ///
 /// Revision numbers, clip ids, clip positions and the range being rendered
 /// are not in the key, so the same picture is one entry wherever it appears.
-fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: &Scene, seats: &[Option<usize>], frame: i64, plan: &whole::Plan) -> Result<Key> {
+fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: &Scene, seats: &[Option<usize>], frame: i64, plan: &whole::Plan, films: &[(usize, &str, &str, i64)]) -> Result<Key> {
     let mut h = base.clone();
     match under {
         Under::Black => field(&mut h, "black", &[]),
@@ -1329,6 +1341,10 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         field(&mut h, "transition", &step.identity());
         field(&mut h, "transition of", format!("{i} {side:?}").as_bytes());
     }
+    for (layer, part, media, source) in films {
+        field(&mut h, "video on a surface", format!("{layer} {part} {media} {source}").as_bytes());
+        field(&mut h, "decoder of that", decoder.as_bytes());
+    }
     for (layer, seat) in scene.layers.iter().zip(seats) {
         let Some(seat) = seat.filter(|_| layer.covers(frame)) else { continue };
         if seat != over.len() {
@@ -1351,7 +1367,7 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         }
         if let Laid::Scene(laid, _) = &layer.laid {
             if laid.moves() {
-                if let Some(solid) = layer.solid(Some(frame), &plan.lifted)? {
+                if let Some(solid) = layer.solid(Some(frame), &plan.lifted, &BTreeMap::new())? {
                     field(&mut h, "scene at that time", &solid.key);
                 }
             }
@@ -1454,6 +1470,8 @@ struct Scene {
     files: look::Files,
     /// The shape masks of the clips a range of frames shows, laid out, by clip.
     masks: HashMap<usize, mask::Laid>,
+    /// The frames that the videos on its 3D scenes show in the frame being drawn, by layer and part.
+    shown: RefCell<HashMap<usize, BTreeMap<String, crate::solid::Shown>>>,
     /// The groups that can be one picture, and the group each layer is in.
     wholes: whole::Wholes,
     paths: Vec<Option<String>>,
@@ -1614,7 +1632,7 @@ impl Drawn {
     }
 
     /// The 3D scene it is, as it is drawn at an output frame, or at rest. `None`: it is none, or does not show.
-    fn solid(&self, frame: Option<i64>, lifted: &[String]) -> Result<Option<Arc<crate::solid::draw::Frame>>> {
+    fn solid(&self, frame: Option<i64>, lifted: &[String], shown: &BTreeMap<String, crate::solid::Shown>) -> Result<Option<Arc<crate::solid::draw::Frame>>> {
         let Laid::Scene(laid, _) = &self.laid else { return Ok(None) };
         let (t, pose, open) = match (frame, &self.poser) {
             (Some(k), _) if !self.covers(k) => return Ok(None),
@@ -1624,7 +1642,7 @@ impl Drawn {
         if pose.is_some_and(|p| p.flat()) {
             return Ok(None);
         }
-        laid.frame(t, open, pose.map_or(svg::IDENTITY, |p| p.map())).map(|f| Some(Arc::new(f)))
+        laid.frame(t, open, pose.map_or(svg::IDENTITY, |p| p.map()), shown).map(|f| Some(Arc::new(f)))
     }
 
     /// Where it is while the shutter is open: see [`Poser::smear`].
@@ -1930,7 +1948,9 @@ impl Scene {
 
     /// Per layer, the 3D scene it is at `frame`.
     fn solids(&self, frame: Option<i64>, lifted: &[String]) -> Result<Vec<Option<Arc<crate::solid::draw::Frame>>>> {
-        self.layers.iter().map(|l| l.solid(frame, lifted)).collect()
+        let shown = self.shown.borrow();
+        let none = BTreeMap::new();
+        self.layers.iter().enumerate().map(|(i, l)| l.solid(frame, lifted, shown.get(&i).unwrap_or(&none))).collect()
     }
 
     /// Per layer, where it is while the shutter is open at `frame`.
@@ -3501,7 +3521,7 @@ impl Workspace {
             layers.push(drawn.clone());
             self.laid.insert(key, drawn);
         }
-        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), files: Default::default(), masks: HashMap::new(), wholes: whole::Wholes::of(state)?, paths: state.layers.iter().map(|l| groups::of(l).map(str::to_string)).collect(), rate })
+        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), files: Default::default(), masks: HashMap::new(), shown: Default::default(), wholes: whole::Wholes::of(state)?, paths: state.layers.iter().map(|l| groups::of(l).map(str::to_string)).collect(), rate })
     }
 
     /// The cues that show on output frames `first .. end`, laid out, unless
@@ -3835,6 +3855,31 @@ impl Workspace {
                 Ok(order::seats(state, library, stack, first + offset as i64)?.into_iter().map(|seat| seat.map(|n| n - base)).collect())
             })
             .collect::<Result<_>>()?;
+        // The videos on the surfaces of 3D scenes, files like any other.
+        let mut screens: Vec<Screen> = Vec::new();
+        for (i, layer) in scene.layers.iter().enumerate() {
+            let (Laid::Scene(laid, _), Some(poser)) = (&layer.laid, &layer.poser) else { continue };
+            for (part, video) in laid.videos() {
+                let missing = || Error::new(Code::NotFound, format!("part {part:?} of layer {:?} shows media {}, which is not imported in this project", layer.id, video.media));
+                let media = library.get(&video.media).ok_or_else(missing)?;
+                let info = media.info.video.as_ref().ok_or_else(missing)?;
+                let frames = (0..stacks.len())
+                    .map(|offset| {
+                        let k = first + offset as i64;
+                        if passed[offset] || seats[offset][i].is_none() || !layer.covers(k) {
+                            return Ok(None);
+                        }
+                        media.index.frame_at(video.at(poser.seconds(k)?, info.end)?).map(Some)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                if frames.iter().any(Option::is_some) {
+                    let of = Source { media: video.media.clone(), file: self.locate_in(&media.info, &mut folders)?, width: info.width, height: info.height, clear: None };
+                    screens.push(Screen { layer: i, part: part.clone(), of, frames, reader: None });
+                }
+            }
+        }
+        let filmed = |offset: usize| screens.iter().any(|s| s.frames[offset].is_some());
+        let filmed: Vec<bool> = (0..stacks.len()).map(filmed).collect();
         // Which groups of a frame are one picture, and its pictures over the lowest with the opacity
         // of those that are not.
         type Planned = (Vec<(usize, i64, Placed)>, whole::Plan);
@@ -3884,7 +3929,7 @@ impl Workspace {
             // Only a frame the compositor draws needs the adapter in its key.
             let drawn = kept.iter().zip(&direct).any(|(kept, direct)| *kept && !*direct);
             let base = self.key_base(&scene, tl.frame_rate, drawn)?;
-            let decoder = if stacks.iter().zip(&kept).any(|(stack, kept)| !stack.is_empty() && *kept) { self.decoder_noted()? } else { String::new() };
+            let decoder = if stacks.iter().zip(&kept).zip(&filmed).any(|((stack, kept), filmed)| (!stack.is_empty() || *filmed) && *kept) { self.decoder_noted()? } else { String::new() };
             keyed_decoder = decoder.clone();
             for (offset, stack) in stacks.iter().enumerate().filter(|(offset, _)| kept[*offset]) {
                 let (under, over) = split(offset, stack);
@@ -3895,7 +3940,8 @@ impl Workspace {
                     (None, None) => Under::Black,
                 };
                 let over = over.iter().map(|(clip, frame, placed)| Ok(Over { mask: tl.clips[*clip].mask.as_ref().map(|m| Ok::<_, Error>((m, matte_of(*clip, *frame, offset)?))).transpose()?, media: &tl.clips[*clip].media, frame: *frame, width: files[clip].width, height: files[clip].height, placed: *placed, still: still_size(*clip, offset), steps: steps(*clip, offset)?, join: join(*clip, offset)?, moves: smear(*clip, offset, &plan)? })).collect::<Result<Vec<Over>>>()?;
-                keys[offset] = Some(frame_key(&base, &under, &over, &decoder, &scene, &seats[offset], first + offset as i64, &plan)?);
+                let films: Vec<(usize, &str, &str, i64)> = screens.iter().filter_map(|s| Some((s.layer, s.part.as_str(), s.of.media.as_str(), s.frames[offset]?))).collect();
+                keys[offset] = Some(frame_key(&base, &under, &over, &decoder, &scene, &seats[offset], first + offset as i64, &plan, &films)?);
             }
         }
         // A frame expected from the cache needs no decoding. Claiming it keeps
@@ -3903,7 +3949,7 @@ impl Workspace {
         let expected: Vec<bool> = keys.iter().zip(&passed).map(|(key, passed)| *passed || key.is_some_and(|key| self.cache.as_mut().is_some_and(|cache| cache.claim(&key)))).collect();
         // About to decode with keys made from a noted decoder: ask the decoder itself, and if it
         // is not the one noted, make the keys again with the one that will draw the frames.
-        let decodes = stacks.iter().zip(&expected).any(|(stack, expected)| !stack.is_empty() && !expected);
+        let decodes = stacks.iter().zip(&expected).zip(&filmed).any(|((stack, expected), filmed)| (!stack.is_empty() || *filmed) && !expected);
         if decodes && !keyed_decoder.is_empty() && self.decoder_id()? != keyed_decoder {
             return self.frames_held(conn, state, library, first, end, clean, one_by_one, these, told, sink);
         }
@@ -3912,7 +3958,7 @@ impl Workspace {
         if decodes {
             let shown = stacks.iter().zip(&expected).filter(|(_, expected)| !**expected).flat_map(|(stack, _)| stack.iter().map(|(clip, _)| *clip));
             let clips: HashSet<usize> = shown.collect();
-            self.ask_matrices(library, clips.iter().flat_map(|clip| files.get(clip).into_iter().chain(mattes.get(clip))))?;
+            self.ask_matrices(library, clips.iter().flat_map(|clip| files.get(clip).into_iter().chain(mattes.get(clip))).chain(screens.iter().map(|s| &s.of)))?;
         }
         timing::add("prepare: ask files about their colours", clock);
         // What stands still from frame to frame is drawn once; for a clean render, in that render.
@@ -4015,6 +4061,7 @@ impl Workspace {
                     continue;
                 }
                 if key.is_some() || moving {
+                    self.show_films(&scene, library, &mut screens, offset, &expected, remember)?;
                     let drawing = self.composite_ahead(&scene, None, &[], &seats[offset], at(k), &plan)?;
                     land!();
                     flying = Some((k, key, drawing));
@@ -4393,6 +4440,7 @@ impl Workspace {
                     }
                 }
             }
+            self.show_films(&scene, library, &mut screens, offset, &expected, remember)?;
             // The card starts on this frame before the one before it is fetched.
             let drawing = self.composite_ahead(&scene, under.as_deref(), &pictures, &seats[offset], at(k), &plan)?;
             land!();
@@ -4416,8 +4464,56 @@ impl Workspace {
                 self.warm.keep(mattes[&clip].clone(), reader);
             }
         }
+        for s in screens {
+            if let Some(reader) = s.reader.filter(|r| r.unfinished()) {
+                self.warm.keep(s.of, reader);
+            }
+        }
         timing::add("decode: stop the decoders", clock);
         Ok((stacks, composited))
+    }
+
+    /// Read what the videos on 3D scenes show in the frame at `offset` of a range, and put it into `scene`.
+    /// Each has a decoder that goes on through the range. With `remember` they are kept in memory, as the
+    /// footage of any preview.
+    fn show_films(&mut self, scene: &Scene, library: &Library, screens: &mut [Screen], offset: usize, expected: &[bool], remember: bool) -> Result<()> {
+        for s in screens {
+            let Some(frame) = s.frames[offset] else { continue };
+            let there = |shown: &HashMap<usize, BTreeMap<String, crate::solid::Shown>>| shown.get(&s.layer).and_then(|of| of.get(&s.part)).is_some_and(|was| was.frame == frame);
+            if there(&scene.shown.borrow()) {
+                continue;
+            }
+            let clock = timing::start();
+            let named = s.of.name();
+            let made = match self.sources.get(&named, frame).filter(|_| remember) {
+                Some(made) => made,
+                None => {
+                    if !s.reader.as_ref().is_some_and(|r| r.reaches(frame)) {
+                        // As far as it goes on in the file, without what is expected from the cache.
+                        let mut last = frame;
+                        for (next, _) in s.frames[offset..].iter().zip(&expected[offset..]).filter(|(_, expected)| !**expected) {
+                            match next {
+                                Some(next) if *next >= last => last = *next,
+                                Some(_) => break,
+                                None => {}
+                            }
+                        }
+                        s.reader = None;
+                        s.reader = Some(self.reader(&s.of, &library[&s.of.media], frame, last, remember, None)?);
+                    }
+                    let made = Arc::new(s.of.picture(s.reader.as_mut().expect("opened above").frame(frame)?));
+                    if remember {
+                        self.sources.put(&named, frame, &made);
+                    }
+                    made
+                }
+            };
+            let picture = crate::solid::glb::Pic { width: made.width, height: made.height, data: made.data.to_vec() };
+            let shown = crate::solid::Shown { media: s.of.media.clone(), frame, picture: Arc::new(crate::solid::glb::small(picture, 2048)) };
+            scene.shown.borrow_mut().entry(s.layer).or_default().insert(s.part.clone(), shown);
+            timing::add("decode: a video on a surface", clock);
+        }
+        Ok(())
     }
 
     /// Store a drawn frame in the cache: for a preview now, as its file is the
@@ -6108,6 +6204,7 @@ impl Workspace {
         let mut used = HashSet::new();
         for branch in store::branches(&copy)? {
             let (_, state, _) = store::replay(&copy, Some(branch.tip))?;
+            used.extend(state.layers.iter().filter_map(|l| if let Layer::Scene(s) = l { Some(s) } else { None }).flat_map(|s| s.scene.videos()).map(|(_, v)| v.media.clone()));
             used.extend(state.timeline.into_iter().flat_map(|tl| tl.clips).flat_map(|c| std::iter::once(c.media).chain(c.mask.and_then(|m| m.matte))));
         }
         // What `library` readies for `locate`, without reading any frame index.

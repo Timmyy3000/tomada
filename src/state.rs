@@ -1560,6 +1560,20 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                             }
                         }
                     }
+                    for (name, video) in new.videos() {
+                        let said = |m: String| invalid(format!("part {name:?}: {m}"));
+                        if state.timeline.is_none() {
+                            return Err(said("a video needs a timeline, and this project has none. Create the project with frame_rate".into()));
+                        }
+                        let media = check.media(&video.media)?.ok_or_else(|| said(format!("media {:?} is not imported; call media_import with the file first", video.media)))?;
+                        let of = media.video.as_ref().ok_or_else(|| said(format!("{:?} has no picture", media.name)))?;
+                        if of.still.is_some() {
+                            return Err(said(format!("{:?} is a picture: import it with asset_import, kind image, and give it as picture", media.name)));
+                        }
+                        if video.from >= of.end {
+                            return Err(said(format!("video.from is {} s, and {:?} ends at {} s", video.from, media.name, of.end)));
+                        }
+                    }
                     check.lay_scene(&new)?;
                 }
                 Ok(new)

@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.70.0";
+pub const CONTRACT_VERSION: &str = "0.75.0";
 
 // ------------------------------------------------------------------ errors
 

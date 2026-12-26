@@ -444,12 +444,12 @@ fn a_frame_depends_on_its_time_alone() {
     let key = |at, v| Keyframe { at: Time::int(at), value: KeyValue::Space([0.0, v, 0.0]), ease: KeyEase::Smooth, ..serde_json::from_value(json!({ "at": 0, "value": 0 })).unwrap() };
     let lane = Keyframes { property: Animated::Scene, effect: None, param: Some(serde_json::from_value(json!("a.turn")).unwrap()), keys: vec![key(0, 0.0), key(2, 90.0)] };
     let laid = Laid::new(&scene, &[lane], none).unwrap();
-    let at = |t| laid.frame(t, None, crate::svg::IDENTITY).unwrap();
+    let at = |t| laid.frame(t, None, crate::svg::IDENTITY, &Default::default()).unwrap();
     // A later key far away moves the light and the camera nobody placed, also where the scene is as it was.
     let away = |far: f64| {
         let key = |at, x| Keyframe { at: Time::int(at), value: KeyValue::Space([x, 0.0, 0.0]), ..serde_json::from_value(json!({ "at": 0, "value": 0 })).unwrap() };
         let lane = Keyframes { property: Animated::Scene, effect: None, param: Some(serde_json::from_value(json!("a.at")).unwrap()), keys: vec![key(0, 0.0), key(4, far)] };
-        Laid::new(&scene, &[lane], none).unwrap().frame(Time::ZERO, None, crate::svg::IDENTITY).unwrap()
+        Laid::new(&scene, &[lane], none).unwrap().frame(Time::ZERO, None, crate::svg::IDENTITY, &Default::default()).unwrap()
     };
     assert_ne!((away(1.0).key, away(1.0).moments[0].eye), (away(50.0).key, away(1.0).moments[0].eye));
     assert_ne!(away(1.0).moments[0].eye, away(50.0).moments[0].eye);
@@ -462,10 +462,60 @@ fn a_frame_depends_on_its_time_alone() {
     assert_eq!(first, at(half).key);
     assert_ne!(first, at(Time::int(1)).key);
     // With the shutter open each look has a moment of its own; without keys there is one.
-    assert_eq!(laid.frame(half, Some(half), crate::svg::IDENTITY).unwrap().moments.len(), draw::LOOKS);
-    assert_eq!(Laid::new(&scene, &[], none).unwrap().frame(half, Some(half), crate::svg::IDENTITY).unwrap().moments.len(), 1);
+    assert_eq!(laid.frame(half, Some(half), crate::svg::IDENTITY, &Default::default()).unwrap().moments.len(), draw::LOOKS);
+    assert_eq!(Laid::new(&scene, &[], none).unwrap().frame(half, Some(half), crate::svg::IDENTITY, &Default::default()).unwrap().moments.len(), 1);
     // The camera that nobody placed sees all of it.
     let canvas = Canvas { width: 1920, height: 1080 };
     let seen = laid.bounds(half, crate::svg::IDENTITY, canvas).unwrap().unwrap();
     assert!(seen.x0 > 0.0 && seen.y0 > 0.0 && seen.x1 < 1920.0 && seen.y1 < 1080.0 && seen.y1 - seen.y0 > 300.0, "{seen:?}");
+}
+
+#[test]
+fn a_video_shows_the_second_its_start_speed_and_end_say() {
+    let t = |n, d| Time::new(n, d).unwrap();
+    let video = |more: Value| -> Video {
+        let mut all = json!({ "media": "m", "from": 2, "start": 1, "speed": "1/2" });
+        all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        serde_json::from_value(all).unwrap()
+    };
+    // A file of five seconds, from its second 2: three to play, in six seconds at half speed.
+    let end = Time::int(5);
+    let at = |v: &Video, s: Time| v.at(s, end).unwrap();
+    let held = video(json!({}));
+    assert_eq!([at(&held, Time::ZERO), at(&held, Time::int(1)), at(&held, Time::int(3)), at(&held, t(7, 2))], [Time::int(2), Time::int(2), Time::int(3), t(13, 4)]);
+    // Past its end it says so, and the file's index gives its last frame for that.
+    assert_eq!(at(&held, Time::int(9)), Time::int(6));
+    let round = video(json!({ "end": "loop" }));
+    assert_eq!([at(&round, Time::int(7)), at(&round, Time::int(9)), at(&round, Time::int(13))], [Time::int(2), Time::int(3), Time::int(2)]);
+    for (more, says) in [(json!({ "speed": 0 }), "video.speed"), (json!({ "speed": 101 }), "video.speed"), (json!({ "from": -1 }), "video.from"), (json!({ "start": "1/3000000" }), "video.start")] {
+        let said = video(more).valid().unwrap_err().message;
+        assert!(said.contains(says), "{said}");
+    }
+    let scene = |parts: Value| patched(&Space::default(), &json!({ "parts": parts })).unwrap().valid();
+    let v = json!({ "media": "m" });
+    assert!(scene(json!({ "a": { "shape": "box", "video": v, "picture": "p" } })).unwrap_err().message.contains("not both"));
+    assert!(scene(json!({ "a": { "model": "x", "video": v } })).unwrap_err().message.contains("a thin box"));
+    let many: serde_json::Map<String, Value> = (0..5).map(|i| (format!("p{i}"), json!({ "shape": "box", "video": v }))).collect();
+    assert!(scene(Value::Object(many)).unwrap_err().message.contains("at most 4 videos"));
+}
+
+#[test]
+fn a_video_keeps_its_shape_on_a_surface() {
+    let scene = patched(&Space::default(), &json!({ "parts": { "tall": { "shape": "box", "size": [0.5, 1, 0.1], "round": 0, "glow": 1, "video": { "media": "m" } } } })).unwrap();
+    let laid = Laid::new(&scene, &[], none).unwrap();
+    let shown = |frame| BTreeMap::from([("tall".to_string(), Shown { media: "m".into(), frame, picture: Arc::new(glb::Pic { width: 16, height: 9, data: vec![0; 16 * 9 * 4] }) })]);
+    let of = |frame| laid.frame(Time::ZERO, None, crate::svg::IDENTITY, &shown(frame)).unwrap();
+    let thing = &of(3).moments[0].things[0];
+    // All of its height, and of its width what a surface half as wide as high has room for.
+    let across: Vec<f32> = thing.shape.mesh.verts.iter().map(|v| v[6]).collect();
+    let down: Vec<f32> = thing.shape.mesh.verts.iter().map(|v| v[7]).collect();
+    let ends = |v: &[f32]| (v.iter().copied().fold(f32::MAX, f32::min), v.iter().copied().fold(f32::MIN, f32::max));
+    let half = 0.5 / (16.0 / 9.0) / 2.0;
+    assert!((ends(&across).0 - (0.5 - half)).abs() < 1e-3 && (ends(&across).1 - (0.5 + half)).abs() < 1e-3, "{:?}", ends(&across));
+    assert!(ends(&down).0.abs() < 1e-3 && (ends(&down).1 - 1.0).abs() < 1e-3, "{:?}", ends(&down));
+    assert!(thing.screen && thing.glow == [1.0; 3]);
+    // Another frame is another picture; without one the surface is dark.
+    assert!(of(3).key != of(4).key && of(3).key == of(3).key);
+    let dark = laid.frame(Time::ZERO, None, crate::svg::IDENTITY, &BTreeMap::new()).unwrap();
+    assert_eq!((dark.moments[0].things[0].base, dark.moments[0].things[0].glow), ([0.0, 0.0, 0.0, 1.0], [0.0; 3]));
 }
