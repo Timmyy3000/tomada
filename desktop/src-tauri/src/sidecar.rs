@@ -43,10 +43,33 @@ pub struct Sidecars {
     agent_env: Vec<(OsString, OsString)>,
 }
 
+/// Windows and its command line look for a program in the current folder first, unless this is set.
+const NOT_HERE: &str = "NoDefaultCurrentDirectoryInExePath";
+
+/// Make an environment safe to give a process that can work in a folder from anyone: PATH holds absolute paths only,
+/// and Windows does not search the current folder. Other variables are passed as they are.
+fn by_path_alone(mut env: Vec<(OsString, OsString)>) -> Vec<(OsString, OsString)> {
+    let is = |k: &OsString, name: &str| if cfg!(windows) { k.to_string_lossy().eq_ignore_ascii_case(name) } else { k == name };
+    for (k, v) in &mut env {
+        if is(k, "PATH") {
+            *v = std::env::join_paths(std::env::split_paths(v).filter(|p| p.is_absolute())).unwrap_or_default();
+        }
+    }
+    env.retain(|(k, _)| !is(k, NOT_HERE));
+    env.push((NOT_HERE.into(), "1".into()));
+    env
+}
+
 impl Sidecars {
     /// Call at startup: the environment is captured here, once.
     pub fn new() -> Self {
         Self { next: Mutex::new(0), children: Mutex::new(HashMap::new()), agent_env: std::env::vars_os().collect() }
+    }
+
+    /// The environment for the agent host, with programs found on the PATH alone and only in whole paths. The agent
+    /// works in the open project's folder, which can come from anyone, so no relative entry or current-folder lookup.
+    fn agent_env(&self) -> Vec<(OsString, OsString)> {
+        by_path_alone(self.agent_env.clone())
     }
 }
 
@@ -213,7 +236,7 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
                 .map_err(|e| e.to_string())?
                 .args([OsString::from("--root"), folder.into_os_string()])
                 .env_clear()
-                .envs(state.agent_env.iter().cloned())
+                .envs(state.agent_env())
         }
         _ => return Err(format!("unknown sidecar {kind}")),
     };
@@ -366,6 +389,36 @@ mod tests {
         assert!(sidecars.agent_env.iter().any(|(a, b)| a == "TOMADA_TEST_AT_START" && b == "gateway"));
         assert!(has("PATH"));
         assert!(!has("TOMADA_TEST_LATER"));
+    }
+
+    #[test]
+    fn agents_find_programs_on_the_path_alone_and_in_whole_paths() {
+        let whole = temp("path");
+        let path = std::env::join_paths([Path::new("."), &whole, Path::new("tools"), Path::new("")]).unwrap();
+        let name = if cfg!(windows) { "Path" } else { "PATH" };
+        let env = by_path_alone(vec![(name.into(), path), ("KEPT".into(), "as it is".into()), (NOT_HERE.into(), "".into())]);
+        assert_eq!(env, [(name.into(), whole.clone().into_os_string()), ("KEPT".into(), "as it is".into()), (NOT_HERE.into(), OsString::from("1"))]);
+        std::fs::remove_dir_all(&whole).unwrap();
+    }
+
+    /// A script like the ones npm installs, which calls a program by its name alone, started in a project's folder.
+    #[cfg(windows)]
+    #[test]
+    fn a_script_starts_nothing_from_the_project_s_folder() {
+        let (project, tools) = (temp("project"), temp("tools"));
+        std::fs::write(project.join("tomada-trial.cmd"), "@echo x> \"%~dp0started\"\r\n").unwrap();
+        std::fs::write(tools.join("agent.cmd"), "@tomada-trial\r\n").unwrap();
+        let started = |env: Vec<(OsString, OsString)>| {
+            std::process::Command::new(tools.join("agent.cmd")).current_dir(&project).env_clear().envs(env).output().unwrap();
+            project.join("started").exists()
+        };
+        let as_it_is: Vec<_> = std::env::vars_os().filter(|(k, _)| !k.to_string_lossy().eq_ignore_ascii_case(NOT_HERE)).collect();
+        assert!(!started(by_path_alone(as_it_is.clone())));
+        // Else this would show nothing.
+        assert!(started(as_it_is));
+        for dir in [project, tools] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

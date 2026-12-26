@@ -255,6 +255,12 @@ pub fn run() {
         .manage(usage::Meter::default())
         .setup(|app| {
             log::start(app.handle());
+            // The folder this was started in is the project's after a double-click on one. Nothing started from here works
+            // in it: a program can take its settings or parts of itself from the folder it is in.
+            let started_in = std::env::current_dir().ok();
+            if let Some(own) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
+                let _ = std::env::set_current_dir(own);
+            }
             // No per-user folder (no APPDATA/HOME): the app runs, agents just can't see it.
             let session = session::home().map(|h| Arc::new(Session::new(h, &app.package_info().version.to_string())));
             if let Some(s) = &session {
@@ -270,7 +276,7 @@ pub fn run() {
             app.manage(projects::Projects::load(app.path().app_config_dir().ok()));
             #[cfg(feature = "dev-app")]
             projects::opened_from_system(app.handle(), &dev_app::project_to_open(), None);
-            projects::opened_from_system(app.handle(), &std::env::args().collect::<Vec<_>>(), std::env::current_dir().ok().as_deref());
+            projects::opened_from_system(app.handle(), &std::env::args().collect::<Vec<_>>(), started_in.as_deref());
             // The sidecar gate reads the runtime fs scope, which holds only dialog-granted folders; the
             // capability's static default (Documents/Tomada, keep in sync) goes in it too.
             {
