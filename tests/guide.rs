@@ -62,7 +62,7 @@ impl Desk {
         self.ws.project_create_timeline(p, 1920, 1080, Time::int(30), None).unwrap();
         let talk = self.hash(p, "talk.mp4");
         let sound = !matches!(topic, "cutouts" | "titles");
-        let length = if matches!(topic, "cutting" | "zoom" | "speed" | "parts" | "sound") { 8 } else { 6 };
+        let length = if matches!(topic, "cutting" | "zoom" | "speed" | "parts" | "sound" | "effects") { 8 } else { 6 };
         let mut ops = vec![json!({ "op": "add_clip", "id": "talk", "media": talk, "stream": "video", "start": 0, "duration": length, "sound": sound })];
         match topic {
             "cutting" | "speed" | "parts" => ops.push(json!({ "op": "add_clip", "id": "next", "media": talk, "stream": "video", "start": 8, "source_in": 2, "duration": 4, "sound": 0 })),
@@ -150,6 +150,11 @@ fn try_out(topic: &str) {
         let state = desk.ws.project_status("film.toma", None).unwrap().state;
         assert_eq!((state.moments[0].at, state.layers[0].time().unwrap().0), (Time::int(2), Time::int(2)));
     }
+    if topic == "effects" {
+        let state = desk.ws.project_status("film.toma", None).unwrap().state;
+        let staging = state.layers[0].staging().unwrap();
+        assert_eq!((staging.start, staging.effects[0].params["color"].clone()), (Time::new(7, 2).unwrap(), tomada::ParamValue::Color(tomada::Rgb::parse("#3a7bff").unwrap())));
+    }
     if topic == "parts" {
         // The end of the first clip went along, and the rest of it stayed.
         assert_eq!((at("talk"), at("next"), at("next-sound"), clips.iter().filter(|c| c.group.is_some()).count()), (Time::ZERO, Time::int(10), Time::int(10), 4));
@@ -186,6 +191,7 @@ each! {
     moments: "moments",
     parts: "parts",
     titles: "titles",
+    effects: "effects",
     captions: "captions",
     cutouts: "cutouts",
     sound: "sound",

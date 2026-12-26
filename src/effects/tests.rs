@@ -547,6 +547,7 @@ fn a_pixel_of_a_layer_is_the_same_in_any_window() {
                 steps: vec![Step::Look(look)],
                 place,
                 fade: 1.0,
+                blend: Default::default(),
             });
             let paints = [Some(&ink), more]
                 .into_iter()

@@ -441,7 +441,7 @@ impl Layer {
     }
 }
 
-pub use crate::staging::{Anchor, Staging};
+pub use crate::staging::{Anchor, Blend, Staging};
 pub use crate::groups::{LayerAt, LayerGroup, LayerWas};
 
 impl<'de> Deserialize<'de> for Layer {
@@ -1487,6 +1487,9 @@ pub enum Op {
         /// The group it is in, as a path. `null`: none.
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         group: Option<Option<String>>,
+        /// How it is laid on what is below it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blend: Option<Blend>,
     },
     /// Hides or locks everything in a group, or moves it as one with
     /// keyframes. Only the fields given change. See [`LayerGroup`].
@@ -2538,6 +2541,13 @@ pub enum Op {
         /// The colour of `path`. Default white.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fill: Option<String>,
+        /// An effect to put on it, with its `params`: the same as an `add_effect`
+        /// right after, and stored as that. Without `svg` and `path` the layer is
+        /// empty and as large as the canvas, for a generator to draw on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<EffectKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        params: Option<EffectParams>,
         /// Where the SVG's top left corner lies; of a `path`, how far it is moved.
         #[serde(default)]
         x: f64,

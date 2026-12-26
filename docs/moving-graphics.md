@@ -43,6 +43,19 @@ A counter that ticks from 001 to 003 is three text layers in one place, one afte
 - A layer has one time on screen. A motion can still carry `start` and `duration`, and the layer then follows those. `set_layer` with `start` or `duration` makes that time the layer's own; from then on the motion's clock is the layer's. A motion given with a `start` all the same begins that long after the layer appears, a `start` that is the layer's own changes nothing, and a `duration` of its own is left out; `notes` in the reply say which it was.
 - The timeline ends with its last clip or its last layer that has a duration of its own, whichever is later. A film can be graphics alone. A layer without a duration, or with one only in its motion, does not make the timeline longer.
 
+## How it lies on what is below
+
+`blend` in `set_layer` says how a text or vector layer and the picture below it come together, once the layer is drawn whole, with its effects and its opacity (contract 0.63.0):
+
+| `blend` | |
+| --- | --- |
+| `normal` | It covers what is below. The default. |
+| `add` | Its light is added: sparks, fire, glow. Black is nothing. |
+| `screen` | Added without ever passing white: softer, for haze and light over a bright picture. |
+| `multiply` | It darkens what is below, as ink does: shadows, paper, stains. White is nothing. |
+
+It works on the colours as they are stored, as in other editors. In a group that is drawn as [one picture](groups.md#one-picture) a layer blends with what is below it in the group. Clips and groups have no blend of their own yet.
+
 ## Between the clips
 
 Text and vector layers are drawn over every clip. `below_track` puts one lower: below the clips on that video track and every track above it, and over the clips on the tracks under it. Large words over the background and behind a clip:

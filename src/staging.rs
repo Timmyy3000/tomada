@@ -44,6 +44,9 @@ pub struct Staging {
     /// The group it is in, as a path. See [`crate::groups`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// How it is laid on what is below it, once it is drawn whole.
+    #[serde(default, skip_serializing_if = "Blend::is_normal")]
+    pub blend: Blend,
     /// How long the shutter is open, in degrees of a frame: the keys that move
     /// the layer blur it. Absent: what the innermost group round it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -81,10 +84,33 @@ impl Default for Staging {
             hidden: false,
             locked: false,
             group: None,
+            blend: Blend::Normal,
             shutter: None,
             effects: Vec::new(),
             keyframes: Vec::new(),
         }
+    }
+}
+
+/// How a layer's picture and what is below it come together, on the values as
+/// they are stored, as other editors do.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Blend {
+    /// It covers what is below by its alpha.
+    #[default]
+    Normal,
+    /// Its light is added: fire, sparks, glow. Black is nothing.
+    Add,
+    /// Added without ever passing white.
+    Screen,
+    /// It darkens what is below, as ink does. White is nothing.
+    Multiply,
+}
+
+impl Blend {
+    pub fn is_normal(&self) -> bool {
+        *self == Blend::Normal
     }
 }
 
@@ -488,9 +514,10 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             hidden,
             locked,
             group,
+            blend,
         } => {
-            if start.is_none() && start_on.is_none() && duration.is_none() && anchor.is_none() && below_track.is_none() && hidden.is_none() && locked.is_none() && group.is_none() {
-                return Err(invalid("set_layer needs start, duration, anchor, below_track, group, hidden or locked"));
+            if start.is_none() && start_on.is_none() && duration.is_none() && anchor.is_none() && below_track.is_none() && hidden.is_none() && locked.is_none() && group.is_none() && blend.is_none() {
+                return Err(invalid("set_layer needs start, duration, anchor, below_track, blend, group, hidden or locked"));
             }
             let i = crate::state::find(state, id)?;
             if start.is_some() || start_on.is_some() || duration.is_some() || below_track.is_some() {
@@ -516,6 +543,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                 if let Some(group) = group {
                     s.group = group.clone();
                 }
+                s.blend = blend.unwrap_or(s.blend);
                 Ok(())
             })?;
             if old == state.layers[i] {

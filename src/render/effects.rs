@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use super::window::{self, Area};
 use super::{blur_radius, err, gaussian, turn, whole, Group, Lies, Paint, Plate, Renderer, Scope, MAX_FRAMED};
-use crate::contract::{Code, Error, Result};
+use crate::contract::{Blend, Code, Error, Result};
 use crate::effects::check::TELLERS;
 use crate::effects::file::Kind;
 use crate::effects::look::{Look, Place, Step};
@@ -211,6 +211,8 @@ pub struct Looks {
     pub place: Place,
     /// The layer's opacity, which comes after them all.
     pub fade: f32,
+    /// How it is then laid on what is below it.
+    pub blend: Blend,
 }
 
 impl Looks {

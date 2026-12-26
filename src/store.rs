@@ -1209,7 +1209,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], bat
             }
             None => op,
         };
-        let op = match with_file(&tx, op).map_err(refused)? {
+        let op = match with_file(&tx, &state, op).map_err(refused)? {
             Some(made) => {
                 drawn = made;
                 &drawn
@@ -1357,15 +1357,32 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], bat
 
 /// A shape given as a path: the same op with an SVG of the project in its
 /// place, stored with the edit. What is kept is an op every engine knows.
-fn with_file(tx: &Connection, op: &Op) -> Result<Option<Op>> {
-    let Op::AddVector { svg, path, fill, x, y, scale, .. } = op else { return Ok(None) };
+fn with_file(tx: &Connection, state: &State, op: &Op) -> Result<Option<Op>> {
+    let Op::AddVector { svg, path, fill, effect, params, x, y, scale, .. } = op else { return Ok(None) };
     let wrong = |why: &str| Err(Error::new(Code::InvalidOp, format!("add_vector {why}")));
+    if params.is_some() && effect.is_none() {
+        return wrong("takes params with effect: they are the values of that effect");
+    }
+    // Nothing but what an effect draws: an empty drawing as large as the canvas.
+    if let (Some(EffectKind::File(name)), None, None, true) = (effect, path, fill, svg.is_empty()) {
+        if let Some((_, m)) = Check(tx).effect(name.as_str())?.filter(|(_, m)| m.kind != crate::effects::file::Kind::Generator) {
+            return wrong(&format!("has nothing for {:?} to draw on: give path or svg too. Only a generator, such as sparks, draws on an empty layer; effect_list shows the kind of each", m.name));
+        }
+        let Canvas { width, height } = state.canvas;
+        let file = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width} {height}\"><path id=\"path\" d=\"M0 0H{width}V{height}H0Z\" fill=\"none\"/></svg>\n");
+        let hash = embed(tx, "empty.svg", AssetKind::Svg, file.as_bytes())?.hash;
+        let mut made = op.clone();
+        if let Op::AddVector { svg, .. } = &mut made {
+            *svg = hash;
+        }
+        return Ok(Some(made));
+    }
     let Some(d) = path else {
         if fill.is_some() {
             return wrong("takes fill with path; the paths of an SVG have their own, and update_path changes it");
         }
         if svg.is_empty() {
-            return wrong("needs path, SVG path data such as \"M0 0H200V80H0Z\", or svg, the hash of an SVG from asset_import");
+            return wrong("needs path, SVG path data such as \"M0 0H200V80H0Z\", svg, the hash of an SVG from asset_import, or effect, a generator such as sparks");
         }
         return Ok(None);
     };

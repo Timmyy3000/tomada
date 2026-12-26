@@ -161,6 +161,15 @@ A generator draws from nothing: sparks, light, a moving background. It takes no 
 
 - On a layer, `uv` runs over the layer's box, and it can draw anywhere on the canvas. `time` counts from the moment the layer appears, so moving the layer's `start` moves all of it.
 - On a clip, `time` is the source's own.
+- **A layer of its own** (contract 0.63.0): `add_vector` with `effect`, and `params` if you like, but no `svg` or `path`, makes an empty layer as large as the canvas for it. It is stored as an `add_vector` with an empty drawing and an `add_effect` whose `id` is the effect's name. Start, length, keys, groups, hide and undo are those of any layer. With `path` or `svg` the effect goes on that shape, and can be a filter too.
+
+```jsonc
+{ "op": "add_vector", "id": "burst", "effect": "sparks", "start": 6, "duration": 2, "params": { "at": { "x": 0.4, "y": 0.5 } } }
+{ "op": "set_layer", "layer": "burst", "blend": "add" }                                   // light adds up
+{ "op": "set_layer", "layer": "burst", "start": "13/2" }                                  // half a second later
+{ "op": "update_effect", "layer": "burst", "id": "sparks", "params": { "color": "#3a7bff" } }   // and blue
+```
+
 - **Work everything out from `time` and `seed`.** A frame is drawn by itself, in any order: nothing is kept from the frame before. Where a spark is follows from its number, the seed and the time.
 
 `effect_read` with `sparks` returns one to learn from.

@@ -1486,7 +1486,7 @@ impl CueDrawn {
         }
         if !cast.is_empty() {
             // Outlines lie over each other. Laid black and faded as one, their shadow is as dark there as anywhere.
-            let looks = Looks { steps: Vec::new(), place: look::Place::whole(0, 0), fade: 0.5 };
+            let looks = Looks { steps: Vec::new(), place: look::Place::whole(0, 0), fade: 0.5, blend: Default::default() };
             out.push(Group { paints: vec![Paint { shapes: cast.iter().collect(), color: [0.0, 0.0, 0.0, 1.0], even_odd: false, ..Default::default() }], blur: self.laid.softness(), over, looks: Some(looks), smear: Vec::new() });
         }
         let letters = Paint { shapes: glyphs(&self.laid.lines), color: rgba(self.laid.color, 1.0), even_odd: false, ..Default::default() };
@@ -1531,6 +1531,7 @@ struct LayerStack {
     bounds: Rect,
     /// The layer's own opacity. It comes after the effects.
     opacity: f32,
+    blend: Blend,
 }
 
 enum Rig {
@@ -1633,7 +1634,7 @@ impl Drawn {
         // Seconds since the layer appeared: moving it in time changes no picture.
         let steps = look::stack(&stack.effects, &stack.lanes, at, at.map_or(0.0, |t| t.as_f64()), files)?;
         let place = look::Place::layer(stack.bounds, pose.map_or(svg::IDENTITY, |p| p.map()));
-        Ok(Some(Looks { steps, place, fade: pose.map_or(stack.opacity, |p| p.opacity as f32) }))
+        Ok(Some(Looks { steps, place, fade: pose.map_or(stack.opacity, |p| p.opacity as f32), blend: stack.blend }))
     }
 
     /// The layer as it appears in a frame.
@@ -3418,9 +3419,9 @@ impl Workspace {
         };
         let bounds = drawn.line_box(layer);
         drawn.poser = rate.map(|rate| Poser::new(layer, bounds, rate).grouped(state, layer));
-        if let Some(s) = layer.staging().filter(|s| s.effects.iter().any(|e| !e.bypass)) {
+        if let Some(s) = layer.staging().filter(|s| s.effects.iter().any(|e| !e.bypass) || !s.blend.is_normal()) {
             let opacity = std::mem::replace(&mut drawn.color[3], 1.0);
-            drawn.stack = Some(LayerStack { effects: s.effects.clone(), lanes: s.keyframes.clone(), bounds, opacity });
+            drawn.stack = Some(LayerStack { effects: s.effects.clone(), lanes: s.keyframes.clone(), bounds, opacity, blend: s.blend });
         }
         Ok(drawn)
     }
