@@ -93,23 +93,25 @@ function model() {
 if (part === "scene") {
   const now = async () => { const [s] = await outside(["project_status", { project: P, detail: "full" }]); return s.state.layers.find((l) => l.id === "ad").scene.parts; };
   let media;
+  /** Until the viewer has the scene: how long that took, or what the app's log says when it doesn't come. */
+  const drawn = async (what) => { const t = Date.now(); await sleep(1500); while (Date.now() - t < 240000 && (await p.getByText("Preparing preview…").count())) await sleep(500); const s = Math.round((Date.now() - t) / 1000), there = !(await p.getByText("Preparing preview…").count()); check(`the viewer has it: ${what}`, there, `${s} s`); if (!there) console.log("PAGE log", fs.readFileSync(`${process.env.LOCALAPPDATA}\\dev.tomada.desktop\\logs\\tomada.log`, "utf8").split("\n").slice(-15).join(" | ")); };
   await step("made", async () => {
-    fs.writeFileSync(`${T}\\thing.glb`, model());
+    fs.writeFileSync(`${T}\\thing.glb`, model()); fs.mkdirSync(`${T}\\exports`, { recursive: true });
     const [s] = await outside(["project_status", { project: P, detail: "full" }], ["asset_import", { project: P, path: "thing.glb", kind: "model" }], ["edit_apply", (o) => ({ project: P, expected_revision: o[0].head_revision, label: "A screen in a scene", ops: [
       { op: "set_scene", layer: "ad", scene: { camera: { eye: [0.6, 0.7, 3.2], at: [0, 0.45, 0] }, ground: { kind: "table" }, parts: { screen: { shape: "box", size: [1.6, 0.9, 0.12], glow: 1, video: { media: o[0].media.find((m) => m.name === "Pier.mp4").hash } }, cup: { shape: "cylinder", size: [0.3, 0.4, 0.3], at: [1.1, 0, 0.4], color: "#1d4ed8" }, thing: { model: o[1].hash, at: [-1.1, 0, 0.3], scale: 0.6 } } } },
       { op: "set_layer", layer: "ad", start: 0, duration: 6 }] })]);
     media = Object.fromEntries(s.media.map((m) => [m.name, m.hash]));
-    const bar = p.locator('[data-layer-bar][data-name="Ad"]').first(); await bar.waitFor(); await sleep(20000); await bar.click(); await p.getByRole("tab", { name: "Properties" }).first().click(); await sleep(1500); await shot("closed");
+    const bar = p.locator('[data-layer-bar][data-name="Ad"]').first(); await bar.waitFor(); await drawn("the scene"); await bar.click(); await p.getByRole("tab", { name: "Properties" }).first().click(); await sleep(1500); await shot("closed"); { const t = Date.now(); const [o] = await outside(["render_png", { project: P, frame: 0, output: "exports/alone.png" }]); console.log("PAGE alone", Math.round((Date.now() - t) / 1000), "s", JSON.stringify(o).slice(0, 200)); }
     console.log("PROPERTIES", (await words(p.locator("aside[aria-label='Right panels']"))).slice(0, 700));
   });
   const list = p.getByRole("list", { name: "In the scene" }), line = (n) => list.getByRole("button", { name: n, exact: false }).first();
   await step("video", async () => {
     await line("Screen").click(); await sleep(500); await shot("screen"); await list.getByRole("button", { name: /Video on Screen/ }).click(); await sleep(500); await shot("choose");
-    await p.getByRole("option", { name: "Sunset.mp4", exact: true }).click(); await sleep(20000); await shot("other-video"); const v = (await now()).screen.video; console.log("PAGE video", JSON.stringify(v)); check("the other video is on the screen", v.media === media["Sunset.mp4"]);
+    await p.getByRole("option", { name: "Sunset.mp4", exact: true }).click(); await drawn("the other video"); await shot("other-video"); const v = (await now()).screen.video; console.log("PAGE video", JSON.stringify(v)); check("the other video is on the screen", v.media === media["Sunset.mp4"]);
   });
   await step("colours", async () => {
     await line("Cup").click(); const cup = list.getByRole("textbox", { name: "Colour of Cup", exact: true }); await cup.fill("ff8800"); await cup.press("Enter"); await sleep(4000); check("the cup is orange", (await now()).cup.color === "#ff8800");
-    await line("Thing").click(); const one = list.getByRole("textbox", { name: "Colour of Material 1", exact: true }); await one.waitFor(); await shot("model"); await one.fill("00ff00"); await one.press("Enter"); await sleep(15000); await shot("coloured"); const t = (await now()).thing; console.log("PAGE thing", JSON.stringify(t.materials)); check("one material is green, and only that", t.materials["material-1"].color === "#00ff00" && !t.color && !t.materials.Body);
+    await line("Thing").click(); const one = list.getByRole("textbox", { name: "Colour of Material 1", exact: true }); await one.waitFor(); await shot("model"); await one.fill("00ff00"); await one.press("Enter"); await drawn("the colours"); await shot("coloured"); const t = (await now()).thing; console.log("PAGE thing", JSON.stringify(t.materials)); check("one material is green, and only that", t.materials["material-1"].color === "#00ff00" && !t.color && !t.materials.Body);
     await p.evaluate(() => document.activeElement?.blur()); await p.keyboard.press("Control+z"); await sleep(4000); check("one undo takes it back", !(await now()).thing.materials?.["material-1"]);
   });
 }
