@@ -215,7 +215,7 @@ fn keyframe_ops_change_one_key_and_refuse_what_they_cannot_do() {
     let r = ws.edit_apply(P, r.revision, &[Op::RemoveKeyframe { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, at: Time::ZERO }], None, None).unwrap();
     assert_eq!(keys(&mut ws).len(), 1);
     let whole = vec![k(Time::ZERO, 0.0, KeyEase::Linear), k(Time::int(2), 1.0, KeyEase::Smooth)];
-    let r = ws.edit_apply(P, r.revision, &[Op::SetKeyframes { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, keys: whole.clone() }], None, None).unwrap();
+    let r = ws.edit_apply(P, r.revision, &[Op::SetKeyframes { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, keys: whole.clone(), part: None, repeat: None }], None, None).unwrap();
     assert_eq!(keys(&mut ws), whole, "a whole lane replaced at once");
     for _ in 0..4 {
         let tip = ws.project_status(P, None).unwrap().revision;
@@ -246,7 +246,7 @@ fn keyframe_ops_change_one_key_and_refuse_what_they_cannot_do() {
         (Op::MoveKeyframe { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, from: Time::ZERO, to: Time::int(3) }, "moved off the clip"),
         (Op::RemoveKeyframe { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, at: t(1, 2) }, "no key to remove"),
         (Op::ClearKeyframes { clip: Some("w".into()), layer: None, property: Animated::Scale, effect: None, param: None }, "no keys to clear"),
-        (Op::SetKeyframes { clip: Some("w".into()), layer: None, property: Animated::Scale, effect: None, param: None, keys: vec![k(Time::ZERO, 1.0, KeyEase::Linear), k(Time::ZERO, 2.0, KeyEase::Linear)] }, "two keys at one time"),
+        (Op::SetKeyframes { clip: Some("w".into()), layer: None, property: Animated::Scale, effect: None, param: None, keys: vec![k(Time::ZERO, 1.0, KeyEase::Linear), k(Time::ZERO, 2.0, KeyEase::Linear)], part: None, repeat: None }, "two keys at one time"),
     ] {
         let refused = ws.edit_apply(P, head, &[op], None, None).expect_err(why);
         assert_eq!(refused.code, Code::InvalidOp, "{why}: {refused:?}");
