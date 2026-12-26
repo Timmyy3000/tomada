@@ -95,6 +95,7 @@ CASES = {
     "character": (False, lambda e, f: figure(e, f, {"op": "set_figure", "layer": "pip", "parts": {"arm": {"pivot": {"x": 140, "y": 130}}}, "poses": {"up": {"arm": {"rotation": -90}}}}, {"op": "set_keyframes", "layer": "pip", "property": "pose", "keys": [{"at": 0, "value": "rest"}, {"at": 1, "value": "up"}]})),
     "captions by hand": (True, lambda e, f: e.edit(f, CUE)),
     "captions with the times of their words, as captions_make stores them": (False, lambda e, f: e.edit(f, dict(CUE, words=["0", "1/2"]))),
+    "captions by hand, as the app sends them": (True, lambda e, f: e.edit(f, {"op": "set_captions", "captions": {"style": {"size": 40}, "cues": [{"id": "c1", "start": 1, "end": 3, "text": "Welcome back"}]}})),
     "caption look": (False, lambda e, f: e.edit(f, CUE, {"op": "set_caption_style", "look": "box"})),
     "captions anywhere": (False, lambda e, f: e.edit(f, CUE, {"op": "set_caption_style", "position": {"x": 320, "y": 120}})),
     "a layer that is only an effect": (True, lambda e, f: e.edit(f, {"op": "add_vector", "id": "burst", "effect": "sparks", "start": 1, "duration": 2})),
