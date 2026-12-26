@@ -20,15 +20,19 @@ async function engine(contract: string, answer: object = NOW) {
 }
 
 it("reads and sets what is sent through the engine's one tool", async () => {
-  const { client, calls } = await engine("0.69.0", { ...NOW, sent: [{ at: "2027-01-04T10:12:00Z", kind: "bug", text: "It answered not_found." }] });
+  const { client, calls } = await engine("0.69.0", { ...NOW, sent: [{ day: "2027-01-04", kind: "bug", text: "It answered not_found." }] });
   expect(client.unsupported("sharing")).toBeNull();
   expect(await client.sharing()).toEqual({ usage: true, feedback: true, told: false });
   await client.setSharing({ usage: false });
   await client.setSharing({ told: true });
   client.modelsUsed(["claude-opus-5-6"]);
   client.modelsUsed([]);
-  expect(await client.feedbackSent()).toEqual([{ at: Date.UTC(2027, 0, 4, 10, 12), kind: "bug", text: "It answered not_found." }]);
+  expect(await client.feedbackSent()).toEqual({ count: 1, file: "C:/x/telemetry/sent.jsonl", reports: [{ at: new Date(2027, 0, 4).getTime(), kind: "bug", text: "It answered not_found." }] });
   expect(calls).toEqual([{}, { usage: false }, { notice_shown: true }, { models: ["claude-opus-5-6"] }, {}]);
+});
+
+it("knows how many were sent when they aren't listed", async () => {
+  expect(await (await engine("0.69.0", { ...NOW, feedback_sent: 3 })).client.feedbackSent()).toEqual({ count: 3, file: NOW.sent_file });
 });
 
 it("says why nothing is sent, whatever the switches say", async () => {

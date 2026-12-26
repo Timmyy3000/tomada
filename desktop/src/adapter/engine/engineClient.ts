@@ -20,7 +20,7 @@ import { parseTime, toNumber, type Rational, framesToTime } from "./time";
 import { enginePeaks } from "../peakSource";
 import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
-import type { SentFeedback, Sharing } from "../../domain/sharing";
+import type { FeedbackSent, Sharing } from "../../domain/sharing";
 import type { EngineClip, EngineCommit, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
 import { compareVersions, EXPECTED_ENGINE_CONTRACT, parseVersion } from "../host/engineVersion";
 
@@ -596,8 +596,10 @@ export class EngineClient implements TomadaClient {
     return sharingOf(await this.telemetry({ ...(usage === undefined ? {} : { usage }), ...(feedback === undefined ? {} : { feedback }), ...(told ? { notice_shown: true as const } : {}) }));
   }
 
-  async feedbackSent(): Promise<SentFeedback[]> {
-    return ((await this.telemetry()).sent ?? []).map(({ at, kind, text }) => ({ at: Date.parse(at), kind, text }));
+  async feedbackSent(): Promise<FeedbackSent> {
+    const { feedback_sent: count, sent_file: file, sent } = await this.telemetry();
+    // A day without a time is midnight in Greenwich to Date.parse: yesterday to half the world.
+    return { count, file, ...(sent ? { reports: sent.map(({ day, kind, text }) => ({ at: Date.parse(`${day}T00:00`), kind, text })) } : {}) };
   }
 
   modelsUsed(models: readonly string[]): void {

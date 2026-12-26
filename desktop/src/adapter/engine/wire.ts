@@ -215,8 +215,10 @@ export interface EngineTelemetry {
   /** Off whatever the two say: a variable on this computer, or a development build. */
   forced_off: "environment" | "development" | null;
   notice_shown: boolean;
-  /** The newest first. */
-  sent?: { at: string; kind: SentFeedback["kind"]; text: string }[];
+  feedback_sent: number;
+  sent_file: string;
+  /** Feedback as it was sent, the newest first. */
+  sent?: { day: string; kind: SentFeedback["kind"]; text: string }[];
 }
 
 export interface EngineStatus {

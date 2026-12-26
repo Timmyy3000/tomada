@@ -23,7 +23,16 @@ export function SharingNotice() {
   const shown = !!sharing && !sharing.off && !done;
   const told = sharing?.told;
   useEffect(() => {
-    if (shown && !told) change({ told: true });
+    if (!shown || told) return;
+    // On screen, not only loaded: a window behind or minimised has told no one.
+    const tell = () => {
+      if (document.visibilityState !== "visible") return;
+      document.removeEventListener("visibilitychange", tell);
+      change({ told: true });
+    };
+    document.addEventListener("visibilitychange", tell);
+    tell();
+    return () => document.removeEventListener("visibilitychange", tell);
   }, [shown, told]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!shown) return null;
   const ok = () => {
@@ -37,9 +46,9 @@ export function SharingNotice() {
   return (
     <aside className={css.band} aria-labelledby="sharing-title">
       <div className={css.says}>
-        <h2 id="sharing-title">Tomada tells us how it’s used, never who you are</h2>
+        <h2 id="sharing-title">Tomada counts how it’s used, not who uses it</h2>
         <p>
-          Once a day: the version, your system, and which chat programs and models were used. Agents can also report what went wrong in Tomada. Never your films, file names or words. Nothing is sent before you next start Tomada.
+          Once a day: the version, your system, and which chat programs and models were used. No name, no ID, nothing from your films. Agents can also report what went wrong in Tomada; names and file names we find are taken out first. Nothing is sent before you next start Tomada.
         </p>
         {(problem ?? failed) && (
           <p role="alert" className={css.problem}>

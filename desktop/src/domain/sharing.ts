@@ -10,9 +10,18 @@ export interface Sharing {
   off?: "test" | "variable";
 }
 
+/** What agents sent from here. */
+export interface FeedbackSent {
+  count: number;
+  /** The newest first; absent when the engine only says how many. */
+  reports?: SentFeedback[];
+  /** Where a copy of each is kept, by the engine alone. */
+  file?: string;
+}
+
 /** A report as it was sent. */
 export interface SentFeedback {
-  /** ms */
+  /** The day it was sent, in ms: its start, where the person is. */
   at: number;
   kind: "bug" | "problem" | "idea";
   text: string;

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { openPage } from "../../adapter/host/host";
 import { Button } from "../../components/Button";
-import type { SentFeedback } from "../../domain/sharing";
+import type { FeedbackSent, SentFeedback } from "../../domain/sharing";
 import { COMPUTER } from "../../platform";
 import { useEditor } from "../../state/store";
 import { relativeDay } from "../home/homeLogic";
@@ -10,7 +10,7 @@ import { SharingSwitches } from "../sharing/SharingSwitches";
 import { useSharing } from "../sharing/useSharing";
 import styles from "./SettingsDialog.module.css";
 
-const KINDS: Record<SentFeedback["kind"], string> = { bug: "Fault", problem: "Problem", idea: "Idea" };
+const KINDS: Record<SentFeedback["kind"], string> = { bug: "Bug", problem: "Problem", idea: "Idea" };
 
 /** "Today" in the middle of a sentence; a date stays as it is. */
 const lower = (day: string) => (/^(Today|Yesterday)/.test(day) ? day.toLowerCase() : day);
@@ -19,7 +19,7 @@ const lower = (day: string) => (/^(Today|Yesterday)/.test(day) ? day.toLowerCase
 export function Privacy() {
   const client = useEditor((s) => s.client);
   const { sharing, problem, change } = useSharing();
-  const [sent, setSent] = useState<SentFeedback[] | null>(null);
+  const [sent, setSent] = useState<FeedbackSent | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
     let here = true;
@@ -45,10 +45,10 @@ export function Privacy() {
         <h3 id="feedback-sent" className={sharingCss.heading}>
           Feedback sent from this {COMPUTER}
         </h3>
-        {sent?.length ? (
+        {sent?.reports?.length ? (
           <ul className={sharingCss.sent}>
-            {sent.map((f) => (
-              <li key={`${f.at}:${f.text}`}>
+            {sent.reports.map((f, i) => (
+              <li key={i}>
                 <p className={sharingCss.meta}>
                   {KINDS[f.kind] ?? "Feedback"}, {lower(relativeDay(f.at))}
                 </p>
@@ -57,7 +57,7 @@ export function Privacy() {
             ))}
           </ul>
         ) : (
-          <p className={styles.help}>None yet.</p>
+          sent && <p className={`selectable ${styles.help}`}>{sent.count ? `${sent.count} sent.${sent.file ? ` You can read ${sent.count === 1 ? "it" : "them"} in ${sent.file}` : ""}` : "None yet."}</p>
         )}
       </section>
     </>

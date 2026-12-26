@@ -4,7 +4,7 @@ import css from "./Sharing.module.css";
 
 export const SWITCHES = [
   { id: "usage", label: "Anonymous usage", help: "Once a day: the version, your system, how Tomada was installed, and which chat programs and models were used. Never your films, file names, words or who you are." },
-  { id: "feedback", label: "Feedback from agents", help: "An agent can tell us about a fault in Tomada, or an idea. It is told to leave out your film and its words. Tomada also takes out the names, file names, addresses and keys it finds, and keeps a copy here for you to read." },
+  { id: "feedback", label: "Feedback from agents", help: "An agent can tell us about a bug in Tomada, or an idea. It is told to leave out your film and its words. Tomada also takes out the names, file names, addresses and keys it finds, and keeps a copy here for you to read." },
 ] as const;
 
 /** The two choices, the same on Home and in Settings. */
