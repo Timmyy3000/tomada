@@ -153,6 +153,12 @@ fn misfit_of(tool: &str, args: &Value, e: &serde_json::Error) -> String {
         };
         let Err(e) = serde_json::from_value::<Op>(op.clone()) else { continue };
         let name = op.get("op").and_then(Value::as_str).map(|n| format!(" ({n})")).unwrap_or_default();
+        // What is tried first for a clip: the same field that a layer has.
+        if let (Some(follow), Some(clip)) = (op.get("follow").filter(|f| f.is_object()), op.get("clip").or(op.get("id")).and_then(Value::as_str)) {
+            if !matches!(op.get("op").and_then(Value::as_str), Some("set_layer" | "set_group")) {
+                return format!("ops[{i}]{name}: {}", crate::follow::instead(clip, None, follow));
+            }
+        }
         let keys = op.get("keys").and_then(Value::as_array).into_iter().flatten().enumerate();
         let key = keys.filter_map(|(j, k)| Some((j, serde_json::from_value::<Keyframe>(k.clone()).err()?))).next();
         return match key {

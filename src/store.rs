@@ -1131,6 +1131,8 @@ pub(crate) type Seen = (BeforeAfter, Vec<usize>);
 /// for, and what to say of them. A retry is known by what was asked.
 pub(crate) struct Measured {
     pub ops: Vec<Op>,
+    /// For each, which of those that were asked for it came of.
+    pub of: Vec<usize>,
     pub notes: Vec<String>,
 }
 
@@ -1218,7 +1220,9 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
     let mut links = crate::links::Links::new(ops);
     // The clips that came along with the one that was named.
     let mut along = Vec::new();
-    for (i, op) in ops.iter().enumerate() {
+    for (k, op) in ops.iter().enumerate() {
+        // Told by the number the caller knows it by.
+        let i = measured.map_or(k, |m| m.of[k]);
         let drawn;
         let refused = |mut e: Error| {
             e.message = format!("ops[{i}]: {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message);

@@ -550,7 +550,7 @@ pub(crate) fn spread(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn A
     for g in &state.layer_groups {
         let new = g.keyframes.iter().map(|lane| keys(lane, Time::ZERO, gone, tl.frame_rate, &|v| held(&g.effects, lane, v, check))).collect::<Result<Vec<_>>>()?;
         if new != g.keyframes {
-            ops.push(Op::SetGroup { group: g.group.clone(), hidden: None, locked: None, anchor: None, keyframes: new });
+            ops.push(Op::SetGroup { group: g.group.clone(), hidden: None, locked: None, anchor: None, keyframes: new, follow: None });
         }
     }
     Ok((ops.into_iter().map(|op| Step { op, partner: None }).collect(), said, on))
