@@ -10,7 +10,7 @@ A test that passes then makes the job green, and is written down (chance.json, a
 look at it (ci_chance.py lists them). More than MOST at once are no chance, nor is a fault that is no test's, such as
 one of the build. Nothing is left out by this: every test still has to pass.
 """
-import argparse, json, pathlib, subprocess, sys
+import argparse, json, os, pathlib, subprocess, sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ci_shards
@@ -133,9 +133,16 @@ def main():
     seen = set(json.loads(args.named.read_text(encoding="utf-8"))) if args.named and args.named.is_file() else set()
     for test in tests:
         note("warning", NOTE, test)
+    new = sorted(set(tests) - seen)
+    if tests and os.environ.get("GITHUB_STEP_SUMMARY"):
+        # On top of the run's page, so that nobody has to look for it.
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as page:
+            page.write(f"### {NOTE}\n\n" + "".join(f"- `{t.replace('`', chr(39))}`{'' if t in new or not args.decide else ' (decided in an earlier attempt)'}\n" for t in sorted(set(tests))))
+            if args.decide and new:
+                page.write("\nThis keeps the run red until somebody decides. If it is no fault of the release: **Re-run failed jobs**.\n")
     if args.write and (tests or seen):
         args.write.write_text(json.dumps(sorted({*tests, *seen})), encoding="utf-8")
-    if args.decide and (new := sorted(set(tests) - seen)):
+    if args.decide and new:
         print("On a release branch a second try hides nothing: somebody decides about each of these tests. If this is no "
               f"fault of the release, \"Re-run failed jobs\" on this run's page says so, and the answer is yes then: {', '.join(new)}")
         return 1

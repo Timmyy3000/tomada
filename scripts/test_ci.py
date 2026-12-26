@@ -2,7 +2,7 @@
 
     python3 -m unittest scripts/test_ci.py
 """
-import json, pathlib, re, subprocess, sys, tempfile, unittest
+import json, os, pathlib, re, subprocess, sys, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -196,8 +196,13 @@ class Again(unittest.TestCase):
         self.assertEqual((done.returncode, "::warning title=Passed on its second try::tomada::b y::z" in done.stdout), (1, True))
         # What an earlier attempt named, somebody saw before starting the next. Another test is new to them.
         kept = self.folder / "second.json"
-        attempt = lambda: subprocess.run([sys.executable, str(ROOT / "scripts/ci_again.py"), "list", str(self.folder / "target"), "--decide", "--named", str(kept), "--write", str(kept)], stdout=subprocess.DEVNULL).returncode
-        self.assertEqual((attempt(), attempt()), (1, 0))
+        attempt = lambda: subprocess.run([sys.executable, str(ROOT / "scripts/ci_again.py"), "list", str(self.folder / "target"), "--decide", "--named", str(kept), "--write", str(kept)], stdout=subprocess.DEVNULL, env={**os.environ, "GITHUB_STEP_SUMMARY": str(page)}).returncode
+        page = self.folder / "page.md"
+        self.assertEqual(attempt(), 1)
+        self.assertRegex(page.read_text(), r"second try\n\n- `tomada::b y::z`\n\n.*Re-run failed jobs")
+        page.unlink()
+        self.assertEqual(attempt(), 0)
+        self.assertRegex(page.read_text(), r"- `tomada::b y::z` \(decided in an earlier attempt\)\n$")
         chance.write_text('["tomada::other w"]')
         self.assertEqual((attempt(), attempt()), (1, 0))
         self.assertEqual(json.loads(kept.read_text()), ["tomada::b y::z", "tomada::other w"])
