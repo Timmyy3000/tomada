@@ -27,12 +27,18 @@ class Machines:
         self.repo, self.rules, self.started, self.cancelled, self.how, self.ran = repo, rules, [], [], {}, []
         # Runs of a release, and those of them that are short of machines.
         self.release, self.waiting = [], []
+        # The branches runs were started on, and what GitHub says a branch is at, when it lags behind.
+        self.on, self.old = [], None
 
     def start(self, branch, workflow):
         commit = self.repo.git("ls-remote", "origin", f"refs/heads/{branch}").split()[0]
         self.ran.append((commit, workflow))
+        self.on.append(branch)
         if workflow == "ci.yml":
             self.started.append(commit)
+
+    def at(self, branch):
+        return self.old or self.repo.git("ls-remote", "origin", f"refs/heads/{branch}").split()[0]
 
     def newest(self, commit):
         return {name: i for i, (c, name) in enumerate(self.ran, 1) if c == commit}
@@ -643,6 +649,37 @@ class Trial(unittest.TestCase):
                 if not inside:
                     self.said(w, "LEFT OUT: b at", f"put {mq.OPEN} back")
                 self.assertIn('"0.73.0"', w.next("src/contract.rs"))
+
+    def test_every_round_is_on_the_branch_of_the_same_name(self):
+        """So that it gets the caches of the round before."""
+        w = self.world()
+        for name in "ab":
+            w.branch(name, {f"src/{name}.rs": name})
+            w.run()
+        self.assertEqual(set(w.ci.on), {"queue/next/trial"})
+        self.assertEqual(len(set(w.ci.started)), 2)
+        self.assertEqual(w.repo.now("refs/heads/queue/next/trial"), [None])
+        # One that could not be deleted, with something else on it than the next round.
+        w.git("push", "-q", "origin", f"{w.next()}:refs/heads/queue/next/trial")
+        w.branch("c", {"src/c.rs": "c"})
+        queue = w.queue()
+        with unittest.mock.patch.object(w.repo, "trials", return_value=[]):
+            queue.step()
+        self.assertEqual(w.repo.now("refs/heads/queue/next/trial"), [queue.state["now"]["tip"]])
+        w.run()
+        self.assertIn("src/c.rs", w.names())
+
+    def test_nothing_runs_on_the_round_before(self):
+        w = self.world()
+        w.branch("a", {"src/a.rs": "a"})
+        w.ci.old = w.first
+        for _ in range(2):
+            self.assertTrue(w.queue().step())
+        self.assertEqual(w.ci.ran, [])
+        w.ci.old = None
+        w.run()
+        self.assertEqual(len(w.ci.ran), 2)
+        self.assertIn("src/a.rs", w.names())
 
     def test_nothing_starts_while_a_release_runs(self):
         w = self.world()

@@ -22,7 +22,9 @@ import ci_plan
 NEXT = re.compile(r"next(/[A-Za-z0-9][\w.\-]*)?")
 BRANCH = re.compile(r"[A-Za-z0-9][\w.\-]*(/[A-Za-z0-9][\w.\-]*)*")
 READY = "refs/queue/ready/"
-# Not "ci/...": a push there would start CI, and the queue starts it itself.
+# Not "ci/...": a push there would start CI, and the queue starts it itself. Each round is on the branch of the same name:
+# GitHub gives a branch the caches of that name and of `main`, and no others, so a new name each time compiled everything
+# anew and filled the store with what nobody could read.
 TRIAL = "queue/"
 WORKFLOWS = {"ci.yml": None, "windows.yml": "engine"}
 # The jobs that only say how the others went.
@@ -222,9 +224,8 @@ class Repo:
         return bool(self.git("for-each-ref", "--contains", commit, "--format=x", "refs/remotes/origin/").strip())
 
     def trials(self, target):
-        """The branches there are that a queue for `target` tried something on, by their number."""
-        refs = self.git("for-each-ref", "--format=%(refname:lstrip=3)", f"refs/remotes/origin/{TRIAL}{plain(target)}/").split()
-        return {int(ref.rsplit("/", 1)[1]): ref for ref in refs if ref.rsplit("/", 1)[1].isdecimal()}
+        """The branches there are that a queue for `target` tried something on."""
+        return self.git("for-each-ref", "--format=%(refname:lstrip=3)", f"refs/remotes/origin/{TRIAL}{plain(target)}/").split()
 
     def private(self, commit, onto):
         """What is wrong with the addresses in the commits that would come in, without saying one: this is printed."""
@@ -411,6 +412,10 @@ class GitHub:
     def start(self, branch, workflow):
         self.gh("workflow", "run", workflow, "--ref", branch)
 
+    def at(self, branch):
+        """Which commit GitHub would start a run of this branch on. That can lag behind what was pushed."""
+        return json.loads(self.gh("api", f"repos/{{owner}}/{{repo}}/git/ref/heads/{branch}"))["object"]["sha"]
+
     def runs(self, commit, after):
         """The latest run of each workflow that was started by hand on a commit, which is one of everything. `after`: of each
         workflow the last run that was there before, which isn't meant."""
@@ -545,29 +550,28 @@ class Queue:
             # several, the one that is left is tried alone anyway.
             if len(trying) < 2 and not tests and not now["doubt"]:
                 now["doubt"] = True
-                self.tell(f"RED on {now['branch']}, {self.failed(parts, tests)}, and no test failed: once more")
+                self.tell(f"RED in round {self.state['n']}, {self.failed(parts, tests)}, and no test failed: once more")
                 return self.again(of)
             return self.red(now, trying, parts, tests)
         if how == "lost" or how == "waits" and time.time() - now["since"] > 1800:
             if now["tries"] >= 2:
                 self.end()
                 self.save()
-                raise Stop(f"CI on {now['branch']} was cancelled or never came, twice: {', '.join(of)}, with {', '.join(m.branch for m in trying) or self.target + ' alone'}")
+                raise Stop(f"CI in round {self.state['n']} was cancelled or never came, twice: {', '.join(of)}, with {', '.join(m.branch for m in trying) or self.target + ' alone'}")
             now["tries"] += 1
-            self.tell(f"CI on {now['branch']} was cancelled or never came: once more")
+            self.tell(f"CI in round {self.state['n']} was cancelled or never came: once more")
             return self.again(of)
         if how == "runs" and (short := self.ci.releases(short=True)):
             # Both are there, so nothing that was just started is overlooked. What is green already stays so.
             now.update(held=True, ended=dict(now["after"]))
-            self.tell(f"GIVES WAY on {now['branch']}: {', '.join(short)} waits for a machine. It goes on afterwards")
+            self.tell(f"GIVES WAY in round {self.state['n']}: {', '.join(short)} waits for a machine. It goes on afterwards")
             return self.again(of)
         return True
 
     def begin(self, head, marks):
         """The next try: of what is known to be red a part, otherwise all that is ready."""
         # Only one queue runs, so a trial that is there still was forgotten: it ended in between, or lost its file.
-        for n, branch in self.repo.trials(self.target).items():
-            self.state["n"] = max(self.state["n"], n)
+        for branch in self.repo.trials(self.target):
             self.state["stale"].append([self.repo.head(branch), {}, time.time()])
             self.repo.drop(f"refs/heads/{branch}")
         known = [Mark(*m) for m in self.state["red"] or []]
@@ -600,9 +604,9 @@ class Queue:
             return bool(out or inside)
         self.state["stale"] = [s for s in self.state["stale"] if s[0] != tip]
         self.state["n"] += 1
-        branch = f"{TRIAL}{plain(self.target)}/{self.state['n']}"
+        branch = f"{TRIAL}{plain(self.target)}/trial"
         self.state["now"] = {"branch": branch, "base": head, "tip": tip, "marks": [list(m) for m in inside], "tries": 1, "doubt": False, "passed": False, "after": {}, "wanted": [], "since": 0}
-        self.tell(f"tries {branch}: {', '.join(m.branch for m in inside) or self.target + ' alone'} on {head[:10]}")
+        self.tell(f"tries round {self.state['n']}, {tip[:10]}: {', '.join(m.branch for m in inside) or self.target + ' alone'} on {head[:10]}")
         for note in self.repo.notes:
             self.tell(f"LOOK: {note}")
         return self.again(list(WORKFLOWS))
@@ -625,13 +629,20 @@ class Queue:
             if not now.get("held"):
                 now["held"] = True
                 self.save()
-                self.tell(f"WAITS with {now['branch']}: the release goes first, {', '.join(going)}")
+                self.tell(f"WAITS with round {self.state['n']}: the release goes first, {', '.join(going)}")
             return True
         if now.get("held"):
-            self.tell(f"goes on with {now['branch']}: the release is through")
+            self.tell(f"goes on with round {self.state['n']}: the release is through")
         now.update(held=False, ended=None)
-        if self.repo.now(f"refs/heads/{now['branch']}") != [now["tip"]]:
-            self.repo.push(now["tip"], f"refs/heads/{now['branch']}")
+        ref = f"refs/heads/{now['branch']}"
+        if (there := self.repo.now(ref)) != [now["tip"]]:
+            if there != [None]:
+                # The round before, which couldn't be deleted then. A push over it would need force.
+                self.repo.drop(ref)
+            self.repo.push(now["tip"], ref)
+        if self.ci.at(now["branch"]) != now["tip"]:
+            # It would run on the round before. The next look tries again.
+            return True
         there = self.ci.newest(now["tip"])
         for name in now["wanted"]:
             # What ran on this commit before isn't what is waited for.
@@ -782,7 +793,7 @@ def main():
                 now = state.get("now")
                 print(f"{args.next} is {(repo.head(args.next) or 'not there')[:10]}")
                 since = "waits for a release" if now and now.get("held") else f"since {(time.time() - now['since']) / 60:.0f} min" if now else ""
-                print(f"tries {now['branch']}, {since}: {', '.join(m[0] for m in now['marks'])}" if now else "tries nothing")
+                print(f"tries round {state.get('n')}, {since}: {', '.join(m[0] for m in now['marks'])}" if now else "tries nothing")
                 for mark in repo.marks(args.next):
                     print(f"ready: {mark.branch} at {mark.commit[:10]}")
                 return None
