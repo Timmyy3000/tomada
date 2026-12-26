@@ -239,11 +239,14 @@ export async function byHand(version: string): Promise<void> {
 /** Counts the downloads: one that was stopped has nothing more to say. */
 let attempt = 0;
 
-/** Whether the person does anything else in Tomada from now on, until `end`. What they do with the update itself, or closing its card, doesn't count. */
+/** Whether the person does anything else in Tomada from now on, until `end`. What they press on the update itself, or closing its card, doesn't count. */
 function watchWork(): { worked: () => boolean; end: () => void } {
   let worked = false;
   const on = (e: Event) => {
-    if ((e as KeyboardEvent).key !== "Escape" && !(e.target instanceof Element && e.target.closest("[data-update]"))) worked = true;
+    const { key } = e as KeyboardEvent;
+    // With the keyboard on the card, S still splits a clip.
+    const its = e.target instanceof Element && (key === undefined ? e.target.closest("[data-update]") : (key === "Enter" || key === " ") && e.target.closest("[data-update] button"));
+    if (!its && !["Escape", "Tab", "Shift"].includes(key)) worked = true;
   };
   const kinds = ["pointerdown", "keydown", "drop"] as const;
   for (const kind of kinds) window.addEventListener(kind, on, true);

@@ -355,7 +355,6 @@ describe("the button in the top bar", () => {
     vi.spyOn(Date, "now").mockReturnValue(now + 7 * DAY + 1);
     act(restartUpdates);
     expect(screen.getByRole("button", { name: "Update" })).toBeInTheDocument();
-    vi.mocked(Date.now).mockRestore();
     // Also after the browser was sent for it, and the card says what to do.
     await user.click(screen.getByRole("button", { name: "Update" }));
     expect(screen.getByRole("dialog")).toHaveTextContent("close Tomada, open the installer");
@@ -363,6 +362,7 @@ describe("the button in the top bar", () => {
     await user.click(screen.getByRole("button", { name: /^Not now/ }));
     expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
     expect(useUpdates.getState().step).toBeNull();
+    vi.mocked(Date.now).mockRestore();
     act(() => later(NEXT));
     expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
     answer(release("v99.2.0"));
