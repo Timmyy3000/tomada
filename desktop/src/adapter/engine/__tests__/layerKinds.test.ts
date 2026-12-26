@@ -162,3 +162,25 @@ it("counts from the film's start for a layer that can go no further", () => {
   const raw: RawLayer = { id: "t", kind: "vector", x: 0, y: 0, scale: 1, start: "41/100", duration: "3", keyframes: [{ property: "opacity", keys: [{ at: "1", value: 1, on }] }] };
   expect(layerOps({ id: "t", patch: { shift: -13 } }, raw, FPS)).toMatchObject([{ op: "set_layer", start: "0" }, { op: "set_keyframes", keys: [{ at: "1", on: { offset: "-41/100" } }] }]);
 });
+
+it("knows a character, and tells the keys of its parts from its own", () => {
+  const keys = (value: unknown) => [{ at: "0", value: 1 }, { at: "2", value }];
+  const pip = {
+    kind: "vector", id: "pip", svg: "e", x: 860, y: 500, scale: 1.5, opacity: 1, start: "0", duration: "6",
+    figure: {
+      poses: { up: {}, out: {} },
+      keyframes: [{ property: "pose", keys: keys("up") }],
+      parts: { eyes: { keyframes: [{ property: "scale", keys: keys({ x: 1, y: 0.1 }) }] }, hat: { keyframes: [{ property: "opacity", keys: [{ at: "0", value: 0.2 }] }] }, mouth: { keyframes: [{ property: "shape", keys: [{ at: "1", value: "open", on }, { at: "2", value: "rest" }] }] } },
+    },
+  };
+  const l = one(pip);
+  expect(l).toMatchObject({ kind: "vector", what: "Character", scale: 150, opacity: 100, parts: [{ name: "Up" }, { name: "Out" }] });
+  expect(l.keys).toBeUndefined();
+  expect(l.animation!.map((a) => a.what)).toEqual(["Pose, 2 keyframes", "Eyes scale, 2 keyframes", "Mouth shape, 2 keyframes"]);
+  // Bigger by hand is the whole of it, and the eyes go on blinking as they did.
+  expect(byHand(pip, { do: "scale", to: 200 }).map((o) => o.op === "set_keyframes" && [o.property, o.part])).toEqual([["scale", undefined]]);
+  // A syllable that hangs on a word goes along, and no other part is written anew.
+  expect(l.tied).toEqual([{ at: 30, moment: "boom" }]);
+  expect(byHand(pip, { do: "shift", by: 30 })).toMatchObject([{ op: "set_layer", start: "1" }, { op: "set_keyframes", property: "shape", part: "mouth", keys: [{ at: "1", on: { offset: "1" } }, { at: "2" }] }]);
+  expect(one({ ...pip, figure: { poses: { up: {} } } }).inside).not.toBe(l.inside);
+});

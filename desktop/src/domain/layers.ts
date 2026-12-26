@@ -14,7 +14,7 @@ export interface Layer {
   kind: "text" | "vector" | "scene" | "other";
   /** What it is called where that is neither text nor a graphic: "3D scene", "Effect". */
   what?: string;
-  /** What a 3D scene holds, by name. */
+  /** What a 3D scene holds, or the poses of a character, by name. */
   parts?: { name: string; what: string }[];
   /** What the app has no controls for, as it is stored: only to see that it changed. */
   inside?: string;
