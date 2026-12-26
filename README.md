@@ -103,7 +103,7 @@ For integration work, start with the [MCP tools and Rust SDK](docs/reference.md#
 
 ## Feedback and usage counts
 
-Tomada sends anonymous usage counts, and lets agents report problems with Tomada. Neither has your film, its files or their names. You are told before anything is sent, and can turn each off. [What is sent, and how to turn it off](docs/telemetry.md)
+Tomada sends anonymous usage counts, and lets agents report problems with Tomada. Reports are cleaned of names and paths, but are free text. There is a notice before anything is sent, and you can turn each off. [What is sent, and how to turn it off](docs/telemetry.md)
 
 ## Community
 

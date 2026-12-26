@@ -1,19 +1,23 @@
 # Feedback and usage counts
 
-From version 0.9.0 Tomada sends two things to its makers, over https to `tomada.video`:
+From version 0.9.0 Tomada sends two things to its makers, over https to our own server, `usage.tomada.video`:
 
-- **Usage counts:** at most one short message a day for each computer, without any identifier.
-- **Agent feedback:** when your agent runs into a bug, a problem or something that is missing in Tomada, it can report that in a short text.
+- **Anonymous usage counts:** at most one short message a day for each user account on a computer, without any identifier.
+- **Agent feedback:** when your agent runs into a bug, a problem or something that is missing in Tomada, it can report that in a short text. It is cleaned, but it is free text.
 
-Your films, their files and names, your projects and your chat are never sent. Both are on by default, and nothing is sent before you were told.
+Usage counts never have anything of your films, files, projects or chat in them. Feedback is meant to be about Tomada and not about your film, and names are taken out before it is sent, but free text can still have one that nothing recognised. Both are on by default, and nothing is sent before the notice (see [when it starts](#when-it-starts)).
 
 ## Turn it off
 
 - In the app: **Settings**, a switch for each.
-- In a terminal: `tomada-mcp telemetry off`, or `off usage` or `off feedback` for one of them. `on` turns it on again, and `status` says how it is set. `tomada-mcp` is the engine your agent starts; its whole path is in your agent's settings.
-- For everything on a computer: set the variable `TOMADA_TELEMETRY=0` or `DO_NOT_TRACK=1`.
+- In a terminal: `tomada-mcp telemetry off`, or `off usage` or `off feedback` for one of them. `on` turns it on again, and `status` says how it is set and where that is kept. `tomada-mcp` is the engine your agent starts; its whole path is in your agent's settings.
+- By a variable: `TOMADA_TELEMETRY=0` or `DO_NOT_TRACK=1`. **Many agents don't pass variables on to the servers they start,** so set it in the agent's own settings for Tomada, or use one of the ways above:
 
-When it is off, no connection is opened, and nothing is kept to be sent later. It is always off where `CI` is set, and in builds that aren't a release.
+  ```jsonc
+  { "mcpServers": { "tomada": { "command": "…/tomada-mcp", "env": { "TOMADA_TELEMETRY": "0" } } } }
+  ```
+
+When it is off, no connection is opened, and feedback that was still waiting is deleted. With a variable that happens when the engine is next started with it. It is always off where the engine finds `CI` set, and in builds that aren't a release. An agent can turn it off, but not on.
 
 ## Usage counts
 
@@ -50,7 +54,7 @@ With the last three we can count computers without recognising one. So we can't 
 
 ## Agent feedback
 
-An agent calls the tool `feedback` with a `kind` (`bug`, `problem` or `idea`), a `text` of up to 2,000 characters and, if it likes, its `model`. This is a whole message:
+An agent calls the tool `feedback` with a `kind` (`bug`, `problem` or `idea`), a `text` of up to 1,000 characters and, if it likes, its `model`. This is a whole message:
 
 ```json
 {
@@ -68,25 +72,25 @@ An agent calls the tool `feedback` with a `kind` (`bug`, `problem` or `idea`), a
 
 `program` is the agent program and `errors` are the codes of the last few errors, never their text. The other fields are those of the usage counts.
 
-**Before it is sent, Tomada takes out** paths, file names, web and email addresses, network addresses, telephone numbers, long strings that look like keys, the names of the computer and of your user account, the names of the projects the agent worked on, and whatever stands in quotes and isn't one of Tomada's own words. The tool also asks agents to describe what Tomada did and not your film.
+**Before it is sent, Tomada takes out** what it recognises as a path, a file name, a web, email or network address, a telephone number, a password or key, the name of the computer or your user account, or the name of a project. Words in quotes, words written like names or ids, words in another than the Latin alphabet, and what the agent put into your film go as well, unless they are Tomada's own words. The tool also asks agents to describe what Tomada did and not your film.
 
-**That lowers the risk, but can't rule it out:** it is free text, and a program doesn't recognise every name. If that is too much for you, turn feedback off and leave the usage counts on.
+**Feedback is cleaned, but it is free text:** a program doesn't recognise every name, such as one written small and without quotes. If that is too much for you, turn feedback off and leave the usage counts on.
 
-The tool's reply shows the agent exactly what is sent. A computer sends at most 20 a day. What can't be sent is tried again for seven days and then deleted.
+The tool's reply shows the agent exactly what is sent. Your account sends at most 10 reports written on one day. What can't be sent is tried again for seven days and then deleted.
 
 ## Read what was sent
 
-Every message that was sent is in `telemetry/sent.jsonl` in Tomada's folder for your account: `%APPDATA%\Tomada` on Windows, `~/Library/Application Support/Tomada` on a Mac, `~/.config/tomada` on Linux. `tomada-mcp telemetry status` prints the path. The file starts again when it reaches 1 MB. `choice.json` beside it holds your choice.
+Every message that arrived, and feedback the server refused, is in `telemetry/sent.jsonl` in Tomada's folder for your account: `%APPDATA%\Tomada` on Windows, `~/Library/Application Support/Tomada` on a Mac, `~/.config/tomada` on Linux. `tomada-mcp telemetry status` prints the path. The file starts again when it reaches 1 MB. `choice.json` beside it holds your choice.
 
 ## When it starts
 
-The app says it when it first starts, with the switches beside it. Without the app, the first reply to your agent says it once and asks it to tell you. Updating from a version before 0.9.0 counts as a first start. Nothing is sent in that session, nor in the first ten minutes after.
+The app says it when it first starts, with the switches beside it. `npx tomada setup` says it in your terminal. If you use neither, the first reply to your agent says it once and asks the agent to tell you: whether it does is up to the agent. Updating from a version before 0.9.0 counts as a first start. An engine that was already running sends nothing until it is started again, and nobody sends anything in the first ten minutes.
 
 ## What happens to it
 
-It goes to a server of our own. Like every server, it sees your internet address while it answers. It doesn't store it and doesn't log it; the proxy in front of it keeps it in memory for a moment, to turn away floods.
+It goes to a server of our own, with no other company's service in between. Like every server, it sees your internet address while it answers. It doesn't store it and doesn't log it; the proxy in front of it keeps it in memory for a moment, to turn away floods.
 
-- **Usage** is kept as totals for each day, every field by itself: how many computers used 0.9.1, how many used Windows. The messages aren't kept.
-- **Feedback** is kept with its day, not the time, and deleted after 12 months. Only Tomada's makers read it. It isn't published.
+- **Usage** is kept as totals for each day, every field by itself: how many computers used 0.9.1, how many used Windows. The messages aren't kept. A day with fewer than 20 computers is added to its month the next day, as its totals would nearly be the messages.
+- **Feedback** is kept with its day, without the time or an order, and deleted after 12 months. Only Tomada's makers read it. It isn't published.
 
 The code that sends it is in [`src/telemetry.rs`](../src/telemetry.rs), the cleaning in [`src/telemetry/clean.rs`](../src/telemetry/clean.rs).

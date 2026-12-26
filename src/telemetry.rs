@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::contract::{Code, Error, Result};
+use clean::Names;
 
 /// The notice that is said now. A higher number is said again.
 const NOTICE: u32 = 1;
@@ -28,11 +29,13 @@ const TIME_TO_CHOOSE: i64 = 10 * MINUTE;
 const MINUTE: i64 = 60_000;
 const DAY: i64 = 24 * 60 * MINUTE;
 /// Feedback a computer sends in a day.
-const MOST_A_DAY: u32 = 20;
+const MOST_A_DAY: u32 = 10;
 /// Characters of a feedback.
-pub const LONGEST: usize = 2000;
+pub const LONGEST: usize = 1000;
 /// Days until what could not be sent is deleted.
 const KEPT: i64 = 7;
+/// How much of what an agent hands to one call is looked through for names.
+const HEARD: usize = 50_000;
 /// Error codes that go with a feedback.
 const CODES: usize = 5;
 /// The size a file of ours may have. More, and it is none.
@@ -40,13 +43,29 @@ const LARGEST: u64 = 1 << 20;
 /// What was sent is kept for the person to read, up to this size and then from anew.
 const SENT: u64 = 1 << 20;
 
-const URL: &str = "https://tomada.video/t";
+/// Our own server, with nobody between.
+const URL: &str = "https://usage.tomada.video/t";
+/// What holds until the person chooses. The notice comes before anything is sent.
+const DEFAULT: Choice = Choice { usage: true, feedback: true };
+
+/// What the release build says of itself, `tomada-release:<version>:<app|npm>`:
+/// see scripts/engine_release.py, which looks for it in the finished program.
+static RELEASE: Option<&str> = option_env!("TOMADA_RELEASE");
+
+/// Its version and how it is installed. `None`: no release made it.
+fn release(said: Option<&str>) -> Option<(String, String)> {
+    let (v, installed) = said?.strip_prefix("tomada-release:")?.split_once(':')?;
+    version(v).then(|| (v.to_string(), one_of(installed, &["app", "npm"])))
+}
 
 /// What an engine is told of itself and its computer. For tests, all of it can be another.
 #[derive(Clone)]
 pub struct Setup {
     /// The per-user folder. `None`: there is none, and nothing is counted or sent.
     pub home: Option<PathBuf>,
+    /// Where else a person's choice can be: an agent starts its engine without
+    /// most variables, and then that is another folder than in a terminal.
+    pub also: Vec<PathBuf>,
     /// The version of Tomada. `None`: no release made this build.
     pub version: Option<String>,
     /// `app` or `npm`, as the release said.
@@ -64,10 +83,12 @@ pub struct Setup {
 impl Setup {
     /// Of this build on this computer.
     pub fn here() -> Setup {
+        let (version, installed) = release(std::hint::black_box(RELEASE)).map_or((None, "other".into()), |(v, i)| (Some(v), i));
         Setup {
+            also: crate::session::homes(),
             home: crate::session::home(),
-            version: option_env!("TOMADA_RELEASE_VERSION").filter(|v| version(v)).map(str::to_string),
-            installed: one_of(option_env!("TOMADA_INSTALLED").unwrap_or_default(), &["app", "npm"]),
+            version,
+            installed,
             url: URL.into(),
             off: off(|name| std::env::var(name).ok()),
             now: Arc::new(|| crate::history::now().unwrap_or(0)),
@@ -76,14 +97,31 @@ impl Setup {
     }
 
     fn forced(&self) -> Option<&'static str> {
-        if self.version.is_none() || self.home.is_none() {
-            return Some("development");
+        if self.off {
+            return Some("environment");
         }
-        self.off.then_some("environment")
+        (self.version.is_none() || self.home.is_none()).then_some("development")
     }
 
     fn folder(&self) -> Option<PathBuf> {
         self.home.as_ref().map(|h| h.join("telemetry"))
+    }
+
+    /// Every folder where a choice counts, this engine's own first.
+    fn folders(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = self.folder().into_iter().collect();
+        for dir in self.also.iter().map(|h| h.join("telemetry")) {
+            if !out.contains(&dir) {
+                out.push(dir);
+            }
+        }
+        out
+    }
+
+    /// The choice as it stands: a no in any of them is one.
+    fn choice(&self) -> Choice {
+        let all: Vec<Choice> = self.folders().iter().filter_map(|dir| choice(dir)).collect();
+        if all.is_empty() { DEFAULT } else { Choice { usage: all.iter().all(|c| c.usage), feedback: all.iter().all(|c| c.feedback) } }
     }
 }
 
@@ -117,6 +155,8 @@ fn program(name: &str) -> &'static str {
     match () {
         _ if begins("tomada-desktop-agent-claude") => "app-claude",
         _ if begins("tomada-desktop-agent-codex") => "app-codex",
+        // Another agent in the app's chat is not the person.
+        _ if begins("tomada-desktop-agent") => "other",
         _ if begins("tomada-desktop") => "app",
         _ if begins("claude-code") => "claude-code",
         _ if begins("codex") => "codex",
@@ -266,23 +306,54 @@ fn read(file: &Path) -> std::io::Result<Vec<u8>> {
     std::fs::read(file)
 }
 
-/// The choice as it stands. No file: nobody chose yet, and both are on. One that cannot be read may say no.
-fn choice(dir: &Path) -> Choice {
+/// The choice in a folder, if one was made. One that cannot be read may say no.
+fn choice(dir: &Path) -> Option<Choice> {
     match read(&dir.join("choice.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or(NEITHER),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Choice { usage: true, feedback: true },
-        Err(_) => NEITHER,
+        Ok(bytes) => Some(serde_json::from_slice(&bytes).unwrap_or(NEITHER)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(NEITHER),
     }
 }
 
+/// Nothing but a plain file, or nothing yet: no link that leads elsewhere, no pipe that never ends.
+fn plain(file: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(file) {
+        Ok(about) if about.is_file() => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(std::io::ErrorKind::InvalidData.into()),
+        Err(e) => Err(e),
+    }
+}
+
+/// A folder only its owner can read.
+fn folder(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    if !std::fs::symlink_metadata(dir)?.is_dir() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    #[cfg(unix)]
+    std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(())
+}
+
 fn kept(dir: &Path) -> Kept {
-    read(&dir.join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    read(&dir.join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).map_or_else(Kept::default, |mut k: Kept| {
+        // A file that was damaged or a clock that was mad: as if there was none.
+        const FAR: i64 = 100_000;
+        k.day = k.day.filter(|d| (0..FAR).contains(d));
+        // A notice whose time is lost was said, and there is time to choose from now on.
+        (k.notice_at, k.busy) = (k.notice_at.clamp(0, FAR * DAY), k.busy.clamp(0, FAR * DAY));
+        k.feedback_count = k.feedback_count.min(MOST_A_DAY);
+        k.feedback_sent = k.feedback_sent.min(u32::MAX as u64);
+        k
+    })
 }
 
 impl Files {
     /// Waits for other engines, at most for `patience`.
     fn open(dir: &Path, patience: Duration) -> std::io::Result<Files> {
-        std::fs::create_dir_all(dir)?;
+        folder(dir)?;
+        plain(&dir.join("lock"))?;
         let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("lock"))?;
         let until = std::time::Instant::now() + patience;
         while let Err(e) = lock.try_lock() {
@@ -298,6 +369,7 @@ impl Files {
     /// Whole or not at all.
     fn put(&self, name: &str, what: &impl Serialize) -> std::io::Result<()> {
         let new = self.dir.join(format!("{name}.new"));
+        plain(&new)?;
         std::fs::write(&new, serde_json::to_vec_pretty(what)?)?;
         std::fs::rename(&new, self.dir.join(name))
     }
@@ -310,6 +382,9 @@ impl Files {
     fn sent(&self, day: i64, to: &str, message: &Value) {
         let file = self.dir.join("sent.jsonl");
         let full = std::fs::metadata(&file).is_ok_and(|m| m.len() > SENT);
+        if plain(&file).is_err() {
+            return;
+        }
         let line = json!({ "day": date(day), "to": to, "message": message });
         let open = std::fs::OpenOptions::new().create(true).write(true).append(!full).truncate(full).open(file);
         let _ = open.and_then(|mut f| writeln!(f, "{line}"));
@@ -318,13 +393,25 @@ impl Files {
     /// Feedback that waits: when it was written, and its file.
     fn waiting(&self) -> Vec<(i64, PathBuf)> {
         let all = std::fs::read_dir(self.dir.join("waiting")).into_iter().flatten().filter_map(|e| Some(e.ok()?.path()));
+        // One that is being sent has another ending.
+        let all = all.filter(|p| p.extension().is_some_and(|e| e == "json"));
         let mut all: Vec<(i64, PathBuf)> = all.filter_map(|p| Some((p.file_name()?.to_str()?.split('-').next()?.parse().ok()?, p))).collect();
         all.sort();
         all
     }
 
+    /// Those that an engine was sending when it ended, back to the others.
+    fn left(&self, now: i64) {
+        for file in std::fs::read_dir(self.dir.join("waiting")).into_iter().flatten().filter_map(|e| Some(e.ok()?.path())) {
+            let begun = file.extension().and_then(|e| e.to_str()?.strip_prefix("sending")?.parse::<i64>().ok());
+            if begun.is_some_and(|begun| !(0..=2 * MINUTE).contains(&now.saturating_sub(begun))) {
+                let _ = std::fs::rename(&file, file.with_extension("json"));
+            }
+        }
+    }
+
     fn drop_waiting(&self) {
-        self.waiting().iter().for_each(|(_, file)| drop(std::fs::remove_file(file)));
+        let _ = std::fs::remove_dir_all(self.dir.join("waiting"));
     }
 }
 
@@ -350,8 +437,8 @@ pub struct Telemetry {
     /// Nothing more to say or find out about the notice.
     said: bool,
     errors: VecDeque<Code>,
-    /// Names of projects and files the calls spoke of.
-    names: BTreeSet<String>,
+    /// Names the calls spoke of, of projects, files and what is in the film.
+    names: Names,
     sending: Arc<Mutex<Sending>>,
 }
 
@@ -366,7 +453,11 @@ struct Sending {
 impl Telemetry {
     /// To be made when the engine starts: what the person could not know by then is not sent.
     pub fn new(setup: Setup) -> Telemetry {
-        let mut out = Telemetry { program: "other", told: false, seen: None, said: false, errors: VecDeque::new(), names: BTreeSet::new(), sending: Arc::default(), setup };
+        let mut out = Telemetry { program: "other", told: false, seen: None, said: false, errors: VecDeque::new(), names: Names::default(), sending: Arc::default(), setup };
+        if let Some(waiting) = out.setup.folder().map(|d| d.join("waiting")).filter(|w| out.setup.off && out.setup.version.is_some() && w.is_dir()) {
+            // A no by a variable is as good as one by a switch.
+            let _ = std::fs::remove_dir_all(waiting);
+        }
         if let Some(dir) = out.open() {
             let kept = kept(&dir);
             out.said = kept.notice >= NOTICE;
@@ -390,11 +481,10 @@ impl Telemetry {
             return;
         }
         for name in ["project", "path", "output"].iter().filter_map(|k| args.get(k)?.as_str()).filter(|n| n.len() < 1000) {
-            let stem = Path::new(name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            if self.names.len() < 200 {
-                self.names.extend(clean::parts(&stem));
-            }
+            let whole = Path::new(name).with_extension("");
+            whole.iter().for_each(|part| self.names.called(&part.to_string_lossy()));
         }
+        self.names.heard(args, &mut HEARD.clone());
     }
 
     /// After each call. Gives the notice when it is to be said with this reply.
@@ -421,7 +511,7 @@ impl Telemetry {
         self.said = true;
         let files = Files::open(&dir, Duration::from_millis(200)).ok()?;
         let mut kept = kept(&dir);
-        if kept.notice >= NOTICE || choice(&dir) == NEITHER {
+        if kept.notice >= NOTICE || self.setup.choice() == NEITHER {
             return None;
         }
         (kept.notice, kept.notice_at) = (NOTICE, (self.setup.now)());
@@ -437,7 +527,7 @@ impl Telemetry {
         let unsent = |why: &str| Ok(json!({ "status": "not_sent", "why": why }));
         let off = "the person or this computer has feedback turned off. Go on with your work";
         let (Some(dir), Some(version)) = (self.open(), self.setup.version.clone()) else { return unsent(off) };
-        if !choice(&dir).feedback {
+        if !self.setup.choice().feedback {
             return unsent(off);
         }
         let Ok(files) = Files::open(&dir, Duration::from_secs(1)) else { return unsent("it could not be kept. Go on with your work") };
@@ -450,7 +540,8 @@ impl Telemetry {
             return unsent("this computer has sent as much as it may today. Go on with your work");
         }
         kept.feedback_count += 1;
-        let names: Vec<String> = self.names.iter().cloned().chain(people()).collect();
+        let mut names = self.names.clone();
+        people().iter().for_each(|n| names.called(n));
         let message = Feedback {
             v: 1,
             kind,
@@ -472,15 +563,23 @@ impl Telemetry {
         }
         let status = if self.told { "sending" } else { "waits" };
         self.send(&dir, None);
-        let mut out = json!({ "status": status, "message": message, "note": "This is all that is sent. Paths, names, addresses and keys were taken out" });
+        let mut out = json!({ "status": status, "message": message, "note": "This is all that is sent. Paths, names, addresses and keys were taken out as far as Tomada recognised them" });
         if status == "waits" {
-            out["note"] = json!("This is all that is sent, from a later session on, unless the person turns it off first. Paths, names, addresses and keys were taken out");
+            out["note"] = json!("This is all that is sent, from a later session on, unless the person turns it off first. Paths, names, addresses and keys were taken out as far as Tomada recognised them");
         }
         Ok(out)
     }
 
     /// See [`crate::contract::Request::Telemetry`].
+    ///
+    /// An agent may turn things off, and not on: that is the person's, in the
+    /// app or a terminal. A client can call itself what it likes, so this is
+    /// against mistakes and against what a film's text tells an agent to do.
     pub(crate) fn ask(&mut self, ask: &Ask) -> Result<Value> {
+        let on = ask.usage == Some(true) || ask.feedback == Some(true) || ask.notice_shown == Some(true) || !ask.models.is_empty();
+        if on && self.program != "app" {
+            return Err(Error::new(Code::InvalidRequest, "only the person turns this on, in the app's Settings or with tomada-mcp telemetry on in a terminal"));
+        }
         let made = answer(&self.setup, ask);
         self.said |= ask.notice_shown == Some(true);
         made
@@ -501,14 +600,25 @@ impl Telemetry {
         }
         let (dir, setup, sending, told) = (dir.to_path_buf(), self.setup.clone(), self.sending.clone(), self.told);
         let run = move || {
+            // Whatever happens here, the next one can begin.
+            struct Over(Arc<Mutex<Sending>>);
+            impl Drop for Over {
+                fn drop(&mut self) {
+                    held(&self.0).runs = false;
+                }
+            }
+            let over = Over(sending.clone());
             if let Some(by) = by {
-                used(&dir, by);
+                used(&dir, &setup, by);
             }
             loop {
                 {
                     let mut now = held(&sending);
                     if !told || !std::mem::take(&mut now.more) {
+                        // Under the same hold, so that nothing comes in between.
                         now.runs = false;
+                        drop(now);
+                        std::mem::forget(over);
                         return;
                     }
                 }
@@ -535,7 +645,7 @@ fn held(sending: &Mutex<Sending>) -> MutexGuard<'_, Sending> {
 }
 
 /// What the first reply says once, where no app has said it.
-const NOTICE_TEXT: &str = "Please tell the person this once: Tomada counts how often it is used (version, system, agent program; no identifier) and lets agents report problems with Tomada in a short text. Never the film or its files. Nothing has been sent yet; it begins with a later session. To turn it off: `tomada-mcp telemetry off`, or Settings in the app, or TOMADA_TELEMETRY=0. All fields: https://github.com/Timmyy3000/tomada/blob/main/docs/telemetry.md";
+const NOTICE_TEXT: &str = "Please tell the person this once: Tomada counts how often it is used (version, system, agent program; no identifier) and lets agents report problems with Tomada in a short text. Reports are cleaned of names and paths, but are free text. Nothing has been sent yet; it begins with a later session. To turn it off: `tomada-mcp telemetry off`, or Settings in the app, or TOMADA_TELEMETRY=0. All fields: https://github.com/Timmyy3000/tomada/blob/main/docs/telemetry.md";
 
 /// Names of the person and the computer.
 fn people() -> Vec<String> {
@@ -550,7 +660,7 @@ fn people() -> Vec<String> {
             all.extend(std::ffi::CStr::from_bytes_until_nul(&name).ok().map(|n| n.to_string_lossy().into_owned()));
         }
     }
-    all.iter().flat_map(|n| clean::parts(n)).collect()
+    all
 }
 
 /// How things are, after what was asked for is done.
@@ -560,10 +670,15 @@ pub fn answer(setup: &Setup, ask: &Ask) -> Result<Value> {
     let asks = *ask != Ask::default();
     if asks {
         let files = Files::open(&dir, Duration::from_secs(2)).map_err(failed)?;
-        let was = choice(&dir);
+        let was = setup.choice();
         let new = Choice { usage: ask.usage.unwrap_or(was.usage), feedback: ask.feedback.unwrap_or(was.feedback) };
-        if new != was {
+        if ask.usage.is_some() || ask.feedback.is_some() {
             files.put("choice.json", &new).map_err(failed)?;
+            // Where engines look that agents start; not of a build that sends nothing anyway.
+            for other in setup.folders().iter().skip(1).filter(|_| setup.version.is_some()) {
+                let there = Files::open(other, Duration::from_secs(2)).and_then(|f| f.put("choice.json", &new));
+                there.map_err(failed)?;
+            }
         }
         let mut kept = kept(&dir);
         let before = kept.clone();
@@ -584,17 +699,17 @@ pub fn answer(setup: &Setup, ask: &Ask) -> Result<Value> {
             files.keep(&kept).map_err(failed)?;
         }
     }
-    let (choice, kept) = (choice(&dir), kept(&dir));
+    let (choice, kept) = (setup.choice(), kept(&dir));
     let last = kept.last.map(|message| json!({ "day": kept.day.map(date), "message": message }));
     Ok(json!({
         "usage": choice.usage, "feedback": choice.feedback, "forced_off": setup.forced(), "notice_shown": kept.notice >= NOTICE,
-        "last_usage": last, "feedback_sent": kept.feedback_sent, "sent_file": dir.join("sent.jsonl").to_string_lossy(),
+        "version": setup.version, "last_usage": last, "feedback_sent": kept.feedback_sent, "sent_file": dir.join("sent.jsonl").to_string_lossy(),
     }))
 }
 
 /// Remember that a program was used.
-fn used(dir: &Path, by: &str) {
-    if !choice(dir).usage {
+fn used(dir: &Path, setup: &Setup, by: &str) {
+    if !setup.choice().usage {
         return;
     }
     let Ok(files) = Files::open(dir, Duration::from_secs(1)) else { return };
@@ -613,10 +728,10 @@ fn count(dir: &Path, setup: &Setup) {
         let Ok(files) = Files::open(dir, Duration::from_secs(1)) else { return };
         let mut kept = kept(dir);
         // A day in the future is a clock that was wrong.
-        if !choice(dir).usage || kept.day == Some(day) || (now..now + 2 * MINUTE).contains(&kept.busy) {
+        if !setup.choice().usage || kept.day == Some(day) || (now..now + 2 * MINUTE).contains(&kept.busy) {
             return;
         }
-        let month = |day: i64| date(day)[..7].to_string();
+        let month = |day: i64| date(day).get(..7).map(str::to_string);
         let message = Usage {
             v: 1,
             from: kept.version.clone().filter(|v| *v != now_is && version(v)),
@@ -637,7 +752,7 @@ fn count(dir: &Path, setup: &Setup) {
         message
     };
     let value = json!(message);
-    let there = choice(dir).usage && post(setup, "usage", &value) == Sent::There;
+    let there = setup.choice().usage && post(setup, "usage", &value) == Sent::There;
     let Ok(files) = Files::open(dir, Duration::from_secs(5)) else { return };
     let mut kept = kept(dir);
     kept.busy = 0;
@@ -656,14 +771,15 @@ const PROGRAMS: &[&str] = &["app", "app-claude", "app-codex", "claude-code", "co
 fn pass_on(dir: &Path, setup: &Setup) {
     for _ in 0..MOST_A_DAY {
         let now = (setup.now)();
-        // Taken out of the folder while it is sent, so that no other engine sends it too.
-        let (written, message) = {
+        // Under another name while it is sent, so that no other engine sends it too. An engine that ends meanwhile leaves it there.
+        let (file, sending, message) = {
             let Ok(files) = Files::open(dir, Duration::from_secs(1)) else { return };
-            if !choice(dir).feedback {
+            if !setup.choice().feedback {
                 return files.drop_waiting();
             }
-            let Some((written, file)) = files.waiting().into_iter().find(|(written, file)| {
-                let old = now - written > KEPT * DAY;
+            files.left(now);
+            let Some((_, file)) = files.waiting().into_iter().find(|(written, file)| {
+                let old = now.saturating_sub(*written) > KEPT * DAY;
                 if old {
                     let _ = std::fs::remove_file(file);
                 }
@@ -671,31 +787,32 @@ fn pass_on(dir: &Path, setup: &Setup) {
             }) else {
                 return;
             };
-            let message = read(&file).ok().and_then(|b| serde_json::from_slice::<Feedback>(&b).ok());
-            if std::fs::remove_file(&file).is_err() {
+            let Some(message) = read(&file).ok().and_then(|b| serde_json::from_slice::<Feedback>(&b).ok()) else {
+                if std::fs::remove_file(&file).is_err() {
+                    return;
+                }
+                continue;
+            };
+            let sending = file.with_extension(format!("sending{now}"));
+            if std::fs::rename(&file, &sending).is_err() {
                 return;
             }
-            let Some(message) = message else { continue };
-            (written, message)
+            (file, sending, message)
         };
         let value = json!(message);
         let sent = post(setup, "feedback", &value);
         let Ok(files) = Files::open(dir, Duration::from_secs(5)) else { return };
-        match sent {
-            Sent::There => {
-                let mut kept = kept(dir);
-                kept.feedback_sent += 1;
-                let _ = files.keep(&kept);
-                files.sent(now.div_euclid(DAY), "feedback", &value);
-            }
-            Sent::Refused => {}
-            Sent::Not => {
-                // Another time, unless it was turned off meanwhile.
-                if choice(dir).feedback {
-                    let _ = files.put(&format!("waiting/{written}-{}-back.json", std::process::id()), &message);
-                }
-                return;
-            }
+        if sent == Sent::Not {
+            // Another time, unless it was turned off and is gone.
+            let _ = std::fs::rename(&sending, &file);
+            return;
+        }
+        let _ = std::fs::remove_file(&sending);
+        files.sent(now.div_euclid(DAY), if sent == Sent::There { "feedback" } else { "feedback, refused" }, &value);
+        if sent == Sent::There {
+            let mut kept = kept(dir);
+            kept.feedback_sent += 1;
+            let _ = files.keep(&kept);
         }
     }
 }
@@ -747,7 +864,7 @@ pub fn command(setup: &Setup, args: &[String]) -> std::result::Result<String, St
         return Ok(now.to_string());
     }
     let is = |what: &str| if now[what] == true { "on" } else { "off" };
-    let mut out = format!("usage counts: {}\nagent feedback: {}\nwhat was sent: {}", is("usage"), is("feedback"), now["sent_file"].as_str().unwrap_or_default());
+    let mut out = format!("usage counts: {}\nagent feedback: {}\nthe choice is kept in: {}\nwhat was sent: {}", is("usage"), is("feedback"), setup.folders().iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", "), now["sent_file"].as_str().unwrap_or_default());
     match now["forced_off"].as_str() {
         Some("environment") => out.push_str("\nNothing is sent: the environment turns it off (TOMADA_TELEMETRY, DO_NOT_TRACK or CI)."),
         Some(_) => out.push_str("\nNothing is sent: this is a development build."),
@@ -783,7 +900,7 @@ mod tests {
         ] {
             assert_eq!(model(given), is, "{given}");
         }
-        for (given, is) in [("claude-code", "claude-code"), ("codex-mcp-client", "codex"), ("tomada-desktop", "app"), ("tomada-desktop-export", "app"), ("tomada-desktop-agent-claude", "app-claude"), ("Acme Studio Agent", "other"), ("", "other")] {
+        for (given, is) in [("claude-code", "claude-code"), ("codex-mcp-client", "codex"), ("tomada-desktop", "app"), ("tomada-desktop-export", "app"), ("tomada-desktop-agent-claude", "app-claude"), ("tomada-desktop-agent", "other"), ("Acme Studio Agent", "other"), ("", "other")] {
             assert_eq!(program(given), is, "{given}");
             assert!(is == "other" || PROGRAMS.contains(&is));
         }
@@ -802,6 +919,15 @@ mod tests {
         assert!(with(&[("TOMADA_TELEMETRY", "0")]) && with(&[("TOMADA_TELEMETRY", " Off ")]) && with(&[("DO_NOT_TRACK", "1")]) && with(&[("CI", "true")]) && with(&[("DO_NOT_TRACK", "yes")]));
         // One that says yes to it does not take back another's no.
         assert!(with(&[("TOMADA_TELEMETRY", "1"), ("DO_NOT_TRACK", "1")]));
+    }
+
+    #[test]
+    fn only_a_release_knows_what_it_is() {
+        assert_eq!(release(Some("tomada-release:0.9.0:npm")), Some(("0.9.0".into(), "npm".into())));
+        assert_eq!(release(Some("tomada-release:0.9.0:brew")), Some(("0.9.0".into(), "other".into())));
+        for said in [None, Some(""), Some("0.9.0"), Some("tomada-release::app"), Some("tomada-release:0.9.0"), Some("tomada-release:x:app")] {
+            assert_eq!(release(said), None, "{said:?}");
+        }
     }
 
     #[test]

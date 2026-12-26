@@ -112,7 +112,7 @@ impl Computer {
         std::fs::create_dir_all(dir.join("films")).unwrap();
         let clock = Arc::new(AtomicI64::new(MONDAY));
         let now = clock.clone();
-        let setup = Setup { home: Some(dir.join("home")), version: Some("0.9.0".into()), installed: "app".into(), url: server.url.clone(), off: false, now: Arc::new(move || now.load(Ordering::SeqCst)), patience: Duration::from_millis(700) };
+        let setup = Setup { home: Some(dir.join("home")), also: Vec::new(), version: Some("0.9.0".into()), installed: "app".into(), url: server.url.clone(), off: false, now: Arc::new(move || now.load(Ordering::SeqCst)), patience: Duration::from_millis(700) };
         Computer { dir, clock, setup }
     }
 
@@ -318,6 +318,15 @@ fn every_no_is_one_and_no_connection_is_opened() {
     s.call("cache_status", json!({}));
     assert_eq!(s.says("feedback", json!({ "kind": "idea", "text": "It works" }))["status"], "sending");
     assert_eq!((server.got("/t/usage").len(), server.got("/t/feedback").len()), (1, 1));
+    // A variable that says no takes with it what waited, and gives nothing back when it is gone.
+    let mut c = Computer::new("off-waits", &server);
+    assert_eq!(c.session("claude-code").says("feedback", json!({ "kind": "bug", "text": "It failed" }))["status"], "waits");
+    c.setup.off = true;
+    c.session("claude-code").call("cache_status", json!({}));
+    c.setup.off = false;
+    c.at(1);
+    c.session("claude-code").call("cache_status", json!({}));
+    assert_eq!((server.got("/t/usage").len(), server.got("/t/feedback").len()), (2, 1));
     // An engine without any of it, as every other test has.
     assert!(Workspace::without_cache(c.dir.join("films")).unwrap().telemetry.is_none());
 }
@@ -368,27 +377,28 @@ fn a_server_that_is_gone_slow_or_mad_is_in_nobodys_way() {
 }
 
 #[test]
-fn a_day_has_twenty_and_names_stay_here() {
+fn a_day_has_ten_and_names_stay_here() {
     let server = Server::new();
     let c = Computer::new("many", &server);
     c.knows();
     let mut s = c.session("Acme Studio Agent for Jane");
     s.call("project_create", json!({ "project": "Hochzeit Mustermann.toma", "width": 64, "height": 64 }));
-    let text = r#"In "Hochzeit Mustermann" at C:\Users\Jane Doe\Hochzeit Mustermann.toma, mustermann's clip `bride_1` from jane@example.com failed: invalid_op"#;
+    s.call("edit_apply", json!({ "project": "Hochzeit Mustermann.toma", "expected_revision": 0, "ops": [{ "op": "add_text", "id": "x", "text": "gelato", "font": "DM Sans", "size_px": 9, "x": 1, "y": 9 }] }));
+    let text = r#"In "Hochzeit Mustermann" at C:\Users\Jane Doe\Hochzeit Mustermann.toma, mustermann's clip `bride_1` from jane@example.com with gelato failed: invalid_op"#;
     let said = s.says("feedback", json!({ "kind": "problem", "text": text, "model": "acme-7b" }));
-    assert_eq!(said["message"]["text"], "In \"[name]\" at [path], [name]'s clip `[name]` from [address] failed: invalid_op");
+    assert_eq!(said["message"]["text"], "In \"[name]\" at [path], [name]'s clip `[name]` from [address] with [name] failed: invalid_op");
     assert_eq!((&said["message"]["program"], &said["message"]["model"]), (&json!("other"), &json!("other")));
-    for _ in 1..20 {
+    for _ in 1..10 {
         assert_ne!(s.says("feedback", json!({ "kind": "bug", "text": "It failed" }))["status"], "not_sent");
     }
     let said = s.says("feedback", json!({ "kind": "bug", "text": "It failed" }));
     assert!(said["status"] == "not_sent" && said["why"].as_str().unwrap().contains("today"), "{said}");
-    assert_eq!(server.got("/t/feedback").len(), 20);
+    assert_eq!(server.got("/t/feedback").len(), 10);
     c.at(1);
     assert_ne!(c.session("claude-code").says("feedback", json!({ "kind": "bug", "text": "It failed" }))["status"], "not_sent");
     // Too long is said, not cut.
-    let long = s.call("feedback", json!({ "kind": "bug", "text": "a ".repeat(1001) }));
-    assert!(long[0].contains("1 to 2000 characters"), "{long:?}");
+    let long = s.call("feedback", json!({ "kind": "bug", "text": "a ".repeat(501) }));
+    assert!(long[0].contains("1 to 1000 characters"), "{long:?}");
 }
 
 #[test]
@@ -402,4 +412,114 @@ fn two_engines_at_once_send_one_count() {
         }
     });
     assert_eq!(server.got("/t/usage").len(), 1);
+}
+
+#[test]
+fn an_engine_that_runs_hears_a_no_from_elsewhere() {
+    let server = Server::new();
+    let c = Computer::new("running", &server);
+    c.knows();
+    let mut s = c.session("claude-code");
+    s.call("cache_status", json!({}));
+    assert_eq!(server.opened(), 1);
+    // In a terminal, while it runs. The next days it is asked again, and sends nothing.
+    c.run(&["off"]);
+    for day in 1..4 {
+        c.at(day);
+        s.call("cache_status", json!({}));
+        assert_eq!(s.says("feedback", json!({ "kind": "bug", "text": "It failed" }))["status"], "not_sent");
+    }
+    assert_eq!(server.opened(), 1);
+    // An agent cannot turn it on again, nor say that the notice was shown; the person's app can.
+    for ask in [json!({ "usage": true }), json!({ "feedback": true }), json!({ "notice_shown": true }), json!({ "models": ["claude-opus-5-6"] })] {
+        for client in ["claude-code", "tomada-desktop-agent-claude", "tomada-desktop-agent"] {
+            assert!(c.session(client).call("telemetry", ask.clone())[0].contains("only the person"), "{client} {ask}");
+        }
+    }
+    assert_eq!(c.session("claude-code").says("telemetry", json!({}))["usage"], false);
+    assert_eq!(c.session("tomada-desktop").says("telemetry", json!({ "usage": true }))["usage"], true);
+}
+
+#[test]
+fn a_no_counts_wherever_the_engine_looks() {
+    let server = Server::new();
+    // The terminal has a folder of its own, which an agent's engine never hears of.
+    let agent = Computer::new("folder-agent", &server);
+    agent.knows();
+    let mut terminal = agent.setup.clone();
+    terminal.home = Some(agent.dir.join("elsewhere"));
+    terminal.also = vec![agent.dir.join("home")];
+    command(&terminal, &["off".into(), "usage".into()]).unwrap();
+    agent.session("claude-code").call("cache_status", json!({}));
+    assert_eq!(server.opened(), 0);
+    // And the other way round: a no in any of them is one.
+    let mut both = agent.setup.clone();
+    both.also = vec![agent.dir.join("third")];
+    command(&both, &["on".into()]).unwrap();
+    std::fs::write(agent.dir.join("third/telemetry/choice.json"), r#"{ "usage": true, "feedback": false }"#).unwrap();
+    let said: Value = serde_json::from_str(&command(&both, &["status".into(), "--json".into()]).unwrap()).unwrap();
+    assert_eq!((&said["usage"], &said["feedback"]), (&json!(true), &json!(false)));
+}
+
+#[test]
+fn damaged_files_and_mad_clocks_do_no_harm() {
+    let server = Server::new();
+    for (n, state) in ["{", "[]", r#"{ "notice": 1, "notice_at": 0, "day": -1 }"#, r#"{ "notice": 1, "notice_at": 0, "day": 9223372036854775807, "busy": -9223372036854775808 }"#, r#"{ "notice": 1, "notice_at": 9223372036854775807 }"#, r#"{ "notice": 1, "notice_at": -9223372036854775808 }"#].iter().enumerate() {
+        let c = Computer::new(&format!("damaged{n}"), &server);
+        c.knows();
+        std::fs::write(c.dir.join("home/telemetry/state.json"), state).unwrap();
+        let mut s = c.session("claude-code");
+        s.call("cache_status", json!({}));
+        s.call("feedback", json!({ "kind": "bug", "text": "It failed" }));
+        // And it goes on after.
+        c.at(1);
+        s.call("cache_status", json!({}));
+    }
+    // A folder that cannot be written, and one that is a file.
+    let c = Computer::new("no-folder", &server);
+    std::fs::write(c.dir.join("home"), "x").unwrap();
+    let opened = server.opened();
+    let mut s = c.session("claude-code");
+    assert_eq!(s.call("cache_status", json!({})).len(), 1);
+    assert_eq!(s.says("feedback", json!({ "kind": "bug", "text": "It failed" }))["status"], "not_sent");
+    assert_eq!(server.opened(), opened);
+}
+
+#[test]
+fn what_an_engine_was_sending_when_it_ended_is_sent_by_another() {
+    let server = Server::new();
+    let c = Computer::new("ended", &server);
+    c.knows();
+    server.is(As::Status(503));
+    c.session("claude-code").says("feedback", json!({ "kind": "bug", "text": "It failed" }));
+    server.is(As::Fine);
+    let waiting = c.dir.join("home/telemetry/waiting");
+    let file = std::fs::read_dir(&waiting).unwrap().next().unwrap().unwrap().path();
+    std::fs::rename(&file, file.with_extension(format!("sending{MONDAY}"))).unwrap();
+    c.clock.fetch_add(60_000, Ordering::SeqCst);
+    c.session("claude-code").call("cache_status", json!({}));
+    assert!(server.got("/t/feedback").is_empty(), "it may be on its way");
+    c.at(1);
+    c.session("claude-code").call("cache_status", json!({}));
+    assert_eq!(server.got("/t/feedback").len(), 1);
+}
+
+/// The program itself, as an agent starts it: with few variables, or with one that says no.
+#[test]
+fn the_program_reads_what_says_no() {
+    let dir = std::env::temp_dir().join(format!("tomada-telemetry-{}-program", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let status = |vars: &[(&str, &str)]| {
+        let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_tomada-mcp"));
+        run.env_clear().envs(["PATH", "SystemRoot", "SYSTEMROOT"].iter().filter_map(|n| Some((*n, std::env::var_os(n)?))));
+        run.env("HOME", &dir).env("APPDATA", &dir).env("USERPROFILE", &dir).envs(vars.iter().copied()).args(["telemetry", "status", "--json"]);
+        let out = run.output().unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"))
+    };
+    for var in [("TOMADA_TELEMETRY", "0"), ("DO_NOT_TRACK", "1"), ("CI", "true")] {
+        assert_eq!(status(&[var])["forced_off"], "environment", "{var:?}");
+    }
+    assert_eq!(status(&[])["forced_off"], "development");
+    let _ = std::fs::remove_dir_all(&dir);
 }

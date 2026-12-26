@@ -10,8 +10,8 @@ With Node 20 or newer, `npx tomada app` does all of this: it downloads the insta
 hash, asks, installs Tomada and opens it. To use Tomada from your agent without the app, on Windows, Linux or a Mac with
 Apple silicon, see [the npm package](https://www.npmjs.com/package/tomada).
 
-Tomada sends anonymous usage counts and lets agents report problems, never your films. The app says so when it first
-starts, with a switch for each. See [feedback and usage counts](telemetry.md).
+Tomada sends anonymous usage counts and lets agents report problems with it, cleaned of names, but in free text. The app
+says so when it first starts, with a switch for each. See [feedback and usage counts](telemetry.md).
 
 ## What the installer does
 

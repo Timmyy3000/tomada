@@ -227,6 +227,27 @@ export async function setup(args) {
   return alone(() => connect(said, put));
 }
 
+/**
+ * What Tomada sends, said to the person before anything is. An engine sends nothing until it was said. Only where
+ * somebody reads it: not to an agent that runs this, nor into a file. An engine from before 0.9.0 sends nothing.
+ */
+function notice(to) {
+  if (!to.isTTY || !existsSync(place())) return;
+  const ask = (...args) => spawnSync(place(), ["telemetry", ...args], { cwd: home(), encoding: "utf8", timeout: 10000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+  let now;
+  try {
+    now = JSON.parse(ask("status", "--json").stdout);
+  } catch {
+    return;
+  }
+  if (now.notice_shown !== false || now.forced_off || (!now.usage && !now.feedback)) return;
+  to.write(`\nTomada sends anonymous usage counts, at most once a day: its version, your system, which agent program used it.
+And your agent can report problems with Tomada in a short text. It is cleaned of names and paths, but it is free text.
+To turn it off: ${place().includes(" ") ? `"${place()}"` : place()} telemetry off
+Everything that is sent: https://github.com/Timmyy3000/tomada/blob/main/docs/telemetry.md\n`);
+  ask("notice-shown");
+}
+
 /** For an MCP client that isn't known here: the entry alone on the output, so that it can be piped, and a note that its engine is given away. */
 function print(put) {
   copy();
@@ -235,6 +256,7 @@ function print(put) {
   console.log(JSON.stringify({ mcpServers: { [NAME]: put } }, null, 2));
   console.error(`\nPut this into the settings of your MCP client. Nothing else was changed.${existsSync(put.env.TOMADA_FFMPEG) ? "" : `\nThere is no FFmpeg yet that will do, and media can't be read without it. To get one, ${byHand("ffmpeg")}. Then print the entry again`}
 After an update of Tomada, print it again. setup --undo takes back everything: the engine this starts, and what setup gave to Claude Code or Codex.`);
+  notice(process.stderr);
   return 0;
 }
 
@@ -337,6 +359,7 @@ async function connect(said, put) {
   await ensure({ yes: said.yes });
   // Those of other versions that nothing uses any more.
   clearCopies(replaced);
+  notice(process.stdout);
   if (changed) {
     console.log(`\nTry it: open your agent in a folder with a video and say "Use Tomada to cut the first two seconds and show me a frame."`);
   }
