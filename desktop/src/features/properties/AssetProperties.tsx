@@ -1,6 +1,8 @@
 import { AudioLines, Film, Image, Plus } from "lucide-react";
 import { Button } from "../../components/Button";
 import { MenuItem } from "../../components/Menu";
+import { groupsOf, pathTo } from "../../domain/layers";
+import { LayerIcon } from "../../components/LayerIcon";
 import { withLinked } from "../../domain/edits";
 import type { MediaAsset, Project } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
@@ -22,6 +24,9 @@ export function AssetProperties({ project, asset }: { project: Project; asset: M
     .sort((a, b) => (order.get(a.trackId) ?? 0) - (order.get(b.trackId) ?? 0))
     .filter((c, i, all) => !c.linkId || all.findIndex((x) => x.linkId === c.linkId) === i)
     .sort((a, b) => a.start - b.start);
+  /** 3D scenes that show it on something. */
+  const scenes = (seq.layers ?? []).filter((l) => l.shows?.includes(asset.id)).map((l) => pathTo(groupsOf(seq.layers!, fps), l.id).at(-1)!);
+  const times = uses.length + scenes.length;
   const add = () => void api.getState().insertAtPlayhead(asset.id);
   const { kind, Icon } = KINDS[asset.kind];
   return (
@@ -36,18 +41,21 @@ export function AssetProperties({ project, asset }: { project: Project; asset: M
       <Main>
         <Facts>
           <AssetFacts asset={asset} fps={fps} />
-          {uses.length === 0 && <Fact label="On timeline">Not yet</Fact>}
+          {times === 0 && <Fact label="On timeline">Not yet</Fact>}
         </Facts>
         <Button className={styles.start} title="Add to the timeline at the playhead" onClick={add}>
           <Plus size={15} aria-hidden />
           Add to timeline
         </Button>
       </Main>
-      {uses.length > 0 && (
-        <Fold id="uses" title="On the timeline" state={uses.length === 1 ? "Once" : `${uses.length} times`}>
+      {times > 0 && (
+        <Fold id="uses" title="On the timeline" state={times === 1 ? "Once" : `${times} times`}>
           <Items label="On the timeline">
             {uses.map((c) => (
               <Item key={c.id} name={seq.tracks.find((t) => t.id === c.trackId)?.ref ?? "?"} detail={tenths(c.start, fps)} onClick={() => api.getState().selectClips(withLinked(seq, [c.id]))} />
+            ))}
+            {scenes.map((b) => (
+              <Item key={b.key} icon={<LayerIcon of={b.layers} size={15} />} name={b.label} detail={tenths(b.start, fps)} onClick={() => api.getState().selectLayers(b.layers.map((l) => l.id), b.key)} />
             ))}
           </Items>
         </Fold>

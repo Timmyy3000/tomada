@@ -182,14 +182,23 @@ function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; s
   }
   if (kind === "scene") {
     const parts = Object.entries(l.scene?.parts ?? {}).map(([name, p]) => ({ name: spoken(name), what: p?.word !== undefined ? `“${p.word}”` : p?.model !== undefined ? "Model" : typeof p?.shape === "string" ? spoken(p.shape) : "Shape" }));
-    return { kind: "scene", what: "3D scene", ...shared, inside: JSON.stringify([l.scene, l.effects, lanes]), ...(parts.length ? { parts } : {}) };
+    const shows = mediaInLayers([l]);
+    return { kind: "scene", what: "3D scene", ...shared, inside: JSON.stringify([l.scene, l.effects, lanes]), ...(parts.length ? { parts } : {}), ...(shows.length ? { shows } : {}) };
   }
   // One this version doesn't know yet is there too, under its own name.
   const { id: _i, start: _s, duration: _d, start_on: _o, keyframes: _k, hidden: _h, locked: _l, group: _g, blend: _b, below_track: _t, ...rest } = l as Record<string, unknown>;
   return { kind: "other", what: spoken(kind), ...shared, inside: JSON.stringify([rest, lanes]) };
 }
 interface RawScene {
-  parts?: Record<string, { word?: string; model?: string; shape?: unknown } | null>;
+  /** `video` shows a file of the project's media on a part (docs/scenes.md of the engine). */
+  parts?: Record<string, { word?: string; model?: string; shape?: unknown; video?: { media?: unknown } | null } | null>;
+}
+
+/** The files of the project's media that layers show: those on the parts of 3D scenes. By their hashes, each once. */
+export function mediaInLayers(layers: unknown): Id[] {
+  if (!Array.isArray(layers)) return [];
+  const all = (layers as ({ scene?: RawScene | null } | null)[]).flatMap((l) => Object.values(l?.scene?.parts ?? {}).map((p) => p?.video?.media));
+  return [...new Set(all.filter((m) => typeof m === "string"))];
 }
 
 type RawKeys = Parameters<typeof tiedKeys>[0];

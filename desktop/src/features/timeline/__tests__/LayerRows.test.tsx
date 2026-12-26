@@ -1127,3 +1127,15 @@ it("says which clip a group sticks to", async () => {
   fireEvent.click(within(screen.getByText("Follows").parentElement!).getByRole("button"));
   expect(store.getState().selectedClipIds).toContain(first);
 });
+
+it("says of a file in Media that a 3D scene shows it, and selects that scene", async () => {
+  const { store, agent } = await setup(null, []);
+  const { id } = store.getState().project!.media.find((m) => !store.getState().project!.sequence.clips.some((c) => c.assetId === m.id))!;
+  act(() => store.getState().selectAsset(id));
+  expect(screen.getByText("Not yet")).toBeInTheDocument();
+  await agent([{ kind: "scene", id: "advert", start: "1", duration: "2", scene: { parts: { screen: { shape: "box", video: { media: id } } } } }]);
+  act(() => store.getState().selectAsset(id));
+  expect(screen.queryByText("Not yet")).toBeNull();
+  fireEvent.click(within(screen.getByRole("list", { name: "On the timeline" })).getByRole("button", { name: /Advert/ }));
+  expect(store.getState().selectedLayerIds).toEqual(["advert"]);
+});
