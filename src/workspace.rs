@@ -1375,6 +1375,9 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
     }
     for cue in scene.captions.iter().filter(|c| c.covers(frame)) {
         field(&mut h, "caption", &cue.stored);
+        if let Some(words) = &cue.laid.spoken {
+            field(&mut h, "caption's words", &words.state(&cue.spoken, frame, cue.rate).iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+        }
         let faded = scene.cue_fade(cue, frame, plan)?;
         if faded < 1.0 {
             field(&mut h, "caption faded", &faded.to_le_bytes());
@@ -1468,6 +1471,14 @@ fn glyphs(lines: &[crate::shape::Line]) -> Vec<&crate::text::Shape> {
     lines.iter().flat_map(|l| l.glyphs.iter().map(|g| &g.shape)).collect()
 }
 
+/// The first frame of each word of a cue whose look goes by them.
+fn spoken_frames(tl: &Timeline, cue: &crate::contract::Cue, style: &CaptionStyle) -> Result<Vec<i64>> {
+    if crate::captions::look(style).is_none() {
+        return Ok(Vec::new());
+    }
+    Ok(crate::spoken::starts(cue)?.into_iter().map(|w| crate::spoken::frame(cue, w, tl.frame_rate)).collect())
+}
+
 /// A cue laid out, on output frames `first .. end`.
 struct CueDrawn {
     first: i64,
@@ -1477,9 +1488,38 @@ struct CueDrawn {
     stored: Vec<u8>,
     /// The group it is in, which it fades with.
     group: Option<String>,
+    /// The frames its words are spoken from, when its look goes by them, and frames a second.
+    spoken: Vec<i64>,
+    rate: f64,
 }
 
 impl CueDrawn {
+    /// Its words at a frame, when they are drawn one by one.
+    fn shown(&self, frame: Option<i64>) -> Option<crate::spoken::Shown<'_>> {
+        Some(self.laid.spoken.as_ref()?.at(&self.spoken, frame?, self.rate))
+    }
+
+    /// The picture that [`CueDrawn::shown`] is, over `over` pictures: as [`CueDrawn::groups`].
+    fn spoken_groups<'a>(&'a self, shown: &'a crate::spoken::Shown<'a>, over: usize) -> Vec<Group<'a>> {
+        use crate::spoken::Inks;
+        let paints = |all: &'a [Inks<'a>]| all.iter().map(|i| match i {
+            Inks::Lying(shapes, color) => Paint { shapes: shapes.clone(), color: *color, even_odd: false, ..Default::default() },
+            Inks::Made(shapes, color) => Paint { shapes: shapes.iter().collect(), color: *color, even_odd: false, ..Default::default() },
+        }).collect::<Vec<_>>();
+        let mut out = Vec::new();
+        if let Some(backing) = &self.laid.backing {
+            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: [0.0, 0.0, 0.0, 0.6], even_odd: false, ..Default::default() }], blur: 0.0, over, looks: None, smear: Vec::new(), solid: None });
+        }
+        if !shown.shadow.is_empty() {
+            let looks = Looks { steps: Vec::new(), place: look::Place::whole(0, 0), fade: 0.5, blend: Default::default() };
+            out.push(Group { paints: paints(&shown.shadow), blur: self.laid.softness(), over, looks: Some(looks), smear: Vec::new(), solid: None });
+        }
+        if !shown.ink.is_empty() {
+            out.push(Group { paints: paints(&shown.ink), blur: 0.0, over, looks: None, smear: Vec::new(), solid: None });
+        }
+        out
+    }
+
     fn covers(&self, frame: i64) -> bool {
         self.first <= frame && frame < self.end
     }
@@ -3567,7 +3607,8 @@ impl Workspace {
                     laid
                 }
             };
-            out.push(CueDrawn { first: a, end: b, laid, stored, group: cue.group.clone() });
+            let spoken = spoken_frames(tl, cue, &style)?;
+            out.push(CueDrawn { first: a, end: b, laid, stored, group: cue.group.clone(), spoken, rate: tl.frame_rate.as_f64() });
         }
         Ok(out)
     }
@@ -3590,17 +3631,23 @@ impl Workspace {
         for ((layer, made), _) in scene.layers.iter().zip(&made).zip(seats).filter(|(_, seat)| seat.is_some()) {
             layer.paintable(made.as_ref(), scene.canvas)?;
         }
-        let cues: Vec<(&CueDrawn, Vec<text::Shape>)> = scene.captions.iter().filter(|c| frame.is_some_and(|k| c.covers(k))).map(|c| (c, c.laid.outline_shadow())).collect();
+        let cues: Vec<(&CueDrawn, Vec<text::Shape>, Option<crate::spoken::Shown>)> = scene.captions.iter().filter(|c| frame.is_some_and(|k| c.covers(k))).map(|c| match c.shown(frame) {
+            None => (c, c.laid.outline_shadow(), None),
+            shown => (c, Vec::new(), shown),
+        }).collect();
         let mut groups = scene.groups(&made, scene.looks(frame, &plan.lifted)?, scene.smears(frame, &plan.carried)?, scene.solids(frame, &plan.lifted)?, seats);
         let mut scopes = plan.scopes.clone();
         timing::add("cpu: pose the layers", clock);
-        for (cue, cast) in &cues {
+        for (cue, cast, shown) in &cues {
             let fade = frame.map_or(Ok(1.0), |k| scene.cue_fade(cue, k, plan))?;
             if fade <= 0.0 {
                 continue;
             }
             let from = groups.len();
-            groups.extend(cue.groups(cast, over.len()));
+            match shown {
+                Some(shown) => groups.extend(cue.spoken_groups(shown, over.len())),
+                None => groups.extend(cue.groups(cast, over.len())),
+            }
             // Its shadow, outline and letters fade as one.
             if fade < 1.0 {
                 scopes.push(Scope { plates: 0..0, groups: from..groups.len(), steps: Vec::new(), fade: fade as f32, smear: Vec::new() });
@@ -5978,15 +6025,19 @@ impl Workspace {
         };
         let scene_differs = drawn(&state_a) != drawn(&state_b) || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
         // The cue a frame shows, by its text and resolved style.
-        type Shown = (i64, i64, (String, CaptionStyle, Vec<String>));
+        type Shown = (i64, i64, (String, CaptionStyle, Vec<String>, Vec<i64>));
         let shown_cues = |tl: &Timeline| -> Result<Vec<Shown>> {
             let Some(track) = tl.captions.as_ref().filter(|c| !c.hidden) else { return Ok(Vec::new()) };
-            track.cues.iter().map(|c| Ok((timeline::frame_at_or_after(tl, c.start)?, timeline::frame_at_or_after(tl, c.end)?, (c.text.clone(), crate::captions::style_of(&track.style, c), crate::captions::fonts_of(&track.style, c))))).collect()
+            track.cues.iter().map(|c| {
+                let style = crate::captions::style_of(&track.style, c);
+                let words = spoken_frames(tl, c, &style)?;
+                Ok((timeline::frame_at_or_after(tl, c.start)?, timeline::frame_at_or_after(tl, c.end)?, (c.text.clone(), style, crate::captions::fonts_of(&track.style, c), words)))
+            }).collect()
         };
         // A layer below a track changes places when a clip changes tracks.
         let seats = |state: &State, s: &Stack, k: i64| order::seats(state, &library, s, k).ok();
         let (cues_a, cues_b) = (shown_cues(tl_a)?, shown_cues(tl_b)?);
-        fn cue_at(cues: &[Shown], k: i64) -> Option<&(String, CaptionStyle, Vec<String>)> {
+        fn cue_at(cues: &[Shown], k: i64) -> Option<&(String, CaptionStyle, Vec<String>, Vec<i64>)> {
             let i = cues.partition_point(|c| c.0 <= k);
             i.checked_sub(1).map(|i| &cues[i]).filter(|c| k < c.1).map(|c| &c.2)
         }
@@ -6089,7 +6140,7 @@ impl Workspace {
         let count = track.cues.len();
         report.survived.push(ExportNote { item: "captions".into(), note: format!("{count} cue{} with {} text and timing to the millisecond", if count == 1 { "" } else { "s" }, if count == 1 { "its" } else { "their" }) });
         if track.style != CaptionStyle::default() || track.cues.iter().any(|c| c.style.is_some()) {
-            report.dropped.push(ExportNote { item: "captions".into(), note: "caption styles (font, weight, size, position, background, color and outline) are not part of a subtitle file; the player draws the cues its own way".into() });
+            report.dropped.push(ExportNote { item: "captions".into(), note: "caption styles (font, weight, size, position, background, color, outline and the look of the spoken word) are not part of a subtitle file; the player draws the cues its own way".into() });
         }
         if whole > count {
             report.dropped.push(ExportNote { item: "captions".into(), note: format!("{} more are hidden with their group in the project, and their sound is silent, so they are not in the file", whole - count) });
