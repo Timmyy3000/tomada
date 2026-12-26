@@ -1317,7 +1317,7 @@ export class EngineClient implements TomadaClient {
     if (sequenceDuration(p.seq) === 0) throw new EngineError("invalid_request", "There’s nothing on the timeline to export yet.");
     const revision = p.head;
     // A missing original is named before anything starts, as Media names it.
-    for (const hash of new Set(p.seq.clips.map((c) => c.assetId))) {
+    for (const hash of new Set([...p.seq.clips.map((c) => c.assetId), ...mediaInLayers(p.state.layers)])) {
       const m = p.media.get(hash);
       if (!m) continue;
       // Not "missing": the engine would refuse it as not found, though it is there (it's outside this app's root).

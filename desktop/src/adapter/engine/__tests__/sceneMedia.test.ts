@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { missingOriginals } from "../../../features/export/exportMath";
 import { EngineClient } from "../engineClient";
 import { layersOf, mediaInLayers } from "../mapping";
 import { FakeTransport, initResult, toolResult } from "./fakeTransport";
@@ -22,13 +23,25 @@ async function open(hash: string, allowed = false) {
   };
   const client = new EngineClient(t, "C:/w", { mediaPresent: async () => true, now: () => 1, outsideMedia: async (_p, paths) => paths.map(() => ({ state: allowed ? "ready" : "ask", network: false })) } as ConstructorParameters<typeof EngineClient>[2]);
   await client.connect();
-  return { client, project: await client.openProject("p.toma") };
+  return { t, client, project: await client.openProject("p.toma") };
 }
 
 it("draws nothing with a video from outside the folder in a 3D scene until the person has allowed it", async () => {
   expect((await open(OUTSIDE)).client.livePicture("p.toma")).toBeNull();
   expect((await open(OUTSIDE, true)).client.livePicture("p.toma")).not.toBeNull();
   expect((await open(INSIDE)).client.livePicture("p.toma")).not.toBeNull();
+});
+
+it("exports no film with such a video either, and starts nothing", async () => {
+  const { t, client } = await open(OUTSIDE);
+  await expect(client.exportVideo("p.toma")).rejects.toThrow(/^out\.mp4 can’t be exported/);
+  expect(t.sent.some((m) => m.params?.name === "render_range")).toBe(false);
+});
+
+it("says where a missing file is used when only a scene shows it", async () => {
+  const { project } = await open(INSIDE);
+  const gone = { ...project, media: project.media.map((m) => ({ ...m, status: "missing" as const })) };
+  expect(missingOriginals(gone).map((m) => [m.name, m.ranges])).toEqual([["in.mp4", ["0:00 – 0:04"]]]);
 });
 
 it("knows which files a scene shows, whatever else is in it", () => {
