@@ -251,6 +251,7 @@ function TimelineBody({ project }: { project: Project }) {
         trackId = drag.plan.placement.rows[c.id] ?? trackId;
       } else start += drag.delta;
     } else if (drag?.kind === "part" && partIn(seq, c.group)?.path === drag.path) start += drag.by;
+    else if (drag?.kind === "moments" && c.made?.startsOn !== undefined && drag.ids.includes(c.made.startsOn)) start = Math.max(0, start + drag.by);
     else if (drag?.kind === "trim" && (drag.clipId === c.id || drag.partners.includes(c.id))) {
       const asset = assetOf(project.media, c);
       const d = clampTrim(c, drag.edge, drag.delta, asset?.duration ?? Number.MAX_SAFE_INTEGER);

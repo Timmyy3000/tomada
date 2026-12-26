@@ -130,6 +130,7 @@ function madeSound(c: EngineClip, s: NonNullable<EngineClip["sound"]>, fps: numb
   return {
     asset: { id: c.media, name: spoken(s.name) || "Sound", kind: "audio", duration: UNKNOWN_LENGTH, hasAudio: true, url: madeUrl(c.media, Math.max(1, Math.ceil(last / LEVELS_S)) * LEVELS_S), status: "ready", addedAt: 0 },
     fps,
+    ...(s.start_on ? { startsOn: s.start_on.moment } : {}),
     params: Object.entries(s.params ?? {}).flatMap(([name, v]) => (say(v) === null ? [] : [{ name: spoken(name), value: say(v)! }])),
   };
 }
