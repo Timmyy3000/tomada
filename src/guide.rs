@@ -58,6 +58,16 @@ mod tests {
         assert!(none.code == Code::InvalidRequest && none.message.contains("- trouble: "), "{none}");
     }
 
+    /// The tool's description names the topics, which is all an agent sees before it asks.
+    #[test]
+    fn the_tool_list_names_every_topic() {
+        let listed = serde_json::to_value(crate::mcp::tools()).unwrap();
+        let tools = listed.as_array().or_else(|| listed["tools"].as_array()).unwrap();
+        let guide = tools.iter().find(|t| t["name"] == "guide").unwrap()["description"].as_str().unwrap();
+        let named = guide.split_once("Topics: ").unwrap().1;
+        assert_eq!(named, topics().map(|t| t.name).collect::<Vec<_>>().join(", "));
+    }
+
     /// Every tool, operation and field in code marks exists, so that the guide
     /// doesn't outlive what it speaks of.
     #[test]
