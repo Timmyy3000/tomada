@@ -1,0 +1,59 @@
+name: 0.9.1, tried
+on:
+  push:
+    branches: [ci/look-try]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [sounds, shot]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PART: ${{ matrix.part }}
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The trial build
+        run: |
+          . .\try\common.ps1
+          New-Item -ItemType Directory -Force C:\in | Out-Null; Push-Location C:\in
+          npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1 | Out-Null
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f | Out-Null
+          gh run download 52003034391 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
+          $f = Get-ChildItem C:\in -Recurse -Filter *setup.exe | Select-Object -First 1
+          # Nothing of a trial may be counted.
+          Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n0.0.0.0 usage.tomada.video`n:: usage.tomada.video"; ipconfig /flushdns | Out-Null
+          if ((Resolve-DnsName usage.tomada.video -ea 0 | ? { $_.IPAddress -and $_.IPAddress -notin '0.0.0.0', '::' })) { throw 'usage.tomada.video can still be reached' }
+          Start-Process $f.FullName -ArgumentList '/S' -Wait; Pop-Location
+      - name: The step
+        run: |
+          . .\try\common.ps1
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Set-DisplayResolution -Width 1920 -Height 1080 -Force; Start-Sleep 2
+          $T = "$env:USERPROFILE\Documents\Tomada"; New-Item -ItemType Directory -Force "$T\media" | Out-Null
+          Copy-Item try\film\*.mp*, try\film\*.wav "$T\media"; Copy-Item 'try\film\By the sea.toma' $T
+          if ($env:PART -eq 'shot') {
+            irm https://claude.ai/install.ps1 | iex
+            New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude" | Out-Null
+            [IO.File]::WriteAllText("$env:USERPROFILE\.claude\settings.json", '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8766","ANTHROPIC_API_KEY":"sk-ant-made-up","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}}')
+            Start-Process node -ArgumentList 'try\claudemodel.mjs', 'try\turns.json', 'C:\out\model.txt' -WindowStyle Hidden; Start-Sleep 2
+          }
+          Start-Process "$env:LOCALAPPDATA\Tomada\tomada-desktop.exe" "`"$T\By the sea.toma`""
+          Start-Sleep 5; node try\look.mjs $env:PART; $code = $LASTEXITCODE
+          Get-Content C:\out\model.txt -ea 0 | Select-Object -Last 12
+          exit $code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: look-${{ matrix.part }}
+          path: C:/out
+          retention-days: 7
