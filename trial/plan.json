@@ -1,1 +1,8 @@
-{ "old": "v0.8.1", "old_sha256": "52694b9c845b516d74f24d88b83ff0bdd5e2696e7be572332ed1be42b934c90e", "version": "0.9.0", "run": "", "public": false, "says": "What is new, for the trial." }
+{
+  "old": "v0.8.1",
+  "old_sha256": "52694b9c845b516d74f24d88b83ff0bdd5e2696e7be572332ed1be42b934c90e",
+  "version": "0.9.0",
+  "run": "51996772326",
+  "public": false,
+  "says": "Ask your agent for 3D things in your film, characters that move, and captions that follow the voice. Also new: Tomada sends us anonymous usage counts and your agent's problem reports. You can turn off both."
+}

@@ -2,7 +2,7 @@
 import hashlib, json, os, shutil, sys
 
 D = sys.argv[1]
-plan = json.load(open("trial/plan.json"))
+plan = json.load(open("trial/plan.json", encoding="utf8"))
 v, F = plan["version"], D + "/files"
 name = f"Tomada_{v}_x64-setup.exe"
 if plan["run"] or plan["public"]:
@@ -10,6 +10,8 @@ if plan["run"] or plan["public"]:
     assert said["version"] == v and said["platforms"]["windows-x86_64"]["url"].endswith(f"/v{v}/{name}"), said
     have = hashlib.sha256(open(f"{F}/{name}", "rb").read()).hexdigest()
     assert have == said["sha256"], have
+    NINE = "9d4f008d715a7305dad6d578386897a6ae566d83d3dfff87da5bb64803672cdf"  # the file all trials had
+    assert have == NINE, have
     print("NEW the signed files of the tag's run", plan["run"] or "public", have)
 else:
     old = plan["old"].lstrip("v")
