@@ -1,2 +1,0 @@
-/* Above everything but dialogs, at the top of the picture: nothing can be saved until the engine is back. */
-.bar { position: fixed; top: calc(var(--toolbar-height) + var(--space-24)); left: anchor(--viewer center, 50%); z-index: var(--layer-notice); width: min(600px, calc(100vw - 32px)); transform: translateX(-50%); }

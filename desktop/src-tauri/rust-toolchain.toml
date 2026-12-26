@@ -1,6 +1,0 @@
-# The desktop host has its own toolchain. Without this file rustup would pick
-# the engine's pin from the repo root (1.91.1), which is older than tauri 2.13
-# needs (1.92). The engine keeps building with its own pin at the repo root.
-[toolchain]
-channel = "1.100.1"
-profile = "minimal"

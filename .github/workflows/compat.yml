@@ -1,0 +1,24 @@
+name: What an older Tomada opens
+on:
+  push:
+    branches: [ci/compat]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          gh run download (Get-Content compat/run.txt)[0] -R $env:R -n tomada-windows-installer -D new; gh release download v0.8.1 -R $env:R -p "*setup.exe" -D old
+          if ((Get-FileHash old\*setup.exe).Hash.ToLower() -ne "52694b9c845b516d74f24d88b83ff0bdd5e2696e7be572332ed1be42b934c90e") { throw "not the public 0.8.1" }
+          7z x -y -bso0 -bsp0 -oC:\new (Get-Item new\*setup.exe).FullName; 7z x -y -bso0 -bsp0 -oC:\old (Get-Item old\*setup.exe).FullName
+          python compat/compat.py C:\new C:\old C:\work
