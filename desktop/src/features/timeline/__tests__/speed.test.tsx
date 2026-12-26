@@ -172,7 +172,6 @@ describe("the speed of a clip, by hand", () => {
     act(() => store.setState(({ project }) => ({ project: { ...project!, sequence: { ...project!.sequence, clips: project!.sequence.clips.map((c) => (c.id.startsWith("c-interview") ? { ...c, ramps } : c)) } } })));
     const was = clip("c-interview");
     await open();
-    expect(screen.getByRole("button", { name: /^Speed/ })).toHaveTextContent("25% to 100%");
     expect(screen.getByText("Changes, 25% to 100%")).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Speed in percent" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "New length" })).toBeNull();

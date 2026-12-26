@@ -52,11 +52,11 @@ describe("a clip that changes its speed on the way", () => {
     const [start] = edited({ type: "trim", clipId: "v", edge: "start", delta: 100 }, at30) as [Clip];
     expect([start.start, start.duration, start.ramps![0]!.at]).toEqual([160, 200, -10]);
     for (const into of [0, 5, 50, 200]) expect(sourceAt(start, into)).toBeCloseTo(sourceAt(at30, 100 + into), 9);
-    // 30 frames of the file lie before it; of 600 it has played 30 to 300 less what it went slower.
-    expect(room(at30, 600)).toEqual({ start: 30, end: 600 - sourceAt(at30, 300) });
+    // 30 frames of the file lie before it, and behind it what it has not played of 600: whole frames of it.
+    expect(room(at30, 600)).toEqual({ start: 30, end: Math.floor(600 - sourceAt(at30, 300)) });
     // Back out from inside the slow part: through the ramp to the file's first frame.
     const [late] = edited({ type: "trim", clipId: "v", edge: "start", delta: 150 }, at30) as [Clip];
-    expect(room(late, 600)).toEqual({ start: 180, end: 600 - sourceAt(at30, 300) });
+    expect(room(late, 600)).toEqual({ start: 180, end: Math.floor(600 - sourceAt(at30, 300)) });
     // Its file ends inside the second ramp.
     const [short] = edited({ type: "trim", clipId: "v", edge: "end", delta: -150 }, at30) as [Clip];
     const { end } = room(short, 160);

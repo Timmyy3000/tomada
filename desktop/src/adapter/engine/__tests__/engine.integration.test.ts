@@ -1,4 +1,4 @@
-import { add, formatTime, parseTime } from "../time";
+import { add, formatTime, parseTime, toNumber } from "../time";
 import { ripplePlan } from "../../../features/timeline/editMath";
 import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
@@ -16,7 +16,6 @@ import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient, ENGINE_CONTRACT } from "../engineClient";
 import { EngineError, McpClient } from "../mcp";
 import { joinRoot } from "../paths";
-import { parseTime, toNumber } from "../time";
 import type { EngineStatus } from "../wire";
 import { levelAt } from "../../../domain/mix";
 import { timelineCommands } from "../../../features/timeline/commands";
