@@ -12,6 +12,8 @@ interface Rev {
   kind: "create" | "edit" | "undo" | "redo";
   undoes?: number;
   redoes?: number;
+  /** Undone in one call with the one before. */
+  together?: true;
   label?: string;
   batch_id?: string;
   ops: Record<string, unknown>[];
@@ -83,9 +85,13 @@ function engine() {
     if (name === "edit_redo") {
       const of = redoable();
       if (!of) return refuse("nothing_to_redo");
-      const edit = revs[of.undoes!]!;
-      const r = add({ kind: "redo", redoes: of.revision, ops: edit.ops, state: edit.state });
-      return { revision: r.revision, redone_revision: edit.revision, state_hash: JSON.stringify(r.state) };
+      const redone: { revision: number; label?: string | undefined }[] = [];
+      for (let next: Rev | undefined = of; next; next = next.together && redoable()) {
+        const edit = revs[next.undoes!]!;
+        add({ kind: "redo", redoes: next.revision, ops: edit.ops, state: edit.state });
+        redone.push({ revision: edit.revision, label: edit.label });
+      }
+      return { revision: head().revision, redone_revision: redone.at(-1)!.revision, state_hash: JSON.stringify(head().state), ...(redone.length > 1 ? { redone } : {}) };
     }
     return undefined;
   };
@@ -94,12 +100,20 @@ function engine() {
     const out = answer(msg.params?.name as string, (msg.params?.arguments ?? {}) as Record<string, unknown>);
     return out && toolResult(msg.id!, out, "error" in out);
   };
-  return { t, revs, head };
+  /** An agent takes back the last `n` edits in one call. */
+  const undoAll = (n: number) => {
+    for (let i = 0; i < n; i++) {
+      const of = undoable()!;
+      add({ kind: "undo", undoes: of.revision, ops: [], state: revs[of.parent!]!.state, ...(i ? { together: true as const } : {}) });
+    }
+  };
+  return { t, revs, head, undoAll };
 }
 
 async function opened() {
-  const { t, revs, head } = engine();
-  const store = createEditorStore(new EngineClient(t, "/ws", { mediaPresent: async () => true }));
+  const { t, revs, head, undoAll } = engine();
+  const client = new EngineClient(t, "/ws", { mediaPresent: async () => true });
+  const store = createEditorStore(client);
   const s = () => store.getState();
   await s().openProject("p.toma");
   /** Moves a clip by so many frames: made again on top of itself, it would go twice as far. */
@@ -113,7 +127,7 @@ async function opened() {
     expect(now).toEqual(head().state);
     return [now.a!, now.b! - 300, now.c! - 600, now.d! - 900];
   };
-  return { s, move, moved, revs, head };
+  return { s, move, moved, revs, head, undoAll, client };
 }
 
 it("brings back the very step asked for, not the one Redo would make again", async () => {
@@ -135,6 +149,28 @@ it("brings back the very step asked for, not the one Redo would make again", asy
   await s().undo();
   expect(await s().goTo(c, "“Moved c”")).toBe(true);
   expect([head().kind, moved()]).toEqual(["redo", [0, 30, 30, 0]]);
+});
+
+it("makes a whole request again with one Redo, and takes it back edit by edit", async () => {
+  const { s, move, moved, undoAll, client } = await opened();
+  // As the app does while it is open: a refresh then is no new opening, where Undo would stop.
+  client.showing("p.toma");
+  await move("a");
+  await move("b");
+  await move("c");
+  undoAll(2);
+  await s().syncExternal();
+  expect(moved()).toEqual([30, 0, 0, 0]);
+  await s().redo();
+  expect(moved()).toEqual([30, 30, 30, 0]);
+  expect(s().canRedo).toBe(false);
+  await s().undo();
+  expect(moved()).toEqual([30, 30, 0, 0]);
+  await s().undo();
+  await s().undo();
+  expect(moved()).toEqual([0, 0, 0, 0]);
+  await s().redo();
+  expect(moved()).toEqual([30, 0, 0, 0]);
 });
 
 it("offers to bring back only what leaves the new edit in the film, and says what else it did when asked", async () => {

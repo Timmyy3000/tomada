@@ -301,6 +301,8 @@ export interface EngineRedo {
   revision: number;
   /** The edit made again. */
   redone_revision: number;
+  /** All of them, the oldest first, where one undo had taken back several: as many new steps, and `revision` is the last. */
+  redone?: { revision: number; label?: string }[];
   state_hash: string;
 }
 

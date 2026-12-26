@@ -287,6 +287,21 @@ describe("the app's link to the agent host", () => {
     expect(by).toEqual(["codex"]);
   });
 
+  it("marks every call with the message it is made for, and never the same for two", async () => {
+    const seen: unknown[] = [];
+    const ask = async () => {
+      const { transport } = hostMaking([{ name: "edit_undo", arguments: { project: "cut.toma" }, _meta: { progressToken: 7 } } as never, { name: "render_png", arguments: { project: "cut.toma" } }]);
+      const link = new AgentLink(async () => transport, async (_m, params) => (seen.push((params as { _meta: object })._meta), { content: [], isError: false }));
+      await link.send("c1", "C:/work/cut.toma", "cut.toma", message("Undo that"), { id: "codex:gpt-a" }, () => {});
+    };
+    await ask();
+    await ask();
+    const [a, b, c] = seen as Record<string, unknown>[];
+    expect(a).toEqual({ progressToken: 7, "tomada/request": expect.stringMatching(/^c1\/.{20,}/) });
+    expect(b!["tomada/request"]).toBe(a!["tomada/request"]);
+    expect(c!["tomada/request"]).not.toBe(a!["tomada/request"]);
+  });
+
   it("tells the chat how far a running call is", async () => {
     const { transport } = hostMaking([{ name: "shot_make", arguments: { project: "cut.toma" } }]);
     const link = new AgentLink(async () => transport, async (_m, _params, _signal, _provider, onProgress) => (onProgress!({ percent: 42, stage: "drawing frames" }), { content: [], isError: false }));
@@ -323,7 +338,7 @@ describe("the app's link to the agent host", () => {
       result: { content: [{ type: "text", text: 'Tomada\'s tools work only on this chat\'s project, "intro/cut.toma". "other/secret.toma" isn\'t it.' }], isError: true },
     });
     expect(results[1]).toMatchObject({ callId: "m2", result: { isError: false } });
-    expect(ran).toEqual([{ name: "project_status", arguments: { project: ".\\intro\\cut.toma" } }]);
+    expect(ran).toEqual([expect.objectContaining({ name: "project_status", arguments: { project: ".\\intro\\cut.toma" } })]);
   });
 
   it("on Stop, never sends an edit queued behind a slow call, and cancels the slow one in the engine", async () => {
