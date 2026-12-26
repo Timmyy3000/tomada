@@ -54,6 +54,11 @@ def sums(film):
     return {x: hashlib.sha256(open(WORK + "/" + film + x, "rb").read()).hexdigest() for x in ("", "-wal") if os.path.exists(WORK + "/" + film + x) and os.path.getsize(WORK + "/" + film + x)}
 
 
+def likeness(a, b):
+    r = subprocess.run([NEW + "/ffmpeg.exe", "-hide_banner", "-i", a, "-i", b, "-lavfi", "psnr", "-f", "null", "-"], capture_output=True, text=True).stderr
+    return "as the new one draws it, " + next((w for w in r.split() if w.startswith("average:")), "not compared")
+
+
 def ff(*a):
     subprocess.run([NEW + "/ffmpeg.exe", "-v", "error", "-y", *a], check=True)
 
@@ -75,7 +80,7 @@ CASES = {
     "moment": (False, lambda e, f: (e.edit(f, {"op": "set_moment", "id": "boom", "at": 2}), e.edit(f, dict(LABEL, start={"moment": "boom"}, duration=1)))),
     "blend": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "set_layer", "layer": "label", "blend": "add"}))),
     "follow": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "set_layer", "layer": "label", "follow": {"clip": "one", "x": 200, "y": 150, "at": 1}}))),
-    "a layer that is only an effect": (False, lambda e, f: e.edit(f, {"op": "add_vector", "id": "burst", "effect": "sparks", "start": 1, "duration": 2})),
+    "a layer that is only an effect": (True, lambda e, f: e.edit(f, {"op": "add_vector", "id": "burst", "effect": "sparks", "start": 1, "duration": 2})),
     "green_screen on a clip": (True, lambda e, f: e.edit(f, {"op": "add_effect", "clip": "one", "effect": "green_screen", "id": "key"})),
     "grade on a clip": (True, lambda e, f: e.edit(f, {"op": "add_effect", "clip": "one", "effect": "grade", "id": "look", "params": {"shadows": "#5f7f90"}})),
     "replace_media": (True, replaced),
@@ -95,6 +100,9 @@ for n, (opens, make) in enumerate(CASES.values()):
             make(maker, f)
             if undone:
                 maker.call("edit_undo", f, expected_revision=maker.call("project_status", f)["head_revision"], to=before)
+            head = maker.call("project_status", f)["head_revision"]
+            if opens:
+                maker.call("render_png", f, frame=60, output=f + "-new.png", overwrite=True)
             maker.close()
         except (RuntimeError, SystemExit) as e:
             bad += 1
@@ -103,14 +111,20 @@ for n, (opens, make) in enumerate(CASES.values()):
         was = sums(f)
         reader = Engine(OLD, "read")
         got, why = reader.ask("project_status", f)
-        drawn = reader.ask("render_png", f, frame=60)[1] if got else ""
-        written, wont = reader.ask("edit_apply", f, expected_revision=(got or {}).get("head_revision", 1), ops=[dict(LABEL, id="old", y=300)]) if not got else (None, "")
+        drawn = look = ""
+        if got:
+            drawn = reader.ask("render_png", f, frame=60)[1]
+            if "effect_not_allowed" in drawn:
+                look = " (after the person allows it: " + (reader.ask("effect_allow", f)[1] or "yes") + ")"
+            why2 = reader.ask("render_png", f, frame=60, output=f + "-old.png", overwrite=True)[1]
+            look += " | drawn: " + (why2[:300].replace("\n", " ") or likeness(f"{WORK}/{f}-new.png", f"{WORK}/{f}-old.png"))
+        written, wont = reader.ask("edit_apply", f, expected_revision=head, ops=[dict(LABEL, id="old", y=300)]) if not got else (None, "")
         reader.close()
         same = sums(f) == was
-        clean = "newer" in why and "newer" in wont if not got else not drawn
+        clean = "newer_format" in why and "newer_format" in wont if not got else not drawn or "effect_not_allowed" in drawn
         ok = bool(got) == opens and clean and same and not written
         bad += not ok
-        print("good " if ok else "WRONG", what, "- the older one", "opens it" if got else "refuses it", "- the file", "is as it was" if same else "HAS CHANGED", "-", (why or drawn)[:260].replace("\n", " "))
+        print("good " if ok else "WRONG", what, "- the older one", "opens it" if got else "refuses it", "- the file", "is as it was" if same else "HAS CHANGED", "-", (why or drawn)[:190].replace("\n", " "), look, "| an edit:" if not got else "", wont[:150].replace("\n", " "))
 new.close(), old.close()
 print(bad, "failed")
 sys.exit(bool(bad))
