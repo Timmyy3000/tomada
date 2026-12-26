@@ -1,8 +1,8 @@
 {
-  "old": "v0.8.1",
-  "old_sha256": "52694b9c845b516d74f24d88b83ff0bdd5e2696e7be572332ed1be42b934c90e",
-  "version": "0.9.0",
-  "run": "",
-  "public": true,
-  "says": "Ask your agent for 3D things in your film, characters that move, and captions that follow the voice. Also new: Tomada sends us anonymous usage counts and your agent's problem reports. You can turn off both."
+  "old": "v0.9.0",
+  "old_sha256": "9d4f008d715a7305dad6d578386897a6ae566d83d3dfff87da5bb64803672cdf",
+  "version": "0.9.1",
+  "run": "52021078055",
+  "public": false,
+  "says": "Ask your agent for sounds, such as an impact or a whoosh, for a voice through a phone, or for your film on a 3D screen. Drag moments on the timeline, and see in the chat how far a long step is."
 }
