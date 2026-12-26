@@ -45,6 +45,7 @@ jobs:
           filter: blob:none
           persist-credentials: false
       - run: python3 -m unittest scripts/test_installer_plan.py
+      - run: cd scripts && python3 -m unittest test_engine_release
       # Also: one version everywhere, and a tag that matches it, or the installer would say another.
       - id: plan
         env:
@@ -106,14 +107,14 @@ jobs:
       - name: Read the engine pin
         id: pin
         run: echo "commit=$((Get-Content engine-pin.json -Raw | ConvertFrom-Json).engineCommit)" >> $env:GITHUB_OUTPUT
-      # The engine at the pin, built once per pin and then restored from the cache.
+      # The engine at the pin, built once per pin and version and then restored from the cache.
       - name: Restore the pinned engine
         id: engine-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/tomada-engine/tomada-mcp.exe
           # "static-vcruntime" names how it was linked: change it with the flags below, or the old exe comes back.
-          key: tomada-mcp-${{ runner.os }}-release-static-vcruntime-${{ steps.pin.outputs.commit }}
+          key: tomada-mcp-${{ runner.os }}-release-static-vcruntime-${{ steps.pin.outputs.commit }}-${{ needs.plan.outputs.version }}
       # Even on a cache hit: its smoke test runs against the bundled ffmpeg below.
       - name: Check out the engine at the pin
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -139,6 +140,7 @@ jobs:
         # (tauri-build does the same), so its maths, and the frames drawn with it, don't change.
         env:
           RUSTFLAGS: -C target-feature=+crt-static -C link-arg=/NODEFAULTLIB:libucrt.lib -C link-arg=/DEFAULTLIB:ucrt.lib
+          TOMADA_RELEASE: tomada-release:${{ needs.plan.outputs.version }}:app
         run: |
           cargo build --locked --release --bin tomada-mcp --target $env:TRIPLE
           if ($LASTEXITCODE) { throw "the engine didn't build" }
@@ -146,6 +148,10 @@ jobs:
           Copy-Item "target/$env:TRIPLE/release/tomada-mcp.exe" ~/tomada-engine/
           # The key of the app's cache below names every toolchain there is: it must be the same without this build.
           rustup toolchain uninstall 1.91.1
+      - name: The engine knows its version
+        run: |
+          python ../scripts/engine_release.py "$HOME/tomada-engine/tomada-mcp.exe" "${{ needs.plan.outputs.version }}" app
+          if ($LASTEXITCODE) { throw "the engine doesn't know its version" }
       - name: Put the engine where the bundle expects it
         run: |
           New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
