@@ -108,6 +108,13 @@ if (part === "float") await step("float", async () => {
   fs.writeFileSync("C:/out/Shopping list.txt", "For the trip on Saturday\r\n\r\n- sandwiches\r\n- lemonade\r\n- sun cream\r\n- towels\r\n- the good camera\r\n");
   spawn("notepad.exe", ["C:\\out\\Shopping list.txt"], { detached: true, stdio: "ignore" }).unref(); await sleep(3000); file("try/hand.ps1");
 });
+if (part.startsWith("export")) {
+  await sleep(4000); await sharp(); await sleep(1500);
+  await btn("Export").first().click(); await sleep(2500); await shot("video", { dialog: dialog() });
+  const place = () => dialog().evaluate((d) => { const v = d.querySelector(".visually-hidden:not([role])"), e = [...d.querySelectorAll("[title]")].find((x) => x.querySelector(".visually-hidden")); return { shown: e?.querySelector("span[aria-hidden]")?.textContent, hover: e?.title, spoken: e?.querySelector(".visually-hidden")?.textContent, cut: [...(e?.querySelectorAll("span[aria-hidden] > span") ?? [])].map((s) => s.scrollWidth > s.clientWidth) }; });
+  console.log("PLACE", JSON.stringify(await place())); await p.getByRole("tab", { name: "Editable project" }).click(); await sleep(1000); await shot("copy", { dialog: dialog() }); console.log("PLACE", JSON.stringify(await place())); await p.getByRole("tab", { name: "Video" }).click();
+  await p.getByRole("button", { name: /^Export video/ }).last().click(); await p.getByText("Exported", { exact: true }).waitFor({ timeout: 120000 }); ps("Get-ChildItem $env:USERPROFILE\\Documents, C:\\Films -Recurse -Filter *.mp4 -ea 0 | ? FullName -match 'exports' | % FullName");
+}
 if (part === "again") {
   await sleep(4000); await sharp(); await sleep(1500);
   await step("help", async () => { console.log("BUTTONS", await p.locator("header button, [role=menubar] *").evaluateAll((l) => l.slice(0, 25).map((e) => `${e.getAttribute("role") ?? e.tagName}:${e.getAttribute("aria-label") ?? e.textContent}`).join("; "))); await p.getByText("By the sea", { exact: true }).first().click(); await sleep(900); await shot("menu"); await p.getByRole("menuitem", { name: /Help/ }).first().click(); await sleep(900); await shot("help", { chat: p.getByRole("menuitem", { name: "Set up the chat" }) }); await p.getByRole("menuitem", { name: "Set up the chat" }).click(); await sleep(1500); console.log("OPENS", await words(dialog())); await p.keyboard.press("Escape"); });

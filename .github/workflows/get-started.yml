@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [again, warning]
+        part: [claude, codex, export-own, export-long]
     env:
       GH_TOKEN: ${{ github.token }}
       PART: ${{ matrix.part }}
@@ -29,7 +29,7 @@ jobs:
           New-Item -ItemType Directory -Force C:\in, C:\Films | Out-Null; Push-Location C:\in
           npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1 | Out-Null
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f | Out-Null
-          gh run download 51871146970 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
+          gh run download 51934067319 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
           $f = Get-ChildItem C:\in -Recurse -Filter *setup.exe | Select-Object -First 1; "$($f.Name) $((Get-FileHash $f.FullName).Hash)"
           if ($env:PART -ne 'warning') { Start-Process $f.FullName -ArgumentList '/S' -Wait }
           Pop-Location; Find claude; Find codex
@@ -41,7 +41,7 @@ jobs:
           $T = "$env:USERPROFILE\Documents\Tomada"; $exe = "$env:LOCALAPPDATA\Tomada\tomada-desktop.exe"; $film = "`"$T\By the sea.toma`""; Copy-Item try\film\Pier.mp4 C:\Films
           if ($env:PART -eq 'warning') { .\try\warning.ps1; exit 0 }
           if ($env:PART -eq 'newer') { node try\newer.mjs "$env:LOCALAPPDATA\Tomada" C:\out; exit 0 }
-          if ($env:PART -in 'chat', 'again', 'talk', 'missing', 'float') {
+          if ($env:PART -in 'chat', 'again', 'talk', 'missing', 'float', 'export-own', 'export-long') {
             New-Item -ItemType Directory -Force "$T\media" | Out-Null; Copy-Item try\film\*.mp*, try\film\*.wav "$T\media"
             Copy-Item $(if ($env:PART -eq 'talk') { 'try\talk.toma' } else { 'try\film\By the sea.toma' }) "$T\By the sea.toma"
           }
@@ -52,6 +52,7 @@ jobs:
             [IO.File]::WriteAllText("$env:USERPROFILE\.claude\settings.json", '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8766","ANTHROPIC_API_KEY":"sk-ant-made-up","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}}')
             Start-Process node -ArgumentList 'try\claudemodel.mjs', $(if ($env:PART -in 'chat', 'again') { 'try\old-turns.json' } else { 'try\turns.json' }), 'C:\out\model.txt' -WindowStyle Hidden; Start-Sleep 2
           }
+          if ($env:PART -eq 'export-long') { $L = 'C:\Films\Family films of the last twenty years\Summer 2026 at the coast\By the sea, second version'; New-Item -ItemType Directory -Force $L | Out-Null; Copy-Item "$T\*" $L -Recurse; $film = "`"$L\By the sea.toma`"" }
           if ($env:PART -in 'hand', 'claude', 'codex') { Start-Process explorer.exe $exe } else { Start-Process $exe $film }
           Start-Sleep 5; node try\walk.mjs $env:PART
           Get-Content C:\out\model.txt -ea 0 | Select-Object -Last 30
@@ -62,7 +63,6 @@ jobs:
           path: C:/out
           retention-days: 7
   mac:
-    if: false
     runs-on: macos-15
     timeout-minutes: 20
     strategy:
@@ -75,7 +75,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - run: gh run download 51871146977 -R ${{ github.repository }} -n tomada-mac -D /tmp/tomada-mac && bash try/mac.sh ${{ matrix.who }} /tmp/tomada-mac
+      - run: gh run download 51934070477 -R ${{ github.repository }} -n tomada-mac -D /tmp/tomada-mac && bash try/mac.sh ${{ matrix.who }} /tmp/tomada-mac
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:

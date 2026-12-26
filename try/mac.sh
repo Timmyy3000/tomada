@@ -21,3 +21,8 @@ for _ in $(seq 40); do sleep 4; [ -e ~/.local/bin/$who ] && break; done; sleep 1
 open -a Tomada; sleep 6; shot sign; ax dump | grep -vE "MenuBar" | head -40
 ax press Copy; sleep 1; echo "copied: $(pbpaste)"; pkill Terminal; sleep 2; term; paste_ sign-pasted; sleep 10; shot sign-browser; open -a Terminal; sleep 2; shot sign-term
 pkill Terminal; pkill Safari; mv ~/.local/bin/$who ~/.local/bin/kept; printf '#!/bin/sh\n[ "$1" = --version ] && echo "2.1.358 (Claude Code)"\nexit 0\n' > ~/.local/bin/$who; chmod +x ~/.local/bin/$who; open -a Tomada; sleep 8; shot ready; ax dump | grep -i ready
+# Where an export goes, as it says itself.
+[ "$who" = claude ] || exit 0
+osascript -e 'tell application "System Events" to keystroke "q" using command down'; sleep 5; pkill -f Tomada.app; sleep 2; mkdir -p ~/Documents/Tomada/media "/tmp/films" && cp try/film/*.mp* ~/Documents/Tomada/media/ && cp "try/film/By the sea.toma" ~/Documents/Tomada/
+hdiutil create -size 200m -fs APFS -volname "Holiday disk" /tmp/disk.dmg > /dev/null && hdiutil attach /tmp/disk.dmg > /dev/null && mkdir -p "/Volumes/Holiday disk/Films" && cp -R ~/Documents/Tomada/ "/Volumes/Holiday disk/Films/"
+for f in "$HOME/Documents/Tomada/By the sea.toma" "/Volumes/Holiday disk/Films/By the sea.toma"; do env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/open -a Tomada "$f"; sleep 16; ax press Export; sleep 3; shot export; ax dump | grep -iE "exports|Save to"; ax press Close; sleep 1; done
