@@ -212,13 +212,14 @@ pub fn needed(places: &[(f64, f64, f64)], near: f64) -> Vec<usize> {
 mod tests {
     use super::*;
 
-    /// A patterned card on a patterned ground, `w` x `h`, with its middle there.
-    fn scene(w: usize, h: usize, (cx, cy): (f64, f64), covered: bool) -> Vec<u8> {
+    /// A patterned card on a patterned ground, `w` x `h`, with its middle there, all of it drawn `by` times as large.
+    fn scene(w: usize, h: usize, (cx, cy): (f64, f64), covered: bool, by: f64) -> Vec<u8> {
         let mut out = Vec::with_capacity(w * h * 3);
         for y in 0..h {
             for x in 0..w {
-                let (dx, dy) = (x as f64 - cx, y as f64 - cy);
-                let ground = 110.0 + 25.0 * (x as f64 * 0.21).sin() * (y as f64 * 0.17).cos();
+                let (x, y) = (x as f64 / by, y as f64 / by);
+                let (dx, dy) = (x - cx, y - cy);
+                let ground = 110.0 + 25.0 * (x * 0.21).sin() * (y * 0.17).cos();
                 // Nothing in it comes again within the card: what repeats evenly has no one place.
                 let card = 128.0 + 60.0 * (dx * 0.31 + 0.4).sin() * (dy * 0.23 - 0.8).cos() + 40.0 * (dx * 0.13 + dy * 0.19).sin();
                 let v = if !covered && dx.abs() < 22.0 && dy.abs() < 22.0 { card } else { ground };
@@ -230,17 +231,17 @@ mod tests {
 
     #[test]
     fn a_point_is_followed_to_a_part_of_a_pixel_and_let_go_when_it_is_gone() {
-        for (w, h) in [(320, 180), (1920, 1080)] {
+        for (w, h, by) in [(320, 180, 1.0), (1920, 1080, 2.0)] {
             let way = |k: usize| (90.0 + 2.3 * k as f64 + 6.0 * (k as f64 * 0.4).sin(), 80.0 + 0.7 * k as f64);
-            let grey = |k: usize, covered| Grey::new(&scene(w, h, way(k), covered), w, h);
+            let grey = |k: usize, covered| Grey::new(&scene(w, h, way(k), covered, by), w, h);
             let off = (4.0, -3.0);
-            let mut f = Follower::new(&grey(0, false), way(0).0 + off.0, way(0).1 + off.1).unwrap();
+            let mut f = Follower::new(&grey(0, false), (way(0).0 + off.0) * by, (way(0).1 + off.1) * by).unwrap();
             assert!(!f.repeats);
             for k in 1..if w > 1000 { 12 } else { 40 } {
                 let seen = f.next(&grey(k, false)).unwrap_or_else(|| panic!("lost at {k}"));
-                let away = (seen.x - way(k).0 - off.0).hypot(seen.y - way(k).1 - off.1);
+                let away = (seen.x - (way(k).0 + off.0) * by).hypot(seen.y - (way(k).1 + off.1) * by);
                 // Half a pixel of the size it is looked at.
-                assert!(away < 0.5 * grey(0, false).by as f64 && !seen.doubtful(), "{w}, frame {k}: {away} pixels off, {seen:?}");
+                assert!(away < 0.5 * by && !seen.doubtful(), "{w}, frame {k}: {away} pixels off, {seen:?}");
             }
             let last = if w > 1000 { 12 } else { 40 };
             let gone = (last..last + 4).take_while(|k| f.next(&grey(*k, true)).is_some()).count();
