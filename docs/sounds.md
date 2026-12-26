@@ -1,6 +1,6 @@
 # Sounds from recipes, and effects on sound
 
-Impacts, whooshes, rises and heartbeats don't have to come from a file. `set_sound` makes one from a recipe that the project keeps, so it can be changed later: heavier, longer, half a second later. New in contract 0.74.0.
+Impacts, whooshes, rises and heartbeats don't have to come from a file. `set_sound` makes one from a recipe that the project keeps, so it can be changed later: heavier, longer, half a second later. New in contract 0.999.0.
 
 A sound from elsewhere, a recording or one another program made, is imported with `media_import` as before. Both kinds are audio clips and work side by side.
 

@@ -467,3 +467,60 @@ fn many_effects_at_once_are_the_same_too() {
         assert!(f.window(from, RATE) == whole[from as usize * 2..(from + RATE) as usize * 2], "from {from}");
     }
 }
+
+/// Whole clips can be sent as they are, also by somebody who changed them: what a clip says of its sound is what it plays.
+#[test]
+fn a_whole_clip_plays_the_sound_it_names() {
+    let mut f = landing("whole");
+    let shot = f.clip("shot");
+    assert!(std::process::Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", "sine=d=5:r=48000"]).arg(f.dir.0.join("tone.wav")).status().unwrap().success());
+    let tone = f.ws.media_import(P, "tone.wav").unwrap().hash;
+    f.edit(json!([{ "op": "set_sound", "id": "air", "sound": "whoosh", "track": 1, "start": 0 }]));
+    let (hit, air) = (f.clip("hit"), f.clip("air"));
+    let made = hit.sound.clone().unwrap();
+    let mut wrong: Vec<(&str, Clip)> = vec![
+        ("a file", Clip { media: tone, ..hit.clone() }),
+        ("another recipe", Clip { media: air.media.clone(), duration: t(1, 2), ..hit.clone() }),
+        ("a picture", Clip { sound: Some(made.clone()), ..shot }),
+    ];
+    let mut say = |what, change: &dyn Fn(&mut tomada::sounds::file::Made)| {
+        let mut sound = made.clone();
+        change(&mut sound);
+        wrong.push((what, Clip { gain_db: -1.0, sound: Some(sound), ..hit.clone() }));
+    };
+    say("other values", &|s| drop(s.params.insert("weight".into(), tomada::effects::ParamValue::Number(0.9))));
+    say("a value out of range", &|s| drop(s.params.insert("weight".into(), tomada::effects::ParamValue::Number(9.0))));
+    say("another name", &|s| s.name = "rise".into());
+    say("another version", &|s| s.hash = "0".repeat(64));
+    say("no such point", &|s| s.point = Some("peak".into()));
+    let says = ["does not play it", "does not play it", "is a video clip and names", "does not play it", "from 0 to 1", "is named", "no sound", "has no point"];
+    assert_eq!(wrong.len(), says.len());
+    for ((what, clip), says) in wrong.into_iter().zip(says) {
+        let e = f.try_edit(json!([{ "op": "replace_clips", "clips": [clip] }])).expect_err(what);
+        assert!(e.message.contains(says), "{what}: {}", e.message);
+    }
+    // What is right goes in, and stays what it is through speed, undo and replay.
+    f.edit(json!([{ "op": "replace_clips", "clips": [Clip { gain_db: -1.0, ..hit.clone() }] }]));
+    assert_eq!(f.clip("hit").sound, hit.sound);
+    f.there_and_back();
+    f.edit(json!([{ "op": "set_speed", "clip": "hit", "speed": 2 }]));
+    assert_eq!(f.clip("hit").sound, hit.sound);
+    f.there_and_back();
+}
+
+#[test]
+fn a_whole_clip_hangs_on_no_moment_that_is_not_there() {
+    let hang = |clip: Clip| Clip { sound: clip.sound.map(|s| tomada::sounds::file::Made { start_on: Some(Tie { moment: "nowhere".into(), offset: Time::int(1) }), ..s }), ..clip };
+    // In a film with moments, and in one that has none.
+    let mut f = landing("no-such-moment");
+    let clip = hang(f.clip("hit"));
+    f.edit(json!([{ "op": "replace_clips", "clips": [clip] }]));
+    assert_eq!((f.clip("hit").start, f.clip("hit").sound.unwrap().start_on), (t(5, 1), None));
+    f.there_and_back();
+    let mut f = Film::new("no-moment");
+    f.edit(json!([{ "op": "set_sound", "id": "hit", "sound": "impact", "track": 0, "start": 3 }]));
+    let clip = Clip { gain_db: -1.0, ..hang(f.clip("hit")) };
+    f.edit(json!([{ "op": "replace_clips", "clips": [clip] }]));
+    assert_eq!((f.clip("hit").start, f.clip("hit").sound.unwrap().start_on), (t(3, 1), None));
+    f.there_and_back();
+}
