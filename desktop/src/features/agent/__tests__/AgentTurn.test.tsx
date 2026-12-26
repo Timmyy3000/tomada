@@ -114,6 +114,29 @@ describe("an agent turn in the panel", () => {
     }
   });
 
+  it("says how far a running shot is, and no more once it is done", () => {
+    const start = (toolId: string) => ({ type: "tool.started", turnId: "t", toolId, name: "shot_make", server: "tomada" }) as const;
+    const far = (percent: number) => ({ type: "tool.progress", turnId: "", name: "shot_make", percent, stage: "drawing frames" }) as const;
+    const store = createEditorStore(new FixtureClient());
+    const at = (...events: Parameters<typeof applyAgentEvent>[1][]) => events.reduce((m, e) => applyAgentEvent(m, e), agentReply("m", 0));
+    const show = (m: ReturnType<typeof at>) => (
+      <StoreContext.Provider value={store}>
+        <AgentTurn message={m as Parameters<typeof AgentTurn>[0]["message"]} />
+      </StoreContext.Provider>
+    );
+    // Two at once: the engine is at the first.
+    const running = at(start("a"), start("b"), far(42));
+    expect(running.activity!.steps.map((s) => s.at?.percent)).toEqual([42, undefined]);
+    const { rerender } = render(show(at(start("a"), far(42))));
+    expect(screen.getByText("42%")).toHaveAttribute("title", "drawing frames");
+    expect(screen.getByRole("status")).toHaveTextContent(/^Making a 3D shot$/);
+    // Every call ends at 100, a short one too: that alone says nothing.
+    const done = at(start("a"), far(42), far(100), { type: "tool.finished", turnId: "t", toolId: "a", ok: true });
+    expect(done.activity!.steps).toEqual([{ id: "a", tool: "shot_make", server: "tomada", state: "done" }]);
+    rerender(show(done));
+    expect(screen.queryByText(/%/)).toBeNull();
+  });
+
   it("says whether ums are only looked for or taken out, and names a stretch cut out of the film", () => {
     const start = (name: string, input: unknown) => applyAgentEvent(agentReply("m", Date.now()), { type: "tool.started", turnId: "t", toolId: "s", name, server: "tomada", input });
     const out = { op: "take_out", stretches: [["1", "2"]], clips: ["talk"] };

@@ -427,6 +427,8 @@ export interface AgentStep {
   /** What this call of the tool is for, where the tool alone doesn't say: only a list of what would go, or stretches taken out of the film. */
   does?: "list" | "take_out";
   state: "running" | "done" | "failed";
+  /** How far it is while it runs, where the engine says so. */
+  at?: { percent: number; stage: string };
   error?: string;
 }
 

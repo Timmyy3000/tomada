@@ -397,11 +397,11 @@ export class EngineClient implements TomadaClient {
    * skips this client's own edits, so the open timeline catches the agent's like any other client's (project_watch).
    * Each provider has its own, whose name the engine keeps with its steps: History says whose they are.
    */
-  agentTools(method: "tools/list" | "tools/call", params: unknown, signal?: AbortSignal, provider?: "claude" | "codex"): Promise<unknown> {
+  agentTools(method: "tools/list" | "tools/call", params: unknown, signal?: AbortSignal, provider?: "claude" | "codex", onProgress?: (p: Progress) => void): Promise<unknown> {
     if (this.closing) return Promise.reject(new EngineError("cancelled", "The client is closed."));
     const engine = this.sideEngine(provider ? `agent-${provider}` : "agent", "agent's engine");
     if (!engine) return Promise.reject(new EngineError("unsupported", "Tomada's tools need an engine of their own, which this app can't start."));
-    return engine.then((m) => m.forward(method, params, signal));
+    return engine.then((m) => m.forward(method, params, signal, onProgress));
   }
 
   close(): void {
@@ -1222,10 +1222,14 @@ export class EngineClient implements TomadaClient {
       }
       throw e;
     }
-    const undo = nextRedo(this.visits.get(p.rel)?.rows ?? new Map(), p.head)?.undo;
-    this.note(projectId, { revision: redo.revision, parent: p.head, kind: "redo", redoes: undo ?? null, state_hash: redo.state_hash });
+    const several = (redo.redone?.length ?? 0) > 1;
+    if (several) await this.learn(p).catch(() => {});
+    else {
+      const undo = nextRedo(this.visits.get(p.rel)?.rows ?? new Map(), p.head)?.undo;
+      this.note(projectId, { revision: redo.revision, parent: p.head, kind: "redo", redoes: undo ?? null, state_hash: redo.state_hash });
+    }
     const fps = p.seq.fps;
-    const moves = p.trackMoves.get(redo.redone_revision);
+    const moves = several ? undefined : p.trackMoves.get(redo.redone_revision);
     if (moves) p.trackMoves.set(redo.revision, moves);
     await this.refresh(projectId, p, moves);
     return this.result(p, fps);
