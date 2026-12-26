@@ -118,6 +118,12 @@ fn a_layer_keeps_its_place_on_what_moves_under_it() {
     let undone = desk.ws.edit_undo(P, again).unwrap().revision;
     desk.head = undone;
     check(&mut desk, (0.0, 0.0), 1.0);
+    // Another file in the clip is told, as the keys are of the old one.
+    std::fs::copy(desk.root.join("card.mkv"), desk.root.join("take2.mkv")).unwrap();
+    std::fs::OpenOptions::new().append(true).open(desk.root.join("take2.mkv")).and_then(|mut f| std::io::Write::write_all(&mut f, &[0xec, 0x81, 0])).unwrap();
+    let take = desk.ws.media_import(P, "take2.mkv").unwrap().hash;
+    let notes = desk.edit(json!([{ "op": "replace_media", "clip": "card", "media": take }])).unwrap();
+    assert!(notes.iter().any(|n| n.contains("layer \"label\" follows a point of the old file")), "{notes:?}");
     // It is a picture like any other, the same whenever it is drawn.
     let (_, a) = desk.ws.render_frame_pixels(P, None, 75).unwrap();
     desk.ws.render_frame_pixels(P, None, 60).unwrap();
