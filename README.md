@@ -24,7 +24,7 @@ This repository contains the **editing engine**, a local **MCP server**, a **Rus
 
 The desktop app is in alpha for Windows 11, 64-bit. Windows 10 should work but hasn’t been tested. Get the installer from [Releases](https://github.com/Timmyy3000/tomada/releases), where each version lists what works and its known limits.
 
-You can edit by hand, or ask an agent to do it. The agent uses your own Claude Code or Codex: install it, sign in, then connect it in Tomada under **Settings > Agent**. The installer isn’t signed yet, so Windows asks before running it. The [install guide](docs/install.md) shows that step, what gets installed and how to remove it.
+You can edit by hand, or ask an agent to do it. The agent uses your own Claude Code or Codex: Tomada shows you step by step how to set it up, on its first start or under **Help > Set up the chat**. The installer isn’t signed yet, so Windows asks before running it. The [install guide](docs/install.md) shows that step, what gets installed and how to remove it.
 
 There’s an early test version for Macs with Apple silicon. The [Mac guide](docs/mac.md) shows how to install and open it. There’s no Linux app yet.
 
@@ -107,4 +107,4 @@ See the [contribution guide](CONTRIBUTING.md) to report a bug, suggest an edit o
 
 ## License
 
-Tomada is available under the [MIT License](LICENSE). The apps for Windows and Mac also carry FFmpeg as separate programs, under the GNU GPL version 3; the [release notes](docs/releases/v0.7.1.md#licenses) link its source. The bundled [test fonts](docs/development.md#fixtures-and-licences) retain their SIL Open Font Licenses.
+Tomada is available under the [MIT License](LICENSE). The apps for Windows and Mac also carry FFmpeg as separate programs, under the GNU GPL version 3; the [release notes](docs/releases/v0.8.0.md#licenses) link its source. The bundled [test fonts](docs/development.md#fixtures-and-licences) retain their SIL Open Font Licenses.

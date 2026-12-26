@@ -1,18 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (26 December 2026)
 
-- **`npx tomada setup` gives your agent the engine itself, not `npx`.** Agents start their servers in the project's folder, and `npx` and `bunx` take packages and settings from there, so a folder from somebody else could run its own program in place of Tomada. `setup` now copies the engine to Tomada's own folder, and the agent starts it, with FFmpeg, by its whole path. **If you ran `setup` before, run `npx tomada@latest setup` once more,** outside of folders from others. See [the npm package](npm/tomada/README.md#run-npx-outside-of-folders-from-others).
-- Messages and the guide no longer tell an agent to run `npx` in a project. They ask for the person to run it elsewhere.
-- The engine uses programs and libraries of the system and those you name, never ones that lie in the folder it is started in. FFmpeg is found in the whole folders on `PATH`, or where `TOMADA_FFMPEG` says. What comes before the engine, such as `npx`, still reads the project it is started in. See [the engine process](docs/engine-process.md).
+Tomada helps you get started, and your agent can zoom in on what you point at.
 
-## Unreleased, with contract 0.60.0
+- See what to do first when you open Tomada for the first time: start with your videos, or set up the chat.
+- Set up the chat step by step. Tomada notices when Claude Code or Codex is installed and signed in, and says so before your first request if you aren't.
+- Find **Help** on Home and in the project's menu: the chat's setup, the keyboard shortcuts and a form to report a problem.
+- Ask your agent to zoom in on a point or a part of the picture. The point comes to the middle, or as near as it can without the picture's edge showing.
+- Your agent is told when a moving picture leaves black beside it.
+- Choose the quality of an exported video: **Draft** for a small file, **Standard**, or **High** for uploading.
+- Import MP3, FLAC, AAC, OGG and M4V files.
+- Use a newer Codex than Tomada knows. It asks you first, and turns off what it doesn't know in it.
+- Go on with a chat after Claude Code or Codex crashed. Your next request starts it again, in the same conversation.
+- Claude Code installed with npm starts on Windows.
+- Hear no more tick where something was cut out of the sound.
+- Pull a clip's end where the **+** for a transition lies over it.
+- Files you add yourself no longer count as an agent's change, so **Undo** stays there for them.
+- Captions begin a sentence with a capital also after an "um" that was cut out.
+- The engine takes no programs or libraries from the folder it is started in. An FFmpeg that is only found through the project's folder has to be named with `TOMADA_FFMPEG` and `TOMADA_FFPROBE`. See [the engine process](docs/engine-process.md).
 
-- **Zoom on what you point at.** `set_transform` takes `zoom`: a point or a box in the picture as a frame shows it, how much and from when to when. The point ends in the middle, or as near as it comes without the picture's edge showing, also for a clip that is cropped, turned, at another speed or in a moving group. What comes of it is ordinary keyframes, and one undo takes it back. See [zoom to a point](docs/effects-keyframes-transitions.md#zoom-to-a-point).
-- **Black beside a moving picture is told.** When keys move a clip that filled the frame so that it no longer does, the reply says which clip, from when and how much is bare.
-- **An export has a quality.** `render_range` to an `.mp4` takes `quality`: `draft` for a small file, `high` for an upload. Without it the file is what it was, to the byte. In the app, **Export** has the same choice under **Quality**. The `.mp4` is the one for YouTube; an `.mkv` is lossless and very large. See [the quality of an export](docs/reference.md#the-quality-of-an-export).
-
-- Captions begin a sentence with a capital also where the "um" before it was cut out, or had been written small, and keep the full stop that stood behind one.
+**Did you run `npx tomada setup` before? Run `npx tomada@latest setup` once more,** in a folder of your own. Your agent then starts Tomada's engine itself. Until now it went through `npx`, and a project's folder from somebody else could run its own program in Tomada's place. See [the npm package](npm/tomada/README.md#run-npx-outside-of-folders-from-others).
 
 ## 0.7.1 (25 December 2026)
 

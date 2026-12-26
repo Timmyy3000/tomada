@@ -1,7 +1,7 @@
 # Installing Tomada on Windows (alpha)
 
 Download `Tomada_<version>_x64-setup.exe` from [Releases](https://github.com/Timmyy3000/tomada/releases). It is for
-Windows 11, 64-bit: about 157 MB to download and 390 MB installed. Windows 10 should work but hasn't been tested.
+Windows 11, 64-bit: about 161 MB to download and 405 MB installed. Windows 10 should work but hasn't been tested.
 
 `SHA256SUMS.txt` beside it holds the installer's SHA-256, in its first line. Compare it with
 `Get-FileHash .\Tomada_<version>_x64-setup.exe` in PowerShell to check the download.
@@ -63,10 +63,17 @@ On some Windows 11 PCs, Smart App Control blocks Tomada and offers no way to run
 Importing copies a file into `media`, so allow for a second copy of your footage. A file that is already in the
 projects folder is used where it is.
 
-## Connecting the agent
+## The first start, and the chat
 
-The agent uses your own Claude Code or Codex. Tomada doesn't install either one. Install one and sign in to it, then open
-**Settings > Agent** in Tomada and select **Connect** beside it.
+The first time, Tomada asks what you would like to do first: start with your videos, or set up the chat. **Skip** leads
+to Home.
+
+The chat uses your own Claude Code or Codex, and your own account with Anthropic or OpenAI. Tomada doesn't install either
+one. It shows you the line to install it and the line to sign in, and notices when each is done. You find these steps again
+under **Help > Set up the chat**. If yours is installed and signed in already, choose **Connect** beside it in
+**Settings > Chat**.
+
+It works with Codex 0.178 to 0.180, and asks before it tries a newer one.
 
 ## Uninstalling
 

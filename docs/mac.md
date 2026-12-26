@@ -21,9 +21,11 @@ Only do this with the file from [Tomada's releases](https://github.com/Timmyy300
 
 `npx tomada app` doesn't install Tomada on a Mac yet. It only says where to download it.
 
-## Connect your agent
+## The first start, and the chat
 
-Tomada uses your own Claude Code or Codex. It finds them when they were installed with their own installer, with Homebrew or with npm. Then choose **Settings > Agent > Connect**. It works with Codex 0.178 to 0.180, and asks before it tries a newer one.
+The first time, Tomada asks what you would like to do first: start with your videos, or set up the chat. **Skip** leads to Home.
+
+The chat uses your own Claude Code or Codex. Tomada shows you the line to install it and the line to sign in, and notices when each is done. You find these steps again in the menu bar under **Help > Set Up the Chat…**. If you have it already, from its own installer, Homebrew or npm, choose **Settings > Chat > Connect**. It works with Codex 0.178 to 0.180, and asks before it tries a newer one.
 
 ## If the picture stays black
 
