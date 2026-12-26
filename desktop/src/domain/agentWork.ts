@@ -185,7 +185,7 @@ function clipsChanged(from: Sequence, to: Sequence, work: Work, items: Map<strin
       if (w.assetId !== c.assetId || w.trackId !== c.trackId || !kept || kept.duration >= w.duration) return false;
       const [[w0, w1], [k0, k1]] = [ends(w), ends(kept)];
       // Inside a ramp places are worked out, and two parts of one cut meet but for the last digits.
-      const off = c.ramps || w.ramps ? 1e-6 : 0;
+      const off = c.ramps || w.ramps || kept.ramps ? 1e-6 : 0;
       return a >= w0 - off && b <= w1 + off && (a >= k1 - off || b <= k0 + off);
     });
     if (whole) pieces.set(whole.id, [...(pieces.get(whole.id) ?? []), c]);
@@ -441,7 +441,7 @@ function inWords(said: readonly Said[], fps: number): string {
       case "took":
         return one?.within ? `took ${what} out of ${q(one.within)}` : `took out ${what}`;
       case "cut":
-        return one ? (one.by ? `cut ${time(one.by)} out of ${what}` : `cut ${what} in two`) : `cut ${what}`;
+        return one ? (one.by && one.by > 0 ? `cut ${time(one.by)} out of ${what}` : `cut ${what} in two`) : `cut ${what}`;
       case "moved":
         return `moved ${what}${by === undefined ? "" : ` ${later(by)}`}`;
       case "trimmed":

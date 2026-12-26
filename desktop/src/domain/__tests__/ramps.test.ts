@@ -130,10 +130,12 @@ describe("a clip that changes its speed on the way", () => {
     for (const at of [157, 163, 171]) expect(says([at30], edited({ type: "split", clipIds: ["v"], at }, at30))).toMatch(/^cut “run\.mp4”/);
     // A frame held in one has no ramps itself, and the engine's place for it is a digit off the app's, to either side.
     const cut = says([plain], edited({ type: "hold", clipId: "v", at: 158, duration: 30 }, plain));
-    expect(cut).toMatch(/^cut “run\.mp4”/);
+    expect(cut).toMatch(/^cut “run\.mp4” in two/);
     for (const off of [-2e-8, 2e-8]) {
       const held = edited({ type: "hold", clipId: "v", at: 158, duration: 30 }, at30).map((c) => (holds(c) ? { ...c, sourceIn: c.sourceIn + off } : c));
       expect(says([at30], held)).toBe(cut);
+      // Ramped and held in one go: only what is left of the clip has ramps.
+      expect(says([plain], held)).toBe(cut);
     }
   });
 });
