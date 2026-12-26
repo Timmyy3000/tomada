@@ -10,8 +10,8 @@
   "reach": 2,
   "params": [
     { "name": "key", "type": "color", "label": "Screen colour", "default": "#00b140" },
-    { "name": "tolerance", "type": "number", "label": "Tolerance", "unit": "how far from the screen's colour still goes: raise it when some of the screen stays", "min": 0, "max": 0.9, "default": 0.4 },
-    { "name": "softness", "type": "number", "label": "Softness", "unit": "how gradual the edge is: lower it when the subject is see-through", "min": 0.01, "max": 1, "default": 0.35 },
+    { "name": "tolerance", "type": "number", "label": "Tolerance", "unit": "raise it when some of the screen stays", "min": 0, "max": 0.9, "default": 0.4 },
+    { "name": "softness", "type": "number", "label": "Softness", "unit": "of the edge: lower it when the subject is see-through", "min": 0.01, "max": 1, "default": 0.35 },
     { "name": "spill", "type": "number", "label": "Spill removal", "unit": "fraction of the screen's light taken off the subject", "min": 0, "max": 1, "default": 1 },
     { "name": "view", "type": "choice", "label": "View", "choices": ["result", "matte"], "default": "result" }
   ]

@@ -14,7 +14,7 @@
     { "name": "speed", "type": "number", "label": "Speed", "unit": "picture heights a second", "min": 0, "max": 5, "default": 1.1 },
     { "name": "direction", "type": "number", "label": "Direction", "unit": "degrees clockwise from straight up", "min": -360, "max": 360, "default": 0 },
     { "name": "spread", "type": "number", "label": "Spread", "unit": "degrees: 360 is to all sides", "min": 0, "max": 360, "default": 360 },
-    { "name": "gravity", "type": "number", "label": "Gravity", "unit": "picture heights a second, each second; below 0 they rise", "min": -5, "max": 5, "default": 0.9 },
+    { "name": "gravity", "type": "number", "label": "Gravity", "unit": "heights a second, each second; below 0 they rise", "min": -5, "max": 5, "default": 0.9 },
     { "name": "life", "type": "number", "label": "Life", "unit": "seconds the longest one glows", "min": 0.1, "max": 10, "default": 1.4 },
     { "name": "thickness", "type": "number", "label": "Thickness", "unit": "thousandths of the picture's height", "min": 0.5, "max": 20, "default": 3 }
   ]
