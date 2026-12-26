@@ -1537,6 +1537,10 @@ pub enum Op {
         /// Each replaces every key of its property; no keys clears it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keyframes: Vec<Keyframes>,
+        /// Stick to a point of a clip that is not in the group, all of it as
+        /// one: as `follow` in [`Op::SetLayer`].
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        follow: Option<Option<Follow>>,
     },
     /// Puts clips, captions and layers in a group, a part of the film that is
     /// then moved, hidden, locked, trimmed or removed as one. `group: null`

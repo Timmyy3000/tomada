@@ -9,7 +9,7 @@ use crate::contract::{Animated, Clip, Code, Cue, Edge, Effect, Error, GroupState
 use crate::effects::stored;
 use crate::footage::{self, Who};
 use crate::links::{partners, source_ends};
-use crate::staging::{self, Anchor, Times};
+use crate::staging::{self, Anchor, Follow, Times};
 use crate::state::{place_of, put_layer, AssetCheck};
 
 /// What is set on a group. One with nothing set has no entry.
@@ -44,6 +44,9 @@ pub struct LayerGroup {
     /// its own in it and says nothing itself. See [`Op::SetShutter`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shutter: Option<u32>,
+    /// What its position keys were measured from, to do it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<Follow>,
 }
 
 /// A layer and its place in the paint order.
@@ -408,10 +411,11 @@ pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Op
             locked,
             anchor,
             keyframes,
+            follow,
         } => {
             known(state, group)?;
-            if hidden.is_none() && locked.is_none() && anchor.is_none() && keyframes.is_empty() {
-                return Err(invalid("set_group needs hidden, locked, anchor or keyframes"));
+            if hidden.is_none() && locked.is_none() && anchor.is_none() && keyframes.is_empty() && follow.is_none() {
+                return Err(invalid("set_group needs hidden, locked, anchor or keyframes, or follow"));
             }
             if (anchor.is_some() || !keyframes.is_empty()) && state.timeline.is_none() {
                 return Err(invalid(
@@ -426,6 +430,9 @@ pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Op
             (new.hidden, new.locked) = (hidden.unwrap_or(old.hidden), locked.unwrap_or(old.locked));
             if let Some(anchor) = anchor {
                 new.anchor = anchor.map(|a| Anchor { x: a.x + 0.0, y: a.y + 0.0 }).filter(|a| (a.x, a.y) != (0.0, 0.0));
+            }
+            if let Some(follow) = follow {
+                new.follow = follow.clone();
             }
             for lane in keyframes {
                 let of_effect = lane.property == Animated::Effect;

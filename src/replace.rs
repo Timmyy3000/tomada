@@ -110,6 +110,9 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
     for l in state.layers.iter().filter(follows) {
         said.push(format!("layer {:?} follows a point of the old file and keeps those keys: clear_keyframes of its position, put it where it belongs, and send follow again", l.id()));
     }
+    for g in state.layer_groups.iter().filter(|g| g.follow.as_ref().is_some_and(|f| group.iter().any(|c| c.id == f.clip))) {
+        said.push(format!("group {:?} follows a point of the old file and keeps those keys: clear its position keys, put it where it belongs, and send follow again", g.group));
+    }
     let others: Vec<String> = tl.clips.iter().filter(|c| c.media == clip.media && !group.iter().any(|g| g.id == c.id)).map(|c| format!("{:?}", c.id)).collect();
     if !others.is_empty() {
         said.push(format!("the old file is still played by {}{}", others[..others.len().min(6)].join(", "), if others.len() > 6 { " and more" } else { "" }));

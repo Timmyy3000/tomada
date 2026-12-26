@@ -77,7 +77,7 @@ Being in a group changes nothing about the paint order: layers of a group need n
 
 | Op | What it does |
 | --- | --- |
-| `set_group` | `hidden`, `locked`, `anchor` and `keyframes`, below. Only what is given changes. |
+| `set_group` | `hidden`, `locked`, `anchor` and `keyframes`, below, and `follow`, to [stick to a point](moving-graphics.md#following-a-point) of a clip. Only what is given changes. |
 | `move_group` | Moves every layer by `dx`, `dy` canvas pixels, and in time by `by` seconds or `delta_frames`. Position keys, and the group's own keys and anchor, go along. |
 | `trim_group` | Moves one `edge` of the group in time, `to` a timeline second or by `delta_frames`. A layer past the new end is cut there. When the group grows, layers that were at the old end follow. A layer that would be gone refuses the op. A layer whose start moves takes its animation with it. |
 | `rename_group` | `to` another path, which can be inside another group. `null` ungroups: the layers stay, in the group around it if there is one. Refused when a group of that name, or of the name a group inside would get, is there already, and when it leads into a locked one. |

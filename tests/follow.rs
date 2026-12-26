@@ -157,6 +157,57 @@ fn it_starts_where_the_point_is_seen() {
     assert!(again.retried && again.revision == first.revision && again.notes == first.notes, "{:?} {:?}", again.notes, first.notes);
 }
 
+/// A label of two layers and an inset video, as one group.
+#[test]
+fn a_group_follows_as_one() {
+    let mut desk = Desk::new("group");
+    let then = card(1.0);
+    std::fs::copy(desk.root.join("card.mkv"), desk.root.join("inset.mkv")).unwrap();
+    let media = desk.state().timeline.unwrap().clips[0].media.clone();
+    desk.edit(json!([
+        { "op": "add_vector", "id": "dot", "path": "M0 0H8V8H0Z", "x": 240, "y": 60, "start": "3/2" },
+        { "op": "add_clip", "id": "inset", "media": media, "stream": "video", "track": 1, "start": 1, "duration": 3 },
+        { "op": "set_transform", "clip": "inset", "scale": 0.2, "x": -200 },
+        { "op": "group_range", "group": "tag", "clips": ["inset"], "layers": ["label", "dot"] } ]))
+        .unwrap();
+    let follow = json!({ "clip": "card", "x": then.0 + 40.0, "y": then.1 + 60.0, "at": 2 });
+    let notes = desk.edit(json!([{ "op": "set_group", "group": "tag", "follow": follow }])).unwrap();
+    assert!(notes.iter().any(|n| n.starts_with("ops[0]: group \"tag\" follows the point from 1.00 s")), "{notes:?}");
+    let state = desk.state();
+    let group = &state.layer_groups[0];
+    assert_eq!((group.follow.as_ref().map(|f| f.clip.as_str()), group.keyframes.len()), (Some("card"), 1));
+    // Moved by nothing in the frame it was placed in, and as far as the card has gone in the others.
+    let at = |t: f64| match value(&group.keyframes[0].keys, 1.0 + t) {
+        KeyValue::Point { x, y } => (x, y),
+        other => panic!("{other:?}"),
+    };
+    for t in [0.1, 0.5, 1.0, 1.4, 1.9] {
+        let (now, got) = (card(t), at(t));
+        assert!((got.0 - now.0 + then.0).abs() < 2.5 && (got.1 - now.1 + then.1).abs() < 2.5, "{t} s: {got:?}");
+    }
+    // Nothing in it has keys of its own, and one undo takes all of it back.
+    assert!(state.layers.iter().all(|l| l.staging().unwrap().keyframes.is_empty()));
+    let undone = desk.ws.edit_undo(P, desk.head).unwrap().revision;
+    desk.head = undone;
+    assert!(desk.state().layer_groups.is_empty());
+
+    let e = desk.edit(json!([{ "op": "set_group", "group": "tag", "follow": { "clip": "inset", "x": 120, "y": 180, "at": 2 } }])).unwrap_err();
+    assert!(e.message.contains("is in group \"tag\" itself"), "{e}");
+    // A refusal that comes only with the edit names the op as it was sent.
+    desk.edit(json!([{ "op": "group_range", "group": null, "clips": ["inset"], "layers": ["label", "dot"] }, { "op": "set_layer", "layer": "dot", "locked": true }])).unwrap();
+    let e = desk.edit(json!([{ "op": "set_layer", "layer": "label", "follow": follow }, { "op": "set_layer", "layer": "dot", "follow": follow }])).unwrap_err();
+    assert!(e.message.contains("ops[1]") && e.message.contains("locked"), "{e}");
+}
+
+/// The place on straight lines between the keys, `at` seconds on their clock.
+fn value(keys: &[tomada::Keyframe], at: f64) -> KeyValue {
+    let after = keys.iter().position(|k| k.at.as_f64() > at).unwrap_or(keys.len() - 1).max(1);
+    let (a, b) = (&keys[after - 1], &keys[after]);
+    let p = ((at - a.at.as_f64()) / (b.at.as_f64() - a.at.as_f64())).clamp(0.0, 1.0);
+    let (KeyValue::Point { x, y }, KeyValue::Point { x: x1, y: y1 }) = (a.value, b.value) else { panic!("no points") };
+    KeyValue::Point { x: x + (x1 - x) * p, y: y + (y1 - y) * p }
+}
+
 #[test]
 fn what_cannot_be_followed_is_told_and_changes_nothing() {
     let mut desk = Desk::new("refused");
