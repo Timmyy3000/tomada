@@ -47,6 +47,9 @@ pub struct Staging {
     /// How it is laid on what is below it, once it is drawn whole.
     #[serde(default, skip_serializing_if = "Blend::is_normal")]
     pub blend: Blend,
+    /// What its position keys were measured from, to do it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<Follow>,
     /// How long the shutter is open, in degrees of a frame: the keys that move
     /// the layer blur it. Absent: what the innermost group round it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -85,11 +88,24 @@ impl Default for Staging {
             locked: false,
             group: None,
             blend: Blend::Normal,
+            follow: None,
             shutter: None,
             effects: Vec::new(),
             keyframes: Vec::new(),
         }
     }
+}
+
+/// A point of a clip's picture, as it is seen in one frame: `x` and `y` in
+/// canvas pixels from the top left, `at` in timeline seconds. The layer keeps
+/// the distance to it that it has then.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Follow {
+    pub clip: String,
+    pub x: f64,
+    pub y: f64,
+    pub at: Time,
 }
 
 /// How a layer's picture and what is below it come together, on the values as
@@ -515,9 +531,10 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             locked,
             group,
             blend,
+            follow,
         } => {
-            if start.is_none() && start_on.is_none() && duration.is_none() && anchor.is_none() && below_track.is_none() && hidden.is_none() && locked.is_none() && group.is_none() && blend.is_none() {
-                return Err(invalid("set_layer needs start, duration, anchor, below_track, blend, group, hidden or locked"));
+            if start.is_none() && start_on.is_none() && duration.is_none() && anchor.is_none() && below_track.is_none() && hidden.is_none() && locked.is_none() && group.is_none() && blend.is_none() && follow.is_none() {
+                return Err(invalid("set_layer needs start, duration, anchor, below_track, group, hidden or locked, or blend or follow"));
             }
             let i = crate::state::find(state, id)?;
             if start.is_some() || start_on.is_some() || duration.is_some() || below_track.is_some() {
@@ -544,6 +561,9 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                     s.group = group.clone();
                 }
                 s.blend = blend.unwrap_or(s.blend);
+                if let Some(follow) = follow {
+                    s.follow = follow.clone();
+                }
                 Ok(())
             })?;
             if old == state.layers[i] {

@@ -28,6 +28,7 @@ mod easing;
 pub mod effects;
 pub mod export;
 pub mod folder;
+mod follow;
 pub mod footage;
 pub mod frames;
 pub mod guide;

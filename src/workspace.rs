@@ -34,6 +34,7 @@ use crate::{cutout, groups, locks, mask, order, audio, export, image, media, lim
 
 mod brief;
 mod effects;
+mod following;
 mod landed;
 mod live;
 mod parts;
@@ -3150,7 +3151,10 @@ impl Workspace {
     /// Commit a batch at the tip of a branch. `expected_revision` must be that tip.
     pub fn edit_apply_on(&mut self, project: &str, branch: &str, expected_revision: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>) -> Result<Commit> {
         let author = self.author.clone();
-        self.committing(project, |conn| store::commit(conn, branch, expected_revision, ops, batch_id, label, author.as_deref()), |c| c.revision)
+        let (ops, measured) = self.followed(project, expected_revision, ops)?;
+        let mut done = self.committing(project, |conn| store::commit(conn, branch, expected_revision, &ops, batch_id, label, author.as_deref()), |c| c.revision)?;
+        done.notes.extend(measured);
+        Ok(done)
     }
 
     /// Run a commit with the watch list held, and mark what it made as this
@@ -6771,8 +6775,10 @@ impl Workspace {
             Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
                 let (branch, author) = (branch.as_deref().unwrap_or(store::MAIN), self.author.clone());
+                let (ops, measured) = self.followed(&project, expected_revision, &ops)?;
                 let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &ops, batch_id.as_deref(), label.as_deref(), author.as_deref());
-                let (commit, seen) = self.committing(&project, made, |c| c.0.revision)?;
+                let (mut commit, seen) = self.committing(&project, made, |c| c.0.revision)?;
+                commit.notes.extend(measured);
                 let brief = brief::ops(&ops, &commit, seen.as_ref());
                 let (layers, more_layers) = self.where_landed(&project, &commit, seen.map(|s| s.0));
                 let mut reply = out(Applied { commit, layers, more_layers })?;

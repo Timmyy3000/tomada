@@ -239,9 +239,10 @@ render_sheet {"project":"film.toma","of":"card"}
 
 - **Green or blue screen:** put the clip on a track above the new background and give it `green_screen` with `add_effect`. Its `key` is the screen's colour beside the subject: read it in a frame. Then look with its `view` at `matte`: the subject white, the rest black. Screen left over: more `tolerance`. Holes in the subject: less, or less `softness`. Lamps and stands outside the screen go with `set_mask`. A person without a screen: topic cutouts.
 - **Sparks:** `add_vector` with `effect` and no `svg` or `path` is an empty layer as large as the canvas, for an effect that draws by itself. The burst begins when the layer does, so `set_layer` with `start` moves it, and `update_effect` changes its colour. For one more burst add one more layer.
-- **Light adds up:** give such a layer `blend` `add` or `screen` with `set_layer`. `multiply` darkens, for shadows and paper. It is for text and vector layers.
+- **Light adds up:** give such a layer `blend` `add` or `screen` with `set_layer`. `multiply` darkens, for shadows and paper.
+- **A label that sticks to something moving:** place the layer as it should lie in one frame, in an edit before. Then `set_layer` with `follow`: `clip`, `x` and `y` of a point with an edge or a pattern on the thing, and `at`, the time you see it there. The note says from when to when it held, and when to look for yourself. It does not turn or grow with the thing. When the clip is later moved, trimmed or framed anew, the keys stay as they are: send `follow` again.
 - **One look for all of it:** put clips and layers in a group with `group_range`, then `add_effect` with `group` and `grade`: colours for shadows, midtones and highlights, where grey is neutral. Set single shots right with `colour_adjust` before.
-- **Something else:** `effect_read` with `template`, or with `sparks` for one that draws from nothing. Write yours, then `effect_create` and `effect_test`. Work everything out from the time and the seed, so that every frame can be drawn by itself.
+- **Something else:** `effect_read` with `template`, or `sparks` for one that draws from nothing, then `effect_create` and `effect_test`. Work all of it out from the time and the seed.
 
 Here `film.toma` is at revision 1, with `talk` from 0 to 8 s on a canvas of 1920 × 1080.
 

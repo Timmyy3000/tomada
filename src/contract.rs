@@ -441,7 +441,7 @@ impl Layer {
     }
 }
 
-pub use crate::staging::{Anchor, Blend, Staging};
+pub use crate::staging::{Anchor, Blend, Follow, Staging};
 pub use crate::groups::{LayerAt, LayerGroup, LayerWas};
 
 impl<'de> Deserialize<'de> for Layer {
@@ -1490,6 +1490,11 @@ pub enum Op {
         /// How it is laid on what is below it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blend: Option<Blend>,
+        /// Stick to a point of a clip's picture. Measured before the edit and
+        /// stored as position keys, with this beside them. `null`: forget what
+        /// they came from; the keys stay. See [`Follow`].
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        follow: Option<Option<Follow>>,
     },
     /// Hides or locks everything in a group, or moves it as one with
     /// keyframes. Only the fields given change. See [`LayerGroup`].

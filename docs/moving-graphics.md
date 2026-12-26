@@ -43,6 +43,22 @@ A counter that ticks from 001 to 003 is three text layers in one place, one afte
 - A layer has one time on screen. A motion can still carry `start` and `duration`, and the layer then follows those. `set_layer` with `start` or `duration` makes that time the layer's own; from then on the motion's clock is the layer's. A motion given with a `start` all the same begins that long after the layer appears, a `start` that is the layer's own changes nothing, and a `duration` of its own is left out; `notes` in the reply say which it was.
 - The timeline ends with its last clip or its last layer that has a duration of its own, whichever is later. A film can be graphics alone. A layer without a duration, or with one only in its motion, does not make the timeline longer.
 
+## Following a point
+
+`follow` in `set_layer` makes a layer stick to a point of a clip's picture (contract 0.63.0):
+
+```json
+{ "op": "set_layer", "layer": "label", "follow": { "clip": "train", "x": 910, "y": 420, "at": 3 } }
+```
+
+- `x` and `y` are canvas pixels from the top left, as in the frame at `at`, in timeline seconds. The layer keeps the distance to the point that it has there, so place it first, in an edit before. `follow` goes in an edit of its own.
+- **Take a point with something to go by:** a corner, an edge, a pattern, writing. What is followed is the piece of picture round it, about a twentieth of its width. A plain place is refused.
+- **It is measured once,** on the processor, for the time both are on screen, and stored as `position` keys, as few as keep within a third of a pixel. Preview and export draw them like any keys, they can be corrected by hand, and one undo takes them back. `follow` in the state says what they were measured from.
+- **The note in the reply says** from when to when it held, when the point was lost, from where on the layer stands still, and from when it no longer looks as it did at first: look at frames from there on. Things that turn, change shape or go behind others are lost sooner.
+- **It does not follow the edit.** When the clip is later moved, trimmed, sped up or framed anew, the keys stay as they are. The same `follow` again measures anew.
+- The place is followed, not the turn or the size.
+- At most 3600 frames of the video.
+
 ## How it lies on what is below
 
 `blend` in `set_layer` says how a text or vector layer and the picture below it come together, once the layer is drawn whole, with its effects and its opacity (contract 0.63.0):

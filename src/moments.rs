@@ -779,7 +779,7 @@ pub(crate) fn along(was: &State, before: &State, after: &State, done: &[Op], op:
                     continue;
                 }
                 let tie = new;
-                out.push(Op::SetLayer { layer: l.id().into(), start: None, start_on: Some(Some(tie)), duration: None, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None });
+                out.push(Op::SetLayer { layer: l.id().into(), start: None, start_on: Some(Some(tie)), duration: None, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: None });
             }
         }
         _ => {}
