@@ -39,6 +39,8 @@ export interface EngineClip {
   still?: boolean;
   /** How fast it goes through its source, where that isn't as filmed (0.51.0, docs/speed.md): 0 holds a frame, below 0 goes back from `source_in`. */
   speed?: Time;
+  /** Where its speed changes on the way, in order of time (0.61.0): `at` seconds after its start it goes over to `to` within `duration`, from the place `from` in its source. `speed` is the one before the first. Absent when empty. */
+  ramps?: { at: Time; duration: Time; to: Time; from: Time }[];
   /** Video only (0.50.0): it is drawn with its file's transparency. A clip from before stays without, whatever its file has. */
   clear?: boolean;
 }

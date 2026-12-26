@@ -6,7 +6,7 @@ import { Select } from "../../components/Select";
 import { Slider } from "../../components/Slider";
 import { Switch } from "../../components/Switch";
 import { clipEnd } from "../../domain/edits";
-import { anyLater, backwards, behindHold, groupOf, holds, laterThan, lasting, lengths, nextPercent, percent, played, SPEEDS } from "../../domain/speed";
+import { anyLater, backwards, behindHold, groupOf, holds, laterThan, lasting, lengths, nextPercent, percent, played, speedRange, SPEEDS, varies } from "../../domain/speed";
 import type { Clip, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { holdAt, holdTime, setHoldTime, setLength, setSpeed, turn, usePush } from "../timeline/speedEdits";
@@ -67,6 +67,40 @@ export function SpeedSection({ project, clip, name, picture, disabled }: { proje
       </>
     );
 
+  const inside = frame > clip.start && frame < clipEnd(clip);
+  const hold = picture && (
+    <PropertyRow wide label={`Hold the frame at ${clock(Math.min(Math.max(frame, clip.start), clipEnd(clip)), fps)}`}>
+      <NumberField
+        label="Seconds to hold it"
+        value={wait}
+        unit="s"
+        least={0.05}
+        most={600}
+        decimals={2}
+        disabled={disabled}
+        onCommit={async (v) => {
+          setHoldTime(v);
+          setWait(v);
+          return null;
+        }}
+      />
+      <Button disabled={disabled || !inside} title={inside ? "This frame stands still, and all behind it waits" : "Move the playhead onto this clip"} onClick={() => void holdAt(api, clip, name).then(say)}>
+        Hold
+      </Button>
+    </PropertyRow>
+  );
+
+  if (varies(clip))
+    return (
+      <>
+        <PropertyRow label="Speed">
+          <span>Changes, {speedRange(clip)}</span>
+        </PropertyRow>
+        {hold}
+        <Why>To change it, ask the chat. One speed or length for all of the clip would undo it.</Why>
+      </>
+    );
+
   const shown = hand ?? percent(clip);
   const lasts = hand === null ? clip.duration : lasting(clip, shown);
   const change = (to: number) => setSpeed(api, clip, name, to, push);
@@ -82,7 +116,6 @@ export function SpeedSection({ project, clip, name, picture, disabled }: { proje
     setHand(null);
     if (hand !== percent(clip)) void change(hand).then(say);
   };
-  const inside = frame > clip.start && frame < clipEnd(clip);
   return (
     <>
       <PropertyRow label="Speed">
@@ -97,27 +130,7 @@ export function SpeedSection({ project, clip, name, picture, disabled }: { proje
         {length("New length", lasts)}
       </PropertyRow>
       {later}
-      {picture && (
-        <PropertyRow wide label={`Hold the frame at ${clock(Math.min(Math.max(frame, clip.start), clipEnd(clip)), fps)}`}>
-          <NumberField
-            label="Seconds to hold it"
-            value={wait}
-            unit="s"
-            least={0.05}
-            most={600}
-            decimals={2}
-            disabled={disabled}
-            onCommit={async (v) => {
-              setHoldTime(v);
-              setWait(v);
-              return null;
-            }}
-          />
-          <Button disabled={disabled || !inside} title={inside ? "This frame stands still, and all behind it waits" : "Move the playhead onto this clip"} onClick={() => void holdAt(api, clip, name).then(say)}>
-            Hold
-          </Button>
-        </PropertyRow>
-      )}
+      {hold}
     </>
   );
 }

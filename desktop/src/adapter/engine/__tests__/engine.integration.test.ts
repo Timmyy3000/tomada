@@ -8,7 +8,7 @@ import { radiusTarget } from "../../../domain/properties";
 import type { LayerAct } from "../../../domain/layerEdits";
 import type { Clip, Project, Sequence } from "../../../domain/types";
 import { partsOf } from "../../../domain/parts";
-import { behindHold, speedProblem } from "../../../domain/speed";
+import { behindHold, room, sourceAt, sourceSpan, speedProblem, speeds, varies, VARIES } from "../../../domain/speed";
 import { shiftOps } from "../../../features/timeline/speedEdits";
 import { plainError } from "../errors";
 import { captionTrack } from "../../../domain/captions";
@@ -16,6 +16,7 @@ import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient, ENGINE_CONTRACT } from "../engineClient";
 import { EngineError, McpClient } from "../mcp";
 import { joinRoot } from "../paths";
+import { parseTime, toNumber } from "../time";
 import type { EngineStatus } from "../wire";
 import { levelAt } from "../../../domain/mix";
 import { timelineCommands } from "../../../features/timeline/commands";
@@ -895,6 +896,67 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(on("V").map((c) => [c.start, c.duration, c.sourceIn, c.speed])).toEqual([[0, 8, 0, undefined], [8, 15, 8, 0], [23, 12, 8, undefined], [35, ...was[1]!.slice(1)]]);
     expect(on("A").map((c) => c.start)).toEqual([0, 23, 35]);
     expect(on("V")[2]!.linkId).toBe(on("A")[1]!.linkId);
+  });
+
+  it("shows a clip that changes its speed at the places the engine has, whole and cut (0.61.0)", async () => {
+    await fresh();
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const mcp = new McpClient(t);
+    await mcp.initialize();
+    const v = project.sequence.clips.find((c) => c.trackId.startsWith("V"))!;
+    const status = () => mcp.callTool<{ head_revision: number; state: { timeline: { clips: { id: string; stream: string; start: string; source_in: string; duration: string; ramps?: unknown[] }[] } } }>("project_status", { project: project.id });
+    await mcp.callTool("edit_apply", {
+      project: project.id,
+      expected_revision: (await status()).head_revision,
+      batch_id: "integration-ramps",
+      ops: [{ op: "set_speed", clip: v.id, speed: "1/4", at: "1/2", duration: "1/2", pitch: "follow" }, { op: "set_speed", clip: v.id, speed: 1, at: "3/2", duration: "1/2", pitch: "follow" }],
+    });
+    project = await a.openProject(project.id);
+    const pair = () => project.sequence.clips.filter((c) => c.linkId === v.linkId);
+    expect(pair()).toHaveLength(2);
+    const whole = pair().find((c) => c.id === v.id)!;
+    for (const c of pair()) expect([c.ramps?.length, speeds(c)]).toEqual([2, [0.25, 1]]);
+    // As much of the file as before, in a longer time.
+    expect(sourceSpan(whole)[1]).toBeGreaterThan(v.duration - 1);
+    expect(sourceSpan(whole)[1]).toBeLessThanOrEqual(v.duration + 1e-6);
+    expect(whole.duration).toBeGreaterThan(v.duration);
+    // Cut at any frame the engine says where the second part begins in the file: that is where the app has it.
+    for (const at of [8, 15, 19, 24, 29, 37, 45, 48, 55, 62]) {
+      const said = applyEdit(project.sequence, { type: "split", clipIds: pair().map((c) => c.id), at }, () => 60);
+      await a.applyEdit(project.id, { type: "split", clipIds: pair().map((c) => c.id), at });
+      const cut = (await status()).state.timeline.clips.filter((c) => toNumber(parseTime(c.start)) * 30 === at);
+      expect(cut).toHaveLength(2);
+      for (const c of cut) expect(Math.abs(toNumber(parseTime(c.source_in)) * 30 - sourceAt(whole, at)), `at frame ${at}`).toBeLessThan(1e-6);
+      const now = (await a.openProject(project.id)).sequence;
+      const places = (s: Sequence) => s.clips.map((c) => [c.trackId, c.start, c.duration, ...[0, c.duration / 2, c.duration].map((into) => sourceAt(c, into).toFixed(5))].join(" ")).sort();
+      expect(places(now)).toEqual(places(said));
+      await a.undo(project.id);
+    }
+    // One speed for all of it is the chat's to give: said here, and nothing is changed.
+    await expect(a.applyEdit(project.id, { type: "speed", clipId: v.id, duration: 30, backwards: false, push: true })).rejects.toMatchObject({ message: VARIES });
+    // Trimmed out to the file's end and in again, the engine takes what the app says there is room for.
+    const free = room(whole, clip().duration);
+    await a.applyEdit(project.id, { type: "batch", ops: pair().map((c) => ({ type: "trim", clipId: c.id, edge: "start", delta: 20 }) as const) });
+    project = await a.openProject(project.id);
+    const late = pair().find((c) => c.id === v.id)!;
+    expect(room(late, clip().duration)).toEqual({ start: free.start + 20, end: free.end });
+    await a.applyEdit(project.id, { type: "batch", ops: pair().map((c) => ({ type: "trim", clipId: c.id, edge: "start", delta: -20 }) as const) });
+    project = await a.openProject(project.id);
+    expect(sourceSpan(pair().find((c) => c.id === v.id)!)[0]).toBeCloseTo(0, 6);
+    // A part that goes evenly takes a speed by hand.
+    await a.applyEdit(project.id, { type: "split", clipIds: pair().map((c) => c.id), at: 32 });
+    project = await a.openProject(project.id);
+    const behind = project.sequence.clips.filter((c) => c.start === 32).map((c) => c.id);
+    await a.applyEdit(project.id, { type: "split", clipIds: behind, at: 42 });
+    project = await a.openProject(project.id);
+    const slow = project.sequence.clips.find((c) => c.start === 32 && c.trackId.startsWith("V"))!;
+    expect([varies(slow), speeds(slow)]).toEqual([false, [0.25, 0.25]]);
+    const made = await a.applyEdit(project.id, { type: "speed", clipId: slow.id, duration: 5, backwards: false, push: true });
+    const faster = made.sequence.clips.find((c) => c.id === slow.id)!;
+    expect([faster.duration, faster.speed, faster.ramps]).toEqual([5, 0.5, undefined]);
+    expect(faster.sourceIn).toBeCloseTo(sourceAt(slow, 0), 5);
+    mcp.close();
   });
 
   it("changes and removes a key that another speed put between two frames (0.51.0)", async () => {

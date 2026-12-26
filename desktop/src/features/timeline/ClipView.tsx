@@ -1,10 +1,10 @@
 import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { beginItemDrag } from "../../app/dnd/itemDrag";
 import type { EditOp } from "../../domain/edits";
-import { Link2, Pause, Rewind } from "lucide-react";
+import { Link2, Pause, Rewind, Spline } from "lucide-react";
 import { create } from "zustand";
 import { levelsOf } from "../../domain/mix";
-import { backwards, holds, pace, percent, room, sourceSpan, speedWords } from "../../domain/speed";
+import { backwards, holds, pace, percent, room, sourceSpan, speedRange, speedWords, varies } from "../../domain/speed";
 import { formatCompact } from "../../domain/time";
 import type { Clip, Frames, MediaAsset, Track } from "../../domain/types";
 import { clampTrim } from "./editMath";
@@ -41,7 +41,9 @@ const usePointed = create<{ link: string | null }>()(() => ({ link: null }));
 
 /** From this width (px) a clip has room for the marks of what is on it. */
 const MARKED = 60;
-/** And from this one for a sign that it stands still or goes back. */
+/** And from this one for how slow and how fast it gets, beside its name. */
+const RANGED = 110;
+/** From this one for a sign that it stands still, goes back or changes its speed. */
 const SIGNED = 14;
 /** The least a sound clip's shown name takes, by name: measured once, not each time its clip comes into view. */
 const shortestNames = new Map<string, number>();
@@ -156,19 +158,20 @@ export const ClipView = memo(function ClipView({
   const style = { left: timeToX(start, ppf), width, height, ...(t.color ? { "--clip-tint": colorVar(t.color) } : {}) } as CSSProperties;
   const state = t.hidden ? ", hidden" : silent ? (t.muted ? ", muted" : ", not heard while another track is soloed") : "";
   const speed = speedWords(clip);
-  const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${speed ? `, ${speed.charAt(0).toLowerCase()}${speed.slice(1)}` : ""}${linked ? `, ${linked}` : ""}${part !== undefined ? `, in the group ${part}` : ""}${state}`;
-  // How fast it goes, before its name: 80%, two arrows for backwards, and how long a frame stands still.
+  const changes = varies(clip);
+  const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${changes ? ", speed changes" : ""}${speed ? `, ${speed.charAt(0).toLowerCase()}${speed.slice(1)}` : ""}${linked ? `, ${linked}` : ""}${part !== undefined ? `, in the group ${part}` : ""}${state}`;
+  // How fast it goes, before its name: 80%, two arrows for backwards, a curve for one that changes its speed, and how long a frame stands still.
   // On a short clip its sign alone, in the place of the name.
-  const tag = speed && width > SIGNED && (width > MARKED || holds(clip) || backwards(clip)) && (
+  const tag = speed && width > SIGNED && (width > MARKED || holds(clip) || backwards(clip) || changes) && (
     <span className={styles.speed} data-speed aria-hidden>
-      {holds(clip) ? <Pause size={11} strokeWidth={1} fill="currentColor" /> : backwards(clip) && <Rewind size={12} strokeWidth={1} fill="currentColor" />}
-      {width > MARKED && (holds(clip) ? `${(dur / fps).toFixed(2)} s` : percent(clip) !== 100 && `${percent(clip)}%`)}
+      {holds(clip) ? <Pause size={11} strokeWidth={1} fill="currentColor" /> : backwards(clip) ? <Rewind size={12} strokeWidth={1} fill="currentColor" /> : changes && <Spline size={12} />}
+      {changes ? width > RANGED && speedRange(clip, "–") : width > MARKED && (holds(clip) ? `${(dur / fps).toFixed(2)} s` : percent(clip) !== 100 && `${percent(clip)}%`)}
     </span>
   );
   const chain = clip.linkId !== undefined && (pointed || selected) && width > MARKED && <Link2 size={12} className={styles.chain} data-linked aria-hidden />;
   const levels = audio && !closed && (over || selected) ? levelsOf(clip, fps, 0) : null;
   const pps = (drawW / dur) * fps;
-  const wave = audio && <Waveform asset={asset} sourceIn={sourceSpan(clip)[0]} pace={pace(clip)} back={backwards(clip)} from={from} to={to} width={drawW} ppf={drawW / dur} fps={fps} height={height} top={lay.waveTop} />;
+  const wave = audio && <Waveform asset={asset} sourceIn={sourceSpan(clip)[0]} pace={pace(clip)} back={backwards(clip)} way={clip.ramps ? clip : undefined} from={from} to={to} width={drawW} ppf={drawW / dur} fps={fps} height={height} top={lay.waveTop} />;
   const body = (
     <div
       className={styles.clip}

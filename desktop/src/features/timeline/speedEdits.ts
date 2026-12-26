@@ -1,7 +1,7 @@
 import { create, type StoreApi } from "zustand";
 import { clipEnd, sequenceDuration, type EditOp } from "../../domain/edits";
 import { within } from "../../domain/layers";
-import { backwards, behindHold, captionInWay, groupOf, holds, lasting, percent, speedProblem, type Later, type SpeedOp } from "../../domain/speed";
+import { backwards, behindHold, captionInWay, groupOf, holds, lasting, percent, speedProblem, varies, type Later, type SpeedOp } from "../../domain/speed";
 import { framesText } from "../../domain/time";
 import type { Clip, Frames, Id } from "../../domain/types";
 import type { EditorStore } from "../../state/store";
@@ -89,4 +89,4 @@ export function speedTarget(api: Api, ids: readonly Id[]): Clip | null {
   const group = groupOf(seq, picture).map((c) => c.id);
   return clips.every((c) => group.includes(c.id)) ? picture : null;
 }
-export const isAt = (c: Clip, to: number) => !holds(c) && percent(c) === to;
+export const isAt = (c: Clip, to: number) => !holds(c) && !varies(c) && percent(c) === to;

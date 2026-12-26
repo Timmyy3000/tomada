@@ -165,6 +165,32 @@ describe("the speed of a clip, by hand", () => {
     expect(within(screen.getByRole("menu", { name: "Clip" })).queryByRole("menuitem", { name: /^Speed/ })).toBeNull();
   });
 
+  it("tells of a speed that changes on the way, and doesn't take that away", async () => {
+    const { store, user, clip, open } = await setup();
+    // From 3 s on it goes over to a quarter, from 6 s on back.
+    const ramps = [{ at: 90, duration: 30, to: 0.25, from: 390 }, { at: 180, duration: 30, to: 1, from: 423.75 }];
+    act(() => store.setState(({ project }) => ({ project: { ...project!, sequence: { ...project!.sequence, clips: project!.sequence.clips.map((c) => (c.id.startsWith("c-interview") ? { ...c, ramps } : c)) } } })));
+    const was = clip("c-interview");
+    await open();
+    expect(screen.getByRole("button", { name: /^Speed/ })).toHaveTextContent("25% to 100%");
+    expect(screen.getByText("Changes, 25% to 100%")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Speed in percent" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "New length" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Play backwards" })).toBeNull();
+    // A frame of it can be held: that is a cut, and its ramps stay.
+    expect(screen.getByRole("button", { name: "Hold" })).toBeInTheDocument();
+    expect(box("c-interview").getAttribute("aria-label")).toContain(", speed changes, 25% to 100%");
+    expect(box("c-interview").querySelector("[data-speed] svg")).not.toBeNull();
+    fireEvent.contextMenu(box("c-interview"), { button: 2 });
+    await user.click(screen.getByRole("menuitem", { name: /^Speed/ }));
+    const speeds = screen.getByRole("menu", { name: "Speed" });
+    for (const item of within(speeds).getAllByRole("menuitemradio")) {
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(item).toHaveAttribute("aria-checked", "false");
+    }
+    expect(clip("c-interview")).toEqual(was);
+  });
+
   it("isn't offered by an engine that can't", async () => {
     const client = new FixtureClient();
     client.unsupported = (cap) => (cap === "speed" || cap === "hold" ? "too old" : null);

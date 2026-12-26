@@ -4,7 +4,7 @@ import { applyEffectOp, effectsOf } from "./effects";
 import { clearKeyframes, editValue, effectOfTarget, keyframeAt, moveKeyframe, patchClip, radiusTarget, removeKeyframe, resetSection, setKeyframe, shiftKeyframes, type ClipPatch } from "./properties";
 import type { LevelChange } from "./mix";
 import { applyPartOp, layersOnly, layerTargets, markParts, type PartOp } from "./parts";
-import { applyHold, applySpeed, holds, room, sourceAt, type HoldOp, type SpeedOp } from "./speed";
+import { applyHold, applySpeed, goingOn, holds, room, type HoldOp, type SpeedOp } from "./speed";
 import { settleTransitions, transitionProblem, transitionsOf } from "./transitions";
 import type { CaptionStyle, CaptionTrack, Clip, Ease, Effect, KeyTarget, KeyValue, Transition, FrameSettings, Frames, Id, Sequence, Track } from "./types";
 import { applyCaptionOp } from "./captions";
@@ -241,7 +241,7 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
           if (op.edge === "start") {
             // Moving the in point: bounded by source start, timeline 0 and a 1-frame minimum.
             const d = Math.min(Math.max(op.delta, -free.start, -c.start), c.duration - 1);
-            return withKeys({ ...c, start: c.start + d, sourceIn: c.still ? 0 : sourceAt(c, d), duration: c.duration - d }, shiftKeyframes(c, d));
+            return withKeys({ ...c, start: c.start + d, ...(c.still ? { sourceIn: 0 } : goingOn(c, d)), duration: c.duration - d }, shiftKeyframes(c, d));
           }
           const d = Math.min(Math.max(op.delta, 1 - c.duration), free.end);
           return { ...c, duration: c.duration + d };
@@ -276,7 +276,7 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
                 ...c,
                 id: fresh(`${c.id}~${op.at}`, taken),
                 start: op.at,
-                sourceIn: c.still ? 0 : sourceAt(c, left),
+                ...(c.still ? { sourceIn: 0 } : goingOn(c, left)),
                 duration: c.duration - left,
                 ...(linkId ? { linkId } : {}),
               },
@@ -422,7 +422,7 @@ function applySettings(seq: Sequence, p: SettingsPatch): Sequence {
     const at = (f: Frames) => Math.round(f * k);
     out.fps = fps;
     out.rate = p.rate;
-    if (k !== 1) out.clips = seq.clips.map((c) => ({ ...c, start: at(c.start), sourceIn: at(c.sourceIn), duration: Math.max(1, at(c.start + c.duration) - at(c.start)) }));
+    if (k !== 1) out.clips = seq.clips.map((c) => ({ ...c, start: at(c.start), sourceIn: at(c.sourceIn), duration: Math.max(1, at(c.start + c.duration) - at(c.start)), ...(c.ramps ? { ramps: c.ramps.map((r) => ({ at: r.at * k, duration: r.duration * k, to: r.to, from: r.from * k })) } : {}) }));
   }
   return out;
 }

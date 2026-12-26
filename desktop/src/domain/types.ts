@@ -93,6 +93,18 @@ export interface Track {
 /** Named clip tints. The client maps each to a theme-aware swatch. */
 export type TrackColor = "teal" | "blue" | "violet" | "green" | "amber" | "rose";
 
+/**
+ * A change of speed on the way (docs/speed.md, "Speed ramps"), in frames: `at` frames after the clip's start it begins to go
+ * over to `to`, and is there `duration` frames later. `from` is the place in the file where that begins. After a cut a part
+ * keeps those outside it too, so `at` can lie before its start or behind its end. None is a whole number for sure.
+ */
+export interface Ramp {
+  at: number;
+  duration: number;
+  to: number;
+  from: number;
+}
+
 export interface Clip {
   id: Id;
   trackId: Id;
@@ -106,6 +118,8 @@ export interface Clip {
   still?: true;
   /** How fast it goes through its file, where that isn't as filmed: 0 holds one frame, below 0 goes back from `sourceIn` (domain/speed.ts). */
   speed?: number;
+  /** Where its speed changes on the way, in order of time. `speed` is the one before the first. Absent when there is none. */
+  ramps?: Ramp[];
   /** The group of the project it is in, as a layer's: names from the outermost in, with a slash between (domain/parts.ts). */
   group?: string;
   /** Clips sharing a link group move together (picture + its sound). */

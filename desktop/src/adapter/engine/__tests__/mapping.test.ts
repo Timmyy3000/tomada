@@ -938,6 +938,25 @@ describe("links the engine keeps (0.50.0)", () => {
     expect(() => toEngineOps(speed(30), { ...ctx(pair()), keepsLinks: true })).toThrow("too old");
   });
 
+  it("reads a clip's ramps in frames, and sends one speed only where it has one (0.61.0)", () => {
+    const op = (duration: number): EditOp => ({ type: "speed", clipId: "v", duration, backwards: false, push: true });
+    const send = (duration: number, c: EngineClip) => toEngineOps(op(duration), { ...ctx([c]), keepsLinks: true, setsSpeed: true });
+    const run: EngineClip = { ...clip("v", "video", 0, "0", "33/4", "1/90"), ramps: [{ at: "3", duration: "1", to: "1/4", from: "3" }, { at: "6", duration: "1", to: "1", from: "33/8" }] };
+    const read = ctx([run]).seq.clips[0]!;
+    expect(read.ramps).toEqual([{ at: 90, duration: 30, to: 0.25, from: 90 }, { at: 180, duration: 30, to: 1, from: 123.75 }]);
+    expect(read).not.toHaveProperty("speed");
+    // A part of a frame in the file is kept, as with a speed.
+    expect(read.sourceIn).toBeCloseTo(1 / 3, 9);
+    expect(() => send(60, run)).toThrow(/ask the chat/i);
+    // Cut out between the two: it goes at a quarter all through, and `speed` is only what it was before the first.
+    const slow = (more: Partial<EngineClip> = {}): EngineClip => ({ ...run, source_in: "29/8", duration: "2", ramps: [{ at: "-1", duration: "1", to: "1/4", from: "3" }, { at: "2", duration: "1", to: "1", from: "33/8" }], ...more });
+    expect(send(30, slow())).toEqual([{ op: "set_speed", clip: "v", speed: "1/2", push: true }]);
+    expect(send(60, slow())).toEqual([]);
+    expect(() => send(30, slow({ duration: "61/30" }))).toThrow(/ask the chat/i);
+    // None is as it always was.
+    expect(ctx([{ ...run, ramps: [] }]).seq.clips[0]).not.toHaveProperty("ramps");
+  });
+
   it("sends a part of the film as the engine's groups, and never takes clips along with a text", () => {
     const M1 = pair("l1").map((c) => ({ ...c, group: "fight" }));
     const c = { ...ctx(M1), groupsClips: true };

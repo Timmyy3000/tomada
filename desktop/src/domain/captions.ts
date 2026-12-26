@@ -178,7 +178,7 @@ export function applyCaptionOp(seq: Sequence, op: CaptionOp): Sequence {
  * the audio they came from, so a change to it shows "Audio changed. Generate captions again." (18H).
  */
 export function audioStamp(seq: Sequence, trackId: Id): string {
-  const text = JSON.stringify(seq.clips.filter((c) => c.trackId === trackId && !c.text).map((c) => [c.assetId, c.start, c.sourceIn, c.duration, ...(c.speed === undefined ? [] : [c.speed])]));
+  const text = JSON.stringify(seq.clips.filter((c) => c.trackId === trackId && !c.text).map((c) => [c.assetId, c.start, c.sourceIn, c.duration, ...(c.speed === undefined ? [] : [c.speed]), ...(c.ramps ? [c.ramps] : [])]));
   let h = 0;
   for (let i = 0; i < text.length; i++) h = (Math.imul(h, 31) + text.charCodeAt(i)) | 0;
   return (h >>> 0).toString(36);

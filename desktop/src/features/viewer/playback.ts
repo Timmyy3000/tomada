@@ -1,12 +1,12 @@
 import { clipEnd, clipsAt } from "../../domain/edits";
 import { mixAt, type Voice } from "../../domain/mix";
 import { heldBy } from "../../domain/layers";
-import { sourceAt } from "../../domain/speed";
+import { sameWay, sourceAt } from "../../domain/speed";
 import { covers, placedAt } from "../../domain/properties";
 import { isAudioTrack } from "../timeline/trackStyle";
 import { trace } from "./trace";
 import type { Dissolve } from "../../domain/transitions";
-import type { Clip, Frames, Id, MediaAsset, Sequence } from "../../domain/types";
+import type { Clip, Frames, Id, MediaAsset, Ramp, Sequence } from "../../domain/types";
 
 export interface Layer {
   clip: Clip;
@@ -235,7 +235,7 @@ const SAME_TIME = 0.001;
  */
 export const LIP_TOLERANCE_FRAMES = 1.5;
 export const sameMapping = (a: Shown | undefined, b: Shown | undefined): boolean =>
-  !!a && !!b && a.assetId === b.assetId && a.start !== undefined && b.start !== undefined && a.start - (a.sourceIn ?? 0) === b.start - (b.sourceIn ?? 0);
+  !!a && !!b && a.assetId === b.assetId && a.start !== undefined && b.start !== undefined && !a.ramps && !b.ramps && a.start - (a.sourceIn ?? 0) === b.start - (b.sourceIn ?? 0);
 
 /** What a media element is showing, for telling a real cut from a split joint. */
 export interface Shown {
@@ -246,21 +246,25 @@ export interface Shown {
   duration?: Frames;
   /** Of the clip, where it isn't as filmed. */
   speed?: number;
+  ramps?: Ramp[];
 }
+
+const wayOf = (s: Shown) => ({ ...s, sourceIn: s.sourceIn ?? 0 });
 
 /** True when `next` carries straight on from `prev`: same file, adjacent on the timeline, contiguous in the source. */
 export function continues(prev: Shown | undefined, next: Shown | undefined): boolean {
   if (!prev || !next || prev.assetId !== next.assetId) return false;
   if (prev.start === undefined || next.start === undefined) return prev.start === next.start;
+  if (prev.ramps || next.ramps) return prev.start + prev.duration! === next.start && Math.abs(sourceAt(wayOf(prev), prev.duration!) - sourceAt(wayOf(next), 0)) < 1e-6;
   return prev.speed === next.speed && prev.start + prev.duration! === next.start && prev.sourceIn! + prev.duration! * (prev.speed ?? 1) === next.sourceIn;
 }
 
 /** Whether the change from `prev` to `next` is a cut that needs a seek. */
 export function isCut(prev: Shown | undefined, next: Shown | undefined): boolean {
   if (prev === next) return false;
-  if (prev && next && prev.assetId === next.assetId && prev.start === next.start && prev.sourceIn === next.sourceIn && prev.duration === next.duration) return false;
+  if (prev && next && prev.assetId === next.assetId && prev.start === next.start && prev.sourceIn === next.sourceIn && prev.duration === next.duration && (!(prev.ramps || next.ramps) || sameWay(wayOf(prev), wayOf(next)))) return false;
   return !continues(prev, next);
 }
 
-export const shownOf = (layer: { asset: { id: string }; clip?: { start: Frames; sourceIn: Frames; duration: Frames; speed?: number } } | null | undefined): Shown | undefined =>
-  layer ? { assetId: layer.asset.id, ...(layer.clip ? { start: layer.clip.start, sourceIn: layer.clip.sourceIn, duration: layer.clip.duration, ...(layer.clip.speed === undefined ? {} : { speed: layer.clip.speed }) } : {}) } : undefined;
+export const shownOf = (layer: { asset: { id: string }; clip?: { start: Frames; sourceIn: Frames; duration: Frames; speed?: number; ramps?: Ramp[] } } | null | undefined): Shown | undefined =>
+  layer ? { assetId: layer.asset.id, ...(layer.clip ? { start: layer.clip.start, sourceIn: layer.clip.sourceIn, duration: layer.clip.duration, ...(layer.clip.speed === undefined ? {} : { speed: layer.clip.speed }), ...(layer.clip.ramps ? { ramps: layer.clip.ramps } : {}) } : {}) } : undefined;

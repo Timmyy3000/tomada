@@ -35,6 +35,24 @@ const loudAt = (bar: [number, number] | undefined, edge: number) => {
   expect(bar![1]).toBeCloseTo(FULL, 1);
 };
 
+describe("the waveform of a clip that changes its speed", () => {
+  it("shows a sound where it is heard: later in the film after a slow part, and wider in it", () => {
+    // As filmed for 10 frames, over to half speed by frame 20, where 17.5 of the file have gone, and so to the end.
+    const way = { id: "s", trackId: "A1", assetId: "m", start: 0, sourceIn: 0, duration: 50, ramps: [{ at: 10, duration: 10, to: 0.5, from: 10 }] };
+    const draw = (ms: number[]) => {
+      peaks = impulses(...ms);
+      const { container } = render(<Waveform asset={{} as MediaAsset} sourceIn={0} way={way} width={500} ppf={10} fps={FPS} height={HEIGHT} top={TOP} />);
+      peaks = edges;
+      return bars(container.querySelector("path")!.getAttribute("d")!).filter(([, h]) => h > SILENT + 0.1).map(([x]) => x);
+    };
+    // Frame 5 of the file before the ramp, and frame 25 after it: 20 + (25 - 17.5) / 0.5 = 35 frames into the clip.
+    const [before, after] = [draw([Math.round((5 / FPS) * RATE)]), draw([Math.round((25 / FPS) * RATE)])];
+    for (const x of before) expect(Math.abs(x - 50)).toBeLessThan(6);
+    for (const x of after) expect(Math.abs(x - 350)).toBeLessThan(6);
+    expect([before.length > 0, after.length > 0]).toEqual([true, true]);
+  });
+});
+
 describe("waveform edges", () => {
   it("a transient in the first and last frame reaches both edges at full height, silence between", () => {
     const pts = top(0, 25);

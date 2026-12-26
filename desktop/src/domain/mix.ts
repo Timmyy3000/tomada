@@ -2,6 +2,7 @@ import { heldBy } from "./layers";
 import { eased } from "./easing";
 import { clipEnd, isAudible } from "./edits";
 import { soundOf, valueAt } from "./properties";
+import { asFilmed } from "./speed";
 import type { Clip, Ease, Frames, Id, MediaAsset, Sequence, Track, TrackRole } from "./types";
 
 /*
@@ -85,7 +86,7 @@ const silenced = (seq: Sequence, c: Clip) => heldBy(seq.layerGroups, c.group, "h
 
 /** Whether a clip that is heard goes at another speed than it was recorded: only the engine plays that. */
 export const heardAtSpeed = (seq: Sequence, at?: Frames): boolean =>
-  seq.clips.some((c) => c.speed !== undefined && heard(seq, c.trackId) && !silenced(seq, c) && (at === undefined || (at >= c.start && at < clipEnd(c))));
+  seq.clips.some((c) => !asFilmed(c) && heard(seq, c.trackId) && !silenced(seq, c) && (at === undefined || (at >= c.start && at < clipEnd(c))));
 
 /** The engine's levels, or the demo's per-clip sound in the same terms. */
 export function levelsOf(c: Clip, fps: number, frame: Frames): ClipLevels {
@@ -180,7 +181,7 @@ export function mixAt(seq: Sequence, media: MediaAsset[], frame: Frames): { voic
     const gain = levelAt(seq, c, t);
     if (gain <= 0) continue;
     // Only the engine plays sound at another speed (heardAtSpeed); without it there is none, not the wrong one.
-    if (c.speed !== undefined) continue;
+    if (!asFilmed(c)) continue;
     voices.push({ clip: c, asset, time: (frame - c.start + c.sourceIn) / seq.fps, gain });
   }
   voices.sort((a, b) => b.gain - a.gain);

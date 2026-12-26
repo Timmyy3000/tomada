@@ -1,5 +1,6 @@
 import { memo, useMemo } from "react";
-import type { Frames, MediaAsset } from "../../domain/types";
+import { sourceAt } from "../../domain/speed";
+import type { Clip, Frames, MediaAsset } from "../../domain/types";
 import { barHeight, levelAt, usePeaks, type Peaks } from "../media/peaks";
 import styles from "./Timeline.module.css";
 
@@ -64,6 +65,7 @@ export const Waveform = memo(function Waveform({
   sourceIn,
   pace = 1,
   back = false,
+  way,
   from: shownFrom = 0,
   to: shownTo = Infinity,
   width,
@@ -78,6 +80,8 @@ export const Waveform = memo(function Waveform({
   /** How fast it goes through it, and whether from the end. */
   pace?: number;
   back?: boolean;
+  /** The clip, where its speed changes on the way: then it says what plays at each bar, and `pace` and `sourceIn` don't. */
+  way?: Clip | undefined;
   /** The columns in view, px from the clip's left edge; all of them without. */
   from?: number;
   to?: number;
@@ -89,7 +93,9 @@ export const Waveform = memo(function Waveform({
 }) {
   const peaks = usePeaks(asset, fps);
   const pps = (ppf * fps) / pace;
-  const offset = (sourceIn * ppf) / pace;
+  // With another speed on the way the bars stand at fixed places of the film, counted from its first ramp: that one stays
+  // where it is when the start is trimmed.
+  const offset = way?.ramps ? -way.ramps[0]!.at * ppf : (sourceIn * ppf) / pace;
   // Backwards it is drawn forwards and turned round.
   const [left, right] = [Math.max(0, shownFrom), Math.min(width, shownTo)];
   const [from, to] = back ? [width - right, width - left] : [left, right];
@@ -99,6 +105,11 @@ export const Waveform = memo(function Waveform({
     const most = Math.max(LEAST, mid - top - 1);
     // Bar j covers source px [j, j + 1) * PITCH. At the clip's ends (and where the view ends) it is measured over just the
     // part shown, so sound at a cut shows at the cut; a sliver too thin for a bar of its own goes to its neighbour.
+    const loudest = (a: number, b: number) => {
+      if (!way) return barHeight(levelAt(peaks, a / pps, b / pps));
+      const [x, y] = [a, b].map((at) => sourceAt(way, (at - offset) / ppf) / fps) as [number, number];
+      return barHeight(levelAt(peaks, x, y));
+    };
     const lo = from + offset;
     const hi = to + offset;
     const first = Math.floor(lo / PITCH);
@@ -114,7 +125,8 @@ export const Waveform = memo(function Waveform({
       if (j === first + 1 && a - lo < BAR) a = lo;
       if (j === last - 1 && hi - b < BAR) b = hi;
       let level: number;
-      if (a !== j * PITCH || b !== (j + 1) * PITCH) level = barHeight(levelAt(peaks, a / pps, b / pps));
+      // Those of `way` are of this clip alone, and not worth keeping.
+      if (way || a !== j * PITCH || b !== (j + 1) * PITCH) level = loudest(a, b);
       else {
         const k = Math.floor(j / TILE);
         if (k !== tileIndex) {
@@ -123,7 +135,7 @@ export const Waveform = memo(function Waveform({
         }
         const c = j - k * TILE;
         level = tile![c]!;
-        if (level < 0) level = tile![c] = barHeight(levelAt(peaks, a / pps, b / pps));
+        if (level < 0) level = tile![c] = loudest(a, b);
       }
       // Its place on the grid, but whole inside the clip.
       const x = Math.min(Math.max((j + 0.5) * PITCH - offset, from + BAR / 2), to - BAR / 2);
@@ -131,7 +143,7 @@ export const Waveform = memo(function Waveform({
       d += `M${r(x)} ${r(mid - half)}V${r(mid + half)}`;
     }
     return d;
-  }, [peaks, pps, offset, from, to, top, height]);
+  }, [peaks, pps, offset, from, to, top, height, way, ppf, fps]);
   if (!peaks || width < 2) return null;
   return (
     <svg className={styles.wave} width={width} height={height} style={back ? { transform: "scaleX(-1)" } : undefined} aria-hidden data-wave="real">

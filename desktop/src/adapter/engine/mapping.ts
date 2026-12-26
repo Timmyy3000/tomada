@@ -2,6 +2,7 @@ import type { EditOp } from "../../domain/edits";
 import type { CaptionStyle, CaptionTrack, Clip, Cue, FrameSettings, Id, KeyTarget, KeyTrack, KeyValue, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
 import type { ClipLevels } from "../../domain/mix";
 import { DEFAULT_CAPTION_STYLE } from "../../domain/captions";
+import { VARIES } from "../../domain/speed";
 import { effectProblem } from "../../domain/effects";
 import { flagged, groupName, withGroups, type Layer, type LayerGroup } from "../../domain/layers";
 import { animationOf, movesOf, type RawLane, type RawMotion } from "./layerMotion";
@@ -173,6 +174,8 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
   return groups.length ? withGroups(read, groups) : read;
 }
 
+const inFrames = (t: Time, fps: Rational) => toNumber(mul(parseTime(t), fps));
+
 export function toSequence(timeline: EngineTimeline, canvas: { width: number; height: number }, fps: Rational, name?: string): Sequence {
   let maxVideo = 0;
   let maxAudio = 0;
@@ -209,10 +212,11 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       start: span.start,
       // A picture's is a clock for its effects (0.49.0), not a place in a file.
       // At another speed a part of a frame here is several on the timeline: kept as it is.
-      sourceIn: c.still ? 0 : c.speed !== undefined ? toNumber(mul(parseTime(c.source_in), fps)) : frameAt(parseTime(c.source_in), fps),
+      sourceIn: c.still ? 0 : c.speed !== undefined || c.ramps?.length ? toNumber(mul(parseTime(c.source_in), fps)) : frameAt(parseTime(c.source_in), fps),
       duration: span.duration,
       ...(c.still ? { still: true as const } : {}),
       ...(c.speed !== undefined ? { speed: toNumber(parseTime(c.speed)) } : {}),
+      ...(c.ramps?.length ? { ramps: c.ramps.map((r) => ({ at: inFrames(r.at, fps), duration: inFrames(r.duration, fps), to: toNumber(parseTime(r.to)), from: inFrames(r.from, fps) })) } : {}),
       ...(link ? { linkId: link } : {}),
       ...(c.group !== undefined ? { group: c.group } : {}),
       ...placement(c),
@@ -771,9 +775,19 @@ function forPairs(ops: EngineOp[], ctx: EditContext): EngineOp[] {
 /** The most the engine takes in the fraction of a speed. */
 const PARTS = 1_000_000n;
 
+/** How fast it goes from its start to its end; of one that changes its speed between them there is no such number. */
+function evenSpeed(c: EngineClip): Rational {
+  const first = parseTime(c.speed ?? 1);
+  const less = (a: Rational, b: Rational) => sub(a, b).n < 0n;
+  const [none, long] = [rational(0n), parseTime(c.duration)];
+  const ramps = (c.ramps ?? []).map((r, i, all) => ({ at: parseTime(r.at), until: add(parseTime(r.at), parseTime(r.duration)), before: i ? parseTime(all[i - 1]!.to) : first, to: parseTime(r.to) }));
+  if (ramps.some((r) => less(r.at, long) && less(none, r.until))) throw invalid(VARIES);
+  // Every ramp is behind its start or past its end.
+  return ramps.filter((r) => !less(none, r.until)).at(-1)?.to ?? first;
+}
+
 /** The speed at which `c` lasts so many frames: exactly as filmed when that is as long as what it plays, and the one it has when it only turns round. */
-function speedFor(c: EngineClip, frames: number, turns: boolean, fps: Rational): Rational {
-  const now = parseTime(c.speed ?? 1);
+function speedFor(c: EngineClip, now: Rational, frames: number, turns: boolean, fps: Rational): Rational {
   const pace = now.n < 0n ? { n: -now.n, d: now.d } : now;
   if (turns && spanFrames(parseTime(c.start), parseTime(c.duration), fps).duration === frames) return pace;
   const plays = mul(parseTime(c.duration), pace);
@@ -845,9 +859,10 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
     case "speed": {
       if (!ctx.setsSpeed) throw unsupported(CLIP_SPEED);
       const c = clipOf(ctx, op.clipId);
-      const pace = speedFor(c, op.duration, op.backwards !== parseTime(c.speed ?? 1).n < 0n, ctx.fps);
+      const now = evenSpeed(c);
+      const pace = speedFor(c, now, op.duration, op.backwards !== now.n < 0n, ctx.fps);
       const speed = op.backwards ? { n: -pace.n, d: pace.d } : pace;
-      if (eq(speed, parseTime(c.speed ?? 1))) return [];
+      if (eq(speed, now)) return [];
       const link = ctx.seq.clips.find((x) => x.id === c.id)?.linkId;
       const sound = c.stream === "audio" || (link !== undefined && ctx.seq.clips.some((x) => x.linkId === link && ctx.clips.get(x.id)?.stream === "audio"));
       return [...linkFirst(ctx, c.id), { op: "set_speed", clip: c.id, speed: formatTime(speed), ...(op.push ? { push: true as const } : {}), ...(sound ? { pitch: "follow" as const } : {}) }];

@@ -3,7 +3,7 @@ import { ChevronRight } from "lucide-react";
 import { MenuItem, MenuSeparator } from "../../components/Menu";
 import { clipName } from "../../domain/clips";
 import { clipEnd } from "../../domain/edits";
-import { backwards, holds, percent } from "../../domain/speed";
+import { backwards, holds, percent, speedRange, varies } from "../../domain/speed";
 import { useEditor, useEditorApi } from "../../state/store";
 import { showInProperties } from "../properties/parts";
 import { timelineCommands } from "./commands";
@@ -41,6 +41,7 @@ export function ClipMenu({ at, back, onClose }: { at: MenuPlace; /** What has th
   const { push } = usePush.getState();
   const told = (edit: () => Promise<string | null>) => run(() => edit().then((no) => no && api.getState().notify(no)));
   const still = clip && holds(clip) ? "This frame stands still. Its length is in Properties." : null;
+  const fixed = still ?? (clip && varies(clip) ? "Its speed changes on the way. Ask the chat to change it." : null);
   const picture = clip && project?.sequence.tracks.find((t) => t.id === clip.trackId)?.ref.startsWith("V");
   const several = new Set(project?.sequence.clips.filter((c) => ids.includes(c.id)).map((c) => c.linkId ?? c.id)).size > 1;
   const why = locked.some(Boolean) ? "It’s on a locked track." : null;
@@ -80,7 +81,7 @@ export function ClipMenu({ at, back, onClose }: { at: MenuPlace; /** What has th
                 reason={why}
                 detail={
                   <span className={styles.more}>
-                    {holds(clip) ? "Held" : `${percent(clip)}%`}
+                    {holds(clip) ? "Held" : varies(clip) ? speedRange(clip, "–") : `${percent(clip)}%`}
                     <ChevronRight size={14} aria-hidden />
                   </span>
                 }
@@ -128,7 +129,7 @@ export function ClipMenu({ at, back, onClose }: { at: MenuPlace; /** What has th
               [200, "Double speed"],
             ] as const
           ).map(([to, label]) => (
-            <MenuItem key={to} radio checked={isAt(clip, to)} reason={still} onClick={told(() => setSpeed(api, clip, name, to, push))}>
+            <MenuItem key={to} radio checked={isAt(clip, to)} reason={fixed} onClick={told(() => setSpeed(api, clip, name, to, push))}>
               {label}
             </MenuItem>
           ))}
@@ -136,7 +137,7 @@ export function ClipMenu({ at, back, onClose }: { at: MenuPlace; /** What has th
             Another speed…
           </MenuItem>
           <MenuSeparator />
-          <MenuItem checked={backwards(clip)} reason={still} onClick={told(() => turn(api, clip, name, push))}>
+          <MenuItem checked={backwards(clip)} reason={fixed} onClick={told(() => turn(api, clip, name, push))}>
             Play backwards
           </MenuItem>
           {picture && (

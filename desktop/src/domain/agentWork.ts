@@ -1,4 +1,4 @@
-import { sourceSpan } from "./speed";
+import { sameWay, sourceSpan } from "./speed";
 import { cuesOf } from "./captions";
 import { groupName, groupsOf, type Layer } from "./layers";
 import { framesText } from "./time";
@@ -184,7 +184,9 @@ function clipsChanged(from: Sequence, to: Sequence, work: Work, items: Map<strin
       const kept = is.get(w.id);
       if (w.assetId !== c.assetId || w.trackId !== c.trackId || !kept || kept.duration >= w.duration) return false;
       const [[w0, w1], [k0, k1]] = [ends(w), ends(kept)];
-      return a >= w0 && b <= w1 && (a >= k1 || b <= k0);
+      // Inside a ramp places are worked out, and two parts of one cut meet but for the last digits.
+      const off = c.ramps ? 1e-6 : 0;
+      return a >= w0 - off && b <= w1 + off && (a >= k1 - off || b <= k0 + off);
     });
     if (whole) pieces.set(whole.id, [...(pieces.get(whole.id) ?? []), c]);
     else {
@@ -202,7 +204,7 @@ function clipsChanged(from: Sequence, to: Sequence, work: Work, items: Map<strin
       items.set(c.id, { did: "cut", by: old.duration - all.reduce((sum, p) => sum + p.duration, 0), start: all[1]!.start, end: all[1]!.start });
       continue;
     }
-    if (old.speed !== c.speed) {
+    if (!sameWay(old, c)) {
       work.marks.set(c.id, {});
       items.set(c.id, { did: "speed", ...clipSpan(c) });
       continue;
