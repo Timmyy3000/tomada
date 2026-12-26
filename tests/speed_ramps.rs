@@ -429,3 +429,33 @@ fn many_ramps_cut_anywhere_are_the_same_film() {
     assert_eq!(differs, None, "{parts:?}");
     s.ws.project_replay(P).unwrap();
 }
+
+/// Frame after frame as a player asks for them, from a file with a key frame every ten seconds: slow, fast and
+/// slow again, and no decoder is started for a ramp.
+#[test]
+fn a_live_preview_plays_through_ramps() {
+    let mut s = Studio::new("live");
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=black:s=320x180:r=30:d=20,format=gray,geq=lum='16+mod(N,50)*4'", "-c:v", "libx264", "-preset", "veryfast", "-crf", "8", "-g", "300", "-keyint_min", "300", "-sc_threshold", "0", "-bf", "3", "-pix_fmt", "yuv420p", "long.mp4"]);
+    let long = s.call("media_import", json!({ "path": "long.mp4" })).unwrap()["hash"].clone();
+    s.edit(json!([{ "op": "remove_clip", "id": "a" }, { "op": "add_clip", "id": "a", "media": long, "stream": "video", "track": 0, "start": 0, "duration": 20 },
+        ramp(json!("1/4"), json!(1), json!(1)), ramp(json!(3), json!(3), json!(1)), ramp(json!(1), json!(7), json!("1/2"))]));
+    let place = |t: f64| expected(0.0, 1.0, &[(1.0, 1.0, 0.25), (3.0, 1.0, 3.0), (7.0, 0.5, 1.0)], t);
+    let film = s.ws.live_film(P, None).unwrap();
+    s.ws.watch_live();
+    let level = |rgb: &[u8], bytes: usize| i32::from(rgb[(H / 2 * W + W / 2) * bytes]);
+    let mut started = 0;
+    for k in 0..270 {
+        let live = s.ws.live_frame(&film, k, (W as u32, H as u32)).unwrap();
+        if k == 0 {
+            started = s.ws.frame_decoders_started();
+        }
+        if k % 10 == 0 {
+            s.ws.live_ahead(&film, k, || false).unwrap();
+        }
+        let n = (place(k as f64 / 30.0) * 30.0 + 1e-6).floor() as i32 % 50;
+        let want = 16 + n * 4;
+        assert!((level(&live, 4) - want).abs() <= 1, "frame {k}: {}, not {want}", level(&live, 4));
+    }
+    assert_eq!(s.ws.frame_decoders_started(), started, "one decoder all through");
+    s.ws.live_rest();
+}

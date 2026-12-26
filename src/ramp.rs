@@ -91,7 +91,7 @@ impl Way {
     }
 
     /// The source time `into` seconds after the clip's start: exactly where the speed stays the same, and
-    /// rounded down inside a ramp.
+    /// to the nearest tick inside a ramp, so that the edge of a frame is one there too.
     pub fn source(&self, into: Time) -> Result<Time> {
         let r = self.0.iter().rfind(|r| r.at <= into).unwrap_or(&self.0[0]);
         let straight = || {
@@ -105,13 +105,13 @@ impl Way {
         match straight() {
             Ok(Some(at)) => Ok(at),
             _ => {
-                let ticks = self.place(into)?.at.checked_mul(SOURCE_TICKS as i128).ok_or_else(far)? >> BITS;
+                let ticks = self.place(into)?.at.checked_mul(SOURCE_TICKS as i128).and_then(|n| n.checked_add(ONE / 2)).ok_or_else(far)? >> BITS;
                 Time::new(i64::try_from(ticks).map_err(|_| far())?, SOURCE_TICKS).ok_or_else(far)
             }
         }
     }
 
-    /// When it comes to source time `at`, in seconds after the clip's start: rounded down inside a ramp.
+    /// When it comes to source time `at`, in seconds after the clip's start: rounded down inside a ramp, and never past `at`.
     pub fn when(&self, at: Time) -> Result<Time> {
         let r = self.0.iter().rfind(|r| r.begins <= at).unwrap_or(&self.0[0]);
         if at <= r.begins {
@@ -120,12 +120,11 @@ impl Way {
         if at >= r.ends {
             return r.at.plus(r.duration)?.plus(at.minus(r.ends)?.over(r.to)?);
         }
-        let wanted = fixed(at.num() as i128, at.den() as i128)?;
         let then = |ticks: i64| r.at.plus(Time::new(ticks, TICKS).ok_or_else(far)?);
         let (mut low, mut high) = (0, r.duration.times(Time::int(TICKS))?.ceil());
         while high - low > 1 {
             let middle = low + (high - low) / 2;
-            if self.place(then(middle)?)?.at <= wanted { low = middle } else { high = middle }
+            if self.source(then(middle)?)? <= at { low = middle } else { high = middle }
         }
         then(low)
     }
@@ -427,6 +426,50 @@ mod tests {
         let sum: f64 = (0..end * 1_000).map(|n| w.place(t(2 * n + 1, 2_000)).unwrap().speed / 1_000.0).sum();
         println!("after {end} s: {:.9} s, added up {sum:.9} s", p.at as f64 / ONE as f64);
         assert!((p.at as f64 / ONE as f64 - sum).abs() < 1e-5);
+    }
+
+    /// What another player of the same project has to come to: slow at 3 s, back up at 6 s. Exact where the speed stays the
+    /// same, and inside a ramp rounded to a 705600000th of a second.
+    #[test]
+    fn the_places_of_the_example_are_these() {
+        let r = ramps(Time::ZERO, Time::int(1), &[(t(3, 1), t(1, 1), t(1, 4)), (t(6, 1), t(1, 1), t(1, 1))]);
+        assert_eq!((r[0].from, r[1].from), (t(3, 1), t(33, 8)));
+        let w = way(&r);
+        let table = [
+            ((0, 1), (0, 1)),
+            ((3, 2), (3, 2)),
+            ((3, 1), (3, 1)),
+            ((31, 10), (247943, 80000)),
+            ((7, 2), (439, 128)),
+            ((39, 10), (287943, 80000)),
+            ((4, 1), (29, 8)),
+            ((5, 1), (31, 8)),
+            ((6, 1), (33, 8)),
+            ((25, 4), (740483789, 176400000)),
+            ((13, 2), (553, 128)),
+            ((7, 1), (19, 4)),
+            ((8, 1), (23, 4)),
+            ((33, 4), (6, 1)),
+        ];
+        for ((n, d), (source, parts)) in table {
+            let (into, source) = (t(n, d), t(source, parts));
+            assert_eq!(w.source(into).unwrap(), source, "at {into}");
+            // And back, to the microsecond before it at most.
+            let back = into.minus(w.when(source).unwrap()).unwrap();
+            assert!(!back.is_negative() && back <= t(1, 500_000), "{into}: {back} off");
+        }
+        assert_eq!(w.speeds(Time::ZERO, Time::int(3)).unwrap(), (t(1, 1), t(1, 1)));
+        assert_eq!(w.speeds(t(9, 2), t(5, 1)).unwrap(), (t(1, 4), t(1, 4)));
+        assert_eq!(w.speeds(Time::ZERO, t(33, 4)).unwrap(), (t(1, 4), t(1, 1)));
+    }
+
+    /// Numbers too large for the short way are divided to the same bits.
+    #[test]
+    fn large_fractions_are_worked_out_a_bit_at_a_time() {
+        for (n, d) in [(1i128, 3i128), (-7, 9), (22, 7), (5, 8)] {
+            let by = 1i128 << 90;
+            assert_eq!(fixed(n * by, d * by).unwrap(), fixed(n, d).unwrap(), "{n} / {d}");
+        }
     }
 
     /// What a minute costs: `cargo test --release ramp -- --ignored --nocapture`.
