@@ -3,7 +3,7 @@
 //! keys, its level, its group and what it is linked with. What came from the
 //! same file and is linked with it, as its sound does, goes along.
 
-use crate::contract::{Animated, Clip, Code, Error, MediaInfo, Op, Result, State, Stream, Time};
+use crate::contract::{Animated, Clip, Code, Error, Layer, MediaInfo, Op, Result, State, Stream, Time};
 use crate::links::{end, partners, Step};
 use crate::state::AssetCheck;
 use crate::timeline;
@@ -61,6 +61,10 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
                 said.push(format!("the cutout of clip {:?} was made of the old file and is gone: call matte_make with the clip, then set_mask", p.id));
             }
         }
+        // A trim may have left a key at a finer time than a new one may have.
+        for k in now.keyframes.iter_mut().flat_map(|l| &mut l.keys) {
+            k.at = crate::speed::key_time(k.at)?;
+        }
         made.push(now);
     }
     // Where the new file is over before a clip is, it ends there, and with it all that ended together.
@@ -80,6 +84,17 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
             }
         }
     }
+    // A clip that played the old file to its end does not play a longer one to its.
+    let old = check.media(&clip.media)?;
+    for now in made.iter().filter(|c| !c.still && !c.holds() && !c.backwards()) {
+        let (Some(had), Some(has)) = (old.as_ref().and_then(|m| ends(m, now.stream)), ends(&new, now.stream)) else { continue };
+        let until = now.source_at(now.duration)?;
+        // Up to a tenth of a second is how files of one length differ.
+        let near = |at: Time| Ok::<_, Error>(at.minus(until)? <= Time::new(1, 10).expect("a time"));
+        if near(had)? && !near(has)? {
+            said.push(format!("{:?} goes on for {:.2} s after what clip {:?} plays of it: move the clip's end with trim_clip if that is wanted, once there is room", new.name, has.minus(until)?.as_f64(), now.id));
+        }
+    }
     for now in &mut made {
         let was = end(now)?;
         let Some((_, until)) = ends_at.iter().find(|(w, _)| *w == was).copied() else { continue };
@@ -90,6 +105,10 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
         now.gains.retain(|g| g.offset < long);
         crate::speed::shortened(now, until)?;
         said.push(format!("{:?} is shorter than what clip {:?} showed, so it ends at {until} s and not at {was} s. What comes after it stayed where it was", new.name, now.id));
+    }
+    let follows = |l: &&Layer| l.staging().and_then(|s| s.follow.as_ref()).is_some_and(|f| group.iter().any(|g| g.id == f.clip));
+    for l in state.layers.iter().filter(follows) {
+        said.push(format!("layer {:?} follows a point of the old file and keeps those keys: clear_keyframes of its position, put it where it belongs, and send follow again", l.id()));
     }
     let others: Vec<String> = tl.clips.iter().filter(|c| c.media == clip.media && !group.iter().any(|g| g.id == c.id)).map(|c| format!("{:?}", c.id)).collect();
     if !others.is_empty() {

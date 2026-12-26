@@ -11,6 +11,9 @@ const SOURCES: &[&str] = &[
     include_str!("builtin/glow.wgsl"),
     include_str!("builtin/soft_shadow.wgsl"),
     include_str!("builtin/block_wipe.wgsl"),
+    include_str!("builtin/green_screen.wgsl"),
+    include_str!("builtin/sparks.wgsl"),
+    include_str!("builtin/grade.wgsl"),
 ];
 
 /// Hashes of versions earlier engines shipped, which projects may still hold.
