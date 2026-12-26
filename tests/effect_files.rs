@@ -1897,10 +1897,10 @@ fn the_ready_made_effects_pass_their_own_test() {
 }
 
 /// A film with `below` on the lowest track and a thing before a screen above it.
-fn before_a_screen(root: &Root, ws: &mut Workspace, screen: &str) -> i64 {
+fn before_a_screen(root: &Root, ws: &mut Workspace, screen: &str, more: &str) -> i64 {
     let made = Command::new("ffmpeg")
         .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
-        .arg(format!("color={screen}:size=128x72:rate=30:duration=3,format=rgb24,drawbox=x=40:y=20:w=40:h=30:color=0xd08040:t=fill"))
+        .arg(format!("color={screen}:size=128x72:rate=30:duration=3,format=rgb24,drawbox=x=40:y=20:w=40:h=30:color=0xd08040:t=fill{more}"))
         .args(["-c:v", "ffv1"])
         .arg(root.0.join("screen.mkv"))
         .status()
@@ -1918,7 +1918,7 @@ fn a_green_or_blue_screen_goes_and_what_stands_before_it_stays() {
     for (screen, key) in [("0x00b140", "#00b140"), ("0x1c7038", "#00b140"), ("0x1030c0", "#0047bb")] {
         let root = Root::new(&format!("screen-{screen}"));
         let mut ws = root.workspace();
-        before_a_screen(&root, &mut ws, screen);
+        before_a_screen(&root, &mut ws, screen, "");
         let on = edit(&mut ws, json!([{ "op": "add_effect", "clip": "v", "effect": "green_screen", "id": "k", "params": { "key": key } }]));
         let seen = frame(&mut ws, on, 10);
         for (x, y) in [(3, 3), (20, 40), (120, 60)] {
@@ -1929,6 +1929,31 @@ fn a_green_or_blue_screen_goes_and_what_stands_before_it_stays() {
         let matte = frame(&mut ws, matte, 10);
         assert_eq!((at(&matte, 3, 3), at(&matte, 60, 35)), ([0; 3], [255; 3]), "{screen}");
     }
+}
+
+/// A hole that mirrors the screen, and a thing in shade that is green like it.
+#[test]
+fn what_mirrors_the_screen_stays_when_asked() {
+    let root = Root::new("mirror");
+    let mut ws = root.workspace();
+    let more = ",drawbox=x=56:y=30:w=8:h=8:color=0x00b140:t=fill,drawbox=x=96:y=20:w=16:h=16:color=0x0e4018:t=fill";
+    before_a_screen(&root, &mut ws, "0x00b140", more);
+    let (screen, hole, dull, thing) = ((3, 3), (60, 34), (104, 28), (45, 25));
+    let mut look = |ops: Value| {
+        let on = edit(&mut ws, ops);
+        frame(&mut ws, on, 10)
+    };
+    let four = |f: &[u8]| [screen, hole, dull, thing].map(|(x, y)| at(f, x, y));
+    let plain = look(json!([{ "op": "add_effect", "clip": "v", "effect": "green_screen", "id": "k", "params": { "key": "#00b140", "view": "matte" } }]));
+    assert_eq!(four(&plain), [[0; 3], [0; 3], [0; 3], [255; 3]], "as before");
+    let shade = look(json!([{ "op": "update_effect", "clip": "v", "id": "k", "params": { "shade": 0.6 } }]));
+    assert_eq!(four(&shade), [[0; 3], [0; 3], [255; 3], [255; 3]], "the dull thing");
+    let both = look(json!([{ "op": "update_effect", "clip": "v", "id": "k", "params": { "reflections": 14 } }]));
+    assert_eq!(four(&both), [[0; 3], [255; 3], [255; 3], [255; 3]], "and the hole");
+    let seen = look(json!([{ "op": "update_effect", "clip": "v", "id": "k", "params": { "view": "result" } }]));
+    let [r, g, b] = at(&seen, hole.0, hole.1);
+    assert!(r == g && g == b && r > 20, "the hole is grey: {r} {g} {b}");
+    assert!(near(at(&seen, screen.0, screen.1), [32.0, 96.0, 192.0], 2.0), "the track below shows");
 }
 
 /// A burst belongs to its layer: it moves with it, and each frame is the same
