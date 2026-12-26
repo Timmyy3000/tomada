@@ -15,8 +15,13 @@ def sub(s, a, b):
 
 p = sys.argv[1] + "/src/render.rs"
 s = open(p, encoding="utf-8").read()
-if "submitted: wgpu::SubmissionIndex" not in s:
+if "submitted: wgpu::SubmissionIndex, period" not in s:
     s = sub(s, "WaitForSubmissionIndex(submitted));", "WaitForSubmissionIndex(submitted.clone()));")
+    s = sub(s, """submitted.clone()));
+        mapped.recv()""", """submitted.clone()));
+        self.sound()?;
+        mapped.recv()""") if """submitted.clone()));
+        mapped.recv()""" in s else s
     s = sub(s, """        if let Some(marks) = &marks {
             marks.report(&self.device, self.queue.get_timestamp_period());
         }

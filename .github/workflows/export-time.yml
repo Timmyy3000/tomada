@@ -17,8 +17,9 @@ jobs:
     timeout-minutes: 340
     env:
       CARGO_INCREMENTAL: 0
-      OLD: 7b867a58
-      NEW: 4244f404
+      OLD: 8cc94c1b
+      NEW: c1217df3
+      NEXT: 4ab7fd5d
     defaults:
       run:
         shell: bash
@@ -39,9 +40,9 @@ jobs:
         if: steps.engines.outputs.cache-hit != 'true'
         run: |
           mkdir -p engines
-          git worktree add --detach ../new "$NEW"; git worktree add --detach ../old "$OLD"
+          git worktree add --detach ../new "$NEW"; git worktree add --detach ../old "$OLD"; git worktree add --detach ../next "$NEXT"
           export CARGO_TARGET_DIR="$PWD/built"
-          for one in new old; do
+          for one in new old next; do
             python export-time/patch.py ../$one 2>/dev/null || python3 export-time/patch.py ../$one
             (cd ../$one && cargo build --locked --release --bin tomada-mcp)
             mkdir -p engines/$one && cp built/release/tomada-mcp* engines/$one/
@@ -65,7 +66,7 @@ jobs:
           PY=$(command -v python3 || command -v python); $PY -m pip install -q --break-system-packages psutil==7.1.3 || $PY -m pip install -q psutil==7.1.3
           X=""; [ "$RUNNER_OS" = Windows ] && X=.exe
           (grep -m1 "model name" /proc/cpuinfo || true) | tee cpu.txt
-          PYTHONUNBUFFERED=1 $PY export-time/before_after.py --engine before=engines/old/tomada-mcp$X --engine after=engines/new/tomada-mcp$X --out got.json 2>&1 | tee got.txt
+          PYTHONUNBUFFERED=1 $PY export-time/before_after.py --engine next=engines/next/tomada-mcp$X --engine before=engines/old/tomada-mcp$X --engine after=engines/new/tomada-mcp$X --out got.json 2>&1 | tee got.txt
       - name: Tell
         if: always()
         run: |

@@ -31,9 +31,9 @@ def frac(ms): return f"{int(ms)}/1000"
 
 class Engine:
     """tomada-mcp over its standard input and output, with its own clock switched on."""
-    def __init__(s, path, root, ffmpeg, **more):
+    def __init__(s, path, root, ffmpeg, flags=(), **more):
         env = {**os.environ, "TOMADA_TIMING": "1", **more, "TOMADA_FFMPEG": ffmpeg, "TOMADA_FFPROBE": os.path.join(os.path.dirname(ffmpeg), "ffprobe" + EXE) if os.path.dirname(ffmpeg) else "ffprobe"}
-        s.p = subprocess.Popen([path, "--no-app", "--root", root], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        s.p = subprocess.Popen([path, "--no-app", "--root", root, *flags], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         s.n, s.said, s.marks, s.lines, s.note = 0, [], [], queue.Queue(), ""
         threading.Thread(target=lambda: [s.said.append(l.decode("utf-8", "replace")) for l in s.p.stderr], daemon=True).start()
         threading.Thread(target=s.read, daemon=True).start()
@@ -155,7 +155,7 @@ def export(e, name, label, output="out.mp4", seconds=None, keep_cache=False, **m
     r = e("render_range", project=name, output=output, overwrite=True, **more)
     wall = time.perf_counter() - began; cores = load.end(); time.sleep(0.2)
     frames = r["end_frame"] - r["first_frame"]
-    out = {"case": label, "frames": frames, **split(e.said, wall, e.marks, began, frames, PATCHED), "cores": cores, "adapter": (r.get("adapter") or {}).get("name"), "reuse": {k: r["reuse"][k] for k in ("reused", "rendered", "direct")}}
+    out = {"case": label, "frames_sha256": r["frames_sha256"], "frames": frames, **split(e.said, wall, e.marks, began, frames, PATCHED), "cores": cores, "adapter": (r.get("adapter") or {}).get("name"), "reuse": {k: r["reuse"][k] for k in ("reused", "rendered", "direct")}}
     show(out); return out
 
 def show(r):
