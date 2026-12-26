@@ -1,0 +1,21 @@
+import { Switch } from "../../components/Switch";
+import type { Sharing } from "../../domain/sharing";
+import css from "./Sharing.module.css";
+
+export const SWITCHES = [
+  { id: "usage", label: "Anonymous usage", help: "Once a day: the version, your system, how Tomada was installed, and which chat programs and models were used. Never your films, file names, words or who you are." },
+  { id: "feedback", label: "Feedback from agents", help: "An agent can tell us about a fault in Tomada, or an idea. It is told to leave out your film and its words. Tomada also takes out the names, file names, addresses and keys it finds, and keeps a copy here for you to read." },
+] as const;
+
+/** The two choices, the same on Home and in Settings. */
+export function SharingSwitches({ sharing, explained, onChange }: { sharing: Sharing; /** With what each one sends. */ explained?: boolean; onChange: (patch: Partial<Sharing>) => void }) {
+  return SWITCHES.map(({ id, label, help }) => (
+    <div key={id}>
+      <div className={css.line}>
+        <span>{label}</span>
+        <Switch label={label} checked={sharing[id] && !sharing.off} disabled={!!sharing.off} onChange={(on) => onChange({ [id]: on })} />
+      </div>
+      {explained && <p className={css.help}>{help}</p>}
+    </div>
+  ));
+}

@@ -18,6 +18,7 @@ import { openChatSetup } from "../chat-setup/store";
 import { HelpMenu } from "../help/HelpMenu";
 import { ShortcutsHost } from "../shortcuts/ShortcutsSheet";
 import { FirstStart, HOME_FIRST } from "./FirstStart";
+import { SharingNotice } from "../sharing/SharingNotice";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
 import { draftOf, newSettings } from "./projectSettings";
 import { classifyDrag, classifyFiles, relativeDay, type DragVerdict } from "./homeLogic";
@@ -441,6 +442,8 @@ export function Home() {
           )}
         </OverlayScroll>
       )}
+
+      <SharingNotice />
 
       {(busy || errorText || removed || work) && (
         <div className={styles.notices}>

@@ -1,3 +1,4 @@
+import type { SentFeedback, Sharing } from "../domain/sharing";
 import type { EditOp, SettingsPatch } from "../domain/edits";
 import type { TimedWord } from "../domain/captions";
 import type { HistoryPage } from "../domain/history";
@@ -193,6 +194,11 @@ export interface TomadaClient {
 
   /** Desktop app: ask for the folder new projects go to (defaultFolder), or go back to the workspace. */
   pickNewProjectsFolder?(): Promise<void>;
+  /** What is sent to us from here. Absent: this client sends nothing and has nothing to choose. */
+  sharing?(): Promise<Sharing>;
+  setSharing?(patch: Partial<Pick<Sharing, "usage" | "feedback" | "told">>): Promise<Sharing>;
+  /** Reports of agents that were sent from here, the newest first. */
+  feedbackSent?(): Promise<SentFeedback[]>;
   resetNewProjectsFolder?(): Promise<void>;
   /** Desktop app: ask for the folder of one new project. Null when cancelled. */
   pickProjectFolder?(): Promise<string | null>;

@@ -9,6 +9,7 @@ fn page(name: &str) -> Option<&'static str> {
         "claude-help" => "https://code.claude.com/docs/en/troubleshoot-install",
         "codex-plans" => "https://chatgpt.com/pricing",
         "codex-help" => "https://learn.chatgpt.com/docs/codex/cli",
+        "telemetry" => "https://github.com/Timmyy3000/tomada/blob/main/docs/telemetry.md",
         _ => return None,
     })
 }
