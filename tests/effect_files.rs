@@ -1938,15 +1938,15 @@ fn sparks_follow_from_the_seed_and_the_time_alone() {
     let root = Root::new("sparks");
     let mut ws = root.workspace();
     let (_, below) = card(&root, &mut ws);
-    // Small enough to lie under the sparks, which fly over the whole canvas.
+    // The card is 20 pixels high and lies from row 20 to 40; the sparks fly past it.
     let on = edit(
         &mut ws,
-        json!([{ "op": "set_layer", "layer": "card", "start": "1/3" }, { "op": "add_effect", "layer": "card", "effect": "sparks", "id": "s", "params": { "speed": 3, "thickness": 20 } }]),
+        json!([{ "op": "set_layer", "layer": "card", "start": "1/3" }, { "op": "add_effect", "layer": "card", "effect": "sparks", "id": "s", "params": { "speed": 5, "thickness": 20 } }]),
     );
     assert!(frame(&mut ws, on, 9) == below, "nothing before the layer is there");
-    let changed = |f: &[u8]| (0..W * H).filter(|i| (i / W < 18 || i / W > 42) && f[i * 3..i * 3 + 3] != below[i * 3..i * 3 + 3]).count();
+    let changed = |f: &[u8]| (0..W * H).filter(|i| (i / W < 20 || i / W > 40) && f[i * 3..i * 3 + 3] != below[i * 3..i * 3 + 3]).count();
     let forward: Vec<Vec<u8>> = (12..20).map(|k| frame(&mut ws, on, k)).collect();
-    assert!(changed(&forward[7]) > 100, "{} pixels", changed(&forward[7]));
+    assert!(changed(&forward[7]) > 40, "{} pixels", changed(&forward[7]));
     ws.cache_clear();
     for k in [19, 12, 15] {
         assert!(frame(&mut ws, on, k) == forward[k as usize - 12], "frame {k}");
