@@ -149,7 +149,7 @@ fn scales_alike(kind: Kind, says: &Says) -> bool {
     for (option, word) in [("-color_range", &says.range), ("-colorspace", &says.space), ("-color_primaries", &says.primaries), ("-color_trc", &says.transfer), ("-chroma_sample_location", &says.location)] {
         word.iter().for_each(|word| _ = c.args([option, word]));
     }
-    c.args(["-f", "rawvideo", "-pix_fmt", &says.pix_fmt, "-s", "162x91", "-protocol_whitelist", "pipe", "-i", "-", "-vf", &to_rgb(Some(kind.matrix()), false), "-f", "rawvideo", "-"]);
+    c.args(["-f", "rawvideo", "-pix_fmt", &says.pix_fmt, "-s", "162x91", "-protocol_whitelist", "pipe,fd", "-i", "-", "-vf", &to_rgb(Some(kind.matrix()), false), "-f", "rawvideo", "-"]);
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let made = || -> Option<Vec<u8>> {
         let mut child = spawn(c).ok()?;
@@ -227,7 +227,7 @@ impl Forms {
         drop(known);
         let alike = scales_alike(kind, says);
         if !alike {
-            eprintln!("[tomada] this FFmpeg converts {} in a way of its own, and goes on doing it", kind.pix_fmt());
+            eprintln!("[tomada] FFmpeg goes on converting {}: it did not make the expected colours of a trial frame", kind.pix_fmt());
         }
         held(&self.0 .0).kinds.insert(key, Some(alike));
         self.0 .1.notify_all();
@@ -2114,7 +2114,7 @@ mod probe_tests {
         }
         let encoder = media.find("impl Encoder").unwrap();
         assert_eq!(media[..encoder].matches("\"-i\"").count(), 3, "`input`, `still_input`, and the trial frame the engine makes itself, on a pipe");
-        assert_eq!(media[..encoder].matches("\"-f\", \"rawvideo\", \"-pix_fmt\", &says.pix_fmt, \"-s\", \"162x91\", \"-protocol_whitelist\", \"pipe\", \"-i\", \"-\"").count(), 1);
+        assert_eq!(media[..encoder].matches("\"-f\", \"rawvideo\", \"-pix_fmt\", &says.pix_fmt, \"-s\", \"162x91\", \"-protocol_whitelist\", \"pipe,fd\", \"-i\", \"-\"").count(), 1);
         // Both read from the disk and from nowhere else, and a picture as what was found in it.
         assert_eq!(media[..encoder].matches("\"-protocol_whitelist\", \"file\", \"-i\"]").count(), 2);
         assert_eq!(media[..encoder].matches("\"-max_pixels\", \"64000000\", \"-f\", demuxer, \"-protocol_whitelist\"").count(), 1);
