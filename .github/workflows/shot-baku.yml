@@ -41,7 +41,7 @@ jobs:
           sudo apt-get install -y -qq strace > /dev/null
           mkdir -p "$RUNNER_TEMP/s/home"
           export HOME="$RUNNER_TEMP/s/home" BAKU_RUNTIME_DIR="$RUNNER_TEMP/s/run" BAKU_GPU=0
-          strace -f -qq -e trace=socket,connect,execve -o "$RUNNER_TEMP/calls" "$BA" --session s session.reset --params '{"width":64,"height":64}'
+          strace -f -qq -e trace=socket,connect,execve -o "$RUNNER_TEMP/calls" "$BA" --session s session.reset --json '{"width":64,"height":64}'
           "$BA" --session s session.shutdown
           sleep 1
           echo "network sockets: $(grep -c 'AF_INET' "$RUNNER_TEMP/calls" || true)"; grep -o 'socket(AF_[A-Z0-9]*' "$RUNNER_TEMP/calls" | sort | uniq -c; grep execve "$RUNNER_TEMP/calls" | cut -c1-160

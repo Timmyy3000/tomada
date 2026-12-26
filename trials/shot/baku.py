@@ -84,7 +84,7 @@ class Ba:
         self.env = {k: v for k, v in os.environ.items() if k in ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "COMSPEC")}
         self.env.update(HOME=home, USERPROFILE=home, APPDATA=home, LOCALAPPDATA=home, TMPDIR=str(self.own / "work"), TEMP=str(self.own / "work"), TMP=str(self.own / "work"),
                         BAKU_RUNTIME_DIR=str(self.own / "run"), BAKU_CACHE_DIR=str(self.own / "cache"), BAKU_STATE_DIR=str(self.own / "run"), BAKU_CONFIG=str(self.own / "config.json"),
-                        BAKU_NO_DEFAULT_EXTENSIONS="1", WALLS_SOCKETS="1", BAKU_GPU="1" if gpu else "0", **more)
+                        BAKU_NO_DEFAULT_EXTENSIONS="1", BA_OFFLINE="1", WALLS_SOCKETS="1", BAKU_GPU="1" if gpu else "0", **more)
 
     def command(self, *a):
         c = [str(self.ba), *map(str, a)]
@@ -95,7 +95,7 @@ class Ba:
         return subprocess.run(self.command(*a), env=self.env, cwd=self.own / "work", capture_output=True, text=True, errors="replace", timeout=limit, stdin=subprocess.DEVNULL)
 
     def __call__(self, name, session="cup", limit=900, **params):
-        r = self.raw("--session", session, name, "--params", json.dumps(params), limit=limit)
+        r = self.raw("--session", session, name, "--json", json.dumps(params), limit=limit)
         if r.returncode:
             raise RuntimeError(f"{name}: {r.returncode} {(r.stdout + r.stderr).strip()[:700]}")
         try:
