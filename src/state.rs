@@ -2818,7 +2818,7 @@ mod tests {
         };
         let path = |d: Option<Option<&str>>, fill: Option<Option<&str>>, opacity| Op::UpdatePath { layer: "v".into(), path: "p".into(), d: d.map(|v| v.map(str::to_string)), fill: fill.map(|v| v.map(str::to_string)), opacity };
         let ops = [
-            Op::AddText { start_on: None, number: None, word_times: Vec::new(), 
+            Op::AddText { start_on: None, number: None, word_times: Vec::new(),
                 id: Some("t".into()),
                 index: None,
                 text: "one two".into(),
