@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased, after 0.9.0
+## Unreleased
 
 - Let your agent make sounds: an impact, a whoosh, a rise or a heartbeat. They can be changed afterwards ("heavier", "half a second later") and stay on the moment they belong to when you cut. See [sounds](docs/sounds.md).
 - Let someone be heard through a phone, from behind a wall or in a room. Works on recordings too.
