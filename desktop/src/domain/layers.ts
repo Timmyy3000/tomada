@@ -22,6 +22,8 @@ export interface Layer {
   effects?: { name: string; off?: true }[];
   /** How it lies on what is below: a Blend, or one this version doesn't know. Absent is normal. */
   blend?: string;
+  /** The clip whose picture it sticks to: its position keys were measured from a point of that. */
+  follows?: Id;
   /** The moment its start hangs on, and how long after it. */
   startsOn?: { moment: Id; by: Frames };
   /** Its keys that hang on a moment, at frames of the film. */

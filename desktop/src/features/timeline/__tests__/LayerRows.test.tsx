@@ -1102,3 +1102,18 @@ it("puts moments on the ruler, says when one is lost, and goes to one on a press
   expect(store.getState().frame).not.toBe(30);
   fireEvent.pointerUp(window);
 });
+
+it("says which clip a label sticks to, and selects it", async () => {
+  const label = { id: "label", kind: "text", text: "Here", x: 0, y: 0, start: "1", duration: "2" };
+  const { store, agent } = await setup(null, [label]);
+  const clip = store.getState().project!.sequence.clips[0]!;
+  await agent([{ ...label, follow: { clip: clip.id, x: 10, y: 10, at: "1" } }]);
+  fireEvent.keyDown(screen.getByRole("button", { name: /^Here, text/ }), { key: "Enter" });
+  const row = screen.getByText("Follows").parentElement!;
+  fireEvent.click(within(row).getByRole("button"));
+  expect(store.getState().selectedClipIds).toContain(clip.id);
+  // Gone from the film, there is nothing to name: its keys are its own.
+  await agent([{ ...label, follow: { clip: "gone", x: 10, y: 10, at: "1" } }]);
+  fireEvent.keyDown(screen.getByRole("button", { name: /^Here, text/ }), { key: "Enter" });
+  expect(screen.queryByText("Follows")).toBeNull();
+});

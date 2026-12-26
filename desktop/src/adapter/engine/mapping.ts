@@ -194,7 +194,7 @@ type RawKeys = Parameters<typeof tiedKeys>[0];
 /** The state's layers as the timeline shows them. One without a time of its own, or its motion's, is there to `end`. */
 export function layersOf(layers: unknown, fps: Rational, end: number, groups: readonly LayerGroup[] = []): Layer[] {
   if (!Array.isArray(layers)) return [];
-  type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[]; number?: EngineNumber | null; word_times?: Time[]; start_on?: EngineTie } & Parameters<typeof madeOf>[0];
+  type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[]; number?: EngineNumber | null; word_times?: Time[]; start_on?: EngineTie; follow?: { clip?: string } | null } & Parameters<typeof madeOf>[0];
   const read = (layers as Raw[]).map((whole): Layer => {
     // From a newer engine: what isn't of a shape known here is left out.
     const l: Raw = { ...whole, ...(whole.effects ? { effects: whole.effects.filter((e) => e && typeof e === "object") } : {}), ...(whole.keyframes ? { keyframes: whole.keyframes.filter((k) => typeof k?.property === "string" && Array.isArray(k.keys)) } : {}) };
@@ -243,6 +243,7 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
       ...(Object.keys(keys).length ? { keys } : {}),
       ...(moves.length ? { moves } : {}),
       ...(animation.length ? { animation } : {}),
+      ...(typeof l.follow?.clip === "string" ? { follows: l.follow.clip } : {}),
       ...(l.start_on ? { startsOn: { moment: l.start_on.moment, by: Math.round(toNumber(parseTime(l.start_on.offset ?? 0)) * toNumber(fps)) } } : {}),
       ...tiedKeys(l.keyframes as RawKeys, (t) => frameAt(add(start, parseTime(t)), fps)),
     };
