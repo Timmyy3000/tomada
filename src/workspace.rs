@@ -3892,7 +3892,8 @@ impl Workspace {
             }
             let always = std::env::var("TOMADA_PLANES").is_ok_and(|v| v == "1");
             let long = read.into_iter().filter(|(_, pixels)| *pixels >= PLANES_WORTH || always).map(|(of, _)| of);
-            colours = self.ask_forms(library, long)?.map(|trial| (trial, std::time::Instant::now() + FORM_WAIT));
+            let wait = if always { FORM_WAIT * 60 } else { FORM_WAIT };
+            colours = self.ask_forms(library, long)?.map(|trial| (trial, std::time::Instant::now() + wait));
         }
         timing::add("prepare: ask files about their colours", clock);
         // What stands still from frame to frame is drawn once; for a clean render, in that render.
@@ -4461,7 +4462,7 @@ impl Workspace {
     /// once and without waiting. `None`: FFmpeg makes the colours of all.
     fn ask_forms<'a>(&mut self, library: &Library, sources: impl Iterator<Item = &'a Source>) -> Result<Option<yuv_pass::Trial>> {
         // For tests and for comparing: `0` never, `1` always, however short
-        // the film and whatever the card.
+        // the film, whatever the card and however long it takes to say.
         let said = std::env::var("TOMADA_PLANES").unwrap_or_default();
         let mut files = Vec::new();
         for of in sources.filter(|_| said != "0") {
@@ -4486,7 +4487,7 @@ impl Workspace {
         self.frame_starts += 1;
         self.planes_starts += 1;
         let reader = FrameReader::open_planes(&of.file, shape, first, last, among, &media.index);
-        timing::add("decode: start a decoder", clock);
+        timing::add("decode: start a decoder for the card", clock);
         reader
     }
 

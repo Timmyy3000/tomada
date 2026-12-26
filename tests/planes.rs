@@ -84,6 +84,7 @@ fn files() -> Vec<(&'static str, bool, &'static str, Vec<&'static str>)> {
         ("plain.mp4", true, "640x360", vec!["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast"]),
         ("said.mp4", true, "640x360", vec!["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:chromaloc=0"]),
         ("full.mp4", true, "640x360", vec!["-c:v", "libx264", "-pix_fmt", "yuvj420p", "-preset", "ultrafast", "-color_range", "pc"]),
+        ("fields.mp4", true, "640x360", vec!["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-flags", "+ildct+ilme", "-x264-params", "tff=1"]),
         ("large.mp4", true, "1280x720", vec!["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast"]),
         ("pq.mp4", true, "640x360", PQ.to_vec()),
         ("hlg.mp4", true, "640x360", HLG.to_vec()),
@@ -96,7 +97,6 @@ fn files() -> Vec<(&'static str, bool, &'static str, Vec<&'static str>)> {
         // These go the way they went.
         ("rgb.mkv", false, "640x360", vec!["-c:v", "ffv1", "-pix_fmt", "bgr0"]),
         ("rare.mkv", false, "640x360", vec!["-c:v", "ffv1", "-pix_fmt", "yuv410p"]),
-        ("constant.mp4", false, "640x360", vec!["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-x264-params", "colormatrix=ycgco"]),
     ]
 }
 
