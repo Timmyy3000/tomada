@@ -594,7 +594,7 @@ mod tests {
                     (_, "kind") => json!("image"),
                     (_, "detail") => json!("full"),
                     (_, "moments") => json!("cuts"),
-                    (_, "quality") => json!("high"),
+                    (_, "quality") => schema["enum"].as_array().and_then(|all| all.last()).unwrap().clone(),
                     (_, "region") => json!({ "x0": 0, "y0": 0, "x1": 1, "y1": 1 }),
                     (_, "format") => json!("array"),
                     (_, "ops") => json!([{ "op": "remove_clip", "id": "x" }]),
@@ -606,6 +606,7 @@ mod tests {
                     (Some("array"), _) if schema["items"]["type"] == "object" => json!([{ "layer": "x" }]),
                     (Some("array"), _) => json!([1]),
                     (Some("boolean"), _) => json!(true),
+                    (Some("object"), _) => json!({}),
                     _ => json!("1"),
                 };
                 args.insert(key.clone(), value);

@@ -2750,6 +2750,33 @@ pub enum Request {
         #[serde(default)]
         download: Agreed,
     },
+    /// Draw a 3D shot with Blender, from a script, shut in on this machine:
+    /// a video with a clear background, linked to the project like any media.
+    /// Script and settings are kept beside it, to make it again with others.
+    ShotMake {
+        project: String,
+        /// What it is called: `shots/<name>-….mov` beside the project.
+        name: String,
+        /// JavaScript for Blender. Without one: that of the last shot of this name.
+        #[serde(default)]
+        script: Option<String>,
+        /// What the script reads from `params`. Without a script: what to change in the last one's.
+        #[serde(default)]
+        settings: Option<serde_json::Map<String, serde_json::Value>>,
+        /// How long it is. Without a script: as long as the last one.
+        #[serde(default)]
+        seconds: Option<Time>,
+        /// Default `preview`.
+        #[serde(default)]
+        quality: Option<ShotQuality>,
+        /// The most it may take. Default 5. One that would take longer is
+        /// refused after its first frame, with about how long that is.
+        #[serde(default)]
+        minutes: Option<u32>,
+        /// The user has agreed to download Blender.
+        #[serde(default)]
+        download: Agreed,
+    },
     /// What is said in a media file, word by word with times, written down on
     /// this machine; or what is said on the timeline, from files that were
     /// written down before. Kept in the project, and no edit.
@@ -3253,6 +3280,7 @@ pub const TOOLS: &[&str] = &[
     "media_peaks",
     "media_silences",
     "matte_make",
+    "shot_make",
     "transcribe",
     "branch_create",
     "timeline_inspect",
@@ -4420,6 +4448,49 @@ pub struct MatteOrder {
     pub person: Option<MattePoint>,
     pub points: Vec<MatteTouch>,
     pub download: Agreed,
+}
+
+/// How large and how fine a shot is drawn.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ShotQuality {
+    /// A quarter of the canvas each way, and rough: seconds.
+    #[default]
+    Preview,
+    /// Half the canvas each way.
+    Half,
+    /// All of it.
+    Final,
+}
+
+/// What to draw. See [`Request::ShotMake`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShotOrder {
+    pub name: String,
+    pub script: Option<String>,
+    pub settings: Option<serde_json::Map<String, serde_json::Value>>,
+    pub seconds: Option<Time>,
+    pub quality: Option<ShotQuality>,
+    pub minutes: Option<u32>,
+    pub download: Agreed,
+}
+
+/// A shot that was drawn.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Shot {
+    pub name: String,
+    /// The film as linked to the project.
+    pub media: MediaInfo,
+    /// Some of its frames over grey, to look at.
+    pub sheet: String,
+    pub quality: ShotQuality,
+    pub settings: serde_json::Map<String, serde_json::Value>,
+    pub seconds: Time,
+    pub frames: u64,
+    /// How long it took to make, in seconds.
+    pub took_s: f64,
+    /// True when the same shot had been made before and was used again.
+    pub reused: bool,
 }
 
 /// What to write down. See [`Request::Transcribe`].

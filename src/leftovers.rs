@@ -39,7 +39,10 @@ pub fn keep_in(folder: PathBuf) {
     let old = folder.clone();
     if OWN.set(Records { folder, own: Mutex::new(None) }).is_ok() {
         // Nobody waits for it: a drive can be slow, or away.
-        let _ = std::thread::Builder::new().name("tomada-leftovers".into()).spawn(move || clear(&old, YOUNG));
+        let _ = std::thread::Builder::new().name("tomada-leftovers".into()).spawn(move || {
+            clear(&old, YOUNG);
+            crate::shots::tidy();
+        });
     }
 }
 

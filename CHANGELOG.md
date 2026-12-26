@@ -4,6 +4,7 @@
 
 - Put a new take in a clip: ask your agent to replace the file, also with one you made in another program. Trims, effects, movements, level, group and transitions stay, and what hangs on a word finds it in the new take.
 - Tie titles, movements and level changes to a word: ask your agent to let them land on it. They stay on it when you cut, or replace the take. See [moments](docs/moments.md).
+- Ask your agent for a 3D shot, such as a cup that turns or a logo in space, and place it over your video. Blender draws it on your computer from a script, shut in: it can't open your files or use the internet. Say "make it blue" and it makes the shot again. The first time it asks you before it downloads Blender (200 to 340 MB). It draws on the processor for now, so finished shots take minutes, long or large ones hours. See [3D shots](docs/shots.md).
 - Let a clip change its speed on the way: ask your agent to slow down at a moment and speed up again after it. Picture and sound follow smoothly, and the timeline, the preview and Properties show the change. See [speed ramps](docs/speed.md#speed-ramps).
 - Put what was filmed before a green or blue screen into another scene, let sparks burst from a point, and give a whole film one look, with shadows, midtones and highlights of their own. Ask your agent: the effects are `green_screen`, `sparks` and `grade`.
 - Let graphics add light to what is below them, or darken it. See [blends](docs/moving-graphics.md#how-it-lies-on-what-is-below).
