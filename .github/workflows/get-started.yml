@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [hand, claude, codex]
+        part: [hand, claude, codex, warning]
     env:
       GH_TOKEN: ${{ github.token }}
       PART: ${{ matrix.part }}
@@ -29,7 +29,7 @@ jobs:
           New-Item -ItemType Directory -Force C:\in, C:\Films | Out-Null; Push-Location C:\in
           npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1 | Out-Null
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f | Out-Null
-          gh run download 51988810375 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
+          gh run download 51991482893 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
           $f = Get-ChildItem C:\in -Recurse -Filter *setup.exe | Select-Object -First 1; "$($f.Name) $((Get-FileHash $f.FullName).Hash)"
           # From 0.9.0 on a release counts how it is used: nothing of a trial may get there.
           Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n0.0.0.0 usage.tomada.video`n:: usage.tomada.video"; ipconfig /flushdns | Out-Null
@@ -66,7 +66,6 @@ jobs:
           path: C:/out
           retention-days: 7
   mac:
-    if: false
     runs-on: macos-15
     timeout-minutes: 20
     strategy:
@@ -79,7 +78,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - run: gh run download 51934070477 -R ${{ github.repository }} -n tomada-mac -D /tmp/tomada-mac && bash try/mac.sh ${{ matrix.who }} /tmp/tomada-mac
+      # From 0.9.0 on a release counts how it is used: nothing of a trial may get there.
+      - run: printf '0.0.0.0 usage.tomada.video\n:: usage.tomada.video\n' | sudo tee -a /etc/hosts && sudo dscacheutil -flushcache && ! curl -sm 5 -o /dev/null https://usage.tomada.video/
+      - run: gh run download 51991482887 -R ${{ github.repository }} -n tomada-mac -D /tmp/tomada-mac && bash try/mac.sh ${{ matrix.who }} /tmp/tomada-mac
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
