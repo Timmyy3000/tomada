@@ -207,7 +207,7 @@ impl File<'_> {
 }
 
 /// `most`: the pixels it may have. Its size is known before room is made for it.
-fn picture(bytes: &[u8], most: u64) -> Option<Pic> {
+pub fn picture(bytes: &[u8], most: u64) -> Option<Pic> {
     if bytes.starts_with(&[0xff, 0xd8]) {
         let limits = zune_jpeg::zune_core::options::DecoderOptions::default().set_max_width(MAX_SIDE as usize).set_max_height(MAX_SIDE as usize).jpeg_set_out_colorspace(zune_jpeg::zune_core::colorspace::ColorSpace::RGBA);
         let mut d = zune_jpeg::JpegDecoder::new_with_options(std::io::Cursor::new(bytes), limits);
@@ -241,6 +241,31 @@ fn picture(bytes: &[u8], most: u64) -> Option<Pic> {
 pub fn small(mut p: Pic, side: u32) -> Pic {
     while p.width.max(p.height) > side {
         p = p.half();
+    }
+    p
+}
+
+/// With the colours round them in its clear pixels, which would else be a dark line round what it shows
+/// where it is drawn between pixels or smaller.
+pub fn filled(mut p: Pic) -> Pic {
+    if (p.width, p.height) == (1, 1) || p.data.chunks_exact(4).all(|c| c[3] > 0) {
+        return p;
+    }
+    let mut half = p.half();
+    let at = |x: u32, y: u32| (y.min(p.height - 1) as usize * p.width as usize + x.min(p.width - 1) as usize) * 4;
+    for (i, c) in half.data.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i as u32 % half.width * 2, i as u32 / half.width * 2);
+        let four = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)].map(|k| &p.data[k..k + 4]);
+        let sum: u32 = four.iter().map(|q| q[3] as u32).sum();
+        if sum > 0 {
+            (0..3).for_each(|i| c[i] = (four.iter().map(|q| q[i] as u32 * q[3] as u32).sum::<u32>() / sum) as u8);
+        }
+        c[3] = (sum > 0) as u8 * 255;
+    }
+    let half = filled(half);
+    for (i, c) in p.data.chunks_exact_mut(4).enumerate().filter(|(_, c)| c[3] == 0) {
+        let (x, y) = ((i as u32 % p.width / 2).min(half.width - 1), (i as u32 / p.width / 2).min(half.height - 1));
+        c[..3].copy_from_slice(&half.data[(y as usize * half.width as usize + x as usize) * 4..][..3]);
     }
     p
 }

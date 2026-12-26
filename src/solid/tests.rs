@@ -439,6 +439,45 @@ fn shapes_stand_on_the_ground_and_face_outwards() {
 }
 
 #[test]
+fn a_picture_lies_on_the_outside_of_what_is_round() {
+    let cup = [[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.4, 1.0], [0.4, 0.1], [0.0, 0.1]];
+    let down: Vec<_> = cup.iter().rev().copied().collect();
+    let near = |a: f32, b: f64| (a as f64 - b).abs() < 1e-5;
+    for line in [&cup[..], &down] {
+        let (front, round) = (mesh::lathe(line, false), mesh::lathe(line, true));
+        let mut seen = (0, 0);
+        for m in [&front, &round] {
+            // A triangle has all of its picture or none.
+            assert!(m.index.chunks_exact(3).all(|t| { let n = t.iter().filter(|i| m.verts[**i as usize][6] < -5.0).count(); n == 0 || n == 3 }));
+        }
+        for v in &front.verts {
+            if v[6] < -5.0 { continue; }
+            seen.0 += 1;
+            assert!(near(v[0].hypot(v[2]), 0.5) && v[2] > -1e-5, "only the outside, and the half in front: {v:?}");
+            assert!(near(v[6], 0.5 + v[0] as f64) && near(v[7], 1.0 - v[1] as f64), "as it is seen: {v:?}");
+        }
+        for v in &round.verts {
+            if v[6] < -5.0 { continue; }
+            seen.1 += 1;
+            assert!(near(v[0].hypot(v[2]), 0.5), "only the outside: {v:?}");
+            let turn = (v[6] as f64 - 0.5) * std::f64::consts::TAU;
+            assert!(near(v[0], 0.5 * turn.sin()) && near(v[2], 0.5 * turn.cos()) && near(v[7], 1.0 - v[1] as f64), "its middle in front, on to the right: {v:?}");
+        }
+        assert_eq!(seen, (81 * 2, 81 * 4));
+    }
+}
+
+#[test]
+fn clear_pixels_take_the_colour_beside_them() {
+    // Three clear black pixels and a white one, and beside them four clear ones.
+    let mut data = vec![0; 4 * 2 * 4];
+    data[..4].copy_from_slice(&[255, 255, 255, 128]);
+    let p = glb::filled(glb::Pic { width: 4, height: 2, data });
+    assert!(p.data.chunks_exact(4).all(|c| c[..3] == [255; 3]), "{:?}", p.data);
+    assert_eq!(p.data.chunks_exact(4).map(|c| c[3]).collect::<Vec<_>>(), [128, 0, 0, 0, 0, 0, 0, 0]);
+}
+
+#[test]
 fn a_frame_depends_on_its_time_alone() {
     let scene = patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box" } } })).unwrap();
     let key = |at, v| Keyframe { at: Time::int(at), value: KeyValue::Space([0.0, v, 0.0]), ease: KeyEase::Smooth, ..serde_json::from_value(json!({ "at": 0, "value": 0 })).unwrap() };

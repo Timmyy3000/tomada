@@ -231,26 +231,51 @@ pub fn extrude(outlines: &[Vec<P>], depth: f64, wanted: f64) -> Option<Mesh> {
     Some(m)
 }
 
+/// The place in its picture of what has none of it.
+pub const BARE: P = [-10.0; 2];
+
 /// A closed or open line of (radius, height) turned about y. Bends sharper than 37 degrees stay edges.
-pub fn lathe(line: &[P]) -> Mesh {
+/// A picture lies on the outside: as it is seen from the front, as wide and high as the whole, or with
+/// `wrap` all the way round, its middle in front and its ends meeting at the back.
+pub fn lathe(line: &[P], wrap: bool) -> Mesh {
     let around = 160;
     let mut m = Mesh::default();
     let facing = |a: P, b: P| { let d = [b[1] - a[1], a[0] - b[0]]; let l = d[0].hypot(d[1]).max(1e-12); [d[0] / l, d[1] / l] };
     let smooth = |own: P, other: Option<P>| other.filter(|o| own[0] * o[0] + own[1] * o[1] > 0.8).map_or(own, |o| [own[0] + o[0], own[1] + o[1]]);
     let faces: Vec<P> = line.windows(2).map(|w| facing(w[0], w[1])).collect();
+    // Listed from the top down, a line faces the other way.
+    let up = line.windows(2).map(|w| (w[0][0] + w[1][0]) * (w[1][1] - w[0][1])).sum::<f64>() >= 0.0;
+    let outside: Vec<bool> = faces.iter().map(|n| if up { n[0] > 1e-3 } else { n[0] < -1e-3 }).collect();
+    let most = |i: usize, sign: f64| line.iter().map(|p| p[i] * sign).fold(f64::MIN, f64::max) * sign;
+    let (wide, high, tall) = (2.0 * most(0, 1.0).max(1e-9), most(1, 1.0), (most(1, 1.0) - most(1, -1.0)).max(1e-9));
+    // How far along the outside each point is.
+    let mut along = vec![0.0];
+    for (w, out) in line.windows(2).zip(&outside) {
+        along.push(along[along.len() - 1] + if *out { (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) } else { 0.0 });
+    }
+    let whole = along[along.len() - 1].max(1e-9);
     for (k, w) in line.windows(2).enumerate() {
         let ends = [smooth(faces[k], k.checked_sub(1).map(|k| faces[k])), smooth(faces[k], faces.get(k + 1).copied())];
-        let first = m.verts.len() as u32;
-        for a in 0..=around {
-            let a360 = a as f64 / around as f64 * 360.0;
-            let (s, c) = (sine(a360), cosine(a360));
-            for (p, n) in w.iter().zip(ends) {
-                m.push([p[0] * c, p[1], p[0] * s], [n[0] * c, n[1], n[0] * s], [a as f64 / around as f64, k as f64 / line.len() as f64]);
+        // The front half and the back, each with corners of its own: a picture ends between them.
+        for (from, front) in [(0, true), (around / 2, false)] {
+            let first = m.verts.len() as u32;
+            for a in from..=from + around / 2 {
+                let turn = a as f64 / around as f64;
+                let (s, c) = (sine(turn * 360.0), cosine(turn * 360.0));
+                for (e, (p, n)) in w.iter().zip(ends).enumerate() {
+                    let far = along[k + e] / whole;
+                    let uv = match (outside[k], wrap) {
+                        (true, true) => [0.75 - turn, if up { 1.0 - far } else { far }],
+                        (true, false) if front => [0.5 + p[0] * c / wide, (high - p[1]) / tall],
+                        _ => BARE,
+                    };
+                    m.push([p[0] * c, p[1], p[0] * s], [n[0] * c, n[1], n[0] * s], uv);
+                }
             }
-        }
-        for a in 0..around {
-            let i = first + 2 * a;
-            m.index.extend([i, i + 1, i + 2, i + 2, i + 1, i + 3]);
+            for a in 0..around / 2 {
+                let i = first + 2 * a;
+                m.index.extend([i, i + 1, i + 2, i + 2, i + 1, i + 3]);
+            }
         }
     }
     m

@@ -18,7 +18,7 @@ struct Thing {
     face0: vec4f, face1: vec4f, face2: vec4f,
     base: vec4f,
     make: vec4f, // metal, rough, clear coat, screen
-    glow: vec4f,
+    glow: vec4f, // and whether its picture is laid over its colour
     pics: vec4f, // colour, rough and metal, bumps, glow
 }
 @group(0) @binding(0) var<uniform> look: Look;
@@ -146,9 +146,12 @@ fn lit(at: vec3f, n: vec3f) -> vec4f {
         let way = select(-1.0, 1.0, dot(cross(dp1, dp2), n) > 0.0);
         n = normalize((t * bump.x - s * bump.y) * way / sqrt(m) + n * bump.z);
     }
-    let base = thing.base * mix(vec4f(1.0), textureSample(pic_base, smooth_s, i.uv), thing.pics.x);
+    let pic = textureSample(pic_base, smooth_s, i.uv);
+    // Far outside of the picture is what has none of it.
+    let over = pic.a * thing.glow.w * select(0.0, 1.0, i.uv.x > -5.0);
+    let base = mix(thing.base.rgb * mix(vec3f(1.0), pic.rgb, thing.pics.x), pic.rgb * (1.0 - thing.make.w), over);
     let make = mix(vec3f(1.0), textureSample(pic_make, smooth_s, i.uv).rgb, thing.pics.y);
-    let glow = thing.glow.rgb * mix(vec3f(1.0), textureSample(pic_glow, smooth_s, i.uv).rgb, thing.pics.w);
+    let glow = thing.glow.rgb * mix(mix(vec3f(1.0), textureSample(pic_glow, smooth_s, i.uv).rgb, thing.pics.w), pic.rgb * over, thing.glow.w);
     let metal = thing.make.x * make.b;
     // Where a surface bends within a pixel its light is spread, or it would sparkle.
     let a = pow(clamp(thing.make.y * make.g, 0.045, 1.0), 2.0);
@@ -164,8 +167,8 @@ fn lit(at: vec3f, n: vec3f) -> vec4f {
         let b = look.boxes[k];
         soft += b.color.rgb * 4.0 * b.dir.w * b.u.w * max(dot(n, b.dir.xyz), 0.0) / 3.14159 * light.a;
     }
-    let f0 = mix(vec3f(0.04), base.rgb, metal);
-    var c = base.rgb * (1.0 - metal) * soft + around(i.at, r, rough) * mirrors(f0, rough, nv) * light.a + glow;
+    let f0 = mix(vec3f(0.04), base, metal);
+    var c = base * (1.0 - metal) * soft + around(i.at, r, rough) * mirrors(f0, rough, nv) * light.a + glow;
     if thing.make.z > 0.0 {
         let cv = clamp(dot(smooth_n, v), 0.001, 1.0);
         let f = mirrors(vec3f(0.04), 0.05, cv).x * thing.make.z;
