@@ -182,7 +182,7 @@ def colours(path, root, ffmpeg, seconds, four):
             told = "".join(e.said)
             by_card = "start a decoder for the card" in told
             out.setdefault(name, []).append({"who": who, "frames": r["frames_sha256"], "card did it": by_card, "adapter": (r.get("adapter") or {}).get("name"),
-                                             "refused": [l.strip() for l in e.said if "does not make the colours" in l or "in a way of its own" in l]})
+                                             "refused": [l.strip() for l in e.said if "does not make the colours" in l or "goes on converting" in l]})
             out[name].append(export(e, f"colours-{name}.toma", f"{name}, .mp4", seconds=seconds, clean=True))
         e.close()
     for name, rows in out.items():
