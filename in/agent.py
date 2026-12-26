@@ -2,7 +2,7 @@
 agent.py save <programs> <out.json> <folder>...   what this engine reads in every project there, and frames it draws
 agent.py diff <a.json> <b.json>
 agent.py work <programs> <folder> <speech file> <picture of a person>   import, export, zoom, speech, a cutout, started in the film's folder"""
-import hashlib, json, os, pathlib, re, subprocess, sys, time
+import hashlib, json, os, pathlib, re, subprocess, sys, tempfile, time
 
 EXE = ".exe" if os.name == "nt" else ""
 bad = 0
@@ -144,7 +144,7 @@ def work(programs, folder, speech, person):
 
 
 def who(programs):
-    e = Engine(programs, programs)
+    e = Engine(programs, tempfile.mkdtemp())
     print("ENGINE says of itself:", json.dumps(e.info), hashlib.sha256((programs / ("tomada-mcp" + EXE)).read_bytes()).hexdigest())
     e.close()
 
