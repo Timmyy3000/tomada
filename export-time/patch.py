@@ -4,7 +4,7 @@
    nothing left to do, the next frame included, so with TOMADA_TIMING=1 no two frames overlapped and
    the wait was counted as copying.
 2. TOMADA_STAND_IN=<raw RGB frames>: a card that takes no time. Everything is prepared as ever, no
-   picture is uploaded, the card only copies an empty picture back, and the pixels that go on are those of the file,
+   picture is uploaded, the card only copies one row back, and the pixels that go on are those of the file,
    so that the encoder and the cache have real pictures to work on.
 """
 import sys
@@ -48,6 +48,8 @@ import re
 if "yuv_pass" in s:
     s = sub(s, "|to: &wgpu::Texture, bytes: &[u8], row: u32| queue.write_texture(", "|to: &wgpu::Texture, bytes: &[u8], row: u32| if stand_in().is_none() { queue.write_texture(")
     s = sub(s, "layout(row, to.height()), to.size());", "layout(row, to.height()), to.size()) };")
+    # It is quick, though the card behind it is a processor.
+    s = sub(s, "yuv_pass::trial(&self.card, timed)", "yuv_pass::trial(&self.card, timed && stand_in().is_none())")
 else:
     upload = "queue.write_texture(whole(&src), &img.data,"
     assert s.count(upload) == 2, s.count(upload)
@@ -63,7 +65,7 @@ s = sub(s, """        let commands = enc.finish();
             enc.copy_texture_to_buffer(
                 whole(&out_tex),
                 wgpu::TexelCopyBufferInfo { buffer: &readback, layout: layout(padded, h) },
-                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                wgpu::Extent3d { width: w, height: 1, depth_or_array_layers: 1 }, // one row: Windows' software copies slowly
             );
         }
         let commands = enc.finish();
