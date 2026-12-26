@@ -235,7 +235,7 @@ export class McpClient {
       this.pending.set(id, { resolve, reject, timer });
       if (onProgress) this.progress.set(id, onProgress);
       signal?.addEventListener("abort", cancel, { once: true });
-      this.write({ jsonrpc: "2.0", id, method, params: onProgress ? { ...params, _meta: { progressToken: id } } : params });
+      this.write({ jsonrpc: "2.0", id, method, params: onProgress ? { ...params, _meta: { ...(isObj(params._meta) ? params._meta : {}), progressToken: id } } : params });
     }).finally(done);
   }
 

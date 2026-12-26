@@ -118,6 +118,8 @@ export class AgentLink {
   private readonly signIns = { claude: 0, codex: 0 };
   /** Who each chat asks: the engine keeps it with the steps made for it. */
   private readonly providers = new Map<string, ProviderId>();
+  /** The message each chat is at: the engine takes back what was done for it as one (docs/history.md). */
+  private readonly requests = new Map<string, string>();
   /** Each chat's own project, as the engine names it: the only one its Tomada calls may name. */
   private readonly projects = new Map<string, string>();
 
@@ -175,6 +177,8 @@ export class AgentLink {
   async send(chatId: string, project: string, name: string, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
     this.stopped.delete(chatId);
     this.projects.set(chatId, name);
+    // Never the same again, not after a restart either.
+    this.requests.set(chatId, `${chatId}/${crypto.randomUUID()}`);
     const parsed = parseModel(model.id);
     if (!parsed) return { delivered: false, reason: "Not sent. Choose a model first." };
     this.providers.set(chatId, parsed.provider);
@@ -366,6 +370,14 @@ export class AgentLink {
     if (l?.host === h) l.hear(o);
   }
 
+  /** A call with the message it is made for, beside whatever its program sends along. */
+  private marked({ chatId, method, params }: BridgeCall): unknown {
+    const request = this.requests.get(chatId);
+    if (method !== "tools/call" || !request) return params;
+    const call = params as { _meta?: object } | null;
+    return { ...call, _meta: { ...call?._meta, "tomada/request": request } };
+  }
+
   private async runTool(h: HostRun, c: BridgeCall): Promise<void> {
     let answer: HostCommand;
     const own = this.projects.get(c.chatId);
@@ -384,7 +396,7 @@ export class AgentLink {
         if (l?.host === h) l.hear({ type: "tool.progress", chatId: c.chatId, turnId: "", name, ...p });
       };
       try {
-        answer = { cmd: "mcp.result", callId: c.callId, result: await this.tools(c.method, c.params, stop.signal, this.providers.get(c.chatId), far) };
+        answer = { cmd: "mcp.result", callId: c.callId, result: await this.tools(c.method, this.marked(c), stop.signal, this.providers.get(c.chatId), far) };
       } catch (e) {
         answer = { cmd: "mcp.result", callId: c.callId, error: e instanceof Error ? e.message : String(e) };
       } finally {

@@ -1081,7 +1081,11 @@ export class EngineClient implements TomadaClient {
       if (this.historyOf(p).canRedo) await this.steps(p).catch(() => null);
       // Redo makes the step of the newest undo again. Only when that is this very one is it the same as going there.
       if (p.history.canRedo && nextRedo(this.visits.get(p.rel)!.rows, p.head)?.edit === revision) {
+        const from = p.head;
         const r = await this.redoNow(projectId);
+        const now = this.open.get(projectId) ?? p;
+        // With all of a request made again it is further on: it goes back from there.
+        if (r && now.head > from + 1) return (await this.restore(projectId, now, revision, this.newId())) ?? { ...r, redone: true };
         if (r) return { ...r, redone: true };
       }
       return this.restore(projectId, p, revision, this.newId());
@@ -1230,10 +1234,14 @@ export class EngineClient implements TomadaClient {
       }
       throw e;
     }
-    const undo = nextRedo(this.visits.get(p.rel)?.rows ?? new Map(), p.head)?.undo;
-    this.note(projectId, { revision: redo.revision, parent: p.head, kind: "redo", redoes: undo ?? null, state_hash: redo.state_hash });
+    const several = (redo.redone?.length ?? 0) > 1;
+    if (several) await this.learn(p).catch(() => {});
+    else {
+      const undo = nextRedo(this.visits.get(p.rel)?.rows ?? new Map(), p.head)?.undo;
+      this.note(projectId, { revision: redo.revision, parent: p.head, kind: "redo", redoes: undo ?? null, state_hash: redo.state_hash });
+    }
     const fps = p.seq.fps;
-    const moves = p.trackMoves.get(redo.redone_revision);
+    const moves = several ? undefined : p.trackMoves.get(redo.redone_revision);
     if (moves) p.trackMoves.set(redo.revision, moves);
     await this.refresh(projectId, p, moves);
     return this.result(p, fps);
