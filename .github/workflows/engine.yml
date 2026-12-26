@@ -1,24 +1,18 @@
-name: The new engine in the installed app
+name: Tomada Dev beside the public Tomada
 on:
   push:
-    branches: [ci/engine-060]
+    branches: [ci/dev-beside]
 permissions:
   actions: read
   contents: read
-env:
-  GH_TOKEN: ${{ github.token }}
-  R: ${{ github.repository }}
-  WIN_RUN: "51862588427"
-  MAC_RUN: "51862658008"
 jobs:
-  windows:
-    if: ${{ !contains(github.event.head_commit.message, '[mac]') }}
+  beside:
     runs-on: windows-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [update, held-old, held-new, uninstall, fresh, beside]
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+      DEV_RUN: "51868208354"
     defaults:
       run:
         shell: pwsh
@@ -26,135 +20,50 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Both installers
+      - name: Both, and films
         run: |
-          New-Item -ItemType Directory -Force C:\in, C:\out, C:\Films | Out-Null
-          Copy-Item in\* C:\in -Recurse
-          gh run download $env:WIN_RUN -R $env:R -n tomada-windows-installer -D new
-          gh release download v0.7.1 -R $env:R -p "*setup.exe" -D old
-          Copy-Item (Get-Item new\*setup.exe) C:\in\new-setup.exe; Copy-Item (Get-Item old\*setup.exe) C:\in\old-setup.exe
-          "new $((Get-FileHash C:\in\new-setup.exe).Hash.ToLower())"
-          if ((Get-FileHash C:\in\old-setup.exe).Hash.ToLower() -ne "c24efa059c3bf5b22a5e2d7b3d141329aced2084e334134c416073b9eae50c88") { throw "not the public 0.7.1" }
-          7z x -y -bso0 -bsp0 -oC:\new C:\in\new-setup.exe; 7z x -y -bso0 -bsp0 -oC:\old C:\in\old-setup.exe
-      - name: Tools
+          New-Item -ItemType Directory -Force C:\in, C:\out, C:\Films | Out-Null; Copy-Item in\* C:\in -Recurse
+          gh run download $env:DEV_RUN -R $env:R -n tomada-windows-installer -D new; gh release download v0.7.1 -R $env:R -p "*setup.exe" -D old
+          Copy-Item (Get-Item new\*setup.exe) C:\in\dev-setup.exe; Copy-Item (Get-Item old\*setup.exe) C:\in\old-setup.exe
+          "FILE $((Get-Item new\*setup.exe).Name) $((Get-Item C:\in\dev-setup.exe).Length) $((Get-FileHash C:\in\dev-setup.exe).Hash.ToLower())"
+          7z x -y -bso0 -bsp0 -oC:\old C:\in\old-setup.exe
+          Copy-Item (Get-Command node).Source C:\in\node.exe; cd C:\in; npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
+          foreach ($p in "tomada-desktop.exe=9448", "tomada-dev-08.exe=9449") { $n, $o = $p -split "="; reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v $n /t REG_SZ /d "--remote-debugging-port=$o --mute-audio --autoplay-policy=no-user-gesture-required" /f }
+      - run: python in/installfilms.py C:\old C:\old "$env:USERPROFILE\Documents\Tomada" C:\Films
+      - name: The public one open, the Dev copy installed, used and taken away beside it
         run: |
-          Copy-Item (Get-Command node).Source C:\in\node.exe
-          cd C:\in
-          npm init -y | Out-Null
-          npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
-          npm pack @openai/codex@0.180.0-win32-x64 --silent
-          tar -xf (Get-Item *codex*.tgz)
-          $c = Get-ChildItem package -Recurse -Filter codex.exe | Select-Object -First 1
-          New-Item -ItemType Directory -Force C:\in\codex\bin | Out-Null; Copy-Item "$($c.Directory.FullName)\*" C:\in\codex\bin -Recurse
-          C:\in\codex\bin\codex.exe --version
-          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f
-      - name: Films of 0.7.1
-        run: python in/installfilms.py C:\old C:\old "$env:USERPROFILE\Documents\Tomada" C:\Films
-      - name: 0.7.1, an agent beside it, then the new one over both
-        if: matrix.part == 'update'
-        run: |
-          $D = "$env:USERPROFILE\Documents\Tomada"; $P = "$D\From-060.toma".Replace("\", "/"); $A = "$env:LOCALAPPDATA\Tomada"; $films = $D, "C:\Films", "C:\Films\real"
-          $sand = { param($l) C:\in\node.exe C:\in\sand.mjs $l @args; Get-Content "C:\out\$l.txt" }
-          powershell -NoProfile -ExecutionPolicy Bypass -File C:/in/s1.ps1 C:/in/old-setup.exe old; Get-Content C:\out\install-old.txt
-          & $sand a-old start "file=$P" trace muted export outside close
-          python in/agent.py save C:\old C:\out\before.json @films
-          $i = Start-Process C:\in\new-setup.exe -ArgumentList "/P /UPDATE" -Wait -PassThru; "UPDATE exit $($i.ExitCode)"
-          foreach ($f in "tomada-desktop.exe", "tomada-mcp.exe", "tomada-agent.exe", "ffmpeg.exe") { $is = (Get-FileHash "$A\$f").Hash; "HASH $f is the new one: $($is -eq (Get-FileHash C:\new\$f).Hash), was the same before: $((Get-FileHash C:\old\$f).Hash -eq $is)" }
-          & $sand a-held outsidesays; Set-Content C:\out\end ""; Start-Sleep 3; Remove-Item C:\out\end
-          python in/agent.py save $A C:\out\after.json @films; python in/agent.py diff C:\out\before.json C:\out\after.json
-          & $sand a-look start stored "file=$P" "file=C:/Films/Texts.toma" "file=C:/Films/All.toma" "file=C:/Films/real/Long.toma" "file=C:/Films/real/Before.toma" close
-          "THE SAME AFTER THE NEW APP HAD THEM OPEN"
-          python in/agent.py save $A C:\out\opened.json @films; python in/agent.py diff C:\out\before.json C:\out\opened.json
-          & $sand a-new "codex=Texts.toma,line,New-words" start "file=$P" muted through quality=High quality=Draft quality=Standard "file=C:/Films/real/Before.toma" beforegroup "file=C:/Films/All.toma" pair splitkeep caps "stills=all-live,30,75" export "bring=C:/Films,all" "file=C:/Films/Texts.toma" chat=New-words policy history keeplog close
-          Get-ChildItem "$D\exports" -Filter *.mp4 | Sort-Object LastWriteTime | % { "EXPORT $($_.Name) $($_.Length)" }
-      - name: Installed over itself and uninstalled, with an agent's engine from it running
-        if: startsWith(matrix.part, 'held')
-        run: |
-          $s = "C:\in\$(if ('${{ matrix.part }}' -eq 'held-old') { 'old' } else { 'new' })-setup.exe"
-          (Start-Process $s -ArgumentList "/S" -Wait -PassThru).ExitCode
-          $sand = { param($l) C:\in\node.exe C:\in\sand.mjs $l @args; Get-Content "C:\out\$l.txt" }
-          & $sand h outside
-          "UPDATE exit $((Start-Process $s -ArgumentList '/P /UPDATE' -Wait -PassThru).ExitCode)"
-          & $sand i outsidesays uninstall=now outsidesays uninstall=ended
-          "THEN again"; (Start-Process $s -ArgumentList "/S" -Wait -PassThru).ExitCode; Remove-Item C:\out\end -ea 0
-          & $sand j uninstall=now
-      - name: Uninstalling
-        if: matrix.part == 'uninstall'
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File C:/in/uninstall.ps1
-      - name: Fresh
-        if: matrix.part == 'fresh'
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File C:/in/s1.ps1 C:/in/new-setup.exe new; Get-Content C:\out\install-new.txt
-          powershell -NoProfile -ExecutionPolicy Bypass -File C:/in/drive.ps1
-          $run = { param($l) C:\in\node.exe C:\in\sand.mjs $l @args; Get-Content "C:\out\$l.txt" }
-          & $run b-new nofolder drive start makefirst=Very-first about files through export policy keeplog close
-          & $run c-new start makethere=Faraway "importhere=C:\Films\media\n0.mp4" savein close
-          & $run d-new "codex=Faraway.toma,words,Chat-words" start recent=Faraway "outsideadds=Faraway.toma,words,Outside-words" chat=Chat-words "makethere=Always,always" savein recent=Very-first recent=n0 history policy keeplog close
-      - name: An agent beside the running app, with speech and a cutout
-        if: matrix.part == 'beside'
-        run: |
-          [void](Start-Process C:\in\new-setup.exe -ArgumentList "/S" -Wait -PassThru); $A = "$env:LOCALAPPDATA\Tomada"
-          powershell -NoProfile -c "Add-Type -AssemblyName System.Speech; `$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; `$s.SetOutputToWaveFile('C:\Films\speech.wav'); `$s.Speak('Welcome to the workshop. Today we build a small wooden boat, and we begin with the hull.'); `$s.Dispose()"
-          curl.exe -sfL --retry 3 -o C:\Films\person.png https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.0/skimage/data/astronaut.png
-          C:\in\node.exe C:\in\sand.mjs k start "file=C:/Films/real/Long.toma"
-          Get-CimInstance Win32_Process -Filter "Name like 'tomada%'" | % { "RUNS $($_.Name) $($_.CommandLine)" }
-          python in/agent.py work $A C:\Films C:\Films\speech.wav C:\Films\person.png; $x = $LASTEXITCODE
-          C:\in\node.exe C:\in\sand.mjs l attach play "file=C:/Films/Beside.toma" play export keeplog close; Get-Content C:\out\k.txt, C:\out\l.txt
-          exit $x
+          $L = $env:LOCALAPPDATA; $D = "$env:USERPROFILE\Documents"; $P = "$D\Tomada\From-060.toma".Replace("\", "/"); $script:bad = 0
+          function check($w, $ok, $m = "") { if (-not $ok) { $script:bad++ }; "{0} {1} {2}" -f $(if ($ok) { "good " } else { "WRONG" }), $w, $m }
+          function state { $o = @(); $o += (Get-ItemProperty HKCU:\Software\Classes\.toma -ea 0).'(default)'; $o += (Get-ItemProperty HKCU:\Software\Classes\Tomada.Project\DefaultIcon -ea 0).'(default)'; $o += (Get-ItemProperty HKCU:\Software\Classes\Tomada.Project\shell\open\command -ea 0).'(default)'
+            foreach ($d in "$L\Tomada", "$D\Tomada", "$env:APPDATA\Tomada") { $o += Get-ChildItem $d -Recurse -File -ea 0 | ? { $_.FullName -notmatch "\\.tomada-cache|sessions|\\apps?\\|\.lock|heartbeat" } | % { "$($_.FullName) $($_.Length) $((Get-FileHash $_.FullName).Hash)" } }; $o }
+          function sand($l, $steps, $dev) { if ($dev) { $env:SAND_APP = "Tomada Dev 0.8"; $env:SAND_EXE = "tomada-dev-08.exe"; $env:SAND_PORT = "9449"; $env:SAND_ID = "dev.tomada.dev08" } else { Remove-Item Env:SAND_* -ea 0 }; C:\in\node.exe C:\in\sand.mjs $l @steps; Get-Content "C:\out\$l.txt" }
+          [void](Start-Process C:\in\old-setup.exe -ArgumentList "/S" -Wait -PassThru)
+          New-Item -ItemType Directory -Force "$L\Tomada\copies" | Out-Null; Set-Content "$L\Tomada\copies\a.copies" "the public one's"
+          sand "a" @("start", "file=$P", "play")
+          $was = state; $id = (Get-Process tomada-desktop).Id
+          "DEV exit $((Start-Process C:\in\dev-setup.exe -ArgumentList '/S' -Wait -PassThru).ExitCode)"
+          check "the public Tomada was not closed" ((Get-Process -Id $id -ea 0) -ne $null)
+          Get-ChildItem "$L\Tomada Dev 0.8" -File | % { "DEVFILE $($_.Length) $($_.Name)" }
+          Copy-Item "$D\Tomada\From-060.toma" C:\Films\Copy.toma; New-Item -ItemType Directory -Force C:\Films\media | Out-Null; Copy-Item "$D\Tomada\media\*" C:\Films\media -Force
+          sand "b" @("start", "file=C:/Films/Texts.toma", "play", "through", "export", "about", "keeplog") $true
+          check "both run side by side" ((Get-Process tomada-desktop -ea 0) -and (Get-Process tomada-dev-08 -ea 0)) ((Get-Process tomada* | % Name | Sort-Object) -join " ")
+          sand "c" @("attach", "play") $false
+          sand "d" @("attach", "home", "close") $true
+          check "the Dev copy has its own projects folder" (Test-Path "$D\Tomada Dev 0.8"); check "and its own records" (Test-Path "$env:APPDATA\Tomada Dev 0.8") ((Get-ChildItem "$env:APPDATA\Tomada Dev 0.8" -ea 0 | % Name) -join " ")
+          $now = state; $d1 = Compare-Object $was $now; check "nothing of the public one changed: its files, its projects, .toma" (-not $d1) (($d1 | % { "$($_.SideIndicator) $($_.InputObject)" }) -join "; ")
+          "SHORTCUTS $((Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs", "$env:USERPROFILE\Desktop" -Recurse -Filter *.lnk -ea 0 | ? Name -match Tomada | % Name) -join ', ')"
+          Start-Process "$L\Tomada Dev 0.8\uninstall.exe" -ArgumentList "/S" -Wait; for ($i = 0; $i -lt 60 -and (Get-Process Un_*, Au_* -ea 0); $i++) { Start-Sleep -Milliseconds 500 }; Start-Sleep 1
+          check "uninstalled, its folder is gone" (-not (Test-Path "$L\Tomada Dev 0.8"))
+          $d2 = Compare-Object $was (state); check "and still nothing of the public one changed" (-not $d2) (($d2 | % { "$($_.SideIndicator) $($_.InputObject)" }) -join "; ")
+          check "which still runs" ((Get-Process -Id $id -ea 0) -ne $null)
+          sand "e" @("attach", "play", "close") $false
+          if ($script:bad) { "$script:bad WRONG"; exit 1 } else { "all good" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
-          name: out-${{ matrix.part }}
+          name: out-dev
           path: |
             C:/out/*.png
             C:/out/*.txt
             C:/out/*.log
-            C:/Films/beside-cutout.png
-          retention-days: 3
-  mac:
-    if: ${{ !contains(github.event.head_commit.message, '[windows]') }}
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Both apps
-        run: |
-          gh run download "$MAC_RUN" -R "$R" -n tomada-mac -D new; gh release download v0.7.1 -R "$R" -p "*.dmg" -D old
-          echo "db4413241d21014567e97eae35d619cf7df2f66e79ba119968f021a9bb10dcb4  $(ls old/*.dmg)" | shasum -a 256 --check
-          mkdir -p ~/old
-          for w in old new; do hdiutil attach -nobrowse -mountpoint /tmp/$w "$(find $w -name '*.dmg' | head -1)" > /dev/null; done
-          ditto /tmp/old/Tomada.app ~/old/Tomada.app; ditto /tmp/new/Tomada.app /Applications/Tomada.app; xattr -dr com.apple.quarantine /Applications/Tomada.app ~/old/Tomada.app || true
-      - name: Films of 0.7.1, by both engines
-        run: |
-          O=~/old/Tomada.app/Contents/MacOS N=/Applications/Tomada.app/Contents/MacOS F=~/Documents/Tomada/films; mkdir -p ~/Documents/Tomada out
-          git clone -q --depth 1 --branch v0.7.1 "https://github.com/$R" src || git clone -q --depth 1 "https://x-access-token:$GH_TOKEN@github.com/$R" src
-          python3 src/desktop/scripts/mac-film.py ~/old/Tomada.app "$F"
-          python3 in/agent.py save "$O" out/before.json "$F"; python3 in/agent.py save "$N" out/after.json "$F"; python3 in/agent.py diff out/before.json out/after.json
-      - name: The app open, an agent beside it
-        run: |
-          O=~/old/Tomada.app/Contents/MacOS N=/Applications/Tomada.app/Contents/MacOS F=~/Documents/Tomada/films
-          open /Applications/Tomada.app --args; sleep 8; open -a /Applications/Tomada.app "$F/First film.toma"; sleep 12; screencapture -x out/app.png
-          pgrep -fl /Applications/Tomada.app | cut -c1-200
-          say -o "$RUNNER_TEMP/speech.aiff" "Welcome to the workshop. Today we build a small wooden boat, and we begin with the hull."
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/person.png" https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.0/skimage/data/astronaut.png
-          python3 in/agent.py work "$N" "$F" "$RUNNER_TEMP/speech.aiff" "$RUNNER_TEMP/person.png"; x=$?
-          pgrep -f /Applications/Tomada.app/Contents/MacOS/tomada-desktop > /dev/null && echo "good  the app still runs" || { echo "WRONG the app ended"; x=1; }
-          codesign --verify --deep /Applications/Tomada.app && echo "good  the app is as it was signed" || x=1
-          screencapture -x out/app-after.png; cp "$F/beside-cutout.png" out/ || true
-          python3 in/agent.py save "$N" out/opened.json "$F" > /dev/null; python3 - <<'P'
-          import json
-          a, b = (json.load(open(f"out/{n}.json")) for n in ("before", "opened"))
-          k = "films/First film.toma"; s = {p: a[k][p] == b[k][p] for p in ("revision", "state", "pictures")}
-          print("good " if all(s.values()) else "WRONG", "the film of 0.7.1 is as it was after the new app had it open", s)
-          P
-          exit $x
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ !cancelled() }}
-        with:
-          name: out-mac
-          path: |
-            out/*.png
-            out/*.txt
           retention-days: 3

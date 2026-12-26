@@ -4,14 +4,14 @@ import fs from "node:fs";
 import { spawn, execSync } from "node:child_process";
 const { chromium } = createRequire("C:/in/x.js")("playwright-core");
 const [label, ...steps] = process.argv.slice(2);
-const A = process.env.LOCALAPPDATA + "\\Tomada";
+const A = process.env.LOCALAPPDATA + "\\" + (process.env.SAND_APP ?? "Tomada"), EXE = process.env.SAND_EXE ?? "tomada-desktop.exe", PORT = process.env.SAND_PORT ?? "9448", ID = process.env.SAND_ID ?? "dev.tomada.desktop";
 const log = (...a) => fs.appendFileSync(`C:/out/${label}.txt`, a.join(" ") + "\r\n");
 let b, p, c;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const start = (file) => spawn(A + "\\tomada-desktop.exe", file ? [file] : [], { detached: true, stdio: "ignore", env: { ...process.env, PATH: "C:\\in\\claude;C:\\in\\codex\\bin;" + process.env.PATH, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" } }).unref();
+const start = (file) => spawn(A + "\\" + EXE, file ? [file] : [], { detached: true, stdio: "ignore", env: { ...process.env, PATH: "C:\\in\\claude;C:\\in\\codex\\bin;" + process.env.PATH, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=" + PORT + " --mute-audio --autoplay-policy=no-user-gesture-required" } }).unref();
 const attach = async (s = 60) => {
   b = null;
-  for (let i = 0; i < s * 2 && !b; i++) b = await chromium.connectOverCDP("http://127.0.0.1:9448").catch(() => sleep(500));
+  for (let i = 0; i < s * 2 && !b; i++) b = await chromium.connectOverCDP("http://127.0.0.1:" + PORT).catch(() => sleep(500));
   for (let i = 0; i < 60 && !(p = b?.contexts()[0].pages().find((x) => /tauri/.test(x.url()))); i++) await sleep(300);
   c = await p.context().newCDPSession(p);
   p.setDefaultTimeout(15000);
@@ -286,7 +286,7 @@ const S = {
   /** A film as a double-click in Explorer opens it: Explorer starts Tomada, in the film's folder. */
   openby: async (path) => { const how = execSync(`powershell -NoProfile -ExecutionPolicy Bypass -File C:\\in\\dbl.ps1 "${path.replaceAll("/", "\\")}"`, { encoding: "utf8", cwd: "C:\\Windows" }).trim(); await attach(); await editor(); await wait(6000); await shot("openby"); return `${how}; ${(await text()).slice(0, 80)}`; },
   /** A film named without its folder, as from a command line that stands in it. */
-  openrel: async (folder, name) => { spawn(A + "\\tomada-desktop.exe", [name], { detached: true, stdio: "ignore", cwd: folder.replaceAll("/", "\\") }).unref(); await attach(); await editor(); await wait(4000); await shot("openrel"); return (await text()).slice(0, 120); },
+  openrel: async (folder, name) => { spawn(A + "\\" + EXE, [name], { detached: true, stdio: "ignore", cwd: folder.replaceAll("/", "\\") }).unref(); await attach(); await editor(); await wait(4000); await shot("openrel"); return (await text()).slice(0, 120); },
   /** Import into the film that is open: whether it is in Media, and what its folder holds then. */
   importin: async (file, folder) => {
     await p.getByRole("tab", { name: "Media" }).first().click().catch(() => {}); typeInDialog(file); await p.getByRole("button", { name: "Import", exact: true }).first().click(); await wait(9000); await shot("importin");
@@ -498,7 +498,7 @@ const S = {
   /** The first group hidden or shown, by its menu. */
   partto: async (to) => { const b = p.locator('[data-part-bar="the opening"]').first(), hid = async () => /hidden/.test(await b.getAttribute("aria-label")); if ((await hid()) !== (to === "hidden")) { await b.click({ button: "right" }); await wait(400); await p.getByRole("menuitem", { name: to === "hidden" ? /^Hide/ : /^Show/ }).first().click(); await wait(2500); } return b.getAttribute("aria-label"); },
   /** The app's own log, brought out whole. */
-  keeplog: async () => { const f = process.env.LOCALAPPDATA + "\\dev.tomada.desktop\\logs\\tomada.log"; fs.copyFileSync(f, `C:/out/${label}-tomada.log`); return fs.statSync(f).size + " bytes"; },
+  keeplog: async () => { const f = process.env.LOCALAPPDATA + "\\" + ID + "\\logs\\tomada.log"; fs.copyFileSync(f, `C:/out/${label}-tomada.log`); return fs.statSync(f).size + " bytes"; },
   /** Films/real/Before.toma: the clip before the group at half its speed, by Properties, then one undo: where everything lies. */
   beforegroup: async () => {
     const say = () => p.evaluate(() => { const S = document.querySelector("[data-timeline-scroller]"), W = document.querySelector('[data-clip-id="second"]').offsetWidth / 6; const at = (e) => (e.getBoundingClientRect().left - document.querySelector('[data-clip-id="first"]').getBoundingClientRect().left) / W, o = []; for (const e of document.querySelectorAll("[data-clip-id],[data-layers],[data-cue],[data-part-bar]")) o.push(`${e.dataset.clipId ?? e.dataset.layers ?? e.dataset.cue ?? e.dataset.partBar} ${at(e).toFixed(2)}+${(e.getBoundingClientRect().width / W).toFixed(2)}`); return o.sort().join(", "); });
@@ -556,7 +556,7 @@ const pick = (to) => execSync(`powershell -NoProfile -ExecutionPolicy Bypass -Fi
   },
   /** The film that is open, played from second <from> for <sec>: the stalls the app's log has from it, in the engine's words. */
   stall: async (from, sec) => {
-    const f = process.env.LOCALAPPDATA + "\\dev.tomada.desktop\\logs\\tomada.log", was = fs.statSync(f).size;
+    const f = process.env.LOCALAPPDATA + "\\" + ID + "\\logs\\tomada.log", was = fs.statSync(f).size;
     await p.locator('[role=slider][aria-label="Playhead"]').focus(); await p.keyboard.press("Home"); for (let i = 0; i < +from; i++) await p.keyboard.press("PageUp"); await blur(); await wait(2500); const a = await at();
     await p.keyboard.press("Space"); await wait(+sec * 1000); await shot("stall"); const z = await at(); if (await p.getByRole("button", { name: "Pause", exact: true }).count()) await p.keyboard.press("Space"); await wait(1500);
     const l = fs.readFileSync(f).subarray(was).toString("utf8").split("\n"), still = l.filter((x) => / no frame for /.test(x)), over = l.filter((x) => /without a frame, spent on/.test(x));
