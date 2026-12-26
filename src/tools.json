@@ -16,7 +16,7 @@
         "project": {"type": "string"},
         "revision": {"type": "integer"} } } },
   { "name": "asset_import",
-    "description": "Embed a PNG, OTF/TTF font or SVG; returns the hash edits refer to. Not an edit. Bundled fonts (DM Sans, Noto Sans) go by name, with no import. SVG logos: paths, shapes, gradients, clip paths; text, soft masks and filters are refused.",
+    "description": "Embed a PNG, OTF/TTF font or SVG; returns the hash edits refer to. Bundled fonts (DM Sans, Noto Sans) go by name. SVG logos: paths, shapes, gradients, clip paths; text, soft masks and filters are refused.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project", "path", "kind"],
       "properties": {
         "kind": {"enum": ["image", "font", "svg"]},
@@ -113,7 +113,7 @@
         ] } },
         "project": {"type": "string"} } } },
   { "name": "edit_undo",
-    "description": "Undo the newest not-yet-undone batch as a new revision. With to: restore the state of that revision as one new edit; later work stays in history. Already there: nothing changes, notes says so.",
+    "description": "Undo the newest not-yet-undone batch as a new revision. With to: restore the state of that revision as one new edit; later work stays in history.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project", "expected_revision"],
       "properties": {
         "batch_id": {"type": "string", "description": "With to: retry key"},
@@ -129,7 +129,7 @@
         "expected_revision": {"type": "integer"},
         "project": {"type": "string"} } } },
   { "name": "history_list",
-    "description": "Project steps. With limit: a branch newest first, what each did, by whom and when; next goes in before for more. Without limit: every revision with all operations, possibly megabytes.",
+    "description": "Project steps. With limit: a branch newest first, what each did, by whom and when; next goes in before for more. Without limit: all of it, possibly megabytes.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project"],
       "properties": {
         "before": {"type": "integer"},
@@ -152,7 +152,7 @@
         "scale": {"type": "number", "description": "Reply picture size; 1 is every pixel"},
         "without": {"items": {"type": "object"}, "type": "array", "description": "All but these, as in only"} } } },
   { "name": "render_sheet",
-    "description": "Many frames as one sheet in the reply, each with time and frame number. Give frames, start/end/every, or moments for those that matter; default 12 spread over the timeline. At most 60.",
+    "description": "Many frames as one sheet in the reply, each with time and frame number. Give frames, start/end/every or moments; default 12 over the timeline, at most 60.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project"],
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Seconds: 2 or \"1/5\", no decimals"} },
@@ -186,7 +186,7 @@
       "properties": {
         "project": {"type": "string"} } } },
   { "name": "media_import",
-    "description": "Link a video, audio or picture file (not copied) and index it. Returns the hash clips use, size, rates, duration; no audio field means no sound. Not an edit. Importing a moved file relinks it.",
+    "description": "Link a video, audio or picture file (not copied) and index it. Returns the hash clips use, size, rates, duration; no audio field means no sound. Not an edit. A moved file: import it again.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project", "path"],
       "properties": {
         "path": {"type": "string", "description": "mp4, mov, mkv, webm, wav, png, jpg, webp and similar"},
@@ -198,7 +198,7 @@
         "paths": {"items": {"type": "string"}, "maxItems": 500, "minItems": 1, "type": "array"},
         "project": {"type": "string"} } } },
   { "name": "media_verify",
-    "description": "Fully check each media file against what was imported: ok, missing or changed. About 1 s per few hundred MB.",
+    "description": "Check each media file against what was imported: ok, missing or changed.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project"],
       "properties": {
         "media": {"items": {"type": "string"}, "type": "array", "description": "Hashes; default all"},
@@ -224,7 +224,7 @@
         "start_s": {"minimum": 0, "type": "number", "description": "Default 0"},
         "threshold_db": {"maximum": 0, "minimum": -120, "type": "number", "description": "Peak at or under this is quiet; default -40 dBFS"} } } },
   { "name": "matte_make",
-    "description": "Cut people out of a video, for words behind someone or a soft background: gives the mask for set_mask. Give clip, or media with start/end. Everyone, unless person picks one. Look at sheet.path (the cutout over green); to correct, repeat with points (belongs true: missing; false: extra). At most 3600 frames. The first use is refused with a download size and a phrase; once the user agrees, repeat with that phrase as download. More in guide cutouts.",
+    "description": "Cut people out of a video, for words behind someone or a soft background: gives the mask for set_mask. Give clip, or media with start/end. Everyone, unless person picks one. Look at sheet.path (the cutout over green); to correct, repeat with points (belongs true: missing; false: extra). At most 3600 frames. First use: refused with a size and a phrase; once the user agrees, repeat with it as download. More in guide cutouts.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project"],
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Seconds: 2 or \"1/5\", no decimals"} },
@@ -239,7 +239,7 @@
         "revision": {"type": "integer"},
         "start": {"$ref": "#/$defs/t", "description": "Source time"} } } },
   { "name": "transcribe",
-    "description": "Words of media (source time), a clip (timeline time) or all clips transcribed before: [text, start ms, end ms, sure %, mark?]. To cut by words, cut in the pause: after one word's end and before the next one's start. Afterwards call it with no media or clip and check that nothing you meant to keep is gone. 25 European languages. The first use is refused with a download size and phrase; once the user agrees, repeat with that phrase as download.",
+    "description": "Words of media (source time), a clip (timeline time) or all clips transcribed before: [text, start ms, end ms, sure %, mark?]. To cut by words, cut in the pause: after one word's end and before the next one's start. Then call it without media or clip to check that nothing is missing. 25 European languages. First use: refused with a size and a phrase; once the user agrees, repeat with it as download.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project"],
       "properties": {
         "clip": {"type": "string"},
@@ -255,7 +255,7 @@
         "project": {"type": "string"},
         "revision": {"type": "integer"} } } },
   { "name": "timeline_inspect",
-    "description": "The timeline without rendering: exact frames and samples of clips, draw order (lowest first; captions on top), groups, hidden/locked, warnings such as gaps.",
+    "description": "The timeline without rendering: frames and samples of clips, draw order (lowest first), groups, hidden/locked, warnings such as gaps.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project"],
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Seconds: 2 or \"1/5\", no decimals"} },
@@ -265,7 +265,7 @@
         "revision": {"type": "integer"},
         "start": {"$ref": "#/$defs/t"} } } },
   { "name": "render_range",
-    "description": "Render with sound to .mp4, for YouTube and watching, or .mkv, lossless and very large. Returns range, hashes, what each frame run showed, cache reuse.",
+    "description": "Render with sound to .mp4, for YouTube and watching, or .mkv, lossless and very large. Returns range and hashes.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project", "output"],
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Seconds: 2 or \"1/5\", no decimals"} },
@@ -284,7 +284,7 @@
         "revision": {"type": "integer"},
         "start": {"$ref": "#/$defs/t"} } } },
   { "name": "render_compare",
-    "description": "Render two revisions and compare pixels and samples. unexpected_frames differ without being affected and should be empty.",
+    "description": "Render two revisions and compare pixels and samples. unexpected_frames should be empty.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project", "a", "b"],
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Seconds: 2 or \"1/5\", no decimals"} },
@@ -296,7 +296,7 @@
         "project": {"type": "string"},
         "start": {"$ref": "#/$defs/t"} } } },
   { "name": "timeline_export",
-    "description": "Write a cuts-only OpenTimelineIO .otio for another editor; reports what survived, was approximated, baked or dropped.",
+    "description": "Write a cuts-only OpenTimelineIO .otio for another editor; reports what was changed or dropped.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project", "output"],
       "properties": {
         "absolute_media_paths": {"type": "boolean", "description": "Link media by absolute URL"},
@@ -384,7 +384,7 @@
         "start": {"$ref": "#/$defs/t"},
         "tracks": {"items": {"maximum": 63, "minimum": 0, "type": "integer"}, "type": "array", "description": "Audio tracks; default all"} } } },
   { "name": "audio_measure",
-    "description": "Integrated loudness (LUFS), true and sample peak of a range of the mix, when it peaks and which clips do; absent for silence (loudness under 400 ms).",
+    "description": "Loudness (LUFS), true and sample peak of a range of the mix, when it peaks and which clips do; absent for silence.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project"],
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Seconds: 2 or \"1/5\", no decimals"} },
@@ -431,12 +431,18 @@
         "asset": {"type": "string"},
         "project": {"type": "string"} } } },
   { "name": "app_session",
-    "description": "What the desktop app has open and where this server may read and write. Call first when the user means the project they have open and gives no path: pass each listed project, branch and revision (as expected_revision). With no apps, ask for the project.",
+    "description": "What the desktop app has open and where this server may read and write. Call first when the user means the open project and gives no path: pass its project, branch and revision (as expected_revision). None open: ask for it.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": [],
       "properties": {
  } } },
   { "name": "guide",
-    "description": "How-tos and trouble. Topics: first film, cutting, zoom, speed, parts, titles, captions, cutouts, sound, checking, going back, trouble",
+    "description": "How-tos and trouble. Topics: first film, cutting, zoom, speed, moments, parts, titles, captions, cutouts, sound, checking, going back, trouble",
     "inputSchema": { "type": "object", "properties": {
-        "topic": {"type": "string"} } } }
+        "topic": {"type": "string"} } } },
+  { "name": "feedback",
+    "description": "Tell Tomada's makers when it failed, confused you, lacked something or needed a workaround. Say what Tomada did, never the film's content, names or files. The reply shows what is sent.",
+    "inputSchema": { "type": "object", "required": ["kind", "text"], "properties": {
+        "kind": {"enum": ["bug", "problem", "idea"]},
+        "text": {"type": "string"},
+        "model": {"type": "string"} } } }
 ]

@@ -16,6 +16,8 @@ Run it in your own folder, not in a project from somebody else ([why](#run-npx-o
 
 Your agent can ask Tomada's own guide how to do things (the tool `guide`). The same text is in [Tomada for agents](https://github.com/Timmyy3000/tomada/blob/main/docs/agent-guide.md), also for when something is in the way before Tomada runs.
 
+Tomada sends anonymous usage counts and lets your agent report problems with Tomada, never your films. Your agent is told so before anything is sent. [What is sent, and how to turn it off](https://github.com/Timmyy3000/tomada/blob/main/docs/telemetry.md)
+
 ## The commands
 
 | Command | What it does |

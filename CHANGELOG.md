@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Your agent can tell us when something in Tomada fails, confuses it or is missing. And Tomada counts how often it is used, without any identifier. Neither has your film or its files. You are told before anything is sent, and each has a switch. See [feedback and usage counts](docs/telemetry.md).
 - Put a new take in a clip: ask your agent to replace the file, also with one you made in another program. Trims, effects, movements, level, group and transitions stay, and what hangs on a word finds it in the new take.
 - Tie titles, movements and level changes to a word: ask your agent to let them land on it. They stay on it when you cut, or replace the take. See [moments](docs/moments.md).
 - Let a clip change its speed on the way: ask your agent to slow down at a moment and speed up again after it. Picture and sound follow smoothly, and the timeline, the preview and Properties show the change. See [speed ramps](docs/speed.md#speed-ramps).

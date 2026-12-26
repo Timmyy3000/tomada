@@ -75,6 +75,7 @@ pub mod store;
 mod stretch;
 pub mod stroke;
 pub mod svg;
+pub mod telemetry;
 pub mod telling;
 mod take;
 pub mod text;

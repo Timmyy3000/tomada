@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.64.0";
+pub const CONTRACT_VERSION: &str = "0.69.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -2968,6 +2968,18 @@ pub enum Request {
         #[serde(default)]
         topic: Option<String>,
     },
+    /// An agent's report of a bug, a problem or an idea: cleaned of names,
+    /// sent to Tomada's makers, and shown in the reply as it is sent. Does
+    /// nothing where it is turned off. See [`crate::telemetry`].
+    Feedback {
+        kind: crate::telemetry::Kind,
+        text: String,
+        #[serde(default)]
+        model: Option<String>,
+    },
+    /// How feedback and usage counts are set, and what the app tells of them.
+    /// For apps.
+    Telemetry(crate::telemetry::Ask),
     AppSession {},
     ProjectWatch {
         project: String,
@@ -3216,7 +3228,7 @@ pub struct Guide {
 
 /// Tools an app calls by name and an agent has no use for: served like the
 /// others, and left out of `tools/list`.
-pub const FOR_APPS: &[&str] = &["render_pcm_window", "audio_prewarm", "effect_allow", "project_watch", "project_unwatch", "timeline_diff"];
+pub const FOR_APPS: &[&str] = &["render_pcm_window", "audio_prewarm", "effect_allow", "project_watch", "project_unwatch", "timeline_diff", "telemetry"];
 
 /// MCP tool names, one per [`Request`] variant. Those in `tools/list`, which
 /// are all but [`FOR_APPS`], are listed in this order.
@@ -3266,6 +3278,8 @@ pub const TOOLS: &[&str] = &[
     "project_unwatch",
     "timeline_diff",
     "guide",
+    "feedback",
+    "telemetry",
 ];
 
 // ------------------------------------------------------------------ results

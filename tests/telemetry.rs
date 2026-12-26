@@ -1,0 +1,405 @@
+//! Feedback and usage counts against a server of the test's own: what is sent
+//! is what is documented, a no is a no, and nothing of it is in the way.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use tomada::telemetry::{command, Setup, Telemetry};
+use tomada::Workspace;
+
+const DAY: i64 = 86_400_000;
+/// Monday, 4 January 2027, at noon.
+const MONDAY: i64 = 1_799_064_000_000;
+
+/// How a server answers.
+#[derive(Clone, Copy, PartialEq)]
+enum As {
+    Fine,
+    Status(u16),
+    Nonsense,
+    Silent,
+}
+
+struct Server {
+    url: String,
+    opened: Arc<AtomicUsize>,
+    got: Arc<Mutex<Vec<(String, Value)>>>,
+    how: Arc<Mutex<As>>,
+}
+
+impl Server {
+    fn new() -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let out = Server { url: format!("http://{}/t", listener.local_addr().unwrap()), opened: Arc::default(), got: Arc::default(), how: Arc::new(Mutex::new(As::Fine)) };
+        let (opened, got, how) = (out.opened.clone(), out.got.clone(), out.how.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                opened.fetch_add(1, Ordering::SeqCst);
+                let (got, how) = (got.clone(), *how.lock().unwrap());
+                std::thread::spawn(move || answer(stream, how, &got));
+            }
+        });
+        out
+    }
+
+    fn is(&self, how: As) {
+        *self.how.lock().unwrap() = how;
+    }
+
+    fn opened(&self) -> usize {
+        self.opened.load(Ordering::SeqCst)
+    }
+
+    fn got(&self, to: &str) -> Vec<Value> {
+        self.got.lock().unwrap().iter().filter(|(path, _)| path == to).map(|(_, v)| v.clone()).collect()
+    }
+}
+
+fn answer(mut stream: TcpStream, how: As, got: &Mutex<Vec<(String, Value)>>) {
+    let mut from = BufReader::new(stream.try_clone().unwrap());
+    let (mut head, mut long) = (Vec::new(), 0);
+    loop {
+        let mut line = String::new();
+        if from.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+            break;
+        }
+        let line = line.trim().to_lowercase();
+        long = line.strip_prefix("content-length:").map_or(long, |n| n.trim().parse().unwrap());
+        head.push(line);
+    }
+    let mut body = vec![0; long];
+    if from.read_exact(&mut body).is_err() || head.is_empty() {
+        return;
+    }
+    let path = head[0].split(' ').nth(1).unwrap().to_string();
+    // Nothing of the computer is in what goes round it.
+    let headers: Vec<&str> = head[1..].iter().map(|l| l.split(':').next().unwrap()).collect();
+    assert!(headers.iter().all(|h| ["host", "user-agent", "accept", "accept-encoding", "content-type", "content-length", "connection"].contains(h)), "{head:?}");
+    assert!(head.iter().any(|l| l == "user-agent: tomada"), "{head:?}");
+    match how {
+        As::Fine => {
+            got.lock().unwrap().push((path, serde_json::from_slice(&body).unwrap()));
+            let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+        }
+        As::Status(n) => drop(stream.write_all(format!("HTTP/1.1 {n} No\r\nlocation: http://127.0.0.1:1/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").as_bytes())),
+        As::Nonsense => drop(stream.write_all(&[0xff; 4096])),
+        As::Silent => std::thread::sleep(Duration::from_secs(30)),
+    }
+}
+
+/// A computer with Tomada on it, on a day the test chooses.
+struct Computer {
+    dir: PathBuf,
+    clock: Arc<AtomicI64>,
+    setup: Setup,
+}
+
+impl Drop for Computer {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Computer {
+    fn new(name: &str, server: &Server) -> Computer {
+        let dir = std::env::temp_dir().join(format!("tomada-telemetry-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("films")).unwrap();
+        let clock = Arc::new(AtomicI64::new(MONDAY));
+        let now = clock.clone();
+        let setup = Setup { home: Some(dir.join("home")), version: Some("0.9.0".into()), installed: "app".into(), url: server.url.clone(), off: false, now: Arc::new(move || now.load(Ordering::SeqCst)), patience: Duration::from_millis(700) };
+        Computer { dir, clock, setup }
+    }
+
+    fn at(&self, days: i64) {
+        self.clock.store(MONDAY + days * DAY, Ordering::SeqCst);
+    }
+
+    /// An engine that a program starts.
+    fn session(&self, client: &str) -> Session {
+        let mut ws = Workspace::without_cache(self.dir.join("films")).unwrap();
+        ws.telemetry = Some(Telemetry::new(self.setup.clone()));
+        let mut out = Session { ws };
+        out.ask("initialize", json!({ "protocolVersion": "2025-06-18", "clientInfo": { "name": client, "version": "1" } }));
+        out
+    }
+
+    /// The notice was said on an earlier day.
+    fn knows(&self) {
+        self.at(-3);
+        self.session("claude-code").call("cache_status", json!({}));
+        self.at(0);
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        command(&self.setup, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+}
+
+struct Session {
+    ws: Workspace,
+}
+
+impl Session {
+    fn ask(&mut self, method: &str, params: Value) -> Value {
+        tomada::mcp::handle(&mut self.ws, &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })).unwrap()
+    }
+
+    /// The reply's texts, once nothing is on its way any more.
+    fn call(&mut self, tool: &str, args: Value) -> Vec<String> {
+        let out = self.ask("tools/call", json!({ "name": tool, "arguments": args }));
+        self.ws.telemetry.as_ref().unwrap().settled();
+        out["result"]["content"].as_array().unwrap().iter().map(|c| c["text"].as_str().unwrap().to_string()).collect()
+    }
+
+    fn says(&mut self, tool: &str, args: Value) -> Value {
+        serde_json::from_str(&self.call(tool, args)[0]).unwrap()
+    }
+}
+
+/// What the test's own computer is, where the example has another.
+fn here(mut example: Value) -> Value {
+    example["system"] = json!(std::env::consts::OS);
+    example["processor"] = json!(if cfg!(target_arch = "x86_64") { "x64" } else { "arm64" });
+    example
+}
+
+#[test]
+fn a_count_is_the_one_that_is_documented_and_there_is_one_a_day() {
+    let server = Server::new();
+    let mut c = Computer::new("count", &server);
+    c.knows();
+    let mut s = c.session("claude-code");
+    s.call("cache_status", json!({}));
+    let first = server.got("/t/usage");
+    assert_eq!(first.len(), 1);
+    assert_eq!((&first[0]["first_ever"], &first[0]["first_this_week"], &first[0]["first_this_month"], first[0].get("from")), (&json!(true), &json!(true), &json!(true), None));
+    // The same day, whoever asks, there is no other.
+    s.call("cache_status", json!({}));
+    c.session("codex").call("cache_status", json!({}));
+    assert_eq!(server.got("/t/usage").len(), 1);
+    // The app tells of its models; the next week, after an update, all of it is as in the documentation.
+    let mut app = c.session("tomada-desktop");
+    app.says("telemetry", json!({ "models": ["claude-opus-5-6", "acme-secret-7b"] }));
+    app.says("telemetry", json!({ "models": ["claude-opus-5-6"] }));
+    c.setup.version = Some("0.9.1".into());
+    c.at(7);
+    c.session("claude-code").call("cache_status", json!({}));
+    let mut expected = here(serde_json::from_str(include_str!("../src/telemetry/usage.json")).unwrap());
+    // Codex was there on the first day, after the count, and the app since; a model nobody knows is `other`.
+    (expected["programs"], expected["models"]) = (json!(["app", "claude-code", "codex"]), json!(["claude-opus-5-6", "other"]));
+    assert_eq!(server.got("/t/usage")[1], expected);
+    // What was sent is not sent again, and later that month it is the first of nothing.
+    c.at(8);
+    c.session("claude-code").call("cache_status", json!({}));
+    let last = server.got("/t/usage")[2].clone();
+    assert_eq!((&last["models"], &last["programs"], &last["first_this_week"], last.get("from")), (&json!([]), &json!(["claude-code"]), &json!(false), None));
+    // Everything sent is there to read.
+    let sent = std::fs::read_to_string(c.dir.join("home/telemetry/sent.jsonl")).unwrap();
+    let sent: Vec<Value> = sent.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(sent.iter().map(|l| l["message"].clone()).collect::<Vec<_>>(), server.got("/t/usage"));
+}
+
+#[test]
+fn feedback_is_what_is_documented_and_the_reply_shows_all_of_it() {
+    let server = Server::new();
+    let mut c = Computer::new("feedback", &server);
+    c.setup.version = Some("0.9.1".into());
+    c.knows();
+    let mut s = c.session("claude-code");
+    s.call("edit_undo", json!({ "project": "none.toma" }));
+    s.call("feedback", json!({ "kind": "idea", "text": "" }));
+    let example: Value = serde_json::from_str(include_str!("../src/telemetry/feedback.json")).unwrap();
+    let said = s.says("feedback", json!({ "kind": "bug", "text": example["text"], "model": "claude-opus-5-6" }));
+    let mut expected = here(example);
+    expected["errors"] = json!(["invalid_request", "invalid_request"]);
+    assert_eq!((&said["message"], &said["status"]), (&expected, &json!("sending")));
+    assert_eq!(server.got("/t/feedback"), [expected]);
+}
+
+#[test]
+fn nothing_goes_before_the_person_could_know() {
+    let server = Server::new();
+    let c = Computer::new("notice", &server);
+    let mut s = c.session("claude-code");
+    // Said once, beside the answer, which stays as it is.
+    let first = s.call("cache_status", json!({}));
+    assert!(first.len() == 2 && first[1].contains("telemetry off") && first[1].contains("docs/telemetry.md"), "{first:?}");
+    assert!(serde_json::from_str::<Value>(&first[0]).unwrap().is_object());
+    assert_eq!(s.call("cache_status", json!({})).len(), 1);
+    // Feedback waits, and says so.
+    assert_eq!(s.says("feedback", json!({ "kind": "idea", "text": "It works" }))["status"], "waits");
+    // The next engine a moment later sends nothing either.
+    c.clock.fetch_add(60_000, Ordering::SeqCst);
+    assert_eq!(c.session("codex").call("cache_status", json!({})).len(), 1);
+    assert_eq!(server.opened(), 0);
+    c.clock.fetch_add(10 * 60_000, Ordering::SeqCst);
+    // Nor does the one that said it, however long it runs.
+    s.call("cache_status", json!({}));
+    assert_eq!(server.opened(), 0);
+    c.session("codex").call("cache_status", json!({}));
+    assert_eq!((server.got("/t/usage").len(), server.got("/t/feedback").len()), (1, 1));
+
+    // In the app it is the app that says it.
+    let c = Computer::new("notice-app", &server);
+    let mut s = c.session("tomada-desktop");
+    assert_eq!(s.call("cache_status", json!({})).len(), 1);
+    assert_eq!(s.says("telemetry", json!({}))["notice_shown"], false);
+    c.at(1);
+    c.session("tomada-desktop").call("cache_status", json!({}));
+    assert_eq!(server.opened(), 2, "not shown, so nothing goes");
+    assert_eq!(c.session("tomada-desktop").says("telemetry", json!({ "notice_shown": true }))["notice_shown"], true);
+    c.at(2);
+    c.session("tomada-desktop").call("cache_status", json!({}));
+    assert_eq!(server.got("/t/usage").last().unwrap()["programs"], json!(["app"]));
+}
+
+#[test]
+fn every_no_is_one_and_no_connection_is_opened() {
+    let server = Server::new();
+    let use_it = |c: &Computer| {
+        for day in 0..3 {
+            c.at(day);
+            let mut s = c.session("claude-code");
+            s.call("cache_status", json!({}));
+            let said = s.says("feedback", json!({ "kind": "bug", "text": "It failed" }));
+            assert_eq!(said["status"], "not_sent", "{said}");
+        }
+    };
+    // By command, before and after the notice.
+    let c = Computer::new("off-first", &server);
+    c.run(&["off"]);
+    use_it(&c);
+    let c = Computer::new("off-later", &server);
+    c.knows();
+    c.run(&["off"]);
+    use_it(&c);
+    assert!(c.run(&["status"]).contains("usage counts: off\nagent feedback: off"));
+    // From the app.
+    let c = Computer::new("off-app", &server);
+    c.knows();
+    let said = c.session("tomada-desktop").says("telemetry", json!({ "usage": false, "feedback": false }));
+    assert_eq!((&said["usage"], &said["feedback"]), (&json!(false), &json!(false)));
+    use_it(&c);
+    // By the environment, and in a build no release made, whatever was chosen.
+    let mut c = Computer::new("off-env", &server);
+    c.knows();
+    c.setup.off = true;
+    use_it(&c);
+    assert_eq!(serde_json::from_str::<Value>(&c.run(&["status", "--json"])).unwrap()["forced_off"], "environment");
+    let mut c = Computer::new("off-dev", &server);
+    c.knows();
+    c.setup.version = None;
+    use_it(&c);
+    // A choice that cannot be read may have been a no.
+    let c = Computer::new("off-broken", &server);
+    c.knows();
+    std::fs::write(c.dir.join("home/telemetry/choice.json"), "{ \"usage\": fal").unwrap();
+    use_it(&c);
+    assert_eq!(server.opened(), 0);
+
+    // Each alone, and feedback that waited goes with its switch.
+    let c = Computer::new("off-one", &server);
+    let mut s = c.session("claude-code");
+    assert_eq!(s.says("feedback", json!({ "kind": "bug", "text": "It failed" }))["status"], "waits");
+    c.run(&["off", "feedback"]);
+    c.at(1);
+    c.session("claude-code").call("cache_status", json!({}));
+    assert_eq!((server.got("/t/usage").len(), server.got("/t/feedback").len(), server.opened()), (1, 0, 1));
+    c.run(&["on", "feedback"]);
+    c.run(&["off", "usage"]);
+    c.at(2);
+    let mut s = c.session("claude-code");
+    s.call("cache_status", json!({}));
+    assert_eq!(s.says("feedback", json!({ "kind": "idea", "text": "It works" }))["status"], "sending");
+    assert_eq!((server.got("/t/usage").len(), server.got("/t/feedback").len()), (1, 1));
+    // An engine without any of it, as every other test has.
+    assert!(Workspace::without_cache(c.dir.join("films")).unwrap().telemetry.is_none());
+}
+
+#[test]
+fn a_server_that_is_gone_slow_or_mad_is_in_nobodys_way() {
+    let server = Server::new();
+    for (n, how) in [As::Silent, As::Nonsense, As::Status(500), As::Status(302), As::Status(429)].into_iter().enumerate() {
+        server.is(how);
+        let c = Computer::new(&format!("bad{n}"), &server);
+        c.knows();
+        let mut s = c.session("claude-code");
+        let began = Instant::now();
+        // The answers come at once, and the work goes on.
+        for (tool, args) in [("feedback", json!({ "kind": "bug", "text": "It failed" })), ("project_create", json!({ "project": "a.toma", "width": 64, "height": 64 })), ("cache_status", json!({}))] {
+            assert_eq!(s.ask("tools/call", json!({ "name": tool, "arguments": args }))["result"]["isError"], false);
+        }
+        assert!(began.elapsed() < Duration::from_millis(400), "{:?}", began.elapsed());
+        s.ws.telemetry.as_ref().unwrap().settled();
+        assert!(server.got("/t/usage").is_empty() && server.got("/t/feedback").is_empty());
+        // Both are kept for another time.
+        if n == 0 {
+            server.is(As::Fine);
+            c.at(1);
+            c.session("claude-code").call("cache_status", json!({}));
+            assert_eq!((server.got("/t/usage").len(), server.got("/t/feedback").len()), (1, 1));
+            assert_eq!(server.got("/t/usage")[0]["first_ever"], true);
+            server.got.lock().unwrap().clear();
+        }
+    }
+    // One that says it is wrong is not asked again; one that waits too long is let go.
+    server.is(As::Status(400));
+    let c = Computer::new("refused", &server);
+    c.knows();
+    c.session("claude-code").call("feedback", json!({ "kind": "bug", "text": "It failed" }));
+    assert_eq!(std::fs::read_dir(c.dir.join("home/telemetry/waiting")).unwrap().count(), 0);
+    server.is(As::Status(503));
+    c.session("claude-code").call("feedback", json!({ "kind": "bug", "text": "It failed" }));
+    server.is(As::Fine);
+    c.at(9);
+    c.session("claude-code").call("cache_status", json!({}));
+    assert!(server.got("/t/feedback").is_empty());
+    // No server at all.
+    let mut c = Computer::new("gone", &server);
+    c.setup.url = "http://127.0.0.1:1/t".into();
+    c.knows();
+    c.session("claude-code").call("cache_status", json!({}));
+}
+
+#[test]
+fn a_day_has_twenty_and_names_stay_here() {
+    let server = Server::new();
+    let c = Computer::new("many", &server);
+    c.knows();
+    let mut s = c.session("Acme Studio Agent for Jane");
+    s.call("project_create", json!({ "project": "Hochzeit Mustermann.toma", "width": 64, "height": 64 }));
+    let text = r#"In "Hochzeit Mustermann" at C:\Users\Jane Doe\Hochzeit Mustermann.toma, mustermann's clip `bride_1` from jane@example.com failed: invalid_op"#;
+    let said = s.says("feedback", json!({ "kind": "problem", "text": text, "model": "acme-7b" }));
+    assert_eq!(said["message"]["text"], "In \"[name]\" at [path], [name]'s clip `[name]` from [address] failed: invalid_op");
+    assert_eq!((&said["message"]["program"], &said["message"]["model"]), (&json!("other"), &json!("other")));
+    for _ in 1..20 {
+        assert_ne!(s.says("feedback", json!({ "kind": "bug", "text": "It failed" }))["status"], "not_sent");
+    }
+    let said = s.says("feedback", json!({ "kind": "bug", "text": "It failed" }));
+    assert!(said["status"] == "not_sent" && said["why"].as_str().unwrap().contains("today"), "{said}");
+    assert_eq!(server.got("/t/feedback").len(), 20);
+    c.at(1);
+    assert_ne!(c.session("claude-code").says("feedback", json!({ "kind": "bug", "text": "It failed" }))["status"], "not_sent");
+    // Too long is said, not cut.
+    let long = s.call("feedback", json!({ "kind": "bug", "text": "a ".repeat(1001) }));
+    assert!(long[0].contains("1 to 2000 characters"), "{long:?}");
+}
+
+#[test]
+fn two_engines_at_once_send_one_count() {
+    let server = Server::new();
+    let c = Computer::new("two", &server);
+    c.knows();
+    std::thread::scope(|all| {
+        for _ in 0..6 {
+            all.spawn(|| c.session("claude-code").call("cache_status", json!({})));
+        }
+    });
+    assert_eq!(server.got("/t/usage").len(), 1);
+}

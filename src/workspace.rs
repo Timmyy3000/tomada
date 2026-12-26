@@ -1079,6 +1079,8 @@ pub struct Workspace {
     decoder: Option<(String, bool)>,
     /// Who the revisions this workspace commits are recorded as made by.
     author: Option<String>,
+    /// Only where the program gave one: see [`crate::telemetry`].
+    pub telemetry: Option<crate::telemetry::Telemetry>,
     /// The projects this workspace watches for commits by anyone.
     watches: Watches,
     /// The job the current call runs under.
@@ -2172,7 +2174,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3172,6 +3174,9 @@ impl Workspace {
     /// the history and changes no state or hash.
     pub fn set_author(&mut self, author: Option<&str>) {
         self.author = author.map(str::to_string);
+        if let Some(t) = &mut self.telemetry {
+            t.called_by(author);
+        }
     }
 
     /// Run the calls that follow under `job`, which another thread can
@@ -6795,6 +6800,14 @@ impl Workspace {
             Request::RenderVerify { project, revision, start, end } => out(self.render_verify(&project, revision, start, end)?),
             Request::CacheStatus {} => out(self.cache_status()),
             Request::Guide { topic } => out(crate::guide::read(topic.as_deref())?),
+            Request::Feedback { kind, text, model } => match &mut self.telemetry {
+                Some(t) => t.feedback(kind, &text, model.as_deref()),
+                None => Ok(serde_json::json!({ "status": "not_sent", "why": "feedback is off here. Go on with your work" })),
+            },
+            Request::Telemetry(ask) => match &mut self.telemetry {
+                Some(t) => t.ask(&ask),
+                None => Err(Error::new(Code::Unsupported, "this engine has no feedback and no usage counts")),
+            },
             Request::AppSession {} => out(self.app_session()),
             Request::ProjectWatch { project, branch } => out(self.project_watch(&project, branch.as_deref())?),
             Request::ProjectUnwatch { project } => out(self.project_unwatch(&project)?),
