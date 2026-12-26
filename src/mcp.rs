@@ -46,11 +46,22 @@ fn op_summary(ops: &Value) -> String {
     let line = |v: &Value| {
         let name = v["properties"]["op"]["const"].as_str().unwrap_or("?").to_string();
         let required: Vec<&str> = v["required"].as_array().map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-        let fields: Vec<String> = v["properties"].as_object().map(|p| p.keys().filter(|k| *k != "op").map(|k| if required.contains(&k.as_str()) { k.clone() } else { format!("{k}?") }).collect()).unwrap_or_default();
+        let mut fields: Vec<String> = v["properties"].as_object().map(|p| p.keys().filter(|k| *k != "op").map(|k| if required.contains(&k.as_str()) { k.clone() } else { format!("{k}?") }).collect()).unwrap_or_default();
+        // What several have in common is written out once.
+        for (called, all) in SHARED {
+            if all.split(',').all(|f| fields.iter().any(|g| g == f)) {
+                fields.retain(|g| !all.split(',').any(|f| f == g));
+                fields.insert(0, called.into());
+            }
+        }
         format!("{name}({})", fields.join(","))
     };
-    variants.iter().map(line).collect::<Vec<_>>().join(";")
+    let shared = SHARED.map(|(called, all)| format!("{called} = {all}")).join("; ");
+    format!("{shared}. {}", variants.iter().map(line).collect::<Vec<_>>().join(";"))
 }
+
+/// Fields that several operations have, by the name they go by in [`op_summary`].
+const SHARED: [(&str, &str); 2] = [("KEY", "clip?,effect?,layer?,param?,property"), ("TEXT", "align?,color?,direction?,fallback?,number?,opacity?,ranges?,tracking_px?,word_times?")];
 
 /// What an agent is told of each tool, in as few words as fresh agents were found to need: it is
 /// read into the context of every one of them. The words are in `tools.json`, one operation a
@@ -507,6 +518,13 @@ mod tests {
                 for op in t["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap() {
                     let name = op["properties"]["op"]["const"].as_str().unwrap();
                     assert!(description.contains(&format!("{name}(")), "{name} is named in edit_apply's description");
+                    // With all its fields, those written out once put back.
+                    let (_, rest) = description.split_once(&format!("{name}(")).unwrap();
+                    let mut told = rest.split_once(')').unwrap().0.to_string();
+                    SHARED.iter().for_each(|(called, all)| told = told.replace(called, all));
+                    let told: std::collections::BTreeSet<&str> = told.split(',').map(|f| f.trim_end_matches('?')).filter(|f| !f.is_empty()).collect();
+                    let fields: std::collections::BTreeSet<&str> = op["properties"].as_object().unwrap().keys().map(String::as_str).filter(|k| *k != "op").collect();
+                    assert_eq!(told, fields, "{name}");
                 }
             } else {
                 assert!(schema <= 5_000, "{name}'s schema is {schema} bytes");
