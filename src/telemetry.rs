@@ -34,8 +34,6 @@ const MOST_A_DAY: u32 = 10;
 pub const LONGEST: usize = 1000;
 /// Days until what could not be sent is deleted.
 const KEPT: i64 = 7;
-/// How much of what an agent hands to one call is looked through for names.
-const HEARD: usize = 50_000;
 /// Error codes that go with a feedback.
 const CODES: usize = 5;
 /// The size a file of ours may have. More, and it is none.
@@ -109,10 +107,12 @@ impl Setup {
 
     /// Every folder where a choice counts, this engine's own first.
     fn folders(&self) -> Vec<PathBuf> {
-        let mut out: Vec<PathBuf> = self.folder().into_iter().collect();
-        for dir in self.also.iter().map(|h| h.join("telemetry")) {
-            if !out.contains(&dir) {
-                out.push(dir);
+        let mut out: Vec<PathBuf> = Vec::new();
+        let mut real = BTreeSet::new();
+        for home in self.home.iter().chain(&self.also) {
+            // The same folder can have two names.
+            if real.insert(std::fs::canonicalize(home).unwrap_or_else(|_| home.clone())) {
+                out.push(home.join("telemetry"));
             }
         }
         out
@@ -440,7 +440,7 @@ pub struct Telemetry {
     /// Nothing more to say or find out about the notice.
     said: bool,
     errors: VecDeque<Code>,
-    /// Names the calls spoke of, of projects, files and what is in the film.
+    /// Names of the projects and folders the calls spoke of.
     names: Names,
     sending: Arc<Mutex<Sending>>,
 }
@@ -485,9 +485,8 @@ impl Telemetry {
         }
         for name in ["project", "path", "output"].iter().filter_map(|k| args.get(k)?.as_str()).filter(|n| n.len() < 1000) {
             let whole = Path::new(name).with_extension("");
-            whole.iter().for_each(|part| self.names.called(&part.to_string_lossy()));
+            whole.iter().for_each(|part| self.names.heard(&part.to_string_lossy()));
         }
-        self.names.heard(args, &mut HEARD.clone());
     }
 
     /// After each call. Gives the notice when it is to be said with this reply.
@@ -677,11 +676,6 @@ pub fn answer(setup: &Setup, ask: &Ask) -> Result<Value> {
         let new = Choice { usage: ask.usage.unwrap_or(was.usage), feedback: ask.feedback.unwrap_or(was.feedback) };
         if ask.usage.is_some() || ask.feedback.is_some() {
             files.put("choice.json", &new).map_err(failed)?;
-            // Where engines look that agents start; not of a build that sends nothing anyway.
-            for other in setup.folders().iter().skip(1).filter(|_| setup.version.is_some()) {
-                let there = Files::open(other, Duration::from_secs(2)).and_then(|f| f.put("choice.json", &new));
-                there.map_err(failed)?;
-            }
         }
         let mut kept = kept(&dir);
         let before = kept.clone();
@@ -700,6 +694,18 @@ pub fn answer(setup: &Setup, ask: &Ask) -> Result<Value> {
         }
         if kept != before {
             files.keep(&kept).map_err(failed)?;
+        }
+        drop(files);
+        // Where engines look that agents start; not of a build that sends nothing anyway.
+        // Last, so that one that cannot be written is told and holds up nothing.
+        for other in setup.folders().iter().skip(1).filter(|_| setup.version.is_some() && (ask.usage.is_some() || ask.feedback.is_some())) {
+            let there = Files::open(other, Duration::from_secs(2)).and_then(|f| {
+                if !new.feedback {
+                    f.drop_waiting();
+                }
+                f.put("choice.json", &new)
+            });
+            there.map_err(|e| Error::new(Code::Io, format!("the choice is kept in {}, but not in {}, where an agent's engine may look: {e}", dir.display(), other.display())))?;
         }
     }
     let (choice, kept) = (setup.choice(), kept(&dir));

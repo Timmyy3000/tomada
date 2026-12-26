@@ -232,7 +232,9 @@ export async function setup(args) {
  * somebody reads it: not to an agent that runs this, nor into a file. An engine from before 0.9.0 sends nothing.
  */
 function notice(to) {
-  if (!to.isTTY || !existsSync(place())) return;
+  // Some agents run a program in a terminal of their own.
+  const agent = ["CLAUDECODE", "CODEX_SANDBOX", "CODEX_THREAD_ID", "CURSOR_AGENT", "GEMINI_CLI", "AI_AGENT"].some((name) => process.env[name]);
+  if (!to.isTTY || agent || !existsSync(place())) return;
   const ask = (...args) => spawnSync(place(), ["telemetry", ...args], { cwd: home(), encoding: "utf8", timeout: 10000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
   let now;
   try {
@@ -243,7 +245,7 @@ function notice(to) {
   if (now.notice_shown !== false || now.forced_off || (!now.usage && !now.feedback)) return;
   to.write(`\nTomada sends anonymous usage counts, at most once a day: its version, your system, which agent program used it.
 And your agent can report problems with Tomada in a short text. It is cleaned of names and paths, but it is free text.
-To turn it off: ${place().includes(" ") ? `"${place()}"` : place()} telemetry off
+To turn it off${process.platform === "win32" ? ", in PowerShell" : ""}: ${process.platform === "win32" ? "& " : ""}"${place()}" telemetry off
 Everything that is sent: https://github.com/Timmyy3000/tomada/blob/main/docs/telemetry.md\n`);
   ask("notice-shown");
 }

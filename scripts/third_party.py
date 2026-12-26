@@ -8,6 +8,10 @@ Every library that is built into the engine for that system, with the license fi
 import json, pathlib, subprocess, sys
 
 
+# Run in the engine's folder.
+ROOT = pathlib.Path(".")
+
+
 def cargo(*args):
     return subprocess.run(["cargo", *args, "--locked"], check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout
 
@@ -27,10 +31,13 @@ def main():
         if not texts:
             bare.append(title)
         out.append("\n\n".join([title, *(f.read_text(encoding="utf-8", errors="replace").strip() for f in texts)]))
+    # Not a library: words the engine has in it.
+    out.append((ROOT / "src/telemetry/words-license.txt").read_text(encoding="utf-8").strip() if (ROOT / "src/telemetry/words-license.txt").is_file() else "")
+    out = [o for o in out if o]
     if len(out) < 20:
         sys.exit("error: hardly any libraries were found")
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
-    print("The engine of Tomada holds these libraries, each under its own license.\n")
+    print("The engine of Tomada holds these libraries and a list of words, each under its own license.\n")
     print(("\n\n" + "=" * 80 + "\n\n").join(out))
     print(f"{len(out)} libraries, {len(bare)} of them without a license file of their own", *bare, sep="\n  ", file=sys.stderr)
 

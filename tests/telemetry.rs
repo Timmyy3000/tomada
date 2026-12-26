@@ -386,9 +386,12 @@ fn a_day_has_ten_and_names_stay_here() {
     s.call("edit_apply", json!({ "project": "Hochzeit Mustermann.toma", "expected_revision": 0, "ops": [{ "op": "add_text", "id": "x", "text": "gelato", "font": "DM Sans", "size_px": 9, "x": 1, "y": 9 }] }));
     let text = r#"In "Hochzeit Mustermann" at C:\Users\Jane Doe\Hochzeit Mustermann.toma, mustermann's clip `bride_1` from jane@example.com with gelato failed: invalid_op"#;
     let said = s.says("feedback", json!({ "kind": "problem", "text": text, "model": "acme-7b" }));
-    assert_eq!(said["message"]["text"], "In \"[name]\" at [path], [name]'s clip `[name]` from [address] with [name] failed: invalid_op");
+    // What a report says about Tomada stays as it was written, whatever was called before.
+    let plain = "Waveform peaks flicker while scrubbing. Docs mention spring easing but omit stiffness and damping.";
+    assert_eq!(s.says("feedback", json!({ "kind": "bug", "text": plain }))["message"]["text"], plain);
+    assert_eq!(said["message"]["text"], "In \"[name]\" at [path], [name]'s clip `bride_1` from [address] with [name] failed: invalid_op");
     assert_eq!((&said["message"]["program"], &said["message"]["model"]), (&json!("other"), &json!("other")));
-    for _ in 1..10 {
+    for _ in 2..10 {
         assert_ne!(s.says("feedback", json!({ "kind": "bug", "text": "It failed" }))["status"], "not_sent");
     }
     let said = s.says("feedback", json!({ "kind": "bug", "text": "It failed" }));
@@ -452,6 +455,16 @@ fn a_no_counts_wherever_the_engine_looks() {
     command(&terminal, &["off".into(), "usage".into()]).unwrap();
     agent.session("claude-code").call("cache_status", json!({}));
     assert_eq!(server.opened(), 0);
+    // The same folder under another name is one folder.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(agent.dir.join("home"), agent.dir.join("link")).unwrap();
+        let mut twice = agent.setup.clone();
+        twice.also = vec![agent.dir.join("link")];
+        let began = Instant::now();
+        command(&twice, &["off".into()]).unwrap();
+        assert!(began.elapsed() < Duration::from_secs(1));
+    }
     // And the other way round: a no in any of them is one.
     let mut both = agent.setup.clone();
     both.also = vec![agent.dir.join("third")];

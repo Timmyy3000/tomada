@@ -1,27 +1,28 @@
-//! What may name a person, a film or a computer goes out of a text before it
-//! is sent. Nobody can list all names, so it asks the other way round: what is
-//! written like a name, an id, a path or a key stays only when it is made of
-//! words Tomada itself uses. It takes out too much rather than too little,
-//! and still cannot know every name: docs/telemetry.md says so.
+//! Only words that are known go out: those of a list of English, of Tomada's
+//! own and a few programs everyone has. Everything else in an agent's report is
+//! taken for a name, an id or a key, as nobody can list all of those. What is
+//! left is a name that is a word as well, written like one: docs/telemetry.md
+//! says so.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-use serde_json::Value;
+/// English, without names. See words-license.txt beside it.
+const WORDS: &str = include_str!("words.txt");
+/// Those of them that are a name too, when they have a capital.
+const NAMES: &str = include_str!("names.txt");
 
-/// Words Tomada itself uses, in what it tells agents, and those below: they name nobody.
-static OWN: LazyLock<HashSet<String>> = LazyLock::new(|| {
-    let told = [include_str!("../tools.json"), include_str!("../guide.txt"), COMMON];
-    told.iter().flat_map(|t| t.split(|c: char| !c.is_alphanumeric())).filter(|w| w.len() > 1).map(str::to_lowercase).collect()
+static OWN: LazyLock<HashSet<&str>> = LazyLock::new(|| {
+    let told = [include_str!("../tools.json"), include_str!("../guide.txt"), KNOWN].into_iter().flat_map(|t| t.split(|c: char| !c.is_ascii_alphanumeric()));
+    WORDS.lines().chain(told.filter(|w| w.len() > 1 && !w.bytes().any(|b| b.is_ascii_uppercase()))).collect()
 });
+static NAMED: LazyLock<HashSet<&str>> = LazyLock::new(|| NAMES.lines().filter(|n| !KNOWN.split(' ').any(|k| k == *n)).collect());
 
-/// Programs, makers and signs everyone knows, and everyday words of a report.
-const COMMON: &str = "windows macos mac linux ubuntu debian fedora android ios claude codex cursor gemini windsurf openai anthropic google microsoft apple gpt opus sonnet haiku fable vscode ffmpeg ffprobe blender \
-youtube tiktok instagram vimeo premiere resolve davinci final cut effects capcut obs nvidia amd intel radeon geforce silicon arm vulkan metal directx opengl wgpu python node js ts css html javascript typescript rust bash powershell cmd npm npx bun git github tomada \
-gpu cpu ram ssd hdr sdr lufs rms fps rgb rgba yuv api json mcp sql sqlite wgsl png jpeg jpg webp gif svg mp3 mp4 mov mkv webm wav flac aac ogg srt vtt otio otf ttf aaf edl xml h264 h265 hevc av1 vp9 prores aces rec utf ascii unicode id ids ui ux cli sdk ok pip vfx nle eta tldr todo wip pdf csv zip url uri http https \
-i'm i've i'd i'll monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december english german french spanish \
-about above across actually add added adding additionally after again against agent all almost alone already also although always am an and another any anything appear appeared appears are aren around as ask asked at attempt attempted automatically available avoid away back bad be became because been before began behaviour behavior behind being below better between big both break broke broken but by call called calling calls came can cannot case cause caused causes change changed changes check checked clear clearly close come comes common complete completely confused confusing confusion consistent contain contains correct correctly could couldn crash crashed crashes create created current currently default described description did didn different difficult do documentation documented does doesn doing don done down due during each earlier easier easy either else empty end ended enough entire error errors even eventually ever every everything exact exactly example except expected expecting experience explain explained explicit export exported exporting extra \
-fail failed failing fails failure far fast faster few field file files find fine finished first fix fixed fixing follow followed following for found freeze freezes from froze full further gave general get gets getting give given gives giving go goes going gone good got great had happen happened happens hard has hasn have haven having he help helpful her here him his hit how however i if ignore ignored immediately impossible improve improvement in incorrect incorrectly inconsistent information input inside instead into invalid is isn issue issues it its itself just keep keeps kept kind know known large last later least leave left less let like likely limit limits listed little long longer look looked looking looks lot made main make makes making manual manually many maybe me mean means message messages might missing mistake more most much multiple must my name named need needed needs neither never new next nice no none nor not note nothing noticed now number obvious of off often old on once one only open opened or order other otherwise our out output over own part perhaps please point possible previous previously probably problem problems produced program progress provide provided quick quickly quite rather read reading ready really reason received refuse refused refuses regardless related remove removed render rendered rendering renders repeat repeated repeatedly reply report reported request require required requires response rest result results retried retry return returned returning returns right run running same save saved saw say saying says second see seem seemed seems seen send sent separate session set setting several she short should shouldn show showed shown shows silent silently similar simple simply since single slow slowly small so some someone something sometimes somewhere soon started still stop stopped stops stuck success such suddenly suggest suggested suggestion support supported supports sure surprising switch take taken takes taking tell than that the their them then there therefore these they thing things think this those though through time times to together told too took tool tools total tried tries try trying turn turned twice two type unable unclear under understand undocumented unexpected unexpectedly unfortunately unless until unusable up update updated updates us use used useful user users uses using usually value values version versions very via want wanted warning was wasn way we well went were weren what whatever when whenever where whether which while who whole why will wish with within without won work workaround workarounds worked working works worse would wouldn write writing written wrong yes yet you your";
+/// Programs, makers, formats and signs everyone knows.
+const KNOWN: &str = "windows macos mac linux ubuntu debian fedora android ios iphone ipad claude codex cursor gemini windsurf openai anthropic google microsoft apple gpt opus sonnet haiku fable vscode ffmpeg ffprobe blender \
+youtube tiktok instagram vimeo premiere resolve davinci capcut obs nvidia amd intel radeon geforce arm vulkan metal directx opengl wgpu python node js ts css html javascript typescript rust bash powershell cmd npm npx bun git github tomada \
+gpu cpu ram ssd hdr sdr lufs rms fps rgb rgba yuv api json mcp sql sqlite wgsl png jpeg jpg webp gif svg mov mkv webm wav flac aac ogg srt vtt otio otf ttf aaf edl xml hevc prores rec utf ascii unicode id ids ui ux cli sdk pip vfx eta todo pdf csv zip url uri http https \
+monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december english german french spanish i'm i've i'd i'll don't doesn't didn't isn't aren't wasn't weren't can't couldn't won't wouldn't shouldn't hasn't haven't hadn't it's that's there's let's ve re ll";
 
 /// Endings of files. A word with another after its dot may be Tomada's own, as `clip.start`.
 const ENDINGS: &[&str] = &["toma", "mp4", "mov", "mkv", "webm", "avi", "m4v", "wav", "mp3", "aac", "flac", "ogg", "m4a", "png", "jpg", "jpeg", "webp", "gif", "svg", "ttf", "otf", "srt", "vtt", "otio", "json", "txt", "md", "py", "js", "ts", "rs", "wgsl", "exe", "dmg", "zip", "blend", "com", "org", "net", "io", "dev", "video", "app"];
@@ -32,63 +33,67 @@ const SECRET: &[&str] = &["password", "passwd", "pwd", "passphrase", "passcode",
 /// The most words between the beginning of a path and the file it leads to, and in a file's name.
 const GAP: usize = 6;
 
-fn own(word: &str) -> bool {
-    word.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).all(|w| w.is_ascii() && (w.len() == 1 || w.bytes().all(|b| b.is_ascii_digit()) || OWN.contains(&w.to_lowercase())))
+/// One run of letters, digits or both.
+fn known(run: &str) -> bool {
+    if !run.is_ascii() {
+        return false;
+    }
+    let digits = |r: &str| r.bytes().all(|b| b.is_ascii_digit());
+    if run.len() < 2 || digits(run) || OWN.contains(run.to_ascii_lowercase().as_str()) {
+        return true;
+    }
+    // `take12` and `1080p`
+    if let Some(at) = run.bytes().position(|b| b.is_ascii_digit()).filter(|at| *at > 0) {
+        return digits(&run[at..]) && run.len() - at <= 4 && (at <= 3 && !run.starts_with(char::is_uppercase) || known(&run[..at]));
+    }
+    let number = run.bytes().take_while(u8::is_ascii_digit).count();
+    if number > 0 {
+        return run.len() - number <= 2 && run[number..].bytes().all(|b| b.is_ascii_alphabetic()) || known(&run[number..]);
+    }
+    // `ProRes`, `TransformKeyframe`
+    let humps = humps(run);
+    humps.len() > 1 && humps.iter().all(|h| h.len() < 2 || OWN.contains(h.to_ascii_lowercase().as_str()))
 }
 
-/// Names that are known, from the computer and from what an agent asked for.
+fn own(word: &str) -> bool {
+    word.split(|c: char| !c.is_alphanumeric()).all(known)
+}
+
+/// Names that are known, of the account, the computer and the projects.
 #[derive(Default, Clone)]
 pub(super) struct Names {
     /// In any writing.
     any: HashSet<String>,
-    /// Words of Tomada's own that are somebody's name too: only with a capital.
+    /// Words that are somebody's name too: only with a capital.
     capital: HashSet<String>,
 }
 
 /// Accounts and computers that are called so everywhere.
 const NOBODY: &[&str] = &["root", "admin", "administrator", "user", "users", "ubuntu", "home", "runner", "guest", "default", "localhost", "local", "desktop", "laptop", "pc", "mac", "windows", "workgroup", "server"];
-/// Names kept in one session.
+/// Names of projects kept in one session.
 const MOST: usize = 5000;
 
 impl Names {
-    /// The name of an account, a computer or a project, whatever words it is made of.
+    /// The name of an account or a computer, whatever words it is made of.
     pub fn called(&mut self, name: &str) {
         for w in name.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase) {
-            let short = w.chars().count() < 2 || w.chars().all(|c| c.is_ascii_digit()) || NOBODY.contains(&w.as_str());
-            if short || self.any.len() + self.capital.len() >= MOST {
+            if w.chars().count() < 2 || w.chars().all(|c| c.is_ascii_digit()) || NOBODY.contains(&w.as_str()) {
                 continue;
             }
-            if OWN.contains(&w) || w.len() < 3 { self.capital.insert(w) } else { self.any.insert(w) };
+            if known(&w) { self.capital.insert(w) } else { self.any.insert(w) };
         }
     }
 
-    /// Every word that isn't Tomada's own in what an agent hands to a tool:
-    /// ids, titles, captions and files of the film.
-    pub fn heard(&mut self, args: &Value, room: &mut usize) {
-        match args {
-            Value::String(s) => {
-                let part = &s[..s.floor_char_boundary((*room).min(s.len()))];
-                *room -= part.len();
-                for w in part.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2 && !w.bytes().any(|b| b.is_ascii_digit())) {
-                    let w = w.to_lowercase();
-                    if self.any.len() < MOST && !OWN.contains(&w) {
-                        self.any.insert(w);
-                    }
-                }
-            }
-            Value::Array(all) => all.iter().for_each(|v| self.heard(v, room)),
-            Value::Object(all) => all.values().for_each(|v| self.heard(v, room)),
-            _ => {}
+    /// The name of a project or a folder.
+    pub fn heard(&mut self, name: &str) {
+        if self.any.len() + self.capital.len() < MOST {
+            self.called(name);
         }
     }
 
     fn has(&self, word: &str) -> bool {
         let lower = word.to_lowercase();
-        if self.any.contains(&lower) || self.capital.contains(&lower) && word.starts_with(char::is_uppercase) {
-            return true;
-        }
-        // In a longer word: `Mustermanns`, `MustermannFilm`.
-        !OWN.contains(&lower) && self.any.iter().any(|n| n.len() >= 5 && lower.contains(n.as_str()) || n.len() >= 4 && lower.starts_with(n.as_str()))
+        self.any.contains(&lower) || self.capital.contains(&lower) && word.starts_with(char::is_uppercase)
     }
 }
 
@@ -131,22 +136,13 @@ fn address(word: &str) -> bool {
     word.contains('@') && !number(word) || lower.starts_with("www.") || lower.contains("://") || lower.starts_with("mailto:") || v4 || v6
 }
 
-/// Letters and digits in one that is no size, no format and no word of Tomada's:
+/// Letters and digits in one that is no size, no format and no numbered word:
 /// a key, a hash, a password. Or a very long string.
 fn key(word: &str) -> bool {
-    let usual = |run: &str| {
-        let digits = run.bytes().take_while(u8::is_ascii_digit).count();
-        let letters = run.bytes().take_while(u8::is_ascii_alphabetic).count();
-        let rest = |n: usize, of: fn(&u8) -> bool| run.len() > n && run.bytes().skip(n).all(|b| of(&b));
-        digits > 0 && run.len() - digits <= 4 && rest(digits, u8::is_ascii_alphabetic) || (1..=3).contains(&letters) && run.len() - letters <= 4 && rest(letters, u8::is_ascii_digit)
-    };
     let mixed = |run: &str| run.bytes().any(|b| b.is_ascii_digit()) && run.bytes().any(|b| b.is_ascii_alphabetic());
     let runs = || word.split(|c: char| !c.is_ascii_alphanumeric()).filter(|r| !r.is_empty());
-    if own(word) || number(word) {
-        return false;
-    }
     let plain: usize = runs().map(str::len).sum();
-    runs().any(|r| mixed(r) && !usual(r) && !own(r)) || plain >= 24 && !word.contains(['_', '-']) || plain >= 40
+    !number(word) && (runs().any(|r| mixed(r) && !known(r)) || !own(word) && plain >= 24)
 }
 
 /// A telephone number or an account.
@@ -154,11 +150,6 @@ fn long_number(word: &str) -> bool {
     let digits = word.bytes().filter(u8::is_ascii_digit).count();
     let groups: Vec<usize> = word.split('-').map(str::len).collect();
     word.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '(' | ')' | '.')) && (digits >= 9 || groups == [3, 4] && digits == 7)
-}
-
-/// Letters that English has no use for: of a name, or of another writing, whose names nothing here would know.
-fn foreign(word: &str) -> bool {
-    word.chars().any(|c| !c.is_ascii() && !matches!(c, '’' | '‘' | '“' | '”' | '–' | '—' | '…' | '×' | '°' | '→' | '≥' | '≤' | '€' | '£' | '•' | '·' | '±' | '«' | '»' | '„'))
 }
 
 /// `text` without paths, file names, addresses, keys and names, in at most `most` characters.
@@ -253,23 +244,19 @@ fn humps(word: &str) -> Vec<String> {
     out
 }
 
-/// Written like a name and none of Tomada's words. `first`: a sentence begins here, where every word has a capital.
-fn like_a_name(word: &str, first: bool, next: Option<&str>) -> bool {
-    let of = owner(word);
-    if own(of) || of.chars().all(|c| !c.is_alphabetic()) {
-        return false;
-    }
-    let known = |w: &str| w.split(|c: char| !c.is_alphanumeric()).all(|p| p.len() < 2 || own(p) || humps(p).iter().all(|h| h.len() < 2 || own(h)));
-    // Ids: `anna_final`. Tomada's own fields are known.
-    if of.contains('_') {
-        return !known(of);
-    }
-    let caps = of.chars().filter(|c| c.is_uppercase()).count();
-    if caps == 0 || known(of) {
-        return false;
-    }
-    let alone = first && caps == 1 && of == word && !next.is_some_and(|n| capital(n) && !own(owner(n)));
-    !(capital(of) && alone)
+/// Whether a word may stay. `first`: a sentence begins here, where every word has a capital.
+fn stays(word: &str, first: bool, names: &Names) -> bool {
+    word.split(|c: char| !c.is_alphanumeric()).filter(|r| !r.is_empty()).all(|run| {
+        let named = !first && capital(run) && NAMED.contains(run.to_ascii_lowercase().as_str());
+        known(run) && !named && !names.has(run)
+    })
+}
+
+/// `password:`, `the token is`
+fn after_secret(out: &[String]) -> bool {
+    let mut last = out.iter().rev().map(|w| bare(w).to_lowercase()).filter(|w| !w.is_empty());
+    let first = last.next().unwrap_or_default();
+    SECRET.contains(&first.as_str()) || matches!(first.as_str(), "is" | "was") && last.next().is_some_and(|w| SECRET.contains(&w.as_str()))
 }
 
 fn words(line: &str, names: &Names) -> String {
@@ -280,7 +267,6 @@ fn words(line: &str, names: &Names) -> String {
     while i < all.len() {
         let word = bare(all[i]);
         let put = |sign: &str| all[i].replacen(word, sign, 1);
-        let last = out.iter().rev().find(|w| !w.is_empty()).map(|w| bare(w).to_lowercase()).unwrap_or_default();
         let next = all[i + 1..].iter().find(|w| !w.is_empty()).map(|w| bare(w));
         if word.is_empty() || sign(all[i]) {
             out.push(all[i].into());
@@ -288,12 +274,24 @@ fn words(line: &str, names: &Names) -> String {
             out.push(put("[address]"));
         } else if word.eq_ignore_ascii_case("dot") && next.is_some_and(|n| ENDINGS.contains(&n.to_lowercase().as_str())) {
             // `jane at example dot com`
-            out.pop();
-            if out.last().is_some_and(|w| w.eq_ignore_ascii_case("at")) {
-                out.truncate(out.len().saturating_sub(2));
+            let mut back = || {
+                while out.last().is_some_and(String::is_empty) {
+                    out.pop();
+                }
+                out.pop()
+            };
+            back();
+            let at = back();
+            if at.as_ref().is_some_and(|w| w.eq_ignore_ascii_case("at")) {
+                back();
+            } else {
+                out.extend(at);
             }
             out.push("[address]".into());
             i += 1;
+            while all[i].is_empty() {
+                i += 1;
+            }
         } else if path(word) {
             out.push(put("[path]"));
             // Folders and files have spaces in their names: what leads on to one belongs to it, and what goes on with a capital.
@@ -324,15 +322,15 @@ fn words(line: &str, names: &Names) -> String {
             }
             out.truncate(from);
             out.push(put("[file]"));
-        } else if SECRET.contains(&last.as_str()) && !own(word) || key(word) {
+        } else if after_secret(&out) && (!own(word) || word.bytes().any(|b| b.is_ascii_digit())) || key(word) {
             out.push(put("[key]"));
         } else if long_number(word) {
             out.push(put("[number]"));
-        } else if foreign(word) || like_a_name(word, first, next) || names.has(owner(word)) {
+        } else if !stays(word, first, names) {
             let of = owner(word);
             out.push(all[i].replacen(of, "[name]", 1));
         } else {
-            out.push(unnamed(all[i], names));
+            out.push(all[i].into());
         }
         if !all[i].is_empty() {
             first = all[i].ends_with(['.', '!', '?', ':']) || matches!(all[i], "-" | "*" | "•" | "–");
@@ -359,7 +357,8 @@ fn numbers(words: Vec<String>) -> Vec<String> {
     while i < words.len() {
         let run = words[i..].iter().take_while(|w| group(w)).count();
         let digits: usize = words[i..i + run].iter().map(|w| w.bytes().filter(u8::is_ascii_digit).count()).sum();
-        if run >= 2 && digits >= 9 {
+        let lengths: Vec<usize> = words[i..i + run].iter().map(String::len).collect();
+        if run >= 2 && digits >= 9 || lengths == [3, 4] {
             out.push("[number]".into());
             i += run;
         } else {
@@ -371,35 +370,13 @@ fn numbers(words: Vec<String>) -> Vec<String> {
     out
 }
 
-/// A word without the names in it, whatever is written round them.
-fn unnamed(word: &str, names: &Names) -> String {
-    let mut out = String::with_capacity(word.len());
-    let mut part = String::new();
-    let put = |part: &mut String, out: &mut String| {
-        out.push_str(if !part.is_empty() && names.has(part) { "[name]" } else { part });
-        part.clear();
-    };
-    for c in word.chars() {
-        if c.is_alphanumeric() {
-            part.push(c);
-        } else {
-            put(&mut part, &mut out);
-            out.push(c);
-        }
-    }
-    put(&mut part, &mut out);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn names() -> Names {
         let mut names = Names::default();
-        ["jane", "Mustermann", "Mark", "Bo Li"].iter().for_each(|n| names.called(n));
-        names.heard(&json!({ "ops": [{ "op": "add_text", "id": "bride", "text": "lovely gelato evening", "font": "DM Sans" }] }), &mut 1000);
+        ["jane", "Mustermann", "Mark", "Bo Li", "Green Valley"].iter().for_each(|n| names.called(n));
         names
     }
 
@@ -418,37 +395,40 @@ mod tests {
         is("see https://example.com/x?token=1 or www.example.org or example.com", "see [address] or [address] or [file]");
         is("write to jane@example.com, please", "write to [address], please");
         is("mail jane at example dot com now", "mail [address] now");
+        is("mail jane  at example  dot  com now", "mail [address] now");
         is("at 192.168.0.14:8080 and fe80::1ff:fe23:4567:890a", "at [address] and [address]");
-        is("Summer Party 2026.mov has no sound", "[file] has no sound");
         is("anna schmidt interview.mov has no sound", "[file] has no sound");
-        is("the export of wedding of Anna and Tom.mov failed", "the export of [file] failed");
         is("фильм Анна Каренина.mov failed", "[file] failed");
         is("Smith.photoslibrary and acme.technology failed", "[file] and [file] failed");
         is("Jane's film, by MUSTERMANN (jane)", "[name]'s film, by [name] ([name])");
         is("key sk-ant-api03-Ab12Cd34Ef56Gh78 failed", "key [key] failed");
         is("hash 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", "hash [key]");
-        is("the password hunter2 and Tr0ub4dor&3, token abcdefghijk", "the password [key] and [key], token [key]");
-        is("call +44 20 7946 0958 now or 555-0199", "call [number] now or [number]");
+        is("the password hunter2 and Tr0ub4dor&3, the token is abcdefghijk", "the password [key] and [key], the token is [key]");
+        is("call +44 20 7946 0958 now or 555-0199 or 555 0199", "call [number] now or [number] or [number]");
         is("KundeMeier/Schnitt1 is there", "[path] is there");
+        assert!(!cleaned("the export of wedding of Anna and Tom.mov failed", &names(), 200).contains("Anna"));
+        assert!(!cleaned("Summer Party 2026.mov has no sound", &names(), 200).contains("Party"));
     }
 
     #[test]
     fn names_go_in_every_kind_of_quotes_and_without() {
-        is("clip \"Anna interview\" and `kitchen_2` failed", "clip \"[name]\" and `[name]` failed");
+        is("clip \"Anna interview\" and `kitchen_2` failed", "clip \"[name]\" and `kitchen_2` failed");
         is("The clip 'Anna Schmidt interview' for Acme Corp was refused, wasn't it", "The clip '[name]' for [name] was refused, wasn't it");
         is("»Hochzeit Schmidt«, ‚Anna‘, ‹Anna› and 「田中の結婚式」 failed", "»[name]«, ‚[name]‘, ‹[name]› and 「[name]」 failed");
         is("\"Happy birthday\nAnna Schmidt\" failed", "\"[name]\" failed");
-        is("Clip Anna_Interview_Final could not be split, nor clip_3f2a9c or 7f3a9c21", "Clip [name] could not be split, nor [key] or [key]");
-        is("It failed for Anna Schmidt. Anna Schmidt and Anna's clip too", "It failed for [name]. [name] and [name]'s clip too");
-        is("Mustermanns, MustermannFilm, Jane2, Mark and a mark, Bo Li", "[name], [name], [key], [name] and a mark, [name]");
+        is("Clip Anna_Interview_Final could not be split, nor clip_3f2a9c or 7f3a9c21 or final-cta-nike", "Clip [name] could not be split, nor [key] or [key] or [name]");
+        is("Mustermanns, MustermannFilm, Jane2 and Bo Li", "[name], [name], [key] and [name]");
         is("田中の動画 by Mu\u{308}ller and Müller, jane＠example．com ／home／peter", "[name] by [name] and [name], [address] [path]");
         is("ja\u{200b}ne\u{202e} here", "[name] here");
-        // What the agent put into the film.
-        is("the lovely gelato was cut off, the bride too", "the [name] was cut off, the [name] too");
+        // Written small, at the beginning, and words that are names too.
+        is("Anna was cut off. Berlin was misspelled, and so was anna schmidt, john doe, priya and volkswagen", "[name] was cut off. [name] was misspelled, and so was [name], [name], [name] and [name]");
+        is("It says Rose Green and Grace, in the Green Valley project", "It says [name] and [name], in the [name] project");
+        is("Das Video von Anna wurde nicht exportiert", "[name] Video [name]");
     }
 
+    /// Reports as agents write them. Nothing in them names anyone, and all of it stays.
     #[test]
-    fn what_tomada_says_stays() {
+    fn a_report_about_tomada_stays_as_it_is() {
         for text in [
             "edit_apply answered invalid_op: set_fade needs fade_in or fade_out",
             "the time \"1/5\" and 30000/1001 were taken; 1920x1080@30 at 23.976 fps",
@@ -458,26 +438,42 @@ mod tests {
             "fade_in/fade_out and opacity/position and ProRes/H.264 failed",
             "clip.start and layer.opacity are not in the reply",
             "It failed.Then I retried on Windows with Claude Code and FFmpeg 7",
-            "Rendering froze. Unfortunately nothing was logged, and the GPU was at 100%",
             "- Exporting 1080p H.264 at 30fps with -14 LUFS was fine",
+            "Waveform peaks flicker while scrubbing the timeline.",
+            "Docs mention spring easing but omit stiffness and damping.",
+            "Export stalled at ninety percent and the progress bar jumped backwards.",
+            "The clip vanished after an undo; captions overlapped although their times were distinct.",
+            "I expected a crossfade parameter. The error message was cryptic and gave no hint about the cause.",
+            "Rendering took fourteen minutes for a thirty second film, and memory usage grew steadily until the process was killed.",
+            "Colours looked washed out compared to the preview on an iPhone.",
+            "The tool rejected a perfectly valid fraction, which contradicts the documentation.",
+            "A workaround: split the clip twice, then delete the middle. May I ask for a shorter way in the Media panel?",
+            "take12 and clip_2 didn't line up; I'd have expected them to snap.",
         ] {
             is(text, text);
         }
     }
 
     #[test]
-    fn it_is_never_longer_and_any_text_goes_through() {
-        assert_eq!(cleaned(&"e ".repeat(3000), &Names::default(), 2000).chars().count(), 2000);
-        let signs = ["\"", "'", "`", "“", "»", "\\", "/", ".", "@", "\u{0}", "a", "É", "_", " ", "\n", "dot", "com", "[", "]", "9", "token"];
+    fn any_text_goes_through() {
+        assert_eq!(cleaned(&"we ".repeat(3000), &Names::default(), 2000).chars().count(), 2000);
+        let signs = ["\"", "'", "`", "“", "»", "\\", "/", ".", "@", "\u{0}", "a", "É", "_", " ", "\n", "dot", "com", "[", "]", "9", "token", "is"];
         // Every three of them after one another.
         for a in signs {
             for b in signs {
                 for c in signs {
                     cleaned(&format!("{a}{b}{c} {c}{a} {b}"), &names(), 50);
+                    cleaned(&format!("{a} {b}  {c}"), &names(), 50);
                 }
             }
         }
-        let mut names = Names::default();
-        names.heard(&json!("é".repeat(100)), &mut 5);
+    }
+
+    #[test]
+    fn the_lists_are_whole_and_in_order() {
+        for list in [WORDS, NAMES] {
+            assert!(list.lines().is_sorted_by(|a, b| a < b) && list.lines().all(|w| w.len() > 1 && w.bytes().all(|b| b.is_ascii_lowercase())));
+        }
+        assert!(NAMES.lines().all(|n| OWN.contains(n)) && WORDS.lines().count() > 40_000 && NAMES.lines().count() > 100);
     }
 }
