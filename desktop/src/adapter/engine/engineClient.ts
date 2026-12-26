@@ -22,7 +22,7 @@ import { enginePeaks } from "../peakSource";
 import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
 import type { FeedbackSent, Sharing } from "../../domain/sharing";
-import type { EngineClip, EngineCommit, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
+import type { EngineClip, EngineCommit, EngineGraph, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
 import { compareVersions, EXPECTED_ENGINE_CONTRACT, parseVersion } from "../host/engineVersion";
 
 /** The only engine contract this client speaks. */
@@ -152,6 +152,8 @@ interface Open {
   canvas: { width: number; height: number };
   /** The rest of the engine's state at `head` (layers, background, whatever else it reports), for enginePicture. */
   state: Record<string, unknown>;
+  /** What of it is a graph, as the engine works it out. */
+  graphs?: readonly EngineGraph[] | undefined;
   /** The ids of its text and graphics. */
   layers: Id[];
   /** The display name (0.24 set_project_name), when one is set. */
@@ -1531,6 +1533,7 @@ export class EngineClient implements TomadaClient {
     p.timeline = timeline;
     p.canvas = status.state.canvas;
     p.state = { ...status.state };
+    p.graphs = status.graphs;
     p.name = status.state.name;
     p.layers = (status.state.layers ?? []).map((l) => l.id);
     // A rate change (0.24 set_timeline_rates) moves no time; the frames every clip is shown on follow the new rate.
@@ -1556,7 +1559,7 @@ export class EngineClient implements TomadaClient {
     const end = graphicsEnd(p.state.layers, p.fps);
     p.seq = { ...withLocalTracks(toSequence(p.timeline, p.canvas, p.fps, p.name), this.localTracks.get(p.rel), p.storedSolo, this.keepsState), ...(end ? { graphicsEnd: end } : {}) };
     const groups = layerGroupsOf(p.state.layer_groups as EngineLayerGroup[] | undefined, p.fps);
-    const layers = layersOf(p.state.layers, p.fps, sequenceDuration(p.seq), groups);
+    const layers = layersOf(p.state.layers, p.fps, sequenceDuration(p.seq), groups, p.graphs);
     if (layers.length) p.seq.layers = layers;
     if (groups.length) p.seq.layerGroups = groups;
     const moments = momentsOf(p.state.moments as EngineMoment[] | undefined, p.fps, (clip) => {

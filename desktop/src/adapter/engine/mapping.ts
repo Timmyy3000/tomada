@@ -16,7 +16,7 @@ import { around, atRest, type Count, type Separator } from "../../domain/count";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
 import { add, eq, formatTime, frameAt, framesIn, framesToTime, frameTime, mul, parseTime, rational, spanFrames, sub, toNumber, type Rational } from "./time";
-import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineLayerGroup, EngineMoment, EngineTie, EngineMedia, EngineNumber, EngineOp, EngineTimeline, Time } from "./wire";
+import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineGraph, EngineLayerGroup, EngineMoment, EngineTie, EngineMedia, EngineNumber, EngineOp, EngineTimeline, Time } from "./wire";
 
 /*
  * Engine state <-> UI types. Pure functions; the engine stays the authority.
@@ -262,8 +262,19 @@ export function mediaInLayers(layers: unknown): Id[] {
 
 type RawKeys = Parameters<typeof tiedKeys>[0];
 
+/** What each layer is of a graph, by what the engine lists: never by its name, which anyone can give. */
+function graphParts(graphs: readonly EngineGraph[] | undefined): Map<string, NonNullable<Layer["graph"]>> {
+  const out = new Map<string, NonNullable<Layer["graph"]>>();
+  for (const g of Array.isArray(graphs) ? (graphs as readonly EngineGraph[]) : []) {
+    const all = { axes: g?.axes === undefined ? [] : [g.axes], curve: g?.curves, point: g?.points, value: g?.values, formula: g?.formulas, number: g?.numbers };
+    for (const [part, ids] of Object.entries(all)) for (const id of Array.isArray(ids) ? ids : []) out.set(id, part as NonNullable<Layer["graph"]>);
+  }
+  return out;
+}
+
 /** The state's layers as the timeline shows them. One without a time of its own, or its motion's, is there to `end`. */
-export function layersOf(layers: unknown, fps: Rational, end: number, groups: readonly LayerGroup[] = []): Layer[] {
+export function layersOf(layers: unknown, fps: Rational, end: number, groups: readonly LayerGroup[] = [], graphs?: readonly EngineGraph[]): Layer[] {
+  const parts = graphParts(graphs);
   if (!Array.isArray(layers)) return [];
   type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[]; number?: EngineNumber | null; word_times?: Time[]; start_on?: EngineTie; follow?: { clip?: string } | null } & Parameters<typeof madeOf>[0];
   const read = (layers as Raw[]).map((whole): Layer => {
@@ -314,6 +325,7 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
       ...(Object.keys(keys).length ? { keys } : {}),
       ...(moves.length ? { moves } : {}),
       ...(animation.length ? { animation } : {}),
+      ...(parts.has(l.id) ? { graph: parts.get(l.id)! } : {}),
       ...(typeof l.follow?.clip === "string" ? { follows: l.follow.clip } : {}),
       ...(l.start_on ? { startsOn: { moment: l.start_on.moment, by: Math.round(toNumber(parseTime(l.start_on.offset ?? 0)) * toNumber(fps)) } } : {}),
       ...tiedKeys(l.keyframes as RawKeys, (t) => frameAt(add(start, parseTime(t)), fps)),
