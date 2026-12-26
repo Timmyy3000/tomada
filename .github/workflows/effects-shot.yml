@@ -1,0 +1,96 @@
+name: Effects shot
+# A trial, not part of Tomada: the effects on footage, drawn on a software card.
+on:
+  push:
+    branches: [trial/effects-shot]
+    paths-ignore: ["trials/agent/**", ".github/workflows/effects-agent.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: effects-shot-${{ github.sha }}
+jobs:
+  object:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      matrix: { part: [0, 1, 2, 3, 4, 5] }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - id: kept
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: frames
+          key: robot-${{ hashFiles('trials/effects/object.py') }}-${{ matrix.part }}
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL -o b.tar.xz https://download.blender.org/release/Blender5.2/blender-5.2.6-linux-x64.tar.xz
+          echo "cb46b4a3f2cb033e4a1813d024ca5b184bd8738194e5aca8e6d313cd8a4cde4e  b.tar.xz" | sha256sum -c
+          mkdir blender frames && tar xf b.tar.xz -C blender --strip-components 1
+          blender/blender -b --factory-startup -P trials/effects/object.py -- "$PWD/frames" $((25 + 27 * ${{ matrix.part }})) $((51 + 27 * ${{ matrix.part }})) | grep -c Saved
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: "frames-${{ matrix.part }}", path: frames, retention-days: 3 }
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - id: kept
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: engine
+          key: effects-engine-${{ hashFiles('src/**', 'assets/**', 'build.rs', 'Cargo.toml', 'Cargo.lock') }}
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1, 2026-12-10
+        with: { toolchain: 1.91.1 }
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { shared-key: engine-release }
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: cargo build --locked --release --bin tomada-mcp && mkdir -p engine && cp target/release/tomada-mcp engine/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: engine, path: engine, retention-days: 3 }
+  shot:
+    needs: [object, engine]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { calls: [sheets, film] }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/media-tools
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { path: got }
+      - id: footage
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with: { path: footage, key: effects-footage-1 }
+      # Both from Wikimedia Commons, by their pages there: the model railway CC BY 4.0, the puppets CC BY-SA 4.0.
+      - if: steps.footage.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p footage; U=https://upload.wikimedia.org/wikipedia/commons
+          get() { curl -sSf --retry 5 --retry-delay 20 -A "video-test-script/1.0" -o "$1" "$2"; }
+          get footage/train.webm "$U/e/e4/MOdellbahnausstellung_Bremen_2018-11-24_Video_10.webm"
+          get footage/puppets.webm "$U/0/08/Day_of_the_Town_%282017-09-09%29_-_Puppetry_-_0041.webm"
+      - run: |
+          mkdir -p all ws/stills && cp got/frames-*/*.png all/ && cp footage/* ws/ && cp fixtures/fonts/Inter-Bold.otf ws/
+          ffmpeg -v error -framerate 25 -start_number 25 -i all/%04d.png -vf "noise=alls=4:allf=t,format=yuv420p" -c:v libx264 -crf 19 -an ws/robot.mp4
+          chmod +x got/engine/tomada-mcp
+          python3 trials/effects/play.py got/engine/tomada-mcp ws trials/effects/${{ matrix.calls }}.json said.json
+      # All an agent's own try needs, ready at once.
+      - if: matrix.calls == 'film'
+        run: mkdir -p bundle && cp got/engine/tomada-mcp ws/robot.mp4 footage/* fixtures/fonts/Inter-Bold.otf bundle/
+      - if: matrix.calls == 'film'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with: { path: bundle, key: "effects-bundle-${{ github.run_id }}" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: shot-${{ matrix.calls }}
+          path: |
+            said.json
+            ws/stills
+            ws/*.mp4
+          retention-days: 7

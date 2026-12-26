@@ -1,0 +1,314 @@
+[
+ {
+  "tool": "project_create",
+  "args": {
+   "project": "shot.toma",
+   "width": 1280,
+   "height": 720,
+   "frame_rate": 25
+  }
+ },
+ {
+  "tool": "media_import",
+  "args": {
+   "project": "shot.toma",
+   "path": "robot.mp4"
+  },
+  "keep": {
+   "robot": "hash"
+  }
+ },
+ {
+  "tool": "media_import",
+  "args": {
+   "project": "shot.toma",
+   "path": "train.webm"
+  },
+  "keep": {
+   "train": "hash"
+  }
+ },
+ {
+  "tool": "media_import",
+  "args": {
+   "project": "shot.toma",
+   "path": "puppets.webm"
+  },
+  "keep": {
+   "puppets": "hash"
+  }
+ },
+ {
+  "tool": "asset_import",
+  "args": {
+   "project": "shot.toma",
+   "path": "Inter-Bold.otf",
+   "kind": "font"
+  },
+  "keep": {
+   "font": "hash"
+  }
+ },
+ {
+  "tool": "edit_apply",
+  "args": {
+   "project": "shot.toma",
+   "expected_revision": "$rev",
+   "ops": [
+    {
+     "op": "add_clip",
+     "id": "train",
+     "media": "$train",
+     "stream": "video",
+     "track": 0,
+     "start": 0,
+     "source_in": 3,
+     "duration": 6
+    },
+    {
+     "op": "add_clip",
+     "id": "robot",
+     "media": "$robot",
+     "stream": "video",
+     "track": 1,
+     "start": "1/2",
+     "source_in": 0,
+     "duration": "11/2"
+    },
+    {
+     "op": "set_transform",
+     "clip": "robot",
+     "scale": 0.62,
+     "x": -330,
+     "y": 120
+    },
+    {
+     "op": "add_effect",
+     "clip": "robot",
+     "id": "key",
+     "effect": "green_screen",
+     "params": {
+      "key": "#1da04e",
+      "spill": 1.7
+     }
+    },
+    {
+     "op": "add_vector",
+     "id": "burst",
+     "effect": "sparks",
+     "start": "3/2",
+     "duration": 2,
+     "params": {
+      "at": {
+       "x": 0.245,
+       "y": 0.93
+      },
+      "spread": 200,
+      "speed": 1.5
+     }
+    },
+    {
+     "op": "set_layer",
+     "layer": "burst",
+     "blend": "add"
+    },
+    {
+     "op": "add_vector",
+     "id": "tag",
+     "path": "M10 0H190A10 10 0 0 1 200 10V46A10 10 0 0 1 190 56H112L100 72L88 56H10A10 10 0 0 1 0 46V10A10 10 0 0 1 10 0Z",
+     "fill": "#fff4d6",
+     "x": 660,
+     "y": 270,
+     "start": 0,
+     "duration": 6
+    },
+    {
+     "op": "add_text",
+     "id": "words",
+     "text": "No. 1118",
+     "font": "$font",
+     "size_px": 32,
+     "x": 760,
+     "y": 310,
+     "align": "center",
+     "color": "#1d2430",
+     "start": 0,
+     "duration": 6
+    }
+   ]
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 25,
+   "output": "stills/0-where-the-point-is.png"
+  }
+ },
+ {
+  "tool": "edit_apply",
+  "args": {
+   "project": "shot.toma",
+   "expected_revision": "$rev",
+   "ops": [
+    {
+     "op": "set_layer",
+     "layer": "tag",
+     "follow": {
+      "clip": "train",
+      "x": 760,
+      "y": 377,
+      "at": 1
+     }
+    },
+    {
+     "op": "set_layer",
+     "layer": "words",
+     "follow": {
+      "clip": "train",
+      "x": 760,
+      "y": 377,
+      "at": 1
+     }
+    }
+   ]
+  }
+ },
+ {
+  "tool": "edit_apply",
+  "args": {
+   "project": "shot.toma",
+   "expected_revision": "$rev",
+   "ops": [
+    {
+     "op": "group_range",
+     "group": "shot",
+     "clips": [
+      "train",
+      "robot"
+     ],
+     "layers": [
+      "burst",
+      "tag",
+      "words"
+     ]
+    },
+    {
+     "op": "add_effect",
+     "group": "shot",
+     "id": "look",
+     "effect": "grade",
+     "params": {
+      "shadows": "#4f7a94",
+      "midtones": "#86807a",
+      "highlights": "#a08a66",
+      "shadow_level": -0.15
+     }
+    }
+   ]
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 15,
+   "output": "stills/1-falling.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 41,
+   "output": "stills/2-sparks.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 50,
+   "output": "stills/3-sparks-later.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 100,
+   "output": "stills/4-label-follows.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 145,
+   "output": "stills/5-end.png"
+  }
+ },
+ {
+  "tool": "render_sheet",
+  "args": {
+   "project": "shot.toma",
+   "start": 0,
+   "end": 6,
+   "every": "1/2",
+   "output": "stills/6-sheet.png"
+  }
+ },
+ {
+  "tool": "render_range",
+  "args": {
+   "project": "shot.toma",
+   "output": "shot.mp4"
+  }
+ },
+ {
+  "tool": "edit_apply",
+  "args": {
+   "project": "shot.toma",
+   "expected_revision": "$rev",
+   "ops": [
+    {
+     "op": "set_layer",
+     "layer": "burst",
+     "start": 2
+    },
+    {
+     "op": "update_effect",
+     "layer": "burst",
+     "id": "burst",
+     "params": {
+      "color": "#3a7bff"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 41,
+   "output": "stills/7-revised-not-yet.png"
+  }
+ },
+ {
+  "tool": "render_png",
+  "args": {
+   "project": "shot.toma",
+   "frame": 53,
+   "output": "stills/8-revised-blue.png"
+  }
+ },
+ {
+  "tool": "project_status",
+  "args": {
+   "project": "shot.toma",
+   "detail": "full"
+  }
+ }
+]

@@ -1,0 +1,25 @@
+name: Effects agent
+# A trial, not part of Tomada: an agent plays its calls to the engine and gets back what came of them.
+on:
+  push:
+    branches: [trial/effects-shot]
+    paths: ["trials/agent/**"]
+permissions:
+  contents: read
+jobs:
+  play:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/media-tools
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with: { path: bundle, key: effects-bundle-newest, restore-keys: effects-bundle-, fail-on-cache-miss: false }
+      - run: |
+          mkdir -p ws/out && cp bundle/* ws/ && rm ws/tomada-mcp && chmod +x bundle/tomada-mcp
+          if [ -d trials/agent/files ]; then cp -r trials/agent/files/. ws/; fi
+          python3 trials/effects/play.py bundle/tomada-mcp ws trials/agent/calls.json said.json | tee play.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with: { name: out, path: "said.json\nplay.log\nws/out", retention-days: 7 }

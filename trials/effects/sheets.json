@@ -1,0 +1,98 @@
+[
+ {
+  "tool": "project_create",
+  "args": {
+   "project": "shot.toma",
+   "width": 1280,
+   "height": 720,
+   "frame_rate": 25
+  }
+ },
+ {
+  "tool": "media_import",
+  "args": {
+   "project": "shot.toma",
+   "path": "robot.mp4"
+  },
+  "keep": {
+   "robot": "hash"
+  }
+ },
+ {
+  "tool": "media_import",
+  "args": {
+   "project": "shot.toma",
+   "path": "train.webm"
+  },
+  "keep": {
+   "train": "hash"
+  }
+ },
+ {
+  "tool": "media_import",
+  "args": {
+   "project": "shot.toma",
+   "path": "puppets.webm"
+  },
+  "keep": {
+   "puppets": "hash"
+  }
+ },
+ {
+  "tool": "asset_import",
+  "args": {
+   "project": "shot.toma",
+   "path": "Inter-Bold.otf",
+   "kind": "font"
+  },
+  "keep": {
+   "font": "hash"
+  }
+ },
+ {
+  "tool": "edit_apply",
+  "args": {
+   "project": "shot.toma",
+   "expected_revision": "$rev",
+   "ops": [
+    {
+     "op": "add_clip",
+     "id": "puppets",
+     "media": "$puppets",
+     "stream": "video",
+     "track": 0,
+     "start": 0,
+     "source_in": 10,
+     "duration": 5
+    },
+    {
+     "op": "add_clip",
+     "id": "robot",
+     "media": "$robot",
+     "stream": "video",
+     "track": 0,
+     "start": 5,
+     "source_in": 1,
+     "duration": 5
+    }
+   ]
+  }
+ },
+ {
+  "tool": "effect_test",
+  "args": {
+   "project": "shot.toma",
+   "effect": "green_screen",
+   "output": "stills/sheet-key-robot.png",
+   "clip": "robot"
+  }
+ },
+ {
+  "tool": "effect_test",
+  "args": {
+   "project": "shot.toma",
+   "effect": "sparks",
+   "output": "stills/sheet-sparks.png"
+  }
+ }
+]
