@@ -105,11 +105,11 @@ if (part === "scene") {
   const list = p.getByRole("list", { name: "In the scene" }), line = (n) => list.getByRole("button", { name: n, exact: false }).first();
   await step("video", async () => {
     await line("Screen").click(); await sleep(500); await shot("screen"); await list.getByRole("button", { name: /Video on Screen/ }).click(); await sleep(500); await shot("choose");
-    await p.getByRole("option", { name: "Sunset.mp4" }).click(); await sleep(20000); await shot("other-video"); const v = (await now()).screen.video; console.log("PAGE video", JSON.stringify(v)); check("the other video is on the screen", v.media === media["Sunset.mp4"]);
+    await p.getByRole("option", { name: "Sunset.mp4", exact: true }).click(); await sleep(20000); await shot("other-video"); const v = (await now()).screen.video; console.log("PAGE video", JSON.stringify(v)); check("the other video is on the screen", v.media === media["Sunset.mp4"]);
   });
   await step("colours", async () => {
-    await line("Cup").click(); const cup = list.getByRole("textbox", { name: "Colour of Cup" }); await cup.fill("ff8800"); await cup.press("Enter"); await sleep(4000); check("the cup is orange", (await now()).cup.color === "#ff8800");
-    await line("Thing").click(); const one = list.getByRole("textbox", { name: "Colour of Material 1" }); await one.waitFor(); await shot("model"); await one.fill("00ff00"); await one.press("Enter"); await sleep(15000); await shot("coloured"); const t = (await now()).thing; console.log("PAGE thing", JSON.stringify(t.materials)); check("one material is green, and only that", t.materials["material-1"].color === "#00ff00" && !t.color && !t.materials.Body);
+    await line("Cup").click(); const cup = list.getByRole("textbox", { name: "Colour of Cup", exact: true }); await cup.fill("ff8800"); await cup.press("Enter"); await sleep(4000); check("the cup is orange", (await now()).cup.color === "#ff8800");
+    await line("Thing").click(); const one = list.getByRole("textbox", { name: "Colour of Material 1", exact: true }); await one.waitFor(); await shot("model"); await one.fill("00ff00"); await one.press("Enter"); await sleep(15000); await shot("coloured"); const t = (await now()).thing; console.log("PAGE thing", JSON.stringify(t.materials)); check("one material is green, and only that", t.materials["material-1"].color === "#00ff00" && !t.color && !t.materials.Body);
     await p.evaluate(() => document.activeElement?.blur()); await p.keyboard.press("Control+z"); await sleep(4000); check("one undo takes it back", !(await now()).thing.materials?.["material-1"]);
   });
 }
