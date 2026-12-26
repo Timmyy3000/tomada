@@ -1,3 +1,4 @@
+import { sharingSaved } from "./sharing";
 import { partNamed } from "../domain/parts";
 import { ROW_SCALE } from "../features/timeline/timelineMath";
 import { HandChanges, type LayerPatch } from "../domain/layerEdits";
@@ -1465,6 +1466,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       settle: async () => {
         await Promise.all([...drafts].map((commit) => commit()));
         await serial(async () => {});
+        await sharingSaved();
       },
       busyWith: () => {
         const s = get();
@@ -1915,7 +1917,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           release();
           apply(e);
           if (e.type !== "turn.done") return;
-          if (e.models) client.modelsUsed?.(e.models);
+          if (e.models && e.status === "completed") client.modelsUsed?.(e.models);
           if (!provider) return;
           const signedOut = e.rejected === "signIn" ? true : e.status === "completed" ? false : null;
           const providers = get().agentProviders;

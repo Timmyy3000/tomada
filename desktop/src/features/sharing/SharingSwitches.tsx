@@ -7,8 +7,10 @@ export const SWITCHES = [
   { id: "feedback", label: "Feedback from agents", help: "An agent can tell us about a bug in Tomada, or an idea. It is told to leave out your film and its words. Tomada also takes out the names, file names, addresses and keys it finds, and keeps a copy here for you to read." },
 ] as const;
 
+export const UNSAVED = "That wasn’t saved. The switches show how it is now.";
+
 /** The two choices, the same on Home and in Settings. */
-export function SharingSwitches({ sharing, explained, onChange }: { sharing: Sharing; /** With what each one sends. */ explained?: boolean; onChange: (patch: Partial<Sharing>) => void }) {
+export function SharingSwitches({ sharing, explained, onChange }: { sharing: Sharing; /** With what each one sends. */ explained?: boolean; onChange: (choice: Partial<Pick<Sharing, "usage" | "feedback">>) => void }) {
   return SWITCHES.map(({ id, label, help }) => (
     <div key={id}>
       <div className={css.line}>

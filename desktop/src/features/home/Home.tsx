@@ -443,8 +443,8 @@ export function Home() {
         </OverlayScroll>
       )}
 
-      <SharingNotice />
-
+      {/* Over what is above the band, or at the foot of the window without it. */}
+      <div className={styles.foot}>
       {(busy || errorText || removed || work) && (
         <div className={styles.notices}>
           {work && <WorkStatus toast={work} />}
@@ -490,6 +490,8 @@ export function Home() {
           )}
         </div>
       )}
+      </div>
+      <SharingNotice />
 
       <input
         ref={mediaInput}

@@ -52,9 +52,10 @@ describe("Codex through codex app-server", () => {
     const events: ProviderEvent[] = [];
     const sent = session.send("hi", (e) => void events.push(e));
     await flush();
+    codex.notify("model/rerouted", { threadId: "th-1", turnId: "tu-1", fromModel: "gpt-5.5", toModel: "gpt-5.5-mini" });
     codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "completed", error: null } });
     await sent;
-    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "tu-1", status: "completed", models: ["gpt-5.5"] });
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "tu-1", status: "completed", models: ["gpt-5.5", "gpt-5.5-mini"] });
   });
 
   it("starts a read-only thread with no shell and only Tomada's MCP, and maps a turn to the event stream", async () => {

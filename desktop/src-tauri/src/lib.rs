@@ -244,6 +244,10 @@ fn set_big_icon(window: &tauri::WebviewWindow) {
 }
 
 pub fn run() {
+    // Every engine started from here is told since when the app runs: what may only be sent from the next start on waits
+    // for the app's, however often an engine starts meanwhile (docs/telemetry.md).
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    std::env::set_var("TOMADA_APP_SINCE", since.to_string());
     let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!();
     // Before anything reads the environment or opens a window.
     #[cfg(feature = "dev-app")]

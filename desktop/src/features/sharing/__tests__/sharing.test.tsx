@@ -1,95 +1,188 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import type { FeedbackSent, Sharing } from "../../../domain/sharing";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Privacy } from "../../settings/Privacy";
-import { SharingNotice } from "../SharingNotice";
+import { forgetRead, SharingNotice } from "../SharingNotice";
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  vi.useFakeTimers();
+  localStorage.clear();
+  forgetRead();
+});
+afterEach(() => void vi.useRealTimers());
 
-function setup(start: Partial<Sharing> | null = {}, sent: FeedbackSent = { count: 0 }) {
-  const client = new FixtureClient();
+/** An engine that keeps what is chosen. `told` is only what was sent of it. */
+function engine(start: Partial<Sharing> = {}) {
   let now: Sharing = { usage: true, feedback: true, told: false, ...start };
-  const set = vi.fn(async (patch: Partial<Sharing>) => (now = { ...now, ...patch }));
-  if (start) Object.assign(client, { unsupported: () => null, sharing: async () => now, setSharing: set, feedbackSent: async () => sent });
-  const store = createEditorStore(client);
-  const show = () =>
-    render(
-      <StoreContext.Provider value={store}>
-        <SharingNotice />
-        <main>
-          <Privacy />
-        </main>
-      </StoreContext.Provider>,
-    );
-  return { set, show, client };
+  return { read: vi.fn(async () => now), set: vi.fn(async (patch: Partial<Sharing>) => (now = { ...now, ...patch })), now: () => now };
 }
-const band = () => screen.findByRole("complementary", { name: /Tomada counts how it’s used/ });
+/** A start of the app on that engine. */
+async function start(e = engine(), sent: FeedbackSent = { count: 0 }, dialog = false) {
+  const client = new FixtureClient();
+  Object.assign(client, { unsupported: () => null, sharing: () => e.read(), setSharing: (p: Partial<Sharing>) => e.set(p), feedbackSent: async () => sent });
+  const store = createEditorStore(client);
+  const page = render(
+    <StoreContext.Provider value={store}>
+      <main>
+        <button type="button">Choose files</button>
+        <Privacy />
+      </main>
+      <SharingNotice />
+      {dialog && <div role="dialog" />}
+    </StoreContext.Provider>,
+  );
+  await pass(0);
+  return { ...e, store, page };
+}
+const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+const band = () => screen.queryByRole("complementary", { name: /Tomada counts how it’s used/ });
+const usage = (of: HTMLElement) => within(of).getByRole("switch", { name: "Anonymous usage" });
+const settings = () => screen.getByRole("main");
+const told = (e: { set: ReturnType<typeof engine>["set"] }) => e.set.mock.calls.filter(([p]) => p.told).length;
 
-it("says what is sent before anything is, with both switches, until OK", async () => {
-  const user = userEvent.setup();
-  const { set, show } = setup();
-  const { unmount } = show();
-  const at = within(await band());
-  await waitFor(() => expect(set).toHaveBeenCalledWith({ told: true }));
-  expect(at.getByText(/Nothing is sent before you next start Tomada/)).toBeInTheDocument();
-
-  await user.click(at.getByRole("switch", { name: "Anonymous usage" }));
-  expect(set).toHaveBeenLastCalledWith({ usage: false });
-  // The same choice in Settings.
-  await waitFor(() => expect(within(screen.getByRole("main")).getByRole("switch", { name: "Anonymous usage" })).not.toBeChecked());
-
-  await user.click(at.getByRole("button", { name: "OK" }));
-  expect(screen.queryByRole("complementary")).toBeNull();
-  unmount();
-  show();
-  await screen.findByText("Feedback from agents");
-  expect(screen.queryByRole("complementary")).toBeNull();
+it("says what is sent before anything is, and that it was seen once it stood a while", async () => {
+  const e = await start();
+  expect(band()).toHaveTextContent("Nothing is sent before you next start Tomada.");
+  expect(screen.getByRole("status")).toHaveTextContent("Tomada counts how it’s used");
+  await pass(2000);
+  expect(told(e)).toBe(0);
+  await pass(2000);
+  expect(told(e)).toBe(1);
+  // This start stays the one before the next.
+  expect(band()).toHaveTextContent("Nothing is sent before you next start Tomada.");
+  await pass(60_000);
+  expect(told(e)).toBe(1);
 });
 
-it("has told no one while its window can't be seen", async () => {
+it("has told no one from under a dialog, in a window out of sight, or on the way to a film", async () => {
+  const under = await start(engine(), { count: 0 }, true);
+  await pass(10_000);
+  expect(told(under)).toBe(0);
+  under.page.unmount();
   const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-  const { set, show } = setup();
-  show();
-  await band();
-  expect(set).not.toHaveBeenCalled();
-  seen.mockReturnValue("visible");
-  document.dispatchEvent(new Event("visibilitychange"));
-  await waitFor(() => expect(set).toHaveBeenCalledExactlyOnceWith({ told: true }));
+  const hidden = await start();
+  await pass(10_000);
+  expect(told(hidden)).toBe(0);
   seen.mockRestore();
+  await pass(1000);
+  hidden.page.unmount(); // a film opened after a second of Home
+  await pass(10_000);
+  expect(told(hidden)).toBe(0);
+});
+
+it("stays until OK, also after a restart, which no longer promises that nothing is sent", async () => {
+  const e = engine();
+  (await start(e)).page.unmount();
+  await pass(0);
+  await e.set({ told: true });
+  const again = await start(e);
+  expect(band()).toBeInTheDocument();
+  expect(band()).not.toHaveTextContent("Nothing is sent before");
+  fireEvent.click(within(band()!).getByRole("button", { name: "OK" }));
+  await pass(1);
+  expect(band()).toBeNull();
+  expect(screen.getByRole("button", { name: "Choose files" })).toHaveFocus();
+  again.page.unmount();
+  forgetRead();
+  await start(e);
+  expect(band()).toBeNull();
+});
+
+it("says it again when the engine never heard, or forgot, that it was read", async () => {
+  const e = engine();
+  e.set.mockImplementation(async () => Promise.reject(new Error("busy")));
+  const first = await start(e);
+  fireEvent.click(within(band()!).getByRole("button", { name: "OK" }));
+  await pass(1);
+  expect(band()).toBeNull();
+  // Nothing the person could do about it.
+  expect(screen.queryByRole("alert")).toBeNull();
+  first.page.unmount();
+  forgetRead();
+  await start(e);
+  expect(band()).toBeInTheDocument();
+});
+
+it("turns a switch at once, in both places, and sends the last word last", async () => {
+  const e = await start(engine({ told: true }));
+  fireEvent.click(usage(band()!));
+  expect(usage(settings())).not.toBeChecked();
+  fireEvent.click(usage(settings()));
+  await pass(0);
+  expect(e.set.mock.calls).toEqual([[{ usage: false }], [{ usage: true }]]);
+  expect(usage(band()!)).toBeChecked();
+});
+
+it("shows what the engine has when its answer didn't come", async () => {
+  const kept = engine({ told: true });
+  const save = kept.set.getMockImplementation()!;
+  kept.set.mockImplementation(async (p) => {
+    await save(p);
+    throw new Error("timed out");
+  });
+  await start(kept);
+  fireEvent.click(usage(settings()));
+  await pass(0);
+  expect(usage(settings())).not.toBeChecked();
+  expect(within(settings()).getByRole("alert")).toHaveTextContent("The switches show how it is now");
+});
+
+it("lets Tomada close only once a choice is with the engine", async () => {
+  const e = engine({ told: true });
+  let answer!: () => void;
+  e.set.mockImplementation((p) => new Promise((done) => (answer = () => done({ usage: true, feedback: true, told: true, ...p }))));
+  const { store } = await start(e);
+  fireEvent.click(usage(settings()));
+  let closed = false;
+  void store.getState().settle().then(() => (closed = true));
+  await pass(1000);
+  expect(closed).toBe(false);
+  answer();
+  await pass(0);
+  expect(closed).toBe(true);
+});
+
+it("says when it can't be read, and is there again by itself", async () => {
+  const e = engine({ told: true });
+  // Home and Settings each ask.
+  e.read.mockRejectedValueOnce(new Error("exited")).mockRejectedValueOnce(new Error("exited"));
+  await start(e);
+  expect(screen.getByRole("alert")).toHaveTextContent("couldn’t read");
+  expect(band()).toBeNull();
+  await pass(5000);
+  expect(usage(settings())).toBeChecked();
+  expect(band()).toBeInTheDocument();
 });
 
 it("says nothing where nothing is sent", async () => {
-  const { set, show } = setup({ off: "test" });
-  show();
-  expect(await screen.findByText(/test version of Tomada. It sends nothing/)).toBeInTheDocument();
-  expect(screen.queryByRole("complementary")).toBeNull();
-  expect(set).not.toHaveBeenCalled();
-  expect(screen.getByRole("switch", { name: "Anonymous usage" })).toBeDisabled();
-  expect(screen.getByRole("switch", { name: "Anonymous usage" })).not.toBeChecked();
+  const e = await start(engine({ off: "test" }));
+  expect(screen.getByText(/test version of Tomada. It sends nothing/)).toBeInTheDocument();
+  expect(band()).toBeNull();
+  await pass(10_000);
+  expect(told(e)).toBe(0);
+  expect(usage(settings())).toBeDisabled();
+  expect(usage(settings())).not.toBeChecked();
 });
 
-it("says how many were sent, and where to read them, when the engine doesn't list them", async () => {
-  setup({}, { count: 3, file: "C:/x/telemetry/sent.jsonl" }).show();
-  expect(await screen.findByText("3 sent. You can read them in C:/x/telemetry/sent.jsonl")).toBeInTheDocument();
-  expect(screen.queryByText("None yet.")).toBeNull();
-});
-
-it("has nothing to choose for a client that can't send", () => {
-  setup(null).show();
-  expect(screen.queryByRole("switch")).toBeNull();
-});
-
-it("shows what agents sent, and says when a choice wasn't saved", async () => {
-  const { show, client } = setup({ told: true }, { count: 1, reports: [{ at: Date.now(), kind: "bug", text: "It answered not_found." }] });
-  Object.assign(client, { setSharing: async () => Promise.reject(new Error("no")) });
-  show();
-  expect(await screen.findByText("Bug, today")).toBeInTheDocument();
+it("shows what agents sent, or how many and where to read them", async () => {
+  const listed = await start(engine(), { count: 1, reports: [{ at: Date.now(), kind: "bug", text: "It answered not_found." }] });
+  expect(screen.getByText("Bug, today")).toBeInTheDocument();
   expect(screen.getByText("It answered not_found.")).toBeInTheDocument();
-  const main = within(screen.getByRole("main"));
-  await userEvent.click(main.getByRole("switch", { name: "Feedback from agents" }));
-  expect(await main.findByRole("alert")).toHaveTextContent("wasn’t saved");
-  expect(main.getByRole("switch", { name: "Feedback from agents" })).toBeChecked();
+  listed.page.unmount();
+  await start(engine(), { count: 3, file: "C:/x/telemetry/sent.jsonl" });
+  expect(screen.getByText("3 sent. You can read them in C:/x/telemetry/sent.jsonl")).toBeInTheDocument();
+});
+
+it("has nothing to choose for a client that sends nothing", async () => {
+  const store = createEditorStore(new FixtureClient());
+  render(
+    <StoreContext.Provider value={store}>
+      <SharingNotice />
+      <Privacy />
+    </StoreContext.Provider>,
+  );
+  await pass(0);
+  expect(screen.queryByRole("switch")).toBeNull();
 });

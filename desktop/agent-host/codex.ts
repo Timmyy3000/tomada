@@ -126,6 +126,8 @@ export function codexModels(list: CodexModel[], config: UserConfig): ProviderMod
 
 interface Turn {
   id: string | null;
+  /** Those Codex gave it to besides the thread's own. */
+  models: string[];
   emit: (e: ProviderEvent) => void;
   done: () => void;
   /** The request went to Codex. */
@@ -193,7 +195,7 @@ class CodexSession implements AgentSession {
 
   send(text: string, emit: (e: ProviderEvent) => void): Promise<void> {
     return new Promise<void>((resolve) => {
-      const turn: Turn = { id: null, emit, done: resolve, sent: false, stop: false };
+      const turn: Turn = { id: null, models: [], emit, done: resolve, sent: false, stop: false };
       this.turn = turn;
       if (this.threadId && !this.stray) return this.begin(turn, text);
       this.first(turn).then(
@@ -323,7 +325,7 @@ class CodexSession implements AgentSession {
     // However it ended: what Codex did against the rules is the reason, and the next turn starts without it.
     if (this.forbidden) [status, error, noModel] = ["failed", this.forbidden, false];
     this.forbidden = null;
-    turn.emit({ type: "turn.done", turnId: turn.id ?? "", status, ...(this.answers && status === "completed" ? { models: [this.answers] } : {}), ...(error ? failure("codex", error, this.keyed, this.options.model, noModel) : {}) });
+    turn.emit({ type: "turn.done", turnId: turn.id ?? "", status, ...(this.answers && status === "completed" ? { models: [...new Set([this.answers, ...turn.models])] } : {}), ...(error ? failure("codex", error, this.keyed, this.options.model, noModel) : {}) });
     turn.done();
   }
 
@@ -343,6 +345,10 @@ class CodexSession implements AgentSession {
     const turnId = of ?? turn.id ?? "";
     if (turnId) this.started(turn, turnId);
     switch (method) {
+      case "model/rerouted":
+        // It gave this turn to another of its models.
+        if (typeof params.toModel === "string") turn.models.push(params.toModel);
+        return;
       case "item/agentMessage/delta":
         turn.emit({ type: "text.delta", turnId, text: String(params.delta ?? "") });
         return;

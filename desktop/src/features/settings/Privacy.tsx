@@ -6,8 +6,8 @@ import { COMPUTER } from "../../platform";
 import { useEditor } from "../../state/store";
 import { relativeDay } from "../home/homeLogic";
 import sharingCss from "../sharing/Sharing.module.css";
-import { SharingSwitches } from "../sharing/SharingSwitches";
-import { useSharing } from "../sharing/useSharing";
+import { useSharing } from "../../state/sharing";
+import { SharingSwitches, UNSAVED } from "../sharing/SharingSwitches";
 import styles from "./SettingsDialog.module.css";
 
 const KINDS: Record<SentFeedback["kind"], string> = { bug: "Bug", problem: "Problem", idea: "Idea" };
@@ -18,25 +18,32 @@ const lower = (day: string) => (/^(Today|Yesterday)/.test(day) ? day.toLowerCase
 /** What Tomada sends us from this computer, whether it may, and what agents have sent. */
 export function Privacy() {
   const client = useEditor((s) => s.client);
-  const { sharing, problem, change } = useSharing();
-  const [sent, setSent] = useState<FeedbackSent | null>(null);
+  const { sharing, problem, choose, read } = useSharing();
+  const [sent, setSent] = useState<FeedbackSent | "failed" | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
     let here = true;
-    void client.feedbackSent?.().then((s) => here && setSent(s), () => {});
+    void client.feedbackSent?.().then((s) => here && setSent(s), () => here && setSent("failed"));
     return () => {
       here = false;
     };
-  }, [client]);
-  if (!sharing) return null;
+    // Read again with the rest: it fails when the engine has stopped.
+  }, [client, problem]);
+  if (!sharing)
+    return problem ? (
+      <div role="alert">
+        <p className={styles.problem}>Tomada couldn’t read what is sent from here.</p>
+        <Button onClick={read}>Try again</Button>
+      </div>
+    ) : null;
   return (
     <>
       <section className={sharingCss.page}>
-        {sharing.off && <p role="status">{sharing.off === "test" ? "This is a test version of Tomada. It sends nothing." : `Turned off by a setting on this ${COMPUTER} (TOMADA_TELEMETRY or DO_NOT_TRACK). Tomada sends nothing.`}</p>}
-        <SharingSwitches sharing={sharing} explained onChange={change} />
-        {(problem ?? failed) && (
+        {sharing.off && <p role="status">{sharing.off === "test" ? "This is a test version of Tomada. It sends nothing." : `Turned off by a setting on this ${COMPUTER} (TOMADA_TELEMETRY, DO_NOT_TRACK or CI). Tomada sends nothing.`}</p>}
+        <SharingSwitches sharing={sharing} explained onChange={choose} />
+        {(problem === "unsaved" || failed) && (
           <p role="alert" className={styles.problem}>
-            {problem ?? failed}
+            {failed ?? UNSAVED}
           </p>
         )}
         <Button onClick={() => void openPage("telemetry").then(() => setFailed(null), (e: Error) => setFailed(e.message))}>Everything that is sent</Button>
@@ -45,7 +52,9 @@ export function Privacy() {
         <h3 id="feedback-sent" className={sharingCss.heading}>
           Feedback sent from this {COMPUTER}
         </h3>
-        {sent?.reports?.length ? (
+        {sent === "failed" ? (
+          <p className={styles.help}>Tomada couldn’t read this just now.</p>
+        ) : sent?.reports?.length ? (
           <ul className={sharingCss.sent}>
             {sent.reports.map((f, i) => (
               <li key={i}>
