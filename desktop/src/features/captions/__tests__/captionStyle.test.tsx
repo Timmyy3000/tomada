@@ -47,6 +47,26 @@ describe("Properties → Caption style (18F)", () => {
     expect(screen.getByRole("button", { name: "Reset style of all captions" })).toBeDisabled();
   });
 
+  it("shows the spoken word as chosen, with its colour, and a place the chat gave until another is chosen", async () => {
+    const { user, pick, captions, store } = await setup();
+    expect(screen.queryByLabelText(/Colour of the spoken word/)).toBeNull();
+    await pick("Spoken word", "Box");
+    expect(captions().style.look).toBe("box");
+    const colour = screen.getByLabelText(/Colour of the box/);
+    expect(colour).toHaveValue("FFD60A");
+    await user.clear(colour);
+    await user.type(colour, "ff8800{Enter}");
+    expect(captions().style.highlight).toBe("#ff8800");
+    await pick("Spoken word", "Off");
+    expect(screen.queryByLabelText(/Colour of the box/)).toBeNull();
+
+    await act(async () => void (await store.getState().edit({ type: "captionStyle", patch: { position: { x: 960, y: 800 } } }, "Moved", "Move")));
+    expect(screen.getByRole("button", { name: /^Position/ })).toHaveTextContent("Custom");
+    await pick("Position", "Top");
+    expect(captions().style.position).toBe("top");
+    expect(screen.getByRole("button", { name: /^Position/ })).toHaveTextContent("Top");
+  });
+
   it("changes all captions or only this one, and each Reset clears only its scope", async () => {
     const { user, pick, captions } = await setup();
     await user.clear(size());

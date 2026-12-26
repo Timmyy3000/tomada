@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyCaptionOp, captionTrack, cueAt, cuesFromWords, cueTimeProblem, DEFAULT_CAPTION_STYLE, parseSrt, styleOf } from "../captions";
+import { applyCaptionOp, captionTrack, cueAt, cuesFromWords, cueTimeProblem, DEFAULT_CAPTION_STYLE, guessedStarts, onColour, parseSrt, placedMiddle, spokenFrom, styleOf } from "../captions";
 import { applyEdit } from "../edits";
 import type { Cue, Sequence } from "../types";
 
@@ -11,6 +11,42 @@ const seq = (cues: Cue[], locked = false): Sequence => ({
   captions: { ...captionTrack(cues), ...(locked ? { locked } : {}) },
 });
 const cue = (id: string, start: number, end: number, text = id): Cue => ({ id, start, end, text });
+
+describe("the spoken word (0.72.0)", () => {
+  it("knows when each word was said, and else shares the time by their length", () => {
+    expect(cuesFromWords([{ text: "New York", start: 1, end: 1.6 }, { text: "calls.", start: 1.7, end: 2 }], 30)[0]).toMatchObject({ start: 30, words: [0, 0, 21] });
+    expect(guessedStarts("Welcome back.", 22 / 15)).toEqual([0, 0.89]);
+    // As the engine counts, a thousandth lost in the subtraction and all: its last word is a frame before 650.
+    expect(Math.ceil((17.696 + guessedStarts("one two three four five six seven", 22.46 - 17.696).at(-1)!) * 30)).toBe(649);
+    // Never backwards, however it was heard.
+    expect(cuesFromWords([{ text: "a", start: 1, end: 1.2 }, { text: "b", start: 1.5, end: 1.6 }, { text: "c", start: 1.4, end: 2 }], 30)[0]!.words).toEqual([0, 15, 15]);
+    expect(spokenFrom({ ...cue("a", 0, 60, "a\ufeffb cc"), words: [0, 20] }, 30)).toEqual([0, 20]);
+    expect(spokenFrom({ ...cue("a", 30, 74, "Welcome back."), words: [0, 10] }, 30)).toEqual([30, 40]);
+    // Times for other words than it has say nothing.
+    expect(spokenFrom({ ...cue("a", 30, 74, "Welcome back."), words: [0, 10, 20] }, 30)).toEqual([30, 57]);
+    expect(spokenFrom(cue("a", 0, 30, ""), 30)).toEqual([]);
+  });
+
+  it("goes along with its caption: moved, trimmed at the front, or said otherwise", () => {
+    const s = seq([{ ...cue("a", 30, 90, "One two"), words: [0, 30] }]);
+    const words = (op: Parameters<typeof applyCaptionOp>[1]) => applyCaptionOp(s, op).captions!.cues[0]!.words;
+    expect(words({ type: "cueTime", cueId: "a", start: 60, end: 120 })).toEqual([0, 30]);
+    expect(words({ type: "cueTime", cueId: "a", start: 45 })).toEqual([0, 15]);
+    expect(words({ type: "cueText", cueId: "a", text: "One too" })).toEqual([0, 30]);
+    expect(words({ type: "cueText", cueId: "a", text: "One" })).toBeUndefined();
+  });
+
+  it("stays 5% from every edge, and in the middle where it doesn't fit", () => {
+    const frame = { width: 1920, height: 1080 };
+    expect(placedMiddle({ x: 960, y: 800 }, { width: 600, height: 90 }, 0, frame)).toEqual({ x: 960, y: 800 });
+    expect(placedMiddle({ x: 0, y: 5000 }, { width: 600, height: 90 }, 10, frame)).toEqual({ x: 406, y: 971 });
+    expect(placedMiddle({ x: 0, y: 0 }, { width: 1728, height: 90 }, 0, frame)).toEqual({ x: 960, y: 99 });
+  });
+
+  it("has letters on a colour that can be read", () => {
+    expect(["#ffd60a", "#2244cc", "#ffffff", "#000000"].map(onColour)).toEqual(["#111111", "#ffffff", "#111111", "#ffffff"]);
+  });
+});
 
 describe("captions from recognised words (18, core 3)", () => {
   it("breaks lines at a sentence's end and maps each cue to frames once", () => {

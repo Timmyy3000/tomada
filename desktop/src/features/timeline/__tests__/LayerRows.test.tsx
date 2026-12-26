@@ -1073,8 +1073,8 @@ it("shows a 3D scene, an effect and a kind it doesn't know, each to select, hide
   expect(screen.getByText(/^Effect, /)).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: /Position X/ })).toBeEnabled();
 
-  pick(/^Curve, graph, /);
-  expect(screen.getByText(/^Graph, /)).toBeInTheDocument();
+  pick(/^Curve, plot, /);
+  expect(screen.getByText(/^Plot, /)).toBeInTheDocument();
   press(/^Hide Curve/);
   await vi.waitFor(() => expect(store.getState().project!.sequence.layers!.find((l) => l.id === "curve")!.hidden).toBe(true));
   await act(async () => void (await store.getState().edit({ type: "removeLayers", ids: ["curve"] }, "Deleted", "Delete")));

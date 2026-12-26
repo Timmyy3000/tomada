@@ -1,7 +1,7 @@
-import { Box, ChartSpline, Layers, PersonStanding, Shapes, Sparkles, Type } from "lucide-react";
+import { Box, Layers, PersonStanding, Shapes, Sparkles, Type } from "lucide-react";
 import { whatAll, whatIs, type Layer } from "../domain/layers";
 
-const ICONS: Record<string, typeof Type> = { Text: Type, Graphic: Shapes, "3D scene": Box, Effect: Sparkles, Character: PersonStanding, Graph: ChartSpline };
+const ICONS: Record<string, typeof Type> = { Text: Type, Graphic: Shapes, "3D scene": Box, Effect: Sparkles, Character: PersonStanding };
 
 /** The icon of what these layers are; of several kinds, that of graphics. */
 export function LayerIcon({ of, size }: { of: readonly Layer[]; size: number }) {

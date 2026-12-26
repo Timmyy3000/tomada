@@ -23,6 +23,41 @@ export const cuesOf = (seq: Sequence): Cue[] => seq.captions?.cues ?? [];
 /** The cue showing at a frame, if any: not one that is hidden with its group. */
 export const cueAt = (seq: Sequence, frame: Frames): Cue | undefined => cuesOf(seq).find((c) => c.start <= frame && frame < c.end && !heldBy(seq.layerGroups, c.group, "hidden"));
 
+/** The words of a caption: what stands between white space. */
+export const captionWords = (text: string): string[] => text.split(/\p{White_Space}+/u).filter(Boolean);
+/** The seconds each word begins at when nobody has said: they share `length` seconds by how long they are, as the engine has them. */
+export function guessedStarts(text: string, length: number): number[] {
+  const weights = captionWords(text).map((w) => 2 * [...w].filter((c) => /[\p{Alphabetic}\p{N}]/u.test(c)).length + 3);
+  const all = weights.reduce((a, b) => a + b, 0);
+  const until = Math.max(0, Math.floor(length * 1000));
+  let gone = 0;
+  return weights.map((w) => {
+    const at = Math.floor((until * gone) / all);
+    gone += w;
+    return at / 1000;
+  });
+}
+/** The frame of the film each word of a caption is spoken from. */
+export function spokenFrom(cue: Cue, fps: number): Frames[] {
+  const words = cue.words?.length === captionWords(cue.text).length ? cue.words : guessedStarts(cue.text, (cue.end - cue.start) / fps).map((s) => Math.ceil(s * fps - 1e-6));
+  return words.map((w) => cue.start + w);
+}
+/** The colour of the spoken word, or of the box behind it. */
+export const litOf = (s: CaptionStyle): string => s.highlight ?? (s.look === "pop" ? s.color : "#ffd60a");
+/** Black or white, whichever is read better on a colour. */
+export function onColour(hex: string): string {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
+  return 0.299 * r + 0.587 * g + 0.114 * b > 140 ? "#111111" : "#ffffff";
+}
+/** Where the middle of a caption goes that has a place of its own: there, but 5% from every edge with its box and outline, as far as it fits. */
+export function placedMiddle(at: { x: number; y: number }, block: { width: number; height: number }, around: number, frame: { width: number; height: number }): { x: number; y: number } {
+  const along = (v: number, size: number, all: number) => {
+    const least = 0.05 * all + size / 2 + around;
+    return least >= all / 2 ? all / 2 : Math.min(Math.max(v, least), all - least);
+  };
+  return { x: along(at.x, block.width, frame.width), y: along(at.y, block.height, frame.height) };
+}
+
 /** A cue's style: its own fields over the track's. */
 export const styleOf = (track: CaptionTrack, cue?: Cue): CaptionStyle => ({ ...track.style, ...cue?.style });
 
@@ -60,7 +95,10 @@ export function cuesFromWords(words: TimedWord[], fps: number): Cue[] {
   const cues = lines.map((l) => {
     const text = l.map((x) => x.text).join(" ");
     const start = Math.round(l[0]!.start * fps);
-    return { id: newCueId(), start, end: Math.max(start + 1, Math.round(l[l.length - 1]!.end * fps)), text, heard: text };
+    // A word as recognition gives it can be several, as "New York".
+    let last = 0;
+    const spoken = l.flatMap((x) => captionWords(x.text).map(() => (last = Math.max(last, Math.round(x.start * fps) - start))));
+    return { id: newCueId(), start, end: Math.max(start + 1, Math.round(l[l.length - 1]!.end * fps)), text, heard: text, words: spoken };
   });
   for (const [i, c] of cues.entries()) {
     const next = cues[i + 1];
@@ -149,13 +187,13 @@ export function applyCaptionOp(seq: Sequence, op: CaptionOp): Sequence {
     case "captionTrack":
       return { ...seq, captions: { ...track, ...op.patch } };
     case "cueText":
-      return track.locked ? seq : mapCue(op.cueId, (c) => ({ ...c, text: op.text }));
+      return track.locked ? seq : mapCue(op.cueId, ({ words, ...c }) => ({ ...c, text: op.text, ...(words && captionWords(op.text).length === words.length ? { words } : {}) }));
     case "cueTime": {
       const cue = track.cues.find((c) => c.id === op.cueId);
       if (!cue) return seq;
       const start = op.start ?? cue.start;
       const end = op.end ?? cue.end;
-      return cueTimeProblem(track, op.cueId, start, end) ? seq : mapCue(op.cueId, (c) => ({ ...c, start, end }));
+      return cueTimeProblem(track, op.cueId, start, end) ? seq : mapCue(op.cueId, (c) => ({ ...c, start, end, ...(c.words && start !== c.start && end === c.end ? { words: c.words.map((w) => Math.max(0, w + c.start - start)) } : {}) }));
     }
     case "removeCue":
       return track.locked ? seq : withCues(track.cues.filter((c) => c.id !== op.cueId));

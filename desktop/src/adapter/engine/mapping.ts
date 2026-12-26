@@ -1,7 +1,7 @@
 import type { EditOp } from "../../domain/edits";
 import type { CaptionStyle, CaptionTrack, Clip, Cue, FrameSettings, Id, KeyTarget, KeyTrack, KeyValue, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
 import type { ClipLevels } from "../../domain/mix";
-import { DEFAULT_CAPTION_STYLE } from "../../domain/captions";
+import { captionWords, DEFAULT_CAPTION_STYLE, guessedStarts } from "../../domain/captions";
 import { VARIES } from "../../domain/speed";
 import { effectProblem } from "../../domain/effects";
 import { flagged, groupName, within, withGroups, type Layer, type LayerGroup } from "../../domain/layers";
@@ -156,8 +156,6 @@ function countOf(text: string, { decimals = 0, value = 0, separator: by }: Engin
 const FILTERS = new Set(["blur", "colour_adjust", "glow", "soft_shadow", "green_screen", "grade"]);
 /** "green_screen" as people say it. */
 const spoken = (name: unknown) => String(name ?? "").replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
-/** What the engine calls its kinds of layers, where that isn't what people do. */
-const KINDS: Record<string, string> = { plot: "Graph" };
 
 /** What a layer is besides text or a drawing, and what is in it. */
 function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; scene?: RawScene; figure?: RawFigure | null; effects?: { id: string; effect: string; bypass?: boolean; params?: unknown }[]; blend?: string; paths?: unknown[]; motion?: unknown }): Partial<Layer> & Pick<Layer, "kind"> {
@@ -188,7 +186,7 @@ function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; s
   }
   // One this version doesn't know yet is there too, under its own name.
   const { id: _i, start: _s, duration: _d, start_on: _o, keyframes: _k, hidden: _h, locked: _l, group: _g, blend: _b, below_track: _t, ...rest } = l as Record<string, unknown>;
-  return { kind: "other", what: KINDS[kind] ?? spoken(kind), ...shared, inside: JSON.stringify([rest, lanes]) };
+  return { kind: "other", what: spoken(kind), ...shared, inside: JSON.stringify([rest, lanes]) };
 }
 interface RawScene {
   parts?: Record<string, { word?: string; model?: string; shape?: unknown } | null>;
@@ -349,6 +347,14 @@ function styleFromEngine(s: EngineCaptionStyle | undefined): Partial<CaptionStyl
   return Object.fromEntries(Object.entries({ ...rest, outlineColor, outline }).filter(([, v]) => v !== undefined)) as Partial<CaptionStyle>;
 }
 
+/** The frame each word of a cue is spoken from. Times that aren't one for each word count as none, as in the engine. */
+function wordsFromEngine(q: EngineCue, fps: Rational): { words: number[] } {
+  const start = parseTime(q.start);
+  const from = frameAt(start, fps);
+  const known = q.words?.length && q.words.length === captionWords(q.text).length ? q.words.map(parseTime) : guessedStarts(q.text, toNumber(parseTime(q.end)) - toNumber(start)).map((s) => rational(BigInt(Math.round(s * 1000)), 1000n));
+  return { words: known.map((w) => frameAt(add(start, w), fps) - from) };
+}
+
 /**
  * The caption track as the app holds it. A cue shows on the frames whose start is in its `start .. end`, so both
  * edges round up to frames, as the engine's first_frame and end_frame do.
@@ -357,6 +363,7 @@ export function captionsFromEngine(c: EngineCaptions, fps: Rational): CaptionTra
   return {
     id: "cc",
     cues: c.cues.map((q): Cue => ({
+      ...wordsFromEngine(q, fps),
       id: q.id ?? "",
       start: frameAt(parseTime(q.start), fps),
       end: frameAt(parseTime(q.end), fps),
@@ -394,23 +401,39 @@ const LOOK = [["color", "color"], ["outlineColor", "outline_color"], ["outline",
 function plainly(style: CaptionStyle): Partial<CaptionStyle> {
   const out: Partial<CaptionStyle> = { ...style };
   for (const [key] of LOOK) if (style[key] === DEFAULT_CAPTION_STYLE[key]) delete out[key];
+  if (style.look === "none") delete out.look;
   return out;
 }
 
 /** A cue's style, left out when it has no field: the engine refuses an empty one. */
 const cueStyle = (s: EngineCaptionStyle | undefined) => (s && Object.keys(s).length ? { style: s } : {});
 
+/** A caption's times, and where they are as they were, the engine's own: these can lie between two frames, and its words count from them. */
+function cueTimes(q: Cue, ctx: EditContext): { start: Time; end: Time } {
+  const was = ctx.cues?.find((c) => c.id === q.id);
+  const [start, end] = [framesToTime(q.start, ctx.fps), framesToTime(q.end, ctx.fps)];
+  if (!was) return { start, end };
+  return { start: frameAt(parseTime(was.start), ctx.fps) === q.start ? was.start : start, end: frameAt(parseTime(was.end), ctx.fps) === q.end ? was.end : end };
+}
+
+/** When the words of a caption made here from speech were spoken. One the engine has keeps its own, which are finer: it isn't told. */
+function newWords(q: Cue, ctx: EditContext): { words?: Time[] } {
+  if (!ctx.spokenWord || !q.words || ctx.cues?.some((c) => c.id === q.id) || captionWords(q.text).length !== q.words.length) return {};
+  // Each while the caption is there.
+  return { words: q.words.map((w) => framesToTime(Math.min(w, q.end - q.start - 1), ctx.fps)) };
+}
+
 function captionsToEngine(t: CaptionTrack, ctx: EditContext): EngineCaptions {
   const source = t.source && parseTrackId(t.source.trackId);
   return {
     cues: t.cues.map((q): EngineCue => ({
       id: q.id,
-      start: framesToTime(q.start, ctx.fps),
-      end: framesToTime(q.end, ctx.fps),
+      ...cueTimes(q, ctx),
       text: q.text,
       ...(q.heard !== undefined ? { heard: q.heard } : {}),
       ...cueStyle(q.style && styleToEngine(q.style, ctx)),
       ...(q.group !== undefined ? { group: q.group } : {}),
+      ...newWords(q, ctx),
     })),
     style: styleToEngine(plainly(t.style), ctx),
     ...(t.hidden ? { hidden: true } : {}),
@@ -737,6 +760,8 @@ export interface EditContext {
   keepsLinks?: boolean;
   /** The engine has set_speed (0.51.0). */
   setsSpeed?: boolean;
+  /** Captions can follow the voice (0.72.0). */
+  spokenWord?: boolean;
   /** Its groups can hold clips and captions (0.52.0). */
   groupsClips?: boolean;
 }
@@ -1243,6 +1268,7 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       // As every track begins: cleared, so that the state says nothing of it. The history keeps what was set before: an
       // older Tomada doesn't open the project again for it.
       if (!op.cueId) for (const [app, engine] of LOOK) if (op.patch[app] === DEFAULT_CAPTION_STYLE[app]) fields[engine] = null;
+      if (!op.cueId && op.patch.look === "none") fields.look = null;
       return Object.keys(fields).length ? [{ op: "set_caption_style", ...cue, ...fields }] : [];
     }
 

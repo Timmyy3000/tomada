@@ -169,3 +169,9 @@ it("joins what two changes lit up of one piece", () => {
   expect(joined({ level: true, parts: [[0, 5]] }, { level: true })).toEqual({ level: true });
   expect(joined({ level: true }, { parts: [[0, 5]] })).toEqual({});
 });
+
+it("says nothing of the times of a caption's words until it follows them", () => {
+  const said = (words: number[], look?: string) => film([], [], { captions: { id: "cc", style: look ? { look } : {}, cues: [{ id: "q", start: 0, end: 60, text: "One two", words }] } });
+  expect(work(said([0, 20]), said([0, 30]))).toBeNull();
+  expect(work(said([0, 20], "pop"), said([0, 30], "pop"))?.says).toMatch(/One two|caption/);
+});

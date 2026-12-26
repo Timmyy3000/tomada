@@ -6,9 +6,9 @@ import { NumberField } from "../../components/NumberField";
 import { PropertyRow } from "../../components/Section";
 import { Select, type Option } from "../../components/Select";
 import { Tabs } from "../../components/Tabs";
-import { cuesOf, DEFAULT_CAPTION_STYLE, styleOf } from "../../domain/captions";
+import { cuesOf, DEFAULT_CAPTION_STYLE, litOf, styleOf } from "../../domain/captions";
 import { formatCompact } from "../../domain/time";
-import type { CaptionStyle, Cue, Sequence } from "../../domain/types";
+import type { CaptionLook, CaptionStyle, Cue, Sequence } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
 import { GroupRow } from "../properties/GroupRow";
 import { ColorField } from "../properties/TextFields";
@@ -27,7 +27,10 @@ const SIZE = { least: 8, most: 400 };
 const OUTLINE = { least: 0, most: 200 };
 /** What an outline begins with when its colour is chosen first. */
 const FIRST_OUTLINE = 4;
-const POSITIONS: Option<CaptionStyle["position"]>[] = [
+type Place = Extract<CaptionStyle["position"], string>;
+/** A place of its own, which the chat gives. */
+const CUSTOM = "custom";
+const POSITIONS: Option<Place>[] = [
   { value: "bottom", label: "Bottom" },
   { value: "middle", label: "Middle" },
   { value: "top", label: "Top" },
@@ -35,6 +38,12 @@ const POSITIONS: Option<CaptionStyle["position"]>[] = [
 const BACKGROUNDS: Option<CaptionStyle["background"]>[] = [
   { value: "none", label: "Nothing" },
   { value: "box", label: "A box" },
+];
+const LOOKS: Option<CaptionLook>[] = [
+  { value: "none", label: "Off" },
+  { value: "color", label: "Colour" },
+  { value: "box", label: "Box" },
+  { value: "pop", label: "Pop" },
 ];
 const same = (a: CaptionStyle, b: CaptionStyle) => (Object.keys(a) as (keyof CaptionStyle)[]).every((k) => a[k] === b[k]);
 
@@ -44,6 +53,8 @@ export function CaptionStyleSection({ seq, cue }: { seq: Sequence; cue: Cue }) {
   const [scope, setScope] = useState<"all" | "this">("all");
   const track = seq.captions!;
   const style = scope === "all" ? track.style : styleOf(track, cue);
+  const look = style.look ?? "none";
+  const free = typeof style.position === "object" ? style.position : null;
   const where = scope === "all" ? "all captions" : `the caption at ${formatCompact(cue.start, seq.fps)}`;
   const target = scope === "this" ? { cueId: cue.id } : {};
   const locked = track.locked ? "The captions track is locked." : null;
@@ -146,8 +157,30 @@ export function CaptionStyleSection({ seq, cue }: { seq: Sequence; cue: Cue }) {
               </PropertyRow>
             </>
           )}
-          {field("Position", style.position, POSITIONS, (v) => set({ position: v }, "position", name(POSITIONS, v)))}
+          {field<Place | typeof CUSTOM>(
+            "Position",
+            free ? CUSTOM : (style.position as Place),
+            free ? [...POSITIONS, { value: CUSTOM, label: "Custom" }] : POSITIONS,
+            (v) => v !== CUSTOM && set({ position: v }, "position", name(POSITIONS, v)),
+            free ? `Its middle is at ${Math.round(free.x)}, ${Math.round(free.y)}. Ask the chat to put it elsewhere, or choose a place.` : undefined,
+          )}
           {field("Behind it", style.background, BACKGROUNDS, (v) => set({ background: v }, "background", name(BACKGROUNDS, v)))}
+          {!api.getState().unsupported("spokenWord") && (
+            <>
+              {field("Spoken word", look, LOOKS, (v) => set({ look: v }, "spoken word", name(LOOKS, v)), "How the word shows that is being said")}
+              {look !== "none" && (
+                <PropertyRow label={look === "box" ? "Box colour" : "Word colour"}>
+                  <ColorField
+                    key={`lit-${scope}`}
+                    label={look === "box" ? "Colour of the box" : "Colour of the spoken word"}
+                    color={litOf(style)}
+                    disabled={!!blocked}
+                    onCommit={(highlight, began) => save({ highlight }, "colour of the spoken word", highlight.toUpperCase(), began)}
+                  />
+                </PropertyRow>
+              )}
+            </>
+          )}
         </fieldset>
         <Button
           variant="quiet"
