@@ -98,7 +98,7 @@ A frame is the mean of 32 simple looks at the scene. Each is taken from another 
 - **Each look is a piece of work of its own** for the graphics card, so other programs get their turn in between.
 - A scene that stands still is drawn once.
 
-**Speed.** With `TOMADA_TIMING=1` the engine says how long one look takes, as `card: one look at a 3D scene`; a frame takes 32 of them. It hasn't been measured on a graphics card yet. On Mesa's software renderer a look at 1080p takes between a tenth and a third of a second.
+**Speed.** With `TOMADA_TIMING=1` the engine says how long one look takes, as `card: one look at a 3D scene`; a frame takes 32 of them. It hasn't been measured on a graphics card yet. Without one, a look at 1080p takes between a tenth and a third of a second with Mesa's software renderer on Linux. With the one of Windows, on four processor cores, it takes about a quarter of a second, and two thirds with a table: 8 and 21 seconds a frame. Another program that draws at the same time can double that.
 
 ## Models
 
