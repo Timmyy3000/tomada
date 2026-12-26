@@ -496,8 +496,8 @@ pub(crate) fn apply(state: &mut State, op: &Op) -> Result<(Op, Op)> {
                 return Err(invalid(format!("no moment {id:?}{}", there_are(&was))));
             }
             let this = |t: &Option<Tie>| t.as_ref().is_some_and(|t| t.moment == *id);
-            for s in state.layers.iter_mut().filter_map(Layer::staging_mut).filter(|s| this(&s.start_on)) {
-                s.start_on = None;
+            for s in state.layers.iter_mut().filter_map(Layer::staging_mut) {
+                [&mut s.start_on, &mut s.end_on].into_iter().filter(|on| this(on)).for_each(|on| *on = None);
             }
             for s in state.timeline.iter_mut().flat_map(|t| &mut t.clips).filter_map(|c| c.sound.as_mut()).filter(|s| this(&s.start_on)) {
                 s.start_on = None;
@@ -524,11 +524,16 @@ pub(crate) fn apply(state: &mut State, op: &Op) -> Result<(Op, Op)> {
 fn only_times(a: &State, b: &State) -> Result<()> {
     let unfit = || invalid("follow_moments changes what no moment moves");
     let hung: BTreeSet<String> = ties(a).into_keys().chain(ties(b).into_keys()).collect();
+    let ending: BTreeSet<&str> = a.layers.iter().chain(&b.layers).filter(|l| l.staging().is_some_and(|s| s.end_on.is_some())).map(Layer::id).collect();
     let bare = |s: &State| -> Result<State> {
         let mut s = s.clone();
         s.moments.clear();
         for l in s.layers.iter_mut().filter_map(Layer::staging_mut) {
             (l.start, l.start_on) = (Time::ZERO, None);
+        }
+        for l in s.layers.iter_mut().filter(|l| ending.contains(l.id())) {
+            let l = l.staging_mut().expect("it has an end");
+            (l.duration, l.end_on) = (None, None);
         }
         for t in s.timeline.iter_mut() {
             for c in t.clips.iter_mut().filter(|c| hung.contains(&c.id)) {
@@ -614,6 +619,12 @@ fn start(state: &State, tie: &Tie) -> Result<Time> {
     Ok(key_time(when(state, tie)?)?.max(Time::ZERO))
 }
 
+/// How long a layer that begins at `from` stays until its end is where the tie
+/// says. `None`: that is not after its start.
+fn lasts(state: &State, tie: &Tie, from: Time) -> Result<Option<Time>> {
+    Ok(Some(key_time(when(state, tie)?.minus(from)?)?).filter(|d| d.is_positive()))
+}
+
 /// The key of a lane whose keys count from `from`.
 fn key(state: &State, tie: &Tie, from: Time) -> Result<Time> {
     key_time(when(state, tie)?.minus(from)?)
@@ -627,8 +638,9 @@ fn key(state: &State, tie: &Tie, from: Time) -> Result<Time> {
 pub(crate) fn timed(was: &State, state: &State, done: &[Op], op: &Op, heard: &dyn Heard) -> Result<Option<Op>> {
     let keys = |l: &Keyframes| l.keys.iter().any(|k| k.on.is_some());
     let has = match op {
-        Op::SetLayer { start, start_on, .. } => start.is_some() || start_on.is_some(),
-        Op::AddText { start_on, .. } | Op::AddVector { start_on, .. } | Op::SetSound { start_on, .. } => start_on.is_some(),
+        Op::SetLayer { start, start_on, duration, end_on, .. } => start.is_some() || start_on.is_some() || duration.is_some() || end_on.is_some(),
+        Op::AddText { start_on, end_on, .. } | Op::AddVector { start_on, end_on, .. } => start_on.is_some() || end_on.is_some(),
+        Op::SetSound { start_on, .. } => start_on.is_some(),
         Op::SetKeyframe { on, .. } => on.is_some(),
         Op::SetKeyframes { keys, .. } => keys.iter().any(|k| k.on.is_some()),
         Op::SetGroup { keyframes, .. } | Op::AddEffect { keyframes, .. } => keyframes.iter().any(keys),
@@ -674,14 +686,41 @@ pub(crate) fn timed(was: &State, state: &State, done: &[Op], op: &Op, heard: &dy
     };
     let mut made = op.clone();
     match &mut made {
-        Op::SetLayer { start: at, start_on: Some(Some(tie)), .. } => *at = Some(start(state, tie)?),
-        Op::SetLayer { layer: id, start: Some(at), start_on: on @ None, .. } => {
-            // Moved by hand it stays on its moment, at another distance.
-            if let Some(tie) = layer(id).and_then(Layer::staging).and_then(|s| s.start_on.clone()) {
-                *on = Some(Some(moved(state, tie, *at)?));
+        Op::SetLayer { layer: id, start: at, start_on: on, duration, end_on, .. } => {
+            let own = layer(id);
+            let had = own.and_then(Layer::staging);
+            // Moved by hand each stays on its moment, at another distance.
+            match (&*on, *at) {
+                (Some(Some(tie)), _) => *at = Some(start(state, tie)?),
+                (None, Some(at)) => {
+                    if let Some(tie) = had.and_then(|s| s.start_on.clone()) {
+                        *on = Some(Some(moved(state, tie, at)?));
+                    }
+                }
+                _ => {}
+            }
+            let from = at.or_else(|| own.and_then(Layer::time).map(|t| t.0)).unwrap_or(Time::ZERO);
+            match (&*end_on, had.and_then(|s| s.end_on.clone()), *duration) {
+                // Where that is before the start is judged once the edit is done: what comes later in it may move either.
+                (Some(Some(tie)), ..) => *duration = lasts(state, tie, from)?.map(Some),
+                (None, Some(tie), Some(Some(d))) => *end_on = Some(Some(moved(state, tie, from.plus(d)?)?)),
+                (None, Some(_), Some(None)) => *end_on = Some(None),
+                // Its start alone: its end stays where it hangs.
+                (None, Some(tie), None) if at.is_some() => {
+                    *duration = lasts(state, &tie, from)?.map(Some);
+                    *end_on = Some(Some(tie));
+                }
+                _ => {}
             }
         }
-        Op::AddText { start: at, start_on: Some(tie), .. } | Op::AddVector { start: at, start_on: Some(tie), .. } => *at = start(state, tie)?,
+        Op::AddText { start: at, start_on, duration, end_on, .. } | Op::AddVector { start: at, start_on, duration, end_on, .. } => {
+            if let Some(tie) = start_on {
+                *at = start(state, tie)?;
+            }
+            if let Some(tie) = end_on {
+                *duration = lasts(state, tie, *at)?;
+            }
+        }
         Op::SetSound { start: at, start_on: Some(tie), .. } => *at = Some(start(state, tie)?),
         Op::SetKeyframe { clip, layer, property, effect, param, at, on: Some(tie), .. } => {
             // One that hangs there already is the one that is meant.
@@ -734,7 +773,7 @@ fn figures(state: &State) -> impl Iterator<Item = (&Layer, &crate::figure::Figur
 pub(crate) fn count(state: &State, id: &str) -> usize {
     let this = |t: &Option<Tie>| t.as_ref().is_some_and(|t| t.moment == id);
     let layers = state.layers.iter().filter_map(Layer::staging);
-    let starts = layers.clone().filter(|s| this(&s.start_on)).count();
+    let starts: usize = layers.clone().map(|s| usize::from(this(&s.start_on)) + usize::from(this(&s.end_on))).sum();
     let clips = state.timeline.iter().flat_map(|t| &t.clips).flat_map(|c| &c.keyframes);
     let all = layers.flat_map(|s| &s.keyframes).chain(clips).chain(state.layer_groups.iter().flat_map(|g| &g.keyframes));
     let of_parts: usize = figures(state).flat_map(|(_, f)| f.lanes()).map(|(_, l)| l.keys.iter().filter(|k| this(&k.on)).count()).sum();
@@ -768,6 +807,9 @@ fn hanging(state: &State) -> BTreeMap<&str, Vec<(String, Time)>> {
         if let Some(tie) = &s.start_on {
             all.push((tie.moment.clone(), format!("layer {}", l.id()), s.start));
         }
+        if let (Some(tie), Some(Ok(end))) = (&s.end_on, s.duration.map(|d| s.start.plus(d))) {
+            all.push((tie.moment.clone(), format!("end of layer {}", l.id()), end));
+        }
         all.extend(lane("layer", l.id(), l.time().map_or(Time::ZERO, |t| t.0), &s.keyframes));
     }
     for c in state.timeline.iter().flat_map(|t| &t.clips) {
@@ -792,7 +834,7 @@ fn hanging(state: &State) -> BTreeMap<&str, Vec<(String, Time)>> {
 
 /// What follows from an op that moves whole parts of the film, `before` it and
 /// `after`: a moment that follows nothing goes along when all that hangs on it
-/// did, and a layer whose start was trimmed stays where it was trimmed to.
+/// did, and a layer that was trimmed stays where it was trimmed to.
 pub(crate) fn along(was: &State, before: &State, after: &State, done: &[Op], op: &Op, heard: &dyn Heard) -> Result<Vec<Op>> {
     let mut out = Vec::new();
     match op {
@@ -807,18 +849,23 @@ pub(crate) fn along(was: &State, before: &State, after: &State, done: &[Op], op:
                 }
             }
         }
-        Op::TrimGroup { edge: Edge::Start, .. } => {
+        Op::TrimGroup { edge, .. } => {
             let moments = now(was, after, done, heard)?;
             for l in &after.layers {
-                let Some((s, tie)) = l.staging().and_then(|s| Some((s, s.start_on.as_ref()?))) else { continue };
-                let old = before.layers.iter().find(|b| b.id() == l.id()).and_then(Layer::staging);
-                let Some((m, _)) = moments.iter().find(|(m, _)| m.id == tie.moment).filter(|_| old.is_some_and(|o| o.start != s.start)) else { continue };
-                let new = Tie { offset: s.start.minus(m.at)?, ..tie.clone() };
-                if new == *tie {
+                let Some(s) = l.staging() else { continue };
+                let Some(old) = before.layers.iter().find(|b| b.id() == l.id()).and_then(Layer::staging) else { continue };
+                let place = |s: &crate::staging::Staging| -> Result<Option<Time>> { match edge {
+                    Edge::Start => Ok(Some(s.start)),
+                    Edge::End => s.duration.map(|d| s.start.plus(d)).transpose(),
+                }};
+                let (Some(tie), Some(at)) = (if *edge == Edge::Start { &s.start_on } else { &s.end_on }, place(s)?) else { continue };
+                let Some((m, _)) = moments.iter().find(|(m, _)| m.id == tie.moment) else { continue };
+                let new = Tie { offset: at.minus(m.at)?, ..tie.clone() };
+                if place(old)? == Some(at) || new == *tie {
                     continue;
                 }
-                let tie = new;
-                out.push(Op::SetLayer { layer: l.id().into(), start: None, start_on: Some(Some(tie)), duration: None, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: None });
+                let (start_on, end_on) = if *edge == Edge::Start { (Some(Some(new)), None) } else { (None, Some(Some(new))) };
+                out.push(Op::SetLayer { layer: l.id().into(), start: None, start_on, duration: None, end_on, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: None });
             }
         }
         _ => {}
@@ -846,6 +893,17 @@ pub(crate) fn follow(before: &State, after: &State, done: &[Op], heard: &dyn Hea
         there.moments.push(m);
     }
     hang(&mut there, before, &mut notes)?;
+    // An end that was asked for in this edit, and not only taken along.
+    for l in &there.layers {
+        let Some((s, tie)) = l.staging().and_then(|s| Some((s, s.end_on.as_ref()?))) else { continue };
+        let asked = |op: &Op| match op {
+            Op::SetLayer { layer: id, end_on: Some(Some(_)), .. } | Op::AddText { id: Some(id), end_on: Some(_), .. } | Op::AddVector { id: Some(id), end_on: Some(_), .. } => id == l.id(),
+            _ => false,
+        };
+        if lasts(&there, tie, s.start)?.is_none() && done.iter().any(asked) {
+            return Err(invalid(format!("layer {:?} begins at {} s and would end at {} s, where the moment {:?} puts its end: an end comes after the start. Move the start too, give end another offset, or take the end off the moment with end_on null", l.id(), s.start, when(&there, tie)?, tie.moment)));
+        }
+    }
     // What moves with a moment does not carry one: each would wait for the other.
     let tied = ties(&there);
     for m in there.moments.iter().filter(|m| !m.lost) {
@@ -865,11 +923,11 @@ pub(crate) fn follow(before: &State, after: &State, done: &[Op], heard: &dyn Hea
         }
     }
     let held: Vec<String> = done.iter().filter_map(|op| if let Op::MoveGroup { group, .. } = op { Some(group) } else { None }).filter(|group| {
-        let mine = |l: &&Layer| crate::groups::of(l).is_some_and(|p| crate::groups::within(p, group)) && l.staging().is_some_and(|s| s.start_on.is_some());
+        let mine = |l: &&Layer| crate::groups::of(l).is_some_and(|p| crate::groups::within(p, group)) && l.staging().is_some_and(|s| s.start_on.is_some() || s.end_on.is_some());
         after.layers.iter().filter(mine).any(|l| there.layers.iter().any(|n| n.id() == l.id() && n.time() != l.time()))
     }).map(|g| format!("{g:?}")).collect();
     if !held.is_empty() {
-        notes.push(format!("group {} was moved, and layers in it that hang on a moment stay on it: move those with set_layer start", held.join(", ")));
+        notes.push(format!("group {} was moved, and layers in it that hang on a moment stay on it: move those with set_layer", held.join(", ")));
     }
     // Most edits move nothing: then there is nothing to compare in full.
     Ok((if there == *after { None } else { patch(after, &there) }, notes))
@@ -927,7 +985,9 @@ fn hang(state: &mut State, before: &State, notes: &mut Vec<String>) -> Result<()
     // A tie to what there is not, as in a clip put back from elsewhere, is none.
     let names: BTreeSet<String> = state.moments.iter().map(|m| m.id.clone()).collect();
     let none = |t: &Option<Tie>| t.as_ref().is_some_and(|t| !names.contains(&t.moment));
-    state.layers.iter_mut().filter_map(Layer::staging_mut).filter(|s| none(&s.start_on)).for_each(|s| s.start_on = None);
+    for s in state.layers.iter_mut().filter_map(Layer::staging_mut) {
+        [&mut s.start_on, &mut s.end_on].into_iter().filter(|on| none(on)).for_each(|on| *on = None);
+    }
     lanes(state, |lane, _| {
         lane.keys.iter_mut().filter(|k| none(&k.on)).for_each(|k| k.on = None);
         Ok(())
@@ -935,9 +995,25 @@ fn hang(state: &mut State, before: &State, notes: &mut Vec<String>) -> Result<()
     let moments = State { layers: Vec::new(), layer_groups: Vec::new(), timeline: None, ..state.clone() };
     for l in &mut state.layers {
         let id = l.id().to_string();
-        let Some((s, tie)) = l.staging_mut().and_then(|s| s.start_on.clone().map(|t| (s, t))) else { continue };
-        s.start = start(&moments, &tie)?;
-        crate::staging::check(l).map_err(|e| Error::new(e.code, format!("layer {id:?}, which hangs on moment {:?}: {}", tie.moment, e.message)))?;
+        let Some(s) = l.staging_mut().filter(|s| s.start_on.is_some() || s.end_on.is_some()) else { continue };
+        if let Some(tie) = &s.start_on {
+            s.start = start(&moments, tie)?;
+        }
+        if let Some(tie) = &s.end_on {
+            match lasts(&moments, tie, s.start)? {
+                Some(d) => s.duration = Some(d),
+                // It stays as long as it did, and is told of once.
+                None => {
+                    let old = before.layers.iter().find(|b| b.id() == id).and_then(Layer::staging);
+                    let old_news = old.is_some_and(|o| o.end_on.as_ref() == Some(tie) && o.start == s.start && when(before, tie).ok() == when(&moments, tie).ok());
+                    if let (Some(d), false) = (s.duration, old_news) {
+                        notes.push(format!("layer {id:?} hangs with its end on moment {:?}, which would end it at {} s, not after its start at {} s: it stays {d} s long, as it was. Give it another end or start", tie.moment, when(&moments, tie)?, s.start));
+                    }
+                }
+            }
+        }
+        let on = s.start_on.as_ref().or(s.end_on.as_ref()).map(|t| t.moment.clone()).unwrap_or_default();
+        crate::staging::check(l).map_err(|e| Error::new(e.code, format!("layer {id:?}, which hangs on moment {on:?}: {}", e.message)))?;
     }
     let hung = ties(state);
     let locked = if hung.is_empty() { BTreeSet::new() } else { locked_clips(state) };

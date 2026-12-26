@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Let a title leave on a word: ask your agent, and its end stays on that word when you cut or replace the take. See [moments](docs/moments.md).
+
 ## 0.9.1 (26 December 2026)
 
 Ask your agent for sounds, such as an impact or a whoosh, for a voice through a phone, or for your film on a 3D screen. Drag moments on the timeline, and see in the chat how far a long step is.
