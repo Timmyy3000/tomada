@@ -25,7 +25,11 @@ def check(what, ok, more=""):
 
 
 def run(*a, t=60):
-    r = subprocess.run(a, capture_output=True, text=True, encoding="utf8", errors="replace", timeout=t)
+    try:
+        r = subprocess.run(a, capture_output=True, text=True, encoding="utf8", errors="replace", timeout=t)
+    except subprocess.TimeoutExpired:
+        say("   no answer:", " ".join(map(str, a))[:160])
+        return ""
     return (r.stdout + r.stderr).strip()
 
 
@@ -160,7 +164,7 @@ class Typist:
                 lost.append(who)
             run("/usr/bin/osascript", "-e", 'tell application "System Events" to keystroke "x"')
             self.sent += 1
-        came = run("/usr/bin/osascript", "-e", 'tell application "TextEdit" to get text of document 1')
+        came = run("/usr/bin/osascript", "-e", 'tell application "System Events" to tell process "TextEdit" to get value of text area 1 of scroll area 1 of window 1')
         return lost, self.sent - came.count("x"), front() == "TextEdit"
 
     def front(self):
