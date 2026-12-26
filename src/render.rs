@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 use crate::contract::{Adapter, Code, Error, Result};
 use crate::effects::look::Step;
 use crate::image::Rgba;
+use crate::{yuv, yuv_pass};
 use crate::mask_pass::{self, Onto};
 use crate::shutter::{self, Move};
 use crate::svg::{Affine, Brush, Folds};
@@ -77,6 +78,59 @@ pub struct Group<'a> {
     pub smear: Vec<Affine>,
 }
 
+/// A picture as it is given to the card.
+#[derive(Clone, Copy)]
+pub enum Image<'a> {
+    Rgba(&'a Rgba),
+    /// A frame of a video as its decoder has it. The card makes the same RGB8 of it.
+    Planes(&'a yuv::Planes),
+}
+
+/// An [`Image`] that is owned, and shared where it is large.
+#[derive(Clone)]
+pub enum Pixels {
+    Rgba(Arc<Rgba>),
+    Planes(yuv::Planes),
+}
+
+impl Pixels {
+    pub fn image(&self) -> Image<'_> {
+        match self {
+            Pixels::Rgba(rgba) => Image::Rgba(rgba),
+            Pixels::Planes(planes) => Image::Planes(planes),
+        }
+    }
+}
+
+impl Image<'_> {
+    pub fn owned(&self) -> Pixels {
+        match *self {
+            Image::Rgba(rgba) => Pixels::Rgba(Arc::new(rgba.clone())),
+            Image::Planes(planes) => Pixels::Planes(planes.clone()),
+        }
+    }
+
+    pub fn width(&self) -> u32 {
+        match self {
+            Image::Rgba(i) => i.width,
+            Image::Planes(p) => p.shape.width,
+        }
+    }
+
+    pub fn height(&self) -> u32 {
+        match self {
+            Image::Rgba(i) => i.height,
+            Image::Planes(p) => p.shape.height,
+        }
+    }
+}
+
+impl<'a> From<&'a Rgba> for Image<'a> {
+    fn from(image: &'a Rgba) -> Image<'a> {
+        Image::Rgba(image)
+    }
+}
+
 /// A picture drawn over the background, below the groups that say so. Stretched to
 /// `width` x `height` canvas pixels, it is scaled by `scale` and turned
 /// `rotation` degrees clockwise about its centre, which lands `x`, `y`
@@ -91,7 +145,7 @@ pub struct Group<'a> {
 /// and it is placed with the alpha they leave.
 #[derive(Clone, Copy)]
 pub struct Plate<'a> {
-    pub image: &'a Rgba,
+    pub image: Image<'a>,
     pub width: f64,
     pub height: f64,
     pub x: f64,
@@ -662,6 +716,10 @@ pub struct Renderer {
     /// A layer that effects have drawn on.
     fade_pipe: wgpu::RenderPipeline,
     masks: mask_pass::Pipes,
+    /// For frames given as their decoder has them: made when one is first drawn.
+    yuv_pipe: std::cell::OnceCell<yuv_pass::Pipe>,
+    /// The card itself, to try its colours out on.
+    card: wgpu::Adapter,
     /// A plate that effect files have drawn on.
     alpha_pipe: wgpu::RenderPipeline,
     /// A picture with alpha at its framed size, onto nothing.
@@ -919,6 +977,7 @@ impl Renderer {
         };
         let masks = mask_pass::Pipes::new(&device, over, premultiplied_over, premultiply);
         let told = effects::Told::new(&adapter, &device);
+        let card = adapter;
         let adapter = Adapter {
             name: info.name.clone(),
             backend: format!("{:?}", info.backend),
@@ -927,7 +986,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { deep: None, asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), compiled: Default::default(), masks })
+        Ok(Renderer { deep: None, asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), compiled: Default::default(), masks, yuv_pipe: Default::default(), card })
     }
 
     /// For tiles painted with gradients, onto the picture or a `float` layer.
@@ -958,6 +1017,11 @@ impl Renderer {
         &self.adapter
     }
 
+    /// Begin to try out whether the card makes the colours of videos as FFmpeg does. See [`yuv_pass::trial`].
+    pub(crate) fn try_colours(&self) -> yuv_pass::Trial {
+        yuv_pass::trial(&self.card)
+    }
+
     /// Draw one frame. Returns packed RGB8, `width * height * 3` bytes.
     /// Without a background the canvas starts black. Plates go over it in
     /// order, and each group after as many of them as it says, in order; a group with a blur is composited alone, blurred and then laid
@@ -972,13 +1036,17 @@ impl Renderer {
 
     /// [`Renderer::render`] with runs of them drawn as one picture.
     pub fn render_in(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Vec<u8>> {
+        self.render_of(width, height, background.map(Image::Rgba), plates, groups, scopes)
+    }
+
+    fn render_of(&mut self, width: u32, height: u32, background: Option<Image>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Vec<u8>> {
         let flight = self.launch(width, height, background, plates, groups, scopes)?;
         self.land(flight)
     }
 
     /// Give a frame to the card and return while it is drawn; [`Renderer::land`]
     /// waits for its pixels. The next frame can be launched before this one lands.
-    pub fn launch(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Flight> {
+    pub fn launch(&mut self, width: u32, height: u32, background: Option<Image>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Flight> {
         let faults = self.faults.clone();
         let late = self.injected == Some(GpuFault::LostLate);
         self.asked.start();
@@ -1073,7 +1141,7 @@ impl Renderer {
         Ok(())
     }
 
-    fn draw(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Flight> {
+    fn draw(&mut self, width: u32, height: u32, background: Option<Image>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Flight> {
         self.spent.clear();
         // Which effect files are drawn, in the places where each can say that it ran out of turns.
         let files = effects::apart_from_each_other(effects::files(steps_of(plates, groups, scopes)));
@@ -1257,10 +1325,36 @@ impl Renderer {
         let acc_bind = bind("coverage", &self.uniform_layout, &atlas_uniform, None);
         let comp_bind = bind("composite", &self.tex_layout, &atlas_uniform, Some(&acc_view));
 
+        // The passes that make RGB8 of decoders' planes, before all others.
+        let converts: RefCell<Vec<(wgpu::BindGroup, wgpu::TextureView)>> = RefCell::default();
+        let upload = |label: &str, image: Image| {
+            let write = |to: &wgpu::Texture, bytes: &[u8], row: u32| queue.write_texture(whole(to), bytes, layout(row, to.height()), to.size());
+            match image {
+                Image::Rgba(img) => {
+                    let src = tex(label, img.width, img.height, F::Rgba8Unorm, U::TEXTURE_BINDING | U::COPY_DST);
+                    write(&src, &img.data, img.width * 4);
+                    src
+                }
+                Image::Planes(yuv::Planes { shape, data }) => {
+                    let sample = shape.kind.sample() as u32;
+                    let planes = shape.planes().map(|(from, w, h)| {
+                        let plane = tex("plane", w, h, yuv_pass::format(shape.kind), U::TEXTURE_BINDING | U::COPY_DST);
+                        write(&plane, &data[from..][..(w * sample) as usize * h as usize], w * sample);
+                        plane.create_view(&Default::default())
+                    });
+                    let given = yuv_pass::Given::of(shape);
+                    let table = |label: &str, bytes: &[u8]| buffer(label, bytes, wgpu::BufferUsages::STORAGE);
+                    let (uniform, across, down) = (buffer("planes", &given.uniform, wgpu::BufferUsages::UNIFORM), table("planes across", &given.across), table("planes down", &given.down));
+                    let src = tex(label, shape.width, shape.height, F::Rgba8Unorm, U::TEXTURE_BINDING | U::RENDER_ATTACHMENT);
+                    let pipe = self.yuv_pipe.get_or_init(|| yuv_pass::Pipe::new(device));
+                    converts.borrow_mut().push((pipe.bind(device, [&uniform, &across, &down], [&planes[0], &planes[1], &planes[2]]), src.create_view(&Default::default())));
+                    src
+                }
+            }
+        };
         let bg_bind = background.map(|img| {
-            let src = tex("background", img.width, img.height, F::Rgba8Unorm, U::TEXTURE_BINDING | U::COPY_DST);
-            queue.write_texture(whole(&src), &img.data, layout(img.width * 4, img.height), wgpu::Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 });
-            let uniform = buffer("background", bytemuck::cast_slice(&[0.0, 0.0, img.width as f32, img.height as f32, w as f32, h as f32, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
+            let src = upload("background", img);
+            let uniform = buffer("background", bytemuck::cast_slice(&[0.0, 0.0, img.width() as f32, img.height() as f32, w as f32, h as f32, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
             bind("background", &self.tex_layout, &uniform, Some(&src.create_view(&Default::default())))
         });
 
@@ -1308,8 +1402,7 @@ impl Renderer {
             .map(|(plate, (w, h))| {
                 let (w, h) = (*w, *h);
                 let img = plate.image;
-                let src = tex("plate", img.width, img.height, F::Rgba8Unorm, U::TEXTURE_BINDING | U::COPY_DST);
-                queue.write_texture(whole(&src), &img.data, layout(img.width * 4, img.height), wgpu::Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 });
+                let src = upload("plate", img);
                 // The framed picture is held at most as large as a texture may be;
                 // past that it is held smaller, and blurred less by as much.
                 let (fw, fh) = ((plate.width.round() as u32).clamp(1, MAX_FRAMED), (plate.height.round() as u32).clamp(1, MAX_FRAMED));
@@ -1321,12 +1414,12 @@ impl Renderer {
                     part = lies;
                     (made, (held.0 as f64, held.1 as f64))
                 } else if radius == 0 {
-                    (src.create_view(&Default::default()), (img.width as f64, img.height as f64))
+                    (src.create_view(&Default::default()), (img.width() as f64, img.height() as f64))
                 } else {
                     let target = |label: &str, format| tex(label, fw, fh, format, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING).create_view(&Default::default());
                     let (framed, across, blurred) = (target("framed", F::Rgba8Unorm), target("framed blurred across", F::Rgba16Float), target("framed blurred", F::Rgba16Float));
                     let (hw, hh) = (fw as f64 / 2.0, fh as f64 / 2.0);
-                    let data = [1.0, 0.0, 0.0, 1.0, hw, hh, hw, hh, img.width as f64, img.height as f64, fw as f64, fh as f64, 1.0, 1.0, 0.0, 0.0].map(|v| v as f32);
+                    let data = [1.0, 0.0, 0.0, 1.0, hw, hh, hw, hh, img.width() as f64, img.height() as f64, fw as f64, fh as f64, 1.0, 1.0, 0.0, 0.0].map(|v| v as f32);
                     let framing = bind("framing", &self.tex_layout, &buffer("framing", bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM), Some(&src.create_view(&Default::default())));
                     let weights = gaussian(sigma, radius);
                     let uniform = |label: &str, step: [f32; 2]| {
@@ -1772,6 +1865,10 @@ impl Renderer {
         let mark = |enc: &mut wgpu::CommandEncoder, name| marks.iter().for_each(|m| m.at(enc, name));
         mark(&mut enc, "");
         let attach = |view, load| Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } });
+        for (bind, onto) in converts.borrow().iter() {
+            self.yuv_pipe.get().expect("made for the first").draw(&mut enc, bind, onto);
+        }
+        mark(&mut enc, "card: colours of the clips");
         for p in &prepared {
             for (label, view, pipe, bind) in [("framing", &p.framed, if p.clear { &self.framing_pipe } else { &self.plate_pipe }, &p.framing), ("plate blur across", &p.across, &self.blur_pipe, &p.blur_across), ("plate blur down", &p.blurred, &self.blur_pipe, &p.blur_down)] {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(label), color_attachments: &[attach(view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))], ..Default::default() });
@@ -2151,7 +2248,7 @@ mod tests {
     }
 
     fn plate(image: &Rgba, blur: f64) -> Plate<'_> {
-        Plate { image, width: image.width as f64, height: image.height as f64, x: 5.0, y: -3.0, scale: 0.6, rotation: 20.0, opacity: 0.7, blur, mask: None, steps: &[], join: None, clear: false, mixed: false, halved: false, moves: &[] }
+        Plate { image: image.into(), width: image.width as f64, height: image.height as f64, x: 5.0, y: -3.0, scale: 0.6, rotation: 20.0, opacity: 0.7, blur, mask: None, steps: &[], join: None, clear: false, mixed: false, halved: false, moves: &[] }
     }
 
     fn square(at: f64, side: f64) -> Shape {
@@ -2366,7 +2463,7 @@ mod tests {
         let mut renderer = Renderer::new().unwrap();
         for i in 0..60u32 {
             let f = |k: u32| ((i * k) % 97) as f64;
-            let plate = Plate { image: &white, width: 3.0 + f(13), height: 2.0 + f(29), x: f(31) - 48.3, y: f(17) - 40.7, scale: 0.2 + f(7) / 60.0, rotation: f(41) * 3.7, opacity: 1.0, blur: 0.0, mask: None, steps: &[], join: None, clear: false, mixed: false, halved: false, moves: &[] };
+            let plate = Plate { image: (&white).into(), width: 3.0 + f(13), height: 2.0 + f(29), x: f(31) - 48.3, y: f(17) - 40.7, scale: 0.2 + f(7) / 60.0, rotation: f(41) * 3.7, opacity: 1.0, blur: 0.0, mask: None, steps: &[], join: None, clear: false, mixed: false, halved: false, moves: &[] };
             let [x, y, w, h] = plate.reach(Lies::of(&plate), 96, 64).unwrap_or([0; 4]);
             let rgb = renderer.render(96, 64, None, std::slice::from_ref(&plate), &[]).unwrap();
             let ink = |px: u32, py: u32| rgb[((py * 96 + px) * 3) as usize] > 0;
@@ -2408,8 +2505,8 @@ mod tests {
         let mut renderer = Renderer::new().unwrap();
         let plain = renderer.render(64, 48, Some(&one), &[], &[]).unwrap();
         let busy = renderer.render(64, 48, Some(&two), &[plate(&one, 3.0)], &[]).unwrap();
-        let first = renderer.launch(64, 48, Some(&one), &[], &[], &[]).unwrap();
-        let second = renderer.launch(64, 48, Some(&two), &[plate(&one, 3.0)], &[], &[]).unwrap();
+        let first = renderer.launch(64, 48, Some((&one).into()), &[], &[], &[]).unwrap();
+        let second = renderer.launch(64, 48, Some((&two).into()), &[plate(&one, 3.0)], &[], &[]).unwrap();
         assert_eq!((first.asked.frames.get(), second.asked.frames.get()), (3, 4));
         assert!(first.asked.textures.get() < second.asked.textures.get());
         assert!(renderer.land(first).unwrap() == plain);

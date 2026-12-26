@@ -133,3 +133,17 @@ What these do not show: with a full cache the remaining time is decoding the cac
 | Blur | Whole layer, text and vector layers only, up to 64 px, through the motion channel only. No blur of clips, titles or the still; no directional or per-letter blur. |
 | Preview | Still files and single frames. There is no playback surface. |
 | Tested | Linux with Mesa llvmpipe only. |
+
+## Who makes the colours
+
+A decoder gives a video's frames as a plane of brightness and two of colour, mostly at half the size. FFmpeg's scaler makes RGB8 of them in whole numbers. In a range the graphics card can do that instead: the planes, half as many bytes or fewer, go to the card as they are, and a shader does the scaler's sums. The result is the same to the last bit, so a frame has the same key and the same bytes whoever made its colours, and either finds what the other left in the cache.
+
+The card does it when all of this holds; otherwise FFmpeg does, as it does for previews:
+
+- The range is more than one frame and draws at least 48 frames' worth of 1080p from the file.
+- Every frame read from the clip is drawn. One that goes out as it is needs its RGB8 here.
+- The samples are 4:2:0, 4:2:2 or 4:4:4 in 8 bits, 4:2:0 or 4:2:2 in 10, or 4:2:0 in 12, without transparency, and the file's matrix is known.
+- FFmpeg, asked once for each such kind of samples with a small trial picture, makes of it what the engine's own sums say.
+- The card, tried once in a process on a device of its own with trial pictures of every kind, gives those sums too, and is not a processor posing as one.
+
+Both answers are asked for beside the render, which waits for them two seconds at most, and only where a decoder is opened that could use them. `src/yuv.rs` has the sums, `src/yuv_pass.rs` the card's part.

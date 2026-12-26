@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::window::{self, Area};
-use super::{blur_radius, err, gaussian, turn, whole, Group, Lies, Paint, Plate, Renderer, Scope, MAX_FRAMED};
+use super::{blur_radius, err, gaussian, turn, whole, Group, Lies, Paint, Pixels, Plate, Renderer, Scope, MAX_FRAMED};
 use crate::contract::{Code, Error, Result};
 use crate::effects::check::TELLERS;
 use crate::effects::file::Kind;
@@ -96,7 +96,7 @@ struct OwnGroup {
 
 /// A plate's picture, steps and mask, and the rest of it: width, height, x, y,
 /// scale, rotation, opacity and blur, whether it is clear, mixed and halved, and its transition.
-type OwnPlate = (Rgba, Vec<Step>, Option<Image>, [f64; 8], [bool; 3], Option<(Step, Side)>, Vec<crate::shutter::Move>);
+type OwnPlate = (Pixels, Vec<Step>, Option<Image>, [f64; 8], [bool; 3], Option<(Step, Side)>, Vec<crate::shutter::Move>);
 
 /// Which of the two pictures of a transition a plate is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,24 +112,24 @@ pub enum Side {
 pub struct Frame {
     width: u32,
     height: u32,
-    background: Option<Rgba>,
+    background: Option<Pixels>,
     plates: Vec<OwnPlate>,
     groups: Vec<OwnGroup>,
     scopes: Vec<Scope>,
 }
 
 impl Frame {
-    pub fn new(width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Frame {
+    pub fn new(width: u32, height: u32, background: Option<super::Image>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Frame {
         Frame {
             scopes: scopes.to_vec(),
             width,
             height,
-            background: background.cloned(),
+            background: background.map(|b| b.owned()),
             plates: plates
                 .iter()
                 .map(|p| {
                     (
-                        p.image.clone(),
+                        p.image.owned(),
                         p.steps.to_vec(),
                         p.mask.cloned(),
                         [p.width, p.height, p.x, p.y, p.scale, p.rotation, p.opacity, p.blur],
@@ -165,7 +165,7 @@ impl Frame {
                 clear: *clear,
                 mixed: *mixed,
                 halved: *halved,
-                image,
+                image: image.image(),
                 width: *width,
                 height: *height,
                 x: *x,
@@ -200,7 +200,7 @@ impl Frame {
                 smear: g.smear.clone(),
             })
             .collect();
-        renderer.render_in(self.width, self.height, self.background.as_ref(), &plates, &groups, &self.scopes)
+        renderer.render_of(self.width, self.height, self.background.as_ref().map(Pixels::image), &plates, &groups, &self.scopes)
     }
 }
 
@@ -580,8 +580,8 @@ impl Renderer {
             h / 2.0,
             w / 2.0,
             h / 2.0,
-            plate.image.width as f32,
-            plate.image.height as f32,
+            plate.image.width() as f32,
+            plate.image.height() as f32,
             w,
             h,
             1.0,

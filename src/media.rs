@@ -5,6 +5,7 @@
 //! `TOMADA_FFMPEG` and `TOMADA_FFPROBE` name the programs; the defaults are
 //! found on `PATH`, which [`crate::folder`] has cleaned by then.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::live::budget;
+use crate::yuv::{Kind, Shape};
 use crate::contract::{AudioInfo, Code, Error, MediaInfo, Quality, Result, Time, VideoInfo};
 
 /// The variables that name the programs: by a path, or by a name alone, which is looked for on `PATH`.
@@ -97,6 +99,148 @@ fn short_of_memory(status: &ExitStatus, words: &str) -> bool {
 fn to_rgb(matrix: Option<&str>, clear: bool) -> String {
     let read_as = matrix.map(|m| format!("in_color_matrix={m}:")).unwrap_or_default();
     format!("scale={read_as}flags=accurate_rnd+full_chroma_int+bitexact,format={}", if clear { "rgba" } else { "rgb24" })
+}
+
+/// Frames of `kind` as the decoder gives them. Named all the same: should a
+/// file change its form half-way, they are made into that of its first frame.
+fn as_it_is(kind: Kind) -> String {
+    let (name, range) = (kind.pix_fmt(), if kind.full() { "pc" } else { "tv" });
+    // The older name of the same samples, which FFmpeg would convert from needlessly.
+    let older = name.strip_prefix("yuv").filter(|_| kind.full() && kind.sample() == 1).map(|rest| format!("|yuvj{rest}")).unwrap_or_default();
+    format!("scale=out_range={range}:flags=accurate_rnd+full_chroma_int+bitexact,format={name}{older}")
+}
+
+/// What a file's first frame says of its form and its colours. The words are
+/// FFmpeg's; one it does not say is not there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+struct Says {
+    pix_fmt: String,
+    range: Option<String>,
+    space: Option<String>,
+    primaries: Option<String>,
+    transfer: Option<String>,
+    /// Where the samples of colour lie among those of brightness.
+    location: Option<String>,
+}
+
+/// The form of the frames of `file`, when the engine can make RGB8 of it as
+/// the scaler would. `said` is what the file says of its matrix, and
+/// `width` x `height` the size it is known by. It decodes one frame.
+fn form(file: &Path, width: u32, height: u32, said: Option<&str>) -> Option<(Kind, Says)> {
+    let matrix = read_as(height, said)?;
+    let c = ffprobe(&["-select_streams", "v:0", "-read_intervals", "%+#1", "-show_entries", "frame=width,height,pix_fmt,color_range,color_space,color_primaries,color_transfer,chroma_location", "-of", "json"], file);
+    let shown: Value = serde_json::from_slice(&output_of(c, "reading", Some(file)).ok()?).ok()?;
+    let frame = shown["frames"].as_array()?.first()?;
+    if (frame["width"].as_u64()?, frame["height"].as_u64()?) != (width as u64, height as u64) {
+        return None;
+    }
+    let word = |key: &str| frame[key].as_str().filter(|w| !["unknown", "unspecified"].contains(w)).map(String::from);
+    let says = Says { pix_fmt: word("pix_fmt")?, range: word("color_range"), space: word("color_space"), primaries: word("color_primaries"), transfer: word("color_transfer"), location: word("chroma_location") };
+    Some((Kind::of(&says.pix_fmt, matrix, says.range.as_deref() == Some("pc"))?, says))
+}
+
+/// Whether the FFmpeg in use makes of frames that are `kind`, and say `says`,
+/// what [`Shape::rgb`] does: it is given a trial frame to convert. Versions
+/// may differ, and the engine runs with the one it finds.
+fn scales_alike(kind: Kind, says: &Says) -> bool {
+    let shape = Shape::new(kind, 162, 91);
+    let frame = shape.trial();
+    let mut c = ffmpeg();
+    for (option, word) in [("-color_range", &says.range), ("-colorspace", &says.space), ("-color_primaries", &says.primaries), ("-color_trc", &says.transfer), ("-chroma_sample_location", &says.location)] {
+        word.iter().for_each(|word| _ = c.args([option, word]));
+    }
+    c.args(["-f", "rawvideo", "-pix_fmt", &says.pix_fmt, "-s", "162x91", "-i", "-", "-vf", &to_rgb(Some(kind.matrix()), false), "-f", "rawvideo", "-"]);
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let made = || -> Option<Vec<u8>> {
+        let mut child = spawn(c).ok()?;
+        // It reads the whole frame before it writes any of its own. One that
+        // ends early is found out by what it gave.
+        let _ = child.stdin.take()?.write_all(&frame);
+        Some(child.wait_with_output().ok()?.stdout)
+    };
+    made().is_some_and(|made| made == shape.rgb(&frame))
+}
+
+/// One file to be read as its decoder gives it, if it can be.
+pub struct Askable {
+    /// The hash of the media it holds, under which the answer is asked for.
+    pub media: String,
+    pub file: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    /// What the file says of its colours ([`Index::matrix`]).
+    pub matrix: Option<String>,
+}
+
+/// Which files can be read as their decoders give them. Asked on threads of
+/// their own while a render gets under way, and kept.
+#[derive(Clone, Default)]
+pub struct Forms(Arc<(Mutex<Answers>, std::sync::Condvar)>);
+
+#[derive(Default)]
+struct Answers {
+    /// By media. `None` while it is being asked.
+    files: HashMap<String, Option<Option<Arc<Shape>>>>,
+    /// What FFmpeg does with each form. `None` likewise.
+    kinds: HashMap<(Kind, Says), Option<bool>>,
+}
+
+impl Forms {
+    /// Ask those of `files` that were not asked before, and return at once.
+    pub fn ask(&self, mut files: Vec<Askable>) {
+        {
+            let mut known = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+            files.retain(|f| !known.files.contains_key(&f.media));
+            files.iter().for_each(|f| _ = known.files.insert(f.media.clone(), None));
+        }
+        let hands = files.len().min(side_by_side());
+        // The first is asked first: it is shown first.
+        files.reverse();
+        let files = Arc::new(Mutex::new(files));
+        for _ in 0..hands {
+            let (own, files) = (self.clone(), files.clone());
+            // Without a thread there is no answer, and FFmpeg goes on converting.
+            let _ = std::thread::Builder::new().name("tomada-forms".into()).spawn(move || loop {
+                let Some(f) = held(&files).pop() else { break };
+                let clock = crate::timing::start();
+                let form = form(&f.file, f.width, f.height, f.matrix.as_deref()).filter(|(kind, says)| own.alike(*kind, says));
+                crate::timing::add("beside: ask a file for its form", clock);
+                held(&own.0 .0).files.insert(f.media, Some(form.map(|(kind, _)| Arc::new(Shape::new(kind, f.width, f.height)))));
+                own.0 .1.notify_all();
+            });
+        }
+    }
+
+    /// [`scales_alike`], each once.
+    fn alike(&self, kind: Kind, says: &Says) -> bool {
+        let key = (kind, says.clone());
+        let mut known = held(&self.0 .0);
+        loop {
+            match known.kinds.get(&key) {
+                Some(Some(alike)) => return *alike,
+                // Another thread is at it.
+                Some(None) => known = self.0 .1.wait(known).unwrap_or_else(|e| e.into_inner()),
+                None => break,
+            }
+        }
+        known.kinds.insert(key.clone(), None);
+        drop(known);
+        let alike = scales_alike(kind, says);
+        if !alike {
+            eprintln!("[tomada] this FFmpeg converts {} in a way of its own, and goes on doing it", kind.pix_fmt());
+        }
+        held(&self.0 .0).kinds.insert(key, Some(alike));
+        self.0 .1.notify_all();
+        alike
+    }
+
+    /// The form of the frames of `media`. `None`: they are to be read as
+    /// RGB8, or it was never asked, or `within` this time there is no answer.
+    pub fn of(&self, media: &str, within: Duration) -> Option<Arc<Shape>> {
+        let known = held(&self.0 .0);
+        let (known, _) = self.0 .1.wait_timeout_while(known, within, |known| matches!(known.files.get(media), Some(None))).unwrap_or_else(|e| e.into_inner());
+        known.files.get(media).cloned().flatten().flatten()
+    }
 }
 
 /// The matrix, in the scaler's words, that a picture of `height` lines is read
@@ -1164,9 +1308,16 @@ struct Run {
     /// The codec of a video whose transparency is wanted; its frames are then
     /// RGBA8 with straight alpha. `None`: RGB8, as of any other.
     clear: Option<String>,
+    /// The form its frames have in the file and are given in, not made into RGB8.
+    planes: Option<Arc<Shape>>,
 }
 
 impl Run {
+    /// Bytes of one of its frames, `width` x `height`.
+    fn bytes(&self, width: u32, height: u32) -> usize {
+        self.planes.as_ref().map_or(width as usize * height as usize * bytes_of(self.clear.is_some()), |p| p.bytes())
+    }
+
     fn command(&self, seek: Option<&Seek>) -> Command {
         let mut c = ffmpeg();
         if let Some(threads) = self.threads {
@@ -1181,7 +1332,8 @@ impl Run {
         // until another arrives, which is the end of the file.
         let count = self.among.as_ref().map_or((self.last - self.first + 1).max(1), |a| a.len() as i64).to_string();
         let crop = self.part.map(|(x, y, w, h)| format!("crop={w}:{h}:{x}:{y}:exact=1,")).unwrap_or_default();
-        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{crop}{}", to_rgb(self.matrix, self.clear.is_some())), "-fps_mode", "passthrough", "-frames:v", &count]);
+        let made = self.planes.as_ref().map_or_else(|| to_rgb(self.matrix, self.clear.is_some()), |p| as_it_is(p.kind));
+        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{crop}{made}"), "-fps_mode", "passthrough", "-frames:v", &count]);
         if let Some(threads) = self.threads {
             // Finished pictures are the largest there are. FFmpeg would keep eight of them waiting for the
             // pipe, and pass them on with a thread for every core, each with a picture or two of its own.
@@ -1298,7 +1450,7 @@ impl FrameReader {
     /// `clear` is the codec of a video whose transparency is wanted.
     #[allow(clippy::too_many_arguments)]
     pub fn open(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>, clear: Option<&str>) -> Result<FrameReader> {
-        let run = Run { file: file.to_path_buf(), part: None, first, last, among: None, matrix: read_as(height, matrix), threads: None, clear: clear.map(String::from) };
+        let run = Run { file: file.to_path_buf(), part: None, first, last, among: None, matrix: read_as(height, matrix), threads: None, clear: clear.map(String::from), planes: None };
         FrameReader::start(run, (width, height), seek)
     }
 
@@ -1308,8 +1460,16 @@ impl FrameReader {
     pub fn open_among(file: &Path, width: u32, height: u32, wanted: &[i64], index: &Index, matrix: Option<&str>, clear: Option<&str>, threads: Option<u32>) -> Result<FrameReader> {
         let (Some(first), Some(last)) = (wanted.first(), wanted.last()) else { return Err(err("no source frame was asked for")) };
         let among = wanted.iter().map(|f| Some((*f, *index.pts.get(*f as usize)?))).collect::<Option<Vec<_>>>().ok_or_else(|| err(format!("source frame {last} is not in the file")))?;
-        let run = Run { file: file.to_path_buf(), part: None, first: *first, last: *last, among: Some(among), matrix: read_as(height, matrix), threads, clear: clear.map(String::from) };
+        let run = Run { file: file.to_path_buf(), part: None, first: *first, last: *last, among: Some(among), matrix: read_as(height, matrix), threads, clear: clear.map(String::from), planes: None };
         FrameReader::start(run, (width, height), index.seek(*first, *last).as_ref())
+    }
+
+    /// [`FrameReader::open`], or [`FrameReader::open_among`] for the frames `among`, with each
+    /// frame as the decoder has it: what [`Shape::rgb`] makes of one are the bytes the others give.
+    pub fn open_planes(file: &Path, shape: &Arc<Shape>, first: i64, last: i64, among: Option<&[i64]>, index: &Index) -> Result<FrameReader> {
+        let among = among.map(|wanted| wanted.iter().map(|f| Some((*f, *index.pts.get(*f as usize)?))).collect::<Option<Vec<_>>>().ok_or_else(|| err("a source frame is not in the file"))).transpose()?;
+        let run = Run { file: file.to_path_buf(), part: None, first, last, among, matrix: Some(shape.kind.matrix()), threads: None, clear: None, planes: Some(shape.clone()) };
+        FrameReader::start(run, (shape.width, shape.height), index.seek(first, last).as_ref())
     }
 
     /// [`FrameReader::open`] for a live preview, on which nobody waits: the
@@ -1323,7 +1483,7 @@ impl FrameReader {
     /// read faster and take more memory ([`budget::decoder`]).
     #[allow(clippy::too_many_arguments)]
     pub fn open_live(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<Seek>, matrix: Option<&str>, media: &str, threads: u32, clear: Option<&str>) -> Result<FrameReader> {
-        let run = Run { file: file.to_path_buf(), part: None, first, last, among: None, matrix: read_as(height, matrix), threads: Some(threads), clear: clear.map(String::from) };
+        let run = Run { file: file.to_path_buf(), part: None, first, last, among: None, matrix: read_as(height, matrix), threads: Some(threads), clear: clear.map(String::from), planes: None };
         let (child, ended, note) = (Slot::default(), Arc::<AtomicBool>::default(), crate::stall::Decoder::new(media, file));
         let coming = start_aside(run.command(seek.as_ref()), child.clone(), ended.clone(), note.clone());
         Ok(FrameReader { child, ended, stdout: None, coming: Some(coming), early: None, at: first - 1, frame: vec![0; width as usize * height as usize * bytes_of(clear.is_some())], run, sought: false, aside: Some(Aside { seek, again: 0, note }) })
@@ -1334,14 +1494,14 @@ impl FrameReader {
     /// colours are those of the whole picture from four pixels inside the cut;
     /// in a picture with an odd side they may lie up to a pixel beside them.
     pub fn open_part(file: &Path, part: (u32, u32, u32, u32), lines: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>) -> Result<FrameReader> {
-        let run = Run { file: file.to_path_buf(), part: Some(part), first, last, among: None, matrix: read_as(lines, matrix), threads: None, clear: None };
+        let run = Run { file: file.to_path_buf(), part: Some(part), first, last, among: None, matrix: read_as(lines, matrix), threads: None, clear: None, planes: None };
         FrameReader::start(run, (part.2, part.3), seek)
     }
 
     fn start(run: Run, (width, height): (u32, u32), seek: Option<&Seek>) -> Result<FrameReader> {
         let mut child = spawn(run.command(seek))?;
         let stdout = child.stdout.take();
-        Ok(FrameReader { child: Arc::new(Mutex::new(Some(child))), ended: Arc::default(), stdout, coming: None, early: None, at: run.first - 1, frame: vec![0; width as usize * height as usize * bytes_of(run.clear.is_some())], run, sought: seek.is_some(), aside: None })
+        Ok(FrameReader { child: Arc::new(Mutex::new(Some(child))), ended: Arc::default(), stdout, coming: None, early: None, at: run.first - 1, frame: vec![0; run.bytes(width, height)], run, sought: seek.is_some(), aside: None })
     }
 
     /// True when `index` can still be reached by reading forward.

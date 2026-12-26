@@ -24,6 +24,7 @@ tomada-mcp [--root <workspace directory>]... [--file <file>]... [--file-list <fi
 - Two things come before the engine and are up to whoever starts it. On Linux an empty or relative entry in `LD_LIBRARY_PATH` makes the system look for the engine's own libraries in the current folder. And `npx` reads the `.npmrc` and `node_modules` of the project it is started in.
 - `TOMADA_ADAPTER=<part of a name>` picks the graphics adapter that draws frames. The adapter in use is logged and returned with each render that drew a frame. A preview frame shown as the source frame it is draws nothing, so its result has no `adapter`.
 - The server starts the GPU on a background thread as it starts, so the first drawn frame does not wait for it. `TOMADA_GPU_EARLY=0` turns that off: the GPU then starts when a frame is first drawn. A source frame already in the frame cache is found without the GPU or running FFmpeg: the FFmpeg build that decoded it is noted beside the cache, checked against the FFmpeg program file, and FFmpeg itself is asked only before decoding. A drawn frame's key names the adapter and driver the GPU reports, so finding one waits for the GPU.
+- In an export the graphics card makes the colours of most videos, once it has shown that it gives the bytes FFmpeg gives. `TOMADA_PLANES=0` leaves that to FFmpeg. The frames are the same.
 - Composited frames and decoded sound are kept in the cache, up to 2 GiB unless `--cache-max-bytes` says otherwise; `--no-cache` turns it off.
 - To stop it, close its input. It finishes and exits with 0.
 

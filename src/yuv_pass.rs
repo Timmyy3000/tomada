@@ -1,0 +1,226 @@
+//! [`crate::yuv`] on the graphics card: a pass that makes of a decoder's
+//! planes the very texture that is uploaded otherwise. Whether a card and its
+//! driver do whole numbers as they should is tried before the first use, on a
+//! device of its own: nothing that goes wrong there touches a frame.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use crate::yuv::{Kind, Shape};
+
+const SOURCE: &str = include_str!("yuv.wgsl");
+
+pub struct Pipe {
+    layout: wgpu::BindGroupLayout,
+    pipe: wgpu::RenderPipeline,
+}
+
+/// What the pass reads besides the planes, each for a buffer of its own.
+pub struct Given {
+    pub uniform: Vec<u8>,
+    pub across: Vec<u8>,
+    pub down: Vec<u8>,
+}
+
+impl Given {
+    pub fn of(shape: &Shape) -> Given {
+        let (n, (across, down)) = (shape.numbers(), shape.taps());
+        let uniform = [n.black, n.light, n.red, n.green_red, n.green_blue, n.blue, n.shift as i32, across.each as i32, down.each as i32, 0, 0, 0];
+        Given { uniform: bytemuck::cast_slice(&uniform).to_vec(), across: bytemuck::cast_slice(&across.pairs).to_vec(), down: bytemuck::cast_slice(&down.pairs).to_vec() }
+    }
+}
+
+/// The format of the planes' textures.
+pub fn format(kind: Kind) -> wgpu::TextureFormat {
+    if kind.sample() == 1 { wgpu::TextureFormat::R8Uint } else { wgpu::TextureFormat::R16Uint }
+}
+
+impl Pipe {
+    pub fn new(device: &wgpu::Device) -> Pipe {
+        Pipe::from(device, SOURCE)
+    }
+
+    fn from(device: &wgpu::Device, source: &str) -> Pipe {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("planes to RGB"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
+        let buffer = |ty| wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None };
+        let plane = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Uint, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
+        let table = buffer(wgpu::BufferBindingType::Storage { read_only: true });
+        let entries = [entry(0, buffer(wgpu::BufferBindingType::Uniform)), entry(1, plane), entry(2, plane), entry(3, plane), entry(4, table), entry(5, table)];
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("planes"), entries: &entries });
+        let whole = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("planes to RGB"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
+        let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("planes to RGB"),
+            layout: Some(&whole),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())] }),
+            multiview: None,
+            cache: None,
+        });
+        Pipe { layout, pipe }
+    }
+
+    /// `buffers`: those of [`Given`], in its order.
+    pub fn bind(&self, device: &wgpu::Device, buffers: [&wgpu::Buffer; 3], planes: [&wgpu::TextureView; 3]) -> wgpu::BindGroup {
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let plane = |i: usize| entry(i as u32 + 1, wgpu::BindingResource::TextureView(planes[i]));
+        let entries = [entry(0, buffers[0].as_entire_binding()), plane(0), plane(1), plane(2), entry(4, buffers[1].as_entire_binding()), entry(5, buffers[2].as_entire_binding())];
+        device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("planes to RGB"), layout: &self.layout, entries: &entries })
+    }
+
+    pub fn draw(&self, enc: &mut wgpu::CommandEncoder, bind: &wgpu::BindGroup, onto: &wgpu::TextureView) {
+        let ops = wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store };
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("planes to RGB"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: onto, resolve_target: None, ops })], ..Default::default() });
+        pass.set_pipeline(&self.pipe);
+        pass.set_bind_group(0, bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// Convert a trial frame of every kind on `adapter` and hold it against what
+/// the processor makes of it. The error says what differs.
+fn try_out(adapter: &wgpu::Adapter, source: &str) -> Result<(), String> {
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("tomada trial"), ..Default::default() }, None)).map_err(|e| e.to_string())?;
+    let wrong: Arc<Mutex<Option<String>>> = Arc::default();
+    let heard = wrong.clone();
+    device.on_uncaptured_error(Box::new(move |e| {
+        heard.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(e.to_string());
+    }));
+    let pipe = Pipe::from(&device, source);
+    // Every kind at a small size with odd sides, and the far ends of large ones.
+    let any = || Kind::all().step_by(7);
+    let shapes: Vec<Shape> = Kind::all().map(|k| Shape::new(k, 131, 53)).chain(any().take(2).map(|k| Shape::new(k, 4096, 9))).chain(any().take(2).map(|k| Shape::new(k, 9, 2161))).collect();
+    let mut enc = device.create_command_encoder(&Default::default());
+    let mut drawn = Vec::new();
+    for shape in &shapes {
+        let frame = shape.trial();
+        let texture = |width, height, format, usage| {
+            let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+            device.create_texture(&wgpu::TextureDescriptor { label: Some("trial"), size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[] })
+        };
+        let planes = shape.planes().map(|(from, w, h)| {
+            let plane = texture(w, h, format(shape.kind), wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+            let row = w * shape.kind.sample() as u32;
+            queue.write_texture(plane.as_image_copy(), &frame[from..][..row as usize * h as usize], wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) }, plane.size());
+            plane.create_view(&Default::default())
+        });
+        let buffer = |bytes: &[u8], usage| {
+            let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some("trial"), size: bytes.len() as u64, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            queue.write_buffer(&b, 0, bytes);
+            b
+        };
+        let given = Given::of(shape);
+        let buffers = [buffer(&given.uniform, wgpu::BufferUsages::UNIFORM), buffer(&given.across, wgpu::BufferUsages::STORAGE), buffer(&given.down, wgpu::BufferUsages::STORAGE)];
+        let out = texture(shape.width, shape.height, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        pipe.draw(&mut enc, &pipe.bind(&device, [&buffers[0], &buffers[1], &buffers[2]], [&planes[0], &planes[1], &planes[2]]), &out.create_view(&Default::default()));
+        let row = (shape.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let read = device.create_buffer(&wgpu::BufferDescriptor { label: Some("trial"), size: row as u64 * shape.height as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        enc.copy_texture_to_buffer(out.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &read, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(shape.height) } }, out.size());
+        drawn.push((shape.rgb(&frame), read, row as usize));
+    }
+    queue.submit([enc.finish()]);
+    let mapped: Vec<_> = drawn
+        .iter()
+        .map(|(_, read, _)| {
+            let (give, take) = std::sync::mpsc::channel();
+            read.slice(..).map_async(wgpu::MapMode::Read, move |done| _ = give.send(done));
+            take
+        })
+        .collect();
+    let _ = device.poll(wgpu::Maintain::Wait);
+    if let Some(words) = wrong.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        return Err(words);
+    }
+    for ((shape, (want, read, row)), mapped) in shapes.iter().zip(&drawn).zip(mapped) {
+        mapped.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        let got = read.slice(..).get_mapped_range();
+        let rows = got.chunks_exact(*row).flat_map(|line| line[..shape.width as usize * 4].chunks_exact(4));
+        let off = rows.zip(want.chunks_exact(3)).filter(|(got, want)| got[..3] != **want || got[3] != 255).count();
+        if off > 0 {
+            return Err(format!("{off} of {} pixels of {}x{} {:?} differ", want.len() / 3, shape.width, shape.height, shape.kind));
+        }
+    }
+    Ok(())
+}
+
+/// What is known of a card, once it is.
+type Answer = Arc<(Mutex<Option<bool>>, Condvar)>;
+
+static TRIED: Mutex<Option<HashMap<String, Answer>>> = Mutex::new(None);
+
+/// Try `adapter` out on a thread of its own, once for each card in a process.
+/// Nobody waits for it but [`Trial::passed`].
+pub fn trial(adapter: &wgpu::Adapter) -> Trial {
+    let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
+    let answer = tried.get_or_insert_default().entry(format!("{:?}", adapter.get_info())).or_insert_with(|| {
+        let answer = Answer::default();
+        let (given, adapter) = (answer.clone(), adapter.clone());
+        // Without a thread the answer never comes, and is not waited for longer than others.
+        let _ = std::thread::Builder::new().name("tomada-card-trial".into()).spawn(move || {
+            let clock = crate::timing::start();
+            // wgpu panics where it has no way to report.
+            let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| try_out(&adapter, SOURCE))).unwrap_or_else(|_| Err("the trial fell over".into()));
+            crate::timing::add("beside: try the card's colours out", clock);
+            if let Err(words) = &said {
+                eprintln!("[tomada] this graphics card does not make the colours of videos, FFmpeg does: {}", words.trim());
+            }
+            *given.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(said.is_ok());
+            given.1.notify_all();
+        });
+        answer
+    });
+    Trial(answer.clone())
+}
+
+pub struct Trial(Answer);
+
+impl Trial {
+    /// Whether the card gives the right bytes. One that has not said so
+    /// `within` this time is taken not to, until it has.
+    pub fn passed(&self, within: Duration) -> bool {
+        let known = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+        let (known, _) = self.0 .1.wait_timeout_while(known, within, |known| known.is_none()).unwrap_or_else(|e| e.into_inner());
+        *known == Some(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn adapter() -> wgpu::Adapter {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..Default::default() });
+        instance.enumerate_adapters(wgpu::Backends::PRIMARY).into_iter().next().expect("a graphics adapter")
+    }
+
+    #[test]
+    fn gpu_a_card_gives_what_the_processor_does() {
+        let adapter = adapter();
+        try_out(&adapter, SOURCE).unwrap();
+        assert!(trial(&adapter).passed(Duration::from_secs(60)));
+        // Known by now.
+        assert!(trial(&adapter).passed(Duration::ZERO));
+    }
+
+    #[test]
+    fn gpu_a_card_that_is_off_by_a_little_is_found_out() {
+        let adapter = adapter();
+        for (right, slightly) in [("(1 << 21)", "(1 << 21) - 4096"), ("s.across + i", "s.across + min(i, 2u)"), ("vec2i(32767)", "vec2i(16000)")] {
+            assert!(SOURCE.contains(right), "{right}");
+            assert!(try_out(&adapter, &SOURCE.replace(right, slightly)).unwrap_err().contains("differ"), "{slightly}");
+        }
+        assert!(try_out(&adapter, "this is no shader").is_err());
+    }
+
+    #[test]
+    fn an_answer_that_does_not_come_is_not_waited_for() {
+        let asked = Trial(Answer::default());
+        let since = std::time::Instant::now();
+        assert!(!asked.passed(Duration::from_millis(50)));
+        assert!(since.elapsed() < Duration::from_secs(5));
+    }
+}
