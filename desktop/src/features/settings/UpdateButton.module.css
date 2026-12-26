@@ -1,0 +1,11 @@
+.offer { display: inline-flex; flex: none; align-items: center; }
+.button svg { color: var(--color-accent); }
+/* The percent changes its width no more than its digits. */
+.words { font-variant-numeric: tabular-nums; }
+.later { color: var(--color-text-dim); }
+.card { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-8); width: 300px; padding: 8px 10px 10px; }
+.card h3 { margin: 0; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); }
+.card p { margin: 0; color: var(--color-text-muted); }
+.card progress { width: 100%; }
+.card .problem { color: var(--color-error); }
+.link { padding: 0; border: 0; background: none; color: var(--color-text-muted); font: inherit; text-decoration: underline; cursor: pointer; }

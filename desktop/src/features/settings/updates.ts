@@ -2,12 +2,13 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import { version as own } from "../../../package.json";
 import { devApp } from "../../devApp";
-import { isTauri, updateDownload, updateInstall, updatePossible, updateStop, type UpdateProblem } from "../../adapter/host/host";
+import { isMac } from "../../platform";
+import { isTauri, openDownload, updateDownload, updateInstall, updatePossible, updateStop, type UpdateProblem } from "../../adapter/host/host";
 
 /*
  * Whether a newer Tomada is out, from the list of releases GitHub gives anyone. The request carries nothing of the
  * person's. What it answers is someone else's text, shown as text. Nothing is downloaded or installed until the person
- * says so (update, install); where from, and whose signature it must have, only src-tauri/src/update.rs knows.
+ * says so, once (update); where from, and whose signature it must have, only src-tauri/src/update.rs knows.
  */
 
 const RELEASES = "https://api.github.com/repos/Timmyy3000/tomada/releases?per_page=20";
@@ -17,7 +18,9 @@ const AFTER_START = 15_000;
 /** A Tomada left open for days asks itself this often whether it is time. */
 const HOUR = 60 * 60 * 1000;
 const PATIENCE = 10_000;
-const KEYS = { auto: "tomada.updates.auto", last: "tomada.updates.last" };
+/** Put off, a version is offered in the top bar again after this long (ms). Settings has it all the time. */
+const LATER = 7 * DAY;
+const KEYS = { auto: "tomada.updates.auto", last: "tomada.updates.last", later: "tomada.updates.later" };
 
 export interface Release {
   version: string;
@@ -35,18 +38,27 @@ interface Updates {
   failed: boolean;
   /** The version before this one, whose installer is the way back. */
   before: string | null;
-  /** This Tomada can update itself. Else it only knows the download page. */
+  /** This Tomada can update itself. Else the person's browser downloads the installer. */
   possible: boolean;
+  /** The version the person put off, and until when (ms). */
+  later: { version: string; until: number } | null;
   /** An update the person asked for. */
   step: Step | null;
 }
 export type Step = { version: string } & (
   | { at: "loading"; percent: number }
-  /** Here and checked: installing it closes Tomada. */
+  /** Here and checked, but something is under way, or was: then the person says when. */
   | { at: "ready"; refused?: true }
   | { at: "installing" }
   | { at: "failed"; why: Exclude<UpdateProblem, "refused" | "stopped"> }
+  /** The browser downloads the installer, and the person opens it. */
+  | { at: "byhand" }
 );
+/** `settle` saves what is typed and under way; `busy` says what must end first, asked again after it. */
+export interface Way {
+  settle: () => Promise<void>;
+  busy: () => string | null;
+}
 
 const read = (key: string): string | null => {
   try {
@@ -83,13 +95,17 @@ export function inBrief(notes: string): string {
   return end > 40 ? cut.slice(0, end + 1) : `${cut.slice(0, cut.lastIndexOf(" ")).trimEnd()}…`;
 }
 
-/** The newest version in GitHub's answer, by its number. Every release is a pre-release there while Tomada is in alpha. */
+/** Whether a release has a file for this computer: now and then one is out for Windows alone. */
+const fits = (version: string, assets: unknown): boolean =>
+  !Array.isArray(assets) || assets.some((a: { name?: unknown }) => a?.name === `Tomada_${version}_${isMac ? "aarch64.dmg" : "x64-setup.exe"}`);
+
+/** The newest version in GitHub's answer for this computer, by its number. Every release is a pre-release there while Tomada is in alpha. */
 export function newestOf(answer: unknown): Release | null {
   if (!Array.isArray(answer)) throw new Error("not a list of releases");
   let newest: Release | null = null;
-  for (const r of answer as { tag_name?: unknown; draft?: unknown; body?: unknown }[]) {
+  for (const r of answer as { tag_name?: unknown; draft?: unknown; body?: unknown; assets?: unknown }[]) {
     const version = typeof r?.tag_name === "string" && r.tag_name.startsWith("v") ? r.tag_name.slice(1) : "";
-    if (r?.draft || !parts(version) || (newest && !isNewer(version, newest.version))) continue;
+    if (r?.draft || !parts(version) || !fits(version, r.assets) || (newest && !isNewer(version, newest.version))) continue;
     newest = { version, says: inBrief(typeof r.body === "string" ? r.body : "") };
   }
   return newest;
@@ -112,12 +128,34 @@ function remembered(): Pick<Updates, "auto" | "checked" | "newest"> {
   }
 }
 
+function putOff(): Updates["later"] {
+  try {
+    const { version, until } = JSON.parse(read(KEYS.later) ?? "") as { version: unknown; until: unknown };
+    return typeof version === "string" && typeof until === "number" ? { version, until } : null;
+  } catch {
+    return null;
+  }
+}
+
 const fresh = { looking: false, failed: false, before: null, possible: false, step: null };
-export const useUpdates = create<Updates>()(() => ({ ...remembered(), ...fresh }));
+export const useUpdates = create<Updates>()(() => ({ ...remembered(), ...fresh, later: putOff() }));
 const { getState: get, setState: set } = useUpdates;
 
 /** The newer version that is out, or null. */
 export const useNewer = (): Release | null => useUpdates((s) => (s.newest && isNewer(s.newest.version, own) ? s.newest : null));
+
+/** The version the top bar offers: the newer one, unless it was put off. One on its way is always there. */
+export function useOffer(): Release | null {
+  const newer = useNewer();
+  const away = useUpdates((s) => s.step === null && s.later?.version === newer?.version && Date.now() < (s.later?.until ?? 0));
+  return away ? null : newer;
+}
+
+export function later(version: string): void {
+  const until = Date.now() + LATER;
+  set({ later: { version, until } });
+  keep(KEYS.later, JSON.stringify({ version, until }));
+}
 
 export function setAuto(auto: boolean): void {
   set({ auto });
@@ -156,6 +194,7 @@ function lookOnceADay(): void {
 export function useDailyLook(): void {
   useEffect(() => {
     if (!isTauri() || devApp) return undefined;
+    void learnPossible();
     const first = setTimeout(lookOnceADay, AFTER_START);
     const then = setInterval(lookOnceADay, HOUR);
     return () => {
@@ -168,19 +207,30 @@ export function useDailyLook(): void {
 /** Asked once: it can't change while Tomada runs. */
 export const learnPossible = (): Promise<void> => updatePossible().then((possible) => set({ possible: possible && !devApp }));
 
-/** Downloads the installer of `version`, at the person's word. */
-export async function update(version: string): Promise<void> {
+/** Has the browser download the installer of `version`, for the person to open. Rejects when there is no browser to ask. */
+export async function byHand(version: string): Promise<void> {
+  await openDownload(version);
+  // One that was downloaded here is of no use any more.
+  if (get().step?.at === "ready") void updateStop().catch(() => {});
+  set({ step: { version, at: "byhand" } });
+}
+
+/** All of an update, at the person's one word: downloads the installer of `version`, checks it and installs it. */
+export async function update(version: string, way: Way): Promise<void> {
   if (get().step && get().step!.at !== "failed") return;
   set({ step: { version, at: "loading", percent: 0 } });
   /** Whether it is still this one: stopped, it is nobody's. */
   const mine = () => get().step?.version === version && get().step?.at === "loading";
   try {
     await updateDownload(version, (percent) => mine() && set({ step: { version, at: "loading", percent } }));
-    if (mine()) set({ step: { version, at: "ready" } });
+    if (!mine()) return;
+    set({ step: { version, at: "ready" } });
   } catch (e) {
     const why = e as UpdateProblem;
     if (mine()) set({ step: why === "stopped" ? null : { version, at: "failed", why: why === "offline" || why === "wrong" ? why : "missing" } });
+    return;
   }
+  await install(way);
 }
 
 /** Stops the download, or throws away what was downloaded. */
@@ -189,10 +239,10 @@ export function dropUpdate(): void {
   void updateStop().catch(() => {});
 }
 
-/** `settle` saves what is typed and under way; `busy` says what must end first, asked again after it. */
-export async function install(settle: () => Promise<void>, busy: () => string | null): Promise<void> {
+/** Installs what was downloaded, which closes Tomada and opens it again. With something under way it stays "ready". */
+export async function install({ settle, busy }: Way): Promise<void> {
   const step = get().step;
-  if (step?.at !== "ready" || busy()) return;
+  if (step?.at !== "ready") return;
   const { version } = step;
   set({ step: { version, at: "installing" } });
   // What couldn't be saved is said by `busy`.
@@ -205,5 +255,5 @@ export async function install(settle: () => Promise<void>, busy: () => string | 
 /** For tests: as a new start would have it. */
 export function restartUpdates(): void {
   tried = 0;
-  set({ ...remembered(), ...fresh });
+  set({ ...remembered(), ...fresh, later: putOff() });
 }

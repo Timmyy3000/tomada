@@ -137,6 +137,8 @@ export const openLogFolder = (): Promise<void> => ask("open_log_folder");
 
 /** Open the page of a release of Tomada in the person's browser (src-tauri/src/reveal.rs, which knows the address). */
 export const openReleasePage = (version: string): Promise<void> => ask("open_release_page", { version });
+/** Has the person's own browser download a version's installer for this computer: straight away, without a page. */
+export const openDownload = (version: string): Promise<void> => ask("open_download", { version });
 
 /** Pages of the chat's providers, and our form for a bug (src-tauri/src/help.rs, which knows their addresses). */
 export type Page = "claude-plans" | "claude-help" | "codex-plans" | "codex-help" | "report";

@@ -1,10 +1,13 @@
 # Updates from inside the app
 
-**Settings > About** finds a newer Tomada. **Update** downloads its installer, checks that we made it, and installs it at your word. Tomada closes, installs it and opens again with your project.
+When a newer Tomada is out, **Update** is in the top bar, at Home and in a project, and in **Settings > About**. One press does it all: Tomada downloads the installer, checks that we made it, closes, installs it and opens again with your project.
 
-- Nothing on your computer changes before **Install and restart**. A download that breaks off or isn't ours is thrown away.
-- It waits while an export runs, your agent works or a change isn't saved.
+- Tomada looks for a newer version once a day, unless you turn that off in **Settings > About**. It never downloads or installs anything by itself.
+- The **x** beside the button puts it off for a week. In Settings it stays.
+- A download that breaks off or isn't ours is thrown away. Nothing on your computer has changed then.
+- It waits while an export runs, your agent works or a change isn't saved, and then asks you to restart.
 - If Windows doesn't let it install, because of Smart App Control or a rule on the PC, Tomada says so and stays open. It isn't signed with a Windows certificate yet.
+- On a Mac, and in a version made without our key, **Update** has your browser download the installer, and Tomada says what to do with it. The same way is there when an update didn't work, but not when the download wasn't ours: then the browser wouldn't get a better one.
 - Agents outside Tomada that use its engine go on with the old one until they are started again.
 - To go back, install the older version over the newer one. A project you changed in the newer one may not open in it.
 

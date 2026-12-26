@@ -6,7 +6,8 @@ import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { SettingsHost } from "../SettingsDialog";
 import { Gear } from "../Gear";
-import { inBrief, install, isNewer, look, newestOf, restartUpdates, setAuto, useUpdates } from "../updates";
+import { UpdateButton } from "../UpdateButton";
+import { inBrief, install, isNewer, later, look, newestOf, restartUpdates, setAuto, useUpdates } from "../updates";
 
 const invoke = vi.hoisted(() => vi.fn(async (_command: string, _args?: object): Promise<unknown> => undefined));
 vi.mock("@tauri-apps/api/core", async (orig) => ({ ...(await orig<object>()), invoke, isTauri: () => true, Channel: class { onmessage = () => {}; } }));
@@ -37,6 +38,11 @@ describe("which release is newer", () => {
     expect(newestOf([release("v9.0.0", { draft: true }), release("engine-9.0.0"), release("v9.0.0-rc.1"), { tag_name: 5 }, {}, release("v0.4.2")])?.version).toBe("0.4.2");
     expect(newestOf([])).toBeNull();
     expect(() => newestOf({ message: "API rate limit exceeded" })).toThrow();
+  });
+
+  it("passes over one that has no file for this computer", () => {
+    const files = (...names: string[]) => ({ assets: names.map((name) => ({ name })) });
+    expect(newestOf([release("v0.9.0", files("Tomada_0.9.0_aarch64.dmg")), release("v0.8.1", files("SHA256SUMS.txt", "Tomada_0.8.1_x64-setup.exe"))])?.version).toBe("0.8.1");
   });
 
   it("says what is new in a line or two, without the marks of its notes", () => {
@@ -72,10 +78,10 @@ describe("Settings > About", () => {
     expect(url).toMatch(/^https:\/\/api\.github\.com\/repos\/[^?]+\/releases\?per_page=20$/);
     expect(options).toMatchObject({ credentials: "omit", referrerPolicy: "no-referrer", headers: { accept: "application/vnd.github+json" } });
     expect(options.body).toBeUndefined();
-    expect(screen.queryByRole("button", { name: "Open download page" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
   });
 
-  it("names the newer one, says what is new, and opens its page; the gear shows it, also after a new start", async () => {
+  it("names the newer one, says what is new, and has the browser download it; the gear shows it, also after a new start", async () => {
     answer(release(`v${NEXT}`));
     const { user, view } = await about();
     expect(document.querySelector('[class*="gear"] [class*="newer"]')).toBeNull();
@@ -83,7 +89,12 @@ describe("Settings > About", () => {
     expect(await screen.findByRole("region", { name: `Tomada ${NEXT}` })).toHaveTextContent("The picture follows as you drag.");
     expect(screen.getByRole("status")).toHaveTextContent(`${NEXT} is out, checked today at`);
     expect(screen.getByRole("img", { name: "A new version is out" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Open download page" }));
+    // This one can't update itself: no page in between, and what to do then.
+    await user.click(screen.getByRole("button", { name: "Update" }));
+    expect(invoke).toHaveBeenCalledWith("open_download", { version: NEXT });
+    expect(invoke).not.toHaveBeenCalledWith("open_release_page", expect.anything());
+    expect(screen.getByText(/Your browser downloads the installer\. Open it when it’s there/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "What’s new" }));
     expect(invoke).toHaveBeenCalledWith("open_release_page", { version: NEXT });
     view.unmount();
     act(restartUpdates);
@@ -125,19 +136,19 @@ describe("updating from inside the app", () => {
     return { ...at, box: await screen.findByRole("region", { name: `Tomada ${NEXT}` }) };
   };
 
-  it("downloads only at the person's word, says how far it is, and installs only at another", async () => {
+  it("downloads, says how far it is and installs, all at one word of the person's and never before it", async () => {
     const { user, box } = await found();
     expect(invoke).not.toHaveBeenCalledWith("update_download", expect.anything());
-    expect(screen.queryByRole("button", { name: "Open download page" })).toBeNull();
     await user.click(await screen.findByRole("button", { name: "Update" }));
+    expect(invoke).not.toHaveBeenCalledWith("open_download", expect.anything());
     expect(invoke).toHaveBeenCalledWith("update_download", { version: NEXT, on: expect.anything() });
     act(() => percent(43));
     expect(screen.getByRole("progressbar")).toHaveAttribute("value", "43");
-    await act(async () => done());
-    expect(box).toHaveTextContent("Ready to install. Tomada closes, installs it and opens again.");
+    expect(box).toHaveTextContent("Then Tomada closes, installs it and opens again by itself.");
     expect(installs).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Install and restart" }));
+    await act(async () => done());
     expect(installs).toHaveBeenCalledOnce();
+    expect(box).toHaveTextContent("Closing Tomada to install it");
   });
 
   it("stops, and what comes in later changes nothing", async () => {
@@ -151,29 +162,47 @@ describe("updating from inside the app", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it.each([["offline", "The download broke off. Nothing was changed."], ["wrong", "The download isn’t the file we made"], ["missing", "This version can’t be installed from here."]])("says when it is %s, and leaves the download page", async (why, says) => {
+  it.each([["offline", "The download broke off. Nothing was changed.", true], ["missing", "couldn’t get this version by itself", true], ["wrong", "The download isn’t the file we made", false]] as const)("says when it is %s; the browser gets it instead, but never what isn't ours", async (why, says, byBrowser) => {
     const { user } = await found();
     await user.click(await screen.findByRole("button", { name: "Update" }));
     await act(async () => fails(why));
     expect(screen.getByRole("alert")).toHaveTextContent(says);
-    expect(screen.getByRole("button", { name: "Open download page" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(installs).not.toHaveBeenCalled();
+    if (!byBrowser) return expect(screen.queryByRole("button", { name: "Download the installer" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Download the installer" }));
+    expect(invoke).toHaveBeenCalledWith("open_download", { version: NEXT });
+    expect(screen.getByText(/Your browser downloads the installer/)).toBeInTheDocument();
   });
 
-  it("waits for an export, an agent and a save, and saves what is typed first", async () => {
+  it("waits for an export, an agent and a save, and then asks: the person may be at work again", async () => {
     const { user, store } = await found();
     await user.click(await screen.findByRole("button", { name: "Update" }));
-    await act(async () => done());
     act(() => store.setState({ exporting: true }));
-    expect(screen.getByRole("button", { name: "Install and restart" })).toBeDisabled();
-    expect(screen.getByText(/It waits until your export is done/)).toBeInTheDocument();
+    await act(async () => done());
+    expect(screen.getByRole("button", { name: "Restart now" })).toBeDisabled();
+    expect(screen.getByText(/Downloaded. It waits until your export is done/)).toBeInTheDocument();
     act(() => store.setState({ exporting: false, saveState: { kind: "failed", message: "x" } }));
     expect(screen.getByText(/isn’t saved yet/)).toBeInTheDocument();
     act(() => store.setState({ saveState: { kind: "saved", at: 1 } }));
+    expect(installs).not.toHaveBeenCalled();
     // It begins only while the last edits are being saved: not installed after all.
-    await act(() => install(async () => store.setState({ exporting: true }), () => store.getState().busyWith()));
+    await act(() => install({ settle: async () => store.setState({ exporting: true }), busy: () => store.getState().busyWith() }));
     expect(installs).not.toHaveBeenCalled();
     expect(useUpdates.getState().step).toEqual({ version: NEXT, at: "ready" });
+    act(() => store.setState({ exporting: false }));
+    await user.click(screen.getByRole("button", { name: "Restart now" }));
+    expect(installs).toHaveBeenCalledOnce();
+  });
+
+  it("saves what is typed before it installs, and a save under way holds nothing up", async () => {
+    const { user, store } = await found();
+    const settle = vi.fn(async () => store.setState({ saveState: { kind: "saved", at: 1 } }));
+    store.setState({ settle, saveState: { kind: "saving" } });
+    await user.click(await screen.findByRole("button", { name: "Update" }));
+    await act(async () => done());
+    expect(settle).toHaveBeenCalledBefore(installs);
+    expect(installs).toHaveBeenCalledOnce();
   });
 
   it("says plainly when Windows doesn't start the installer, and keeps the download", async () => {
@@ -181,18 +210,75 @@ describe("updating from inside the app", () => {
     const { user } = await found();
     await user.click(await screen.findByRole("button", { name: "Update" }));
     await act(async () => done());
-    await user.click(screen.getByRole("button", { name: "Install and restart" }));
     expect(await screen.findByText(/Windows didn’t let Tomada install it/)).toHaveTextContent("Smart App Control");
-    expect(screen.getByRole("button", { name: "Open download page" })).toBeInTheDocument();
     installs.mockResolvedValue(undefined);
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(installs).toHaveBeenCalledTimes(2);
   });
 
-  it("links the version before this one as the way back", async () => {
+  it("gets the version before this one as the way back, without a page", async () => {
     const { user } = await found();
-    await user.click(await screen.findByRole("button", { name: "Get 0.0.9" }));
-    expect(invoke).toHaveBeenCalledWith("open_release_page", { version: "0.0.9" });
+    await user.click(await screen.findByRole("button", { name: "Download 0.0.9" }));
+    expect(invoke).toHaveBeenCalledWith("open_download", { version: "0.0.9" });
+  });
+});
+
+describe("the button in the top bar", () => {
+  const DAY = 86_400_000;
+  const bar = () => {
+    const store = createEditorStore(new FixtureClient());
+    render(
+      <StoreContext.Provider value={store}>
+        <UpdateButton />
+      </StoreContext.Provider>,
+    );
+    return userEvent.setup({ delay: null });
+  };
+
+  it("isn't there while this is the newest, and gets the newer one at one press", async () => {
+    answer(release(`v${own}`));
+    await look();
+    const user = bar();
+    expect(screen.queryByRole("button")).toBeNull();
+    let percent = (_: number) => {};
+    invoke.mockImplementation(async (command, args) => {
+      if (command !== "update_download") return undefined;
+      percent = (args as { on: { onmessage: (n: number) => void } }).on.onmessage;
+      return new Promise(() => {});
+    });
+    answer(release(`v${NEXT}`));
+    await act(() => look());
+    act(() => useUpdates.setState({ possible: true }));
+    await user.click(screen.getByRole("button", { name: "Update" }));
+    expect(invoke).toHaveBeenCalledWith("update_download", { version: NEXT, on: expect.anything() });
+    act(() => percent(43));
+    expect(screen.getByRole("button", { name: "Updating 43%" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: `Update to Tomada ${NEXT}` })).toHaveTextContent("Downloading, 43%");
+    // Closed, it goes on.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Updating 43%" })).toBeInTheDocument();
+    invoke.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("is put off for a week, also over a new start; a newer one still is offered, and the gear's dot stays", async () => {
+    answer(release(`v${NEXT}`));
+    await look();
+    const user = bar();
+    await user.click(screen.getByRole("button", { name: /^Not now/ }));
+    expect(screen.queryByRole("button")).toBeNull();
+    act(restartUpdates);
+    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 7 * DAY + 1);
+    act(restartUpdates);
+    expect(screen.getByRole("button", { name: "Update" })).toBeInTheDocument();
+    vi.mocked(Date.now).mockRestore();
+    act(() => later(NEXT));
+    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+    answer(release("v99.2.0"));
+    await act(() => look());
+    expect(screen.getByRole("button", { name: "Update" })).toBeInTheDocument();
   });
 });
 
