@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [hand, claude, codex, inset]
+        part: [warning]
     env:
       GH_TOKEN: ${{ github.token }}
       PART: ${{ matrix.part }}
