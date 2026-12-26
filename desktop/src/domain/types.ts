@@ -106,10 +106,23 @@ export interface Ramp {
   from: number;
 }
 
+/** A sound the engine makes (docs/sounds.md of the engine). */
+export interface Made {
+  /** It as a file would be, called after the sound; `url` stands for its levels only, nothing plays it. */
+  asset: MediaAsset;
+  fps: number;
+  /** What it is set to, in words. */
+  params: { name: string; value: string }[];
+  /** The moment its start hangs on. */
+  startsOn?: Id;
+}
+
 export interface Clip {
   id: Id;
   trackId: Id;
   assetId: Id;
+  /** Engine only: no file, its sound is made from a recipe. Ask assetOf (domain/clips.ts) for what it plays. */
+  made?: Made;
   /** Position on the timeline. */
   start: Frames;
   /** Offset into the source. */
@@ -416,6 +429,8 @@ export interface AgentStep {
   /** What this call of the tool is for, where the tool alone doesn't say: only a list of what would go, or stretches taken out of the film. */
   does?: "list" | "take_out";
   state: "running" | "done" | "failed";
+  /** How far it is while it runs, where the engine says so. */
+  at?: { percent: number; stage: string };
   error?: string;
 }
 

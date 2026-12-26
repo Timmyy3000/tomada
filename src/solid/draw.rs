@@ -32,6 +32,8 @@ pub struct Thing {
     pub glow: V3,
     /// Its glow is a picture that is shown as it is, under glass.
     pub screen: bool,
+    /// Its picture lies over its colour, which shows where the picture is clear.
+    pub print: bool,
     /// Which of the shape's pictures count.
     pub pics: [bool; 4],
 }
@@ -435,7 +437,7 @@ fn numbers(frame: &Frame, moment: &Moment, held: &[&Held]) -> Vec<f32> {
     let yes = |v: bool| if v { 1.0 } else { 0.0 };
     for (t, shape) in moment.things.iter().zip(held) {
         let [a, b, c, d] = [0, 1, 2, 3].map(|i| yes(shape.has[i] && t.pics[i]));
-        put(t.place, [t.base[0], t.base[1], t.base[2], t.base[3], t.metal, t.rough, t.coat, yes(t.screen), t.glow[0], t.glow[1], t.glow[2], 0.0, a, b, c, d]);
+        put(t.place, [t.base[0], t.base[1], t.base[2], t.base[3], t.metal, t.rough, t.coat, yes(t.screen), t.glow[0], t.glow[1], t.glow[2], yes(t.print && shape.has[0]), a, b, c, d]);
     }
     let place = match moment.ground {
         GroundKind::Shadow => mul(moved(frame.middle[0], 0.0, frame.middle[2]), scaled(6.0 * frame.size, 1.0, 6.0 * frame.size)),

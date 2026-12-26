@@ -4,7 +4,7 @@ import { keyLabel } from "../../platform";
 import { Button } from "../../components/Button";
 import { MenuItem, MenuSeparator } from "../../components/Menu";
 import { PropertyRow } from "../../components/Section";
-import { clipName } from "../../domain/clips";
+import { assetOf, clipName } from "../../domain/clips";
 import { clipEnd } from "../../domain/edits";
 import { effectName, effectsOf } from "../../domain/effects";
 import { holds, sourceAt, speedWords } from "../../domain/speed";
@@ -16,7 +16,7 @@ import { factsOf } from "./AssetFacts";
 import { EffectsSection } from "./EffectsSection";
 import { GroupRow } from "./GroupRow";
 import { SpeedSection } from "./SpeedSection";
-import { clock, Fact, Fold, Head, Held, Main, More, OpenSection, pairFrom, Poster, seconds, tenths, Times, Why } from "./parts";
+import { clock, Fact, Facts, Fold, Head, Held, Main, More, OpenSection, pairFrom, Poster, seconds, tenths, Times, Why } from "./parts";
 import { TransformSection } from "./TransformSection";
 import styles from "./parts.module.css";
 
@@ -30,7 +30,7 @@ export function clipKind(project: Project, clip: Clip): { kind: string; Icon: ty
 export function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
   const api = useEditorApi();
   const { fps } = project.sequence;
-  const asset = project.media.find((m) => m.id === clip.assetId);
+  const asset = assetOf(project.media, clip);
   const name = clipName(project.media, clip, "Clip");
   const group = clip.linkId ? project.sequence.clips.filter((c) => c.linkId === clip.linkId) : [clip];
   const ids = group.map((c) => c.id);
@@ -131,14 +131,26 @@ export function ClipProperties({ project, clip }: { project: Project; clip: Clip
             <SpeedSection project={project} clip={clip} name={name} picture={picture} disabled={!!locked} />
           </Fold>
         )}
-        {picture && (
+        {clip.made && (
+          <Fold id="made" title="Sound" state={clip.made.asset.name}>
+            <Facts>
+              {clip.made.params.map((p) => (
+                <Fact key={p.name} label={p.name}>
+                  {p.value}
+                </Fact>
+              ))}
+            </Facts>
+            <Why>Tomada makes this sound, so it needs no file. Ask the chat to change it.</Why>
+          </Fold>
+        )}
+        {(picture || effects.length > 0) && (
           <Fold id="effects" title="Effects" state={effects.map((e) => effectName(e) + (e.bypass ? ", off" : "")).join(", ") || "None"}>
-            <EffectsSection clip={clip} name={name} locked={!!locked} />
+            <EffectsSection clip={clip} name={name} locked={!!locked} picture={picture} />
           </Fold>
         )}
         <Fold id="time" title="Time" state={seconds(clip.duration, fps)}>
           <Times start={clip.start} end={clipEnd(clip)} fps={fps} disabled={!!locked} onTrim={trim}>
-            {asset && (
+            {asset && !clip.made && (
               <Fact label="From">
                 <span title={clip.still || holds(clip) ? factsOf(asset, fps) : `Used from ${clock(sourceAt(clip, 0), fps)} to ${clock(sourceAt(clip, clip.duration), fps)}\n${factsOf(asset, fps)}`}>
                   {clip.still ? asset.name : `${asset.name} at ${clock(sourceAt(clip, 0), fps)}`}

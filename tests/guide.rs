@@ -68,6 +68,14 @@ impl Desk {
         match topic {
             "cutting" | "speed" | "parts" => ops.push(json!({ "op": "add_clip", "id": "next", "media": talk, "stream": "video", "start": 8, "source_in": 2, "duration": 4, "sound": 0 })),
             "checking" | "going back" => ops.push(json!({ "op": "add_text", "id": "title", "text": "Hello", "font": "DM Sans 700", "size_px": 120, "x": 960, "y": 560, "align": "center" })),
+            "sounds" => {
+                let voice = self.hash(p, "music.wav");
+                ops = vec![
+                    json!({ "op": "add_clip", "id": "shot", "media": talk, "stream": "video", "start": 0, "duration": 12 }),
+                    json!({ "op": "add_clip", "id": "next", "media": talk, "stream": "video", "start": 12, "duration": 8 }),
+                    json!({ "op": "add_clip", "id": "voice", "media": voice, "stream": "audio", "track": 0, "start": 15, "duration": 4 }),
+                ];
+            }
             _ => {}
         }
         self.edit(p, 0, json!(ops));
@@ -159,6 +167,9 @@ fn try_out(topic: &str) {
         let staging = state.layers[0].staging().unwrap();
         assert_eq!((staging.start, staging.effects[0].params["color"].clone()), (Time::new(7, 2).unwrap(), tomada::ParamValue::Color(tomada::Rgb::parse("#3a7bff").unwrap())));
     }
+    if topic == "sounds" {
+        assert_eq!((at("hit"), at("up"), at("heart"), at("call")), (Time::new(7, 2).unwrap(), Time::int(8), Time::new(57, 5).unwrap(), Time::new(35, 2).unwrap()));
+    }
     if topic == "parts" {
         // The end of the first clip went along, and the rest of it stayed.
         assert_eq!((at("talk"), at("next"), at("next-sound"), clips.iter().filter(|c| c.group.is_some()).count()), (Time::ZERO, Time::int(10), Time::int(10), 4));
@@ -203,6 +214,7 @@ each! {
     cutouts: "cutouts",
     shots: "shots",
     sound: "sound",
+    sounds: "sounds",
     checking: "checking",
     watching: "watching",
     going_back: "going back",

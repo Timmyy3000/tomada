@@ -21,6 +21,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Cutouts](#cutouts): a person cut out, soft backgrounds, words behind someone
 - [3D shots](#3d-shots): glass, liquids, full realism: made by Blender from a script
 - [Sound and loudness](#sound-and-loudness): music under a voice, levels, fades, -14 LUFS
+- [Sounds and effects on sound](#sounds-and-effects-on-sound): impacts, whooshes, rises, a heartbeat, a voice on the phone, a room
 - [Checking your work](#checking-your-work): what to look at before you say it's done
 - [Watching along](#watching-along): the film in a small window over the chat, for the person, while you edit
 - [Going back](#going-back): undo, redo, earlier steps, trying another version
@@ -177,7 +178,7 @@ edit_apply {"project":"film.toma","expected_revision":1,"label":"All on the word
 **Usual mistakes**
 - Typing the word's time into keys: they stay behind when the cut changes.
 - A new take that nobody listened to: its words are not known yet.
-- A sound that should hit on the word: the start of a clip can't hang on a moment yet. Move the clip yourself.
+- A recorded sound that should hit on the word: the start of a clip can't hang on a moment yet. Move the clip yourself. One made with `set_sound` can.
 
 ## Parts of a film
 
@@ -269,14 +270,14 @@ render_png {"project":"film.toma","frame":112}
 
 ## 3D
 
-A 3D scene is a layer: a camera, light and parts on the ground. Behind them the footage shows.
+A 3D scene is a layer: camera, light and parts, over the footage.
 
 - **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` takes a part away. A blue cup: `{"parts":{"cup":{"color":"#1d4ed8"}}}`.
 - **A part** is one of: `model` (hash of a .glb from `asset_import` with `kind` `model`; its longest side is made 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
-- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat` (varnish), each of these three from 0 to 1, and `glow`. `round` and `corner` round the edges of a box; `depth` is that of a word or outline.
-- **A picture on it:** `picture`, the hash of a PNG; with `glow` 1 a lit screen. Not a video yet.
+- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat` (varnish), these three 0 to 1, and `glow`. `round`, `corner`: edges of a box; `depth`: of a word or outline.
+- **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front, as wide and high as the part: leave room round a logo. `wrap` true: all round a cup, can or ball. With `glow` 1 a lit screen. Not a video yet.
 - **`camera`:** `eye`, `at`, `fov`, and `blur` for a soft background (0.02). Without `eye` and `at` all is in view.
-- **`ground`:** `kind` `none` (the default), `shadow` (only that, on the footage) or `table` (a round white slab, with `size` and `color`). **`light`:** `strength`, `color`, `turn`.
+- **`ground`:** `kind` `none` (the default), `shadow` (on the footage) or `table` (a round white slab, with `size` and `color`). **`light`:** `strength`, `color`, `turn`.
 - **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `cup.turn`, `cup.color`. `set_shutter` 180 blurs what is fast.
 
 Here `film.toma` is at revision 1 and lasts at least 6 s.
@@ -294,11 +295,11 @@ render_sheet {"project":"film.toma","of":"product"}
 
 **Check:** a large `render_png`. `layer_inspect` says where the parts lie (`outline_bounds`).
 
-**Time:** without a graphics card (a render's reply says so under adapter: software) a 1080p frame takes 3 to 8 s, 10 s of film up to half an hour. Tell the person before a long render.
+**Time:** without a graphics card (a reply says adapter: software) a 1080p frame takes 3 to 8 s, 10 s of film up to half an hour. Say so before.
 
 **Usual mistakes**
-- `color` colours all of a model, coffee and cup: what keeps its colour needs a part of its own.
-- Parts turn each round its own middle: turn the camera, or use one model.
+- `color` colours all of a model: what keeps its colour needs a part of its own.
+- Each part turns round its own middle: turn the camera.
 - A thin thing looks flat from the front: turn it 20 degrees.
 - People, liquids, glass: topic shots.
 
@@ -496,6 +497,43 @@ render_range {"project":"film.toma","output":"film.mp4","loudness_target":-14,"l
 - Saying that it sounds good. You have measured it, not heard it. Say what you measured.
 - `set_duck` without a role on the voice's track: nothing is turned down.
 - Every sound on one track: clips on one track can't overlap.
+
+## Sounds and effects on sound
+
+`set_sound` makes a sound that stays a recipe: with the same id it changes later, in one step. It is an audio clip like any other. For a recording, or a sound you made with another program, use `media_import` and `add_clip`: both work side by side.
+
+| Sound | Params | Point |
+|---|---|---|
+| `impact` | weight (deeper and longer), hard | hit |
+| `whoosh` | duration, bright, pan (1 left to right) | peak |
+| `rise` | duration, bright | peak |
+| `heartbeat` | every (seconds from beat to beat), deep | beat |
+
+`heartbeat` goes on for as long as `duration` says.
+
+- **In time with the picture:** name the place in the shot with `set_moment` and give it as `start`. When the edit moves, the sound goes along.
+- **`point`** puts that point of the sound at `start`: with `peak` a rise ends there, also after you make it longer.
+- **Heavier, longer, brighter:** `set_sound` with the id and only what changes.
+
+**Effects** go on an audio clip with `add_effect`: `phone`, `filter` (low_cut, high_cut in Hz) and `room` (size; it rings on after the clip). Each has `amount`, 0 to 1, which keys can set. A voice that turns into a call: `split_clip` where the phone comes, then `phone` on the second part.
+
+Here `film.toma` is at revision 1, with clip `shot` from 0 and a spoken clip `voice` from 15 to 19 s. The block lands 3 s into the file of `shot`.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"Sounds","ops":[
+  {"op":"set_moment","id":"lands","clip":"shot","source":3},
+  {"op":"set_sound","id":"hit","sound":"impact","track":1,"start":{"moment":"lands"}},
+  {"op":"set_sound","id":"up","sound":"rise","track":2,"start":11,"point":"peak","params":{"duration":3}},
+  {"op":"set_sound","id":"heart","sound":"heartbeat","track":1,"start":"57/5","duration":4,"params":{"every":0.95}},
+  {"op":"split_clip","id":"voice","at":"35/2","new_id":"call"},
+  {"op":"add_effect","clip":"call","effect":"phone","id":"p"}]}
+edit_apply {"project":"film.toma","expected_revision":2,"label":"Heavier and later","ops":[
+  {"op":"set_sound","id":"hit","start":{"moment":"lands","offset":"1/2"},"params":{"weight":0.9}}]}
+```
+
+**One of your own:** read `effect_read` with `impact`, write a file like it and give it to `effect_create`. It is layers of sine, triangle, saw or noise, each with pitch, level, filter, drive, pan, start and every.
+
+**Check:** you can't hear it. `audio_measure` with `tracks` says how loud each one is and where its peak is. Say that nobody has listened yet.
 
 ## Checking your work
 

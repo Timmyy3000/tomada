@@ -99,9 +99,10 @@ records and models stay either way.
 
 ## How the installer is built
 
-GitHub Actions builds it with the **Installer** workflow (`.github/workflows/installer.yml`): on every push to `main` and
-`release/**`, on other branches when what goes into it changes, and by hand. The installer is the
-`tomada-windows-installer` artifact of that run.
+GitHub Actions builds it with the **Installer** workflow (`.github/workflows/installer.yml`): on every push to `main`, `next`
+and `release/**`, on `feat/**` and `ui2/**` when the branch itself changed what goes into it, and by hand on any branch: **Run
+workflow** on the workflow's page. The installer is the `tomada-windows-installer` artifact of that run. What goes into it is
+the list `PATHS` in `scripts/installer_plan.py`; a change to the app's pages alone isn't among it.
 
 To release a version, set it in `desktop/src-tauri/tauri.conf.json`, `desktop/src-tauri/Cargo.toml` and
 `desktop/package.json`, write `docs/releases/v<version>.md`, push a `release/**` branch, and when its Installer run is

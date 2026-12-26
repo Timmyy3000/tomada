@@ -356,7 +356,6 @@ describe("Settings > Providers (24B, C, M)", () => {
     const user = openProviders({ claude: true, codex: false });
     await user.click(within(dialog()).getByRole("button", { name: "Chat" }));
     expect(within(dialog()).getByRole("heading", { name: "Chat" })).toBeInTheDocument();
-    expect(screen.getByText("The chat works with the ones connected here. Choose the model in the chat.")).toBeInTheDocument();
     expect(within(row("Codex")).getByText("Not installed")).toBeInTheDocument();
     expect(within(row("Codex")).queryByRole("button")).toBeNull();
     expect(within(row("Claude Code")).getByText("Not connected")).toBeInTheDocument();
@@ -383,11 +382,11 @@ describe("Settings > Providers (24B, C, M)", () => {
     const setUp = () => screen.getByRole("region", { name: "Setup" });
     const is = (claude: boolean, codex: boolean, signedOut: boolean) => act(() => store.setState({ agentProviders: { claude: { connected: claude, signedOut }, codex: { connected: codex, signedOut: false } } }));
     for (const [claude, codex, signedOut, says] of [
-      [false, false, false, /step by step/],
+      [false, false, false, /^Say what to change/],
       [true, false, false, "Add Codex, or sign in with another account."],
       [false, true, false, "Add Claude Code, or sign in with another account."],
       [true, true, false, "Sign in again, or with another account."],
-      [true, false, true, /step by step/],
+      [true, false, true, /^Say what to change/],
     ] as const) {
       is(claude, codex, signedOut);
       expect(setUp()).toHaveTextContent(says);

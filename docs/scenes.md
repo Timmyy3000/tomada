@@ -37,7 +37,11 @@ A part is exactly one of these:
 | `profile` | 2 to 256 points `[radius, height]`, turned round the upright axis: a cup, a vase, a lamp. |
 | `shape`, `size` | `box`, `ball` or `cylinder`, so wide, high and deep. |
 
-And each has `at`, `turn` (degrees: tipped about the axis to the right, turned about the upright one, rolled about the one to the viewer), `scale`, `color`, `metal`, `rough` and `coat` from 0 to 1, and `glow` from 0 to 10. `round` is the radius of the edges, `corner` that of a box's four upright ones. `picture`, the hash of an imported PNG, lies over front and back; with `glow` it is a screen, shown as it is.
+And each has `at`, `turn` (degrees: tipped about the axis to the right, turned about the upright one, rolled about the one to the viewer), `scale`, `color`, `metal`, `rough` and `coat` from 0 to 1, and `glow` from 0 to 10. `round` is the radius of the edges, `corner` that of a box's four upright ones. `picture`, the hash of an imported PNG, lies over the part's `color`, which shows where the picture is clear; with `glow` it is a screen, shown as it is.
+
+- **On a box, word or outline** it covers the front and the back.
+- **On a ball, cylinder or profile** it covers the front half of the outside, as seen from the front: as wide as the part at its widest and as high as all of it. So a PNG of the part's own proportions isn't stretched, and a logo needs clear room round it. Nothing of it is inside a cup, on a lid or at the back.
+- **`wrap`: true** takes it all the way round one of these, with its middle in front and its ends meeting at the back. A label that isn't stretched is 3.14 times the part's width wide, and as high as its side.
 
 A `color` on a model stands for the model's own colours and is multiplied with its picture.
 

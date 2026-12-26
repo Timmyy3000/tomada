@@ -2,9 +2,18 @@
 
 ## Unreleased
 
+- Let your agent make sounds: an impact, a whoosh, a rise or a heartbeat. They can be changed afterwards ("heavier", "half a second later") and stay on the moment they belong to when you cut. See [sounds](docs/sounds.md).
+- Let someone be heard through a phone, from behind a wall or in a room. Works on recordings too.
+
+## 0.9.0 (26 December 2026)
+
+Ask your agent for 3D things in your film, characters that move, and captions that follow the voice. Also new: Tomada sends us anonymous usage counts and your agent's problem reports. You can turn off both.
+
 - Your agent can tell us when something in Tomada fails, confuses it or is missing. And Tomada counts how often it is used, without any identifier. Reports are cleaned of names and paths, but are free text. There is a notice before anything is sent, and a switch for each. See [feedback and usage counts](docs/telemetry.md).
 - Put 3D things into your film: ask your agent for a turning product, a word with depth or a cup on a table, or give it a `.glb` model. It lies between your footage and titles, and changes with a sentence. See [3D scenes](docs/scenes.md).
 - Watch the film while you talk with your agent: ask it to open the film for you, and Tomada shows it in the small window over your chat, without the editor. It follows every edit.
+- Let a drawn character walk, wave, blink and speak: ask your agent for one. Its parts have joints and poses. See [figures](docs/figures.md).
+- Let captions follow the voice: the spoken word gets a colour or a box, or the words come one by one, anywhere in the picture. Choose it in the captions' style, or ask your agent. See [the spoken word](docs/captions.md#the-spoken-word).
 - Put a new take in a clip: ask your agent to replace the file, also with one you made in another program. Trims, effects, movements, level, group and transitions stay, and what hangs on a word finds it in the new take.
 - Tie titles, movements and level changes to a word: ask your agent to let them land on it. They stay on it when you cut, or replace the take. See [moments](docs/moments.md).
 - Ask your agent for a 3D shot, such as a cup that turns or a logo in space, and place it over your video. Blender draws it on your computer from a script, shut in: it can't open your files or use the internet. Say "make it blue" and it makes the shot again. The first time it asks you before it downloads Blender (200 to 340 MB). It draws on the processor for now, so finished shots take minutes, long or large ones hours. See [3D shots](docs/shots.md).
@@ -14,6 +23,7 @@
 - Let a label, or a whole group with video in it, stick to something that moves in a video. See [following a point](docs/moving-graphics.md#following-a-point).
 - An effect file can draw from nothing, as a `generator`. See [effect files](docs/effect-files.md#generators).
 - Stopping an export leaves no hidden file beside your films.
+- The floating preview no longer shows the picture off its place for a moment.
 - The chat's setup says what the last words of the installers mean, and when to close the old window.
 - **Export** says where the file really goes, such as **Documents > Tomada > exports**.
 

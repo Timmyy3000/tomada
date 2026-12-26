@@ -4,6 +4,7 @@ import type { HostCommand, HostOutput } from "../../agent-host/host";
 import { modelName } from "../../agent-host/modelName";
 import type { AgentConnection, AgentModel, ChatMessage } from "../domain/types";
 import type { AgentSendResult } from "./client";
+import type { Progress } from "./engine/mcp";
 import type { LineTransport } from "./engine/transport";
 
 /*
@@ -117,6 +118,8 @@ export class AgentLink {
   private readonly signIns = { claude: 0, codex: 0 };
   /** Who each chat asks: the engine keeps it with the steps made for it. */
   private readonly providers = new Map<string, ProviderId>();
+  /** The message each chat is at: the engine takes back what was done for it as one (docs/history.md). */
+  private readonly requests = new Map<string, string>();
   /** Each chat's own project, as the engine names it: the only one its Tomada calls may name. */
   private readonly projects = new Map<string, string>();
 
@@ -124,7 +127,7 @@ export class AgentLink {
     /** Starts the host for a project file; it works in that file's folder for its life. */
     private readonly spawn: (project: string) => Promise<LineTransport>,
     /** Runs a Tomada tool call the agent made: the engine's MCP result, unchanged. `signal` stops it. */
-    private readonly tools: (method: BridgeCall["method"], params: unknown, signal: AbortSignal, provider?: ProviderId) => Promise<unknown> = () => Promise.reject(new Error("Tomada's engine isn't available to the agent.")),
+    private readonly tools: (method: BridgeCall["method"], params: unknown, signal: AbortSignal, provider?: ProviderId, onProgress?: (p: Progress) => void) => Promise<unknown> = () => Promise.reject(new Error("Tomada's engine isn't available to the agent.")),
   ) {}
 
   /** Which providers are installed, each with its own default to run; `models` asks for the rest. `project` is the open project's file. */
@@ -174,6 +177,8 @@ export class AgentLink {
   async send(chatId: string, project: string, name: string, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
     this.stopped.delete(chatId);
     this.projects.set(chatId, name);
+    // Never the same again, not after a restart either.
+    this.requests.set(chatId, `${chatId}/${crypto.randomUUID()}`);
     const parsed = parseModel(model.id);
     if (!parsed) return { delivered: false, reason: "Not sent. Choose a model first." };
     this.providers.set(chatId, parsed.provider);
@@ -365,6 +370,14 @@ export class AgentLink {
     if (l?.host === h) l.hear(o);
   }
 
+  /** A call with the message it is made for, beside whatever its program sends along. */
+  private marked({ chatId, method, params }: BridgeCall): unknown {
+    const request = this.requests.get(chatId);
+    if (method !== "tools/call" || !request) return params;
+    const call = params as { _meta?: object } | null;
+    return { ...call, _meta: { ...call?._meta, "tomada/request": request } };
+  }
+
   private async runTool(h: HostRun, c: BridgeCall): Promise<void> {
     let answer: HostCommand;
     const own = this.projects.get(c.chatId);
@@ -376,8 +389,14 @@ export class AgentLink {
     } else {
       const stop = new AbortController();
       h.calls.set(c.callId, { chatId: c.chatId, stop });
+      const name = String((c.params as { name?: unknown } | null)?.name);
+      const far = (p: Progress) => {
+        // A stopped call can say something yet: by then the chat may be at its next turn.
+        const l = stop.signal.aborted ? undefined : this.listeners.get(c.chatId);
+        if (l?.host === h) l.hear({ type: "tool.progress", chatId: c.chatId, turnId: "", name, ...p });
+      };
       try {
-        answer = { cmd: "mcp.result", callId: c.callId, result: await this.tools(c.method, c.params, stop.signal, this.providers.get(c.chatId)) };
+        answer = { cmd: "mcp.result", callId: c.callId, result: await this.tools(c.method, this.marked(c), stop.signal, this.providers.get(c.chatId), far) };
       } catch (e) {
         answer = { cmd: "mcp.result", callId: c.callId, error: e instanceof Error ? e.message : String(e) };
       } finally {

@@ -86,6 +86,16 @@ function workingLabel(a: AgentActivity, hasText: boolean): string {
   return hasText ? "Writing" : "Thinking";
 }
 
+/** Tomada's tools answer an agent in JSON: a person reads the sentence in it. */
+function said(error: string): string {
+  try {
+    const says = (JSON.parse(error) as { error?: { message?: unknown } } | null)?.error?.message;
+    return typeof says === "string" && says ? says : error;
+  } catch {
+    return error;
+  }
+}
+
 /** How long ago `since` was, by the second. */
 function Elapsed({ since }: { since: number }) {
   const [now, setNow] = useState(Date.now);
@@ -111,6 +121,7 @@ export function AgentTurn({ message, onRetry, onSignIn }: { message: ChatMessage
   const landed = a.status === "done" && a.edits > 0;
   const says = open && !waiting ? "Working" : workingLabel(a, message.text !== "");
   const again = useChanged(a);
+  const at = waiting ? undefined : a.steps.findLast((s) => s.state === "running")?.at;
   const line = (
     <>
       {working ? <ThinkingOrb state="composing" size={20} paused={waiting || fewerAnimations()} aria-hidden /> : landed && <Check size={15} aria-hidden />}
@@ -155,6 +166,11 @@ export function AgentTurn({ message, onRetry, onSignIn }: { message: ChatMessage
           <summary className={styles.line}>
             {line}
             {open ? <ChevronDown size={14} className={styles.chevron} aria-hidden /> : <ChevronRight size={14} className={styles.chevron} aria-hidden />}
+            {at && (
+              <span className={styles.time} title={at.stage || undefined} aria-hidden>
+                {at.percent}%
+              </span>
+            )}
             {working && <Elapsed since={message.at} />}
           </summary>
           <ul>
@@ -164,9 +180,10 @@ export function AgentTurn({ message, onRetry, onSignIn }: { message: ChatMessage
                   {s.state === "failed" ? <CircleAlert size={14} aria-label="Failed" /> : s.state === "done" ? <Check size={13} aria-label="Done" /> : <LoaderCircle size={14} className={styles.spin} data-paused={waiting || undefined} aria-label="Running" />}
                 </span>
                 <span className={styles.stepName}>{stepLabel(s)}</span>
+                {s.at && <span className={styles.time}>{[s.at.stage, `${s.at.percent}%`].filter(Boolean).join(", ")}</span>}
                 {s.error && (
-                  <span className={styles.stepError} title={s.error}>
-                    {s.error}
+                  <span className={styles.stepError} title={said(s.error)}>
+                    {said(s.error)}
                   </span>
                 )}
               </li>
