@@ -1943,6 +1943,10 @@ mod probe_tests {
         // The one that starts the engine itself to end what it started, with nothing but that argument.
         let together = code.remove("together.rs").unwrap();
         assert!(together.matches("Command::new").count() == 1 && together.contains("Command::new(program).arg(super::FLAG).stdin") && !together.contains("\"-i\""));
+        // The one that starts the person's Tomada app, which opens films in its own way: the app itself, and a Mac's `open` on it.
+        let watching = code.remove("watching.rs").unwrap();
+        assert!(watching.matches("Command::new").count() == 2 && watching.contains("Command::new(exe)") && watching.contains("Command::new(\"/usr/bin/open\")"));
+        assert!(["\"-i\"", "ffprobe\"", "TOMADA_FFMPEG\""].iter().all(|word| !watching.contains(word)));
         // And the one that unpacks the cutout models it downloaded and checked, with the system's `tar`.
         let models = code.remove("cutout/models.rs").unwrap();
         assert!(models.matches("Command::new").count() == 1 && models.contains("Command::new(tar)") && !models.contains("\"-i\""));
