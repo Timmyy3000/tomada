@@ -104,6 +104,12 @@ fn a_layer_keeps_its_place_on_what_moves_under_it() {
     assert!(keys < 40, "{keys} keys, not one for each frame");
     assert_eq!(staging.follow.as_ref().map(|f| (f.clip.as_str(), f.at)), Some(("card", Time::int(2))));
 
+    // The reply says what was asked, and not every key.
+    let request = serde_json::from_value(json!({ "tool": "edit_apply", "args": { "project": P, "expected_revision": desk.head, "ops": [{ "op": "set_layer", "layer": "label", "follow": { "clip": "card", "x": then.0 + 40.0, "y": then.1 + 62.0, "at": 2 } }] } })).unwrap();
+    let reply = desk.ws.execute(request).unwrap();
+    desk.head = reply["revision"].as_i64().unwrap();
+    assert!(reply["ops"].as_array().unwrap().len() == 1 && reply["ops"][0]["follow"]["clip"] == "card" && reply["notes"].to_string().contains("follows the point"), "{reply}");
+
     // Nothing is measured again by itself, and asking again does.
     desk.edit(json!([{ "op": "set_transform", "clip": "card", "scale": 0.5 }])).unwrap();
     check(&mut desk, (0.0, 0.0), 1.0);

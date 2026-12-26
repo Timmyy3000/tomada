@@ -428,7 +428,7 @@ mod tests {
         let listed = tools();
         let ops = &listed.as_array().unwrap().iter().find(|t| t["name"] == "edit_apply").unwrap()["inputSchema"]["properties"]["ops"]["items"]["oneOf"];
         let ops: Vec<&str> = ops.as_array().unwrap().iter().map(|o| o["properties"]["op"]["const"].as_str().unwrap()).collect();
-        let known = ["stale_revision", "frame_rate", "source_in", "colour_adjust", "soft_shadow", "block_wipe", "loudness_target", "word_times"];
+        let known = ["stale_revision", "frame_rate", "source_in", "colour_adjust", "soft_shadow", "block_wipe", "green_screen", "loudness_target", "word_times"];
         for word in INSTRUCTIONS.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| w.contains('_')) {
             assert!(TOOLS.contains(&word) || ops.contains(&word) || known.contains(&word), "{word} is no tool or operation");
         }

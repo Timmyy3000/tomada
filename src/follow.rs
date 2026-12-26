@@ -207,7 +207,8 @@ mod tests {
             for x in 0..w {
                 let (dx, dy) = (x as f64 - cx, y as f64 - cy);
                 let ground = 110.0 + 25.0 * (x as f64 * 0.21).sin() * (y as f64 * 0.17).cos();
-                let card = 128.0 + 100.0 * (dx * 0.55 + 0.4).sin() * (dy * 0.43 - 0.8).cos();
+                // Nothing in it comes again within the card: what repeats evenly has no one place.
+                let card = 128.0 + 60.0 * (dx * 0.31 + 0.4).sin() * (dy * 0.23 - 0.8).cos() + 40.0 * (dx * 0.13 + dy * 0.19).sin();
                 let v = if !covered && dx.abs() < 22.0 && dy.abs() < 22.0 { card } else { ground };
                 out.extend([v as u8; 3]);
             }

@@ -6775,11 +6775,12 @@ impl Workspace {
             Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
                 let (branch, author) = (branch.as_deref().unwrap_or(store::MAIN), self.author.clone());
-                let (ops, measured) = self.followed(&project, expected_revision, &ops)?;
-                let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &ops, batch_id.as_deref(), label.as_deref(), author.as_deref());
+                let (stored, measured) = self.followed(&project, expected_revision, &ops)?;
+                let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &stored, batch_id.as_deref(), label.as_deref(), author.as_deref());
                 let (mut commit, seen) = self.committing(&project, made, |c| c.0.revision)?;
                 commit.notes.extend(measured);
-                let brief = brief::ops(&ops, &commit, seen.as_ref());
+                // Of what was measured, the notes say enough: there can be a key for every frame.
+                let brief = if measured.is_empty() { brief::ops(&stored, &commit, seen.as_ref()) } else { Some(serde_json::json!(ops)) };
                 let (layers, more_layers) = self.where_landed(&project, &commit, seen.map(|s| s.0));
                 let mut reply = out(Applied { commit, layers, more_layers })?;
                 if let Some(ops) = brief {
