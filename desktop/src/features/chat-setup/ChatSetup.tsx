@@ -30,8 +30,6 @@ interface Maker {
   install: string;
   /** What it takes after its name to sign in. */
   signIn: string;
-  /** What the window it was installed in says at its end, that looks like something to do and isn't. */
-  leaves: string;
 }
 export const MAKERS: Record<AgentProviderId, Maker> = {
   claude: {
@@ -43,7 +41,6 @@ export const MAKERS: Record<AgentProviderId, Maker> = {
     account: "Claude",
     install: isMac ? "curl -fsSL https://claude.ai/install.sh | bash" : "irm https://claude.ai/install.ps1 | iex",
     signIn: "auth login",
-    leaves: "You can ignore its note about the PATH.",
   },
   codex: {
     name: "Codex",
@@ -54,7 +51,6 @@ export const MAKERS: Record<AgentProviderId, Maker> = {
     account: "ChatGPT",
     install: isMac ? "curl -fsSL https://chatgpt.com/codex/install.sh | sh" : 'powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"',
     signIn: "login",
-    leaves: "“Start Codex now?” needs no answer.",
   },
 };
 const IDS = ["claude", "codex"] as const;
@@ -88,8 +84,9 @@ function ChatSetup({ from }: { from: SetupFrom }) {
   });
   const doubted = useRef(doubt);
   const [slow, setSlow] = useState(false);
-  /** Installed just now: the window it was done in is still open, with its last words. */
-  const [fresh, setFresh] = useState<AgentProviderId | null>(null);
+  /** Those that weren't there and came while this was open: the window it was done in is still open, with its last words. */
+  const missed = useRef(new Set<AgentProviderId>());
+  const [fresh, setFresh] = useState<Partial<Record<AgentProviderId, true>>>({});
   const [problem, setProblem] = useState<string | null>(null);
   const maker = MAKERS[who];
   const here = found[who];
@@ -99,6 +96,8 @@ function ChatSetup({ from }: { from: SetupFrom }) {
     async (id: AgentProviderId) => {
       const now = await api.getState().lookAt(id);
       if (now) setFound((f) => ({ ...f, [id]: now }));
+      if (now && !now.installed) missed.current.add(id);
+      else if (now && missed.current.has(id)) setFresh((f) => ({ ...f, [id]: true }));
       return now;
     },
     [api],
@@ -149,7 +148,6 @@ function ChatSetup({ from }: { from: SetupFrom }) {
       if (step === "install" ? p?.installed : p?.signedIn) {
         const on = () => latest.current(next(p ?? undefined));
         if (step === "sign") return on();
-        setFresh(who);
         timer = setTimeout(on, SEEN_MS);
         return;
       }
@@ -263,9 +261,15 @@ function ChatSetup({ from }: { from: SetupFrom }) {
           <h3 tabIndex={-1}>{here?.old ? `Update ${maker.program}` : `Sign in to ${maker.account}`}</h3>
           <p className={styles.fine}>{here?.old ? "Yours is too old for this. One line brings it up to date, and then you sign in." : `You sign in with ${maker.by}, in your browser. Tomada never sees your password.`}</p>
           <ol className={styles.todo}>
-            {fresh === who && !here?.old && (
+            {fresh[who] && !here?.old && (
               <li>
-                Once the old window is done, close it. {maker.leaves}
+                {who === "codex" ? (
+                  <>
+                    If the old window asks “Start Codex now?”, press <kbd>{ENTER}</kbd>. Then close it.
+                  </>
+                ) : (
+                  "Once the old window is done, close it. If it says something about PATH, you can ignore that."
+                )}
               </li>
             )}
             <li>

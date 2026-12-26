@@ -19,8 +19,10 @@
 .folder svg { flex: none; color: var(--color-text-dim); }
 .place { display: flex; min-width: 0; white-space: pre; }
 .place span { overflow: hidden; text-overflow: ellipsis; }
-/* What leads there gives way first; the last folder only when nothing else is left. */
-.place span:not(:last-child) { flex: 0 1000 auto; min-width: 3ch; }
+/* What leads there gives way; the last folder is cut only where it alone is too long. */
+.place span:not(:last-child) { flex: 0 1 auto; min-width: 3ch; }
+.place span:last-child { flex: none; max-width: 100%; }
+.place span:last-child:not(:first-child) { max-width: calc(100% - 3ch); }
 
 .quality { flex: none; }
 .presets { display: flex; flex-direction: column; gap: 2px; margin-top: var(--space-12); }

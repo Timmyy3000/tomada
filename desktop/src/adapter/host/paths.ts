@@ -133,6 +133,9 @@ export function joinNative(root: string, ...parts: string[]): string {
  */
 export function readableFolder(path: string, home: string | null): string[] {
   const own = home === null ? null : relativeToRoot(home, path)?.split("/");
+  // On a Mac, cloud folders lie deep in Library, under names that the Finder doesn't show.
+  if (own?.[0] === "Library" && own[1] === "Mobile Documents" && own[2] === "com~apple~CloudDocs") return ["iCloud Drive", ...own.slice(3)];
+  if (own?.[0] === "Library" && own[1] === "CloudStorage" && own.length > 3) return own.slice(2);
   // Right in their own folder: its name says where that is.
   if (own) return own.length > 1 ? own : [baseName(home!), ...own];
   const { prefix, segments, windows } = parseAbsolute(path);

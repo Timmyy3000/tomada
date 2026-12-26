@@ -50,6 +50,8 @@ describe("readableFolder", () => {
     ["their own folder on the network", "\\\\server\\home\\anna\\Documents\\exports", "\\\\server\\home\\anna", "Documents > exports"],
     ["their own folder not known", "C:\\Users\\Anna\\Documents\\exports", null, "C: > Users > Anna > Documents > exports"],
     ["a Mac's Documents", "/Users/anna/Documents/Tomada/exports", MAC, "Documents > Tomada > exports"],
+    ["iCloud Drive", "/Users/anna/Library/Mobile Documents/com~apple~CloudDocs/Films/exports", MAC, "iCloud Drive > Films > exports"],
+    ["another cloud on a Mac", "/Users/anna/Library/CloudStorage/OneDrive-Personal/Films/exports", MAC, "OneDrive-Personal > Films > exports"],
     ["another person's on a Mac", "/Users/anna2/Films/exports", MAC, "/Users > anna2 > Films > exports"],
     ["another disk of a Mac", "/Volumes/Big Disk/Films/exports", MAC, "Big Disk > Films > exports"],
     ["elsewhere on a Mac", "/opt/films/exports", MAC, "/opt > films > exports"],

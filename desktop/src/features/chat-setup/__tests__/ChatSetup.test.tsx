@@ -75,8 +75,8 @@ describe("Setting up the chat", () => {
   });
 
   it.each([
-    ["claude", /^Claude/, "You can ignore its note about the PATH.", true],
-    ["codex", /^Codex/, "“Start Codex now?” needs no answer.", false],
+    ["claude", /^Claude/, "Once the old window is done, close it. If it says something about PATH, you can ignore that.", true],
+    ["codex", /^Codex/, "If the old window asks “Start Codex now?”, press Enter. Then close it.", false],
   ] as const)("says what the installer's last words mean, only to who just installed %s", async (who, name, last, code) => {
     setup();
     await wait();
@@ -85,7 +85,7 @@ describe("Setting up the chat", () => {
     expect(screen.queryByText(/the old window/)).toBeNull();
     programs[who] = HERE;
     await wait(2000 + 1200);
-    expect(screen.getByText(/the old window/)).toHaveTextContent(`Once the old window is done, close it. ${last}`);
+    expect(screen.getByText(/the old window/)).toHaveTextContent(last);
     expect(screen.queryByText(/Paste code here/) !== null).toBe(code);
 
     // Later, or for one that was there before, there is no such window.
@@ -95,6 +95,34 @@ describe("Setting up the chat", () => {
     expect(step()).toMatch(/Sign in$/);
     expect(screen.queryByText(/the old window/)).toBeNull();
     expect(screen.queryByText(/Paste code here/) !== null).toBe(code);
+  });
+
+  it("speaks of no old window to who had it before, however late the first look answers", async () => {
+    programs.claude = HERE;
+    const client = Object.assign(new FixtureClient(), { chatProgram: (p: "claude" | "codex") => new Promise<ChatProgram>((r) => setTimeout(() => r(programs[p]), 3000)) });
+    render(
+      <StoreContext.Provider value={createEditorStore(client)}>
+        <ChatSetupHost />
+      </StoreContext.Provider>,
+    );
+    act(() => openChatSetup());
+    await press("Continue");
+    expect(step()).toMatch(/Install$/);
+    await wait(10_000);
+    expect(step()).toMatch(/Sign in$/);
+    expect(screen.queryByText(/the old window/)).toBeNull();
+  });
+
+  it("still speaks of it to who went back while it was being noticed", async () => {
+    setup();
+    await wait();
+    await press("Continue");
+    await press("Back");
+    programs.claude = HERE;
+    await press("Continue");
+    await wait(2000 + 1200);
+    expect(step()).toMatch(/Sign in$/);
+    expect(screen.getByText(/the old window/)).toBeInTheDocument();
   });
 
   it("passes over what is there already", async () => {

@@ -126,7 +126,7 @@ describe("startDesktopEngine", () => {
     const at = async (folder: string, homeFolder: () => Promise<string>) => {
       const os = fakeHost({ homeFolder });
       const client = new DesktopEngineClient(engine(), folder, os);
-      await client.connect();
+      await new Promise((r) => setTimeout(r));
       return client.exportFolders();
     };
     const parts = ["Documents", "Tomada", "exports"];

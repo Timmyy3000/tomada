@@ -58,6 +58,7 @@ export class DesktopEngineClient extends EngineClient {
       ...(os.previewFolder ? { previewFolder: () => os.previewFolder!(workspace, ENGINE_BUILD) } : {}),
       ...(exportEngine ? { exportEngine, removeExportScraps: (output: string) => os.removeExportScraps(workspace, output) } : {}),
     });
+    void os.homeFolder?.().then((folder) => void (this.home = folder), () => {});
     this.backgroundExport = !!exportEngine;
     this.startLive = liveEngine;
     this.liveEngine = liveEngine && (() => LIVE_ENGINES.take(liveEngine, workspace));
@@ -104,14 +105,12 @@ export class DesktopEngineClient extends EngineClient {
     this.agent.interrupt(chatId);
   }
 
-  /** The person's own folder, once it is known. */
+  /** The person's own folder, once it is known. Nothing waits for it: only words are made of it. */
   private home: string | null = null;
 
   /** The live preview's engine starts once this one is there, so that the first picture of a project doesn't wait for it. */
   override async connect(): ReturnType<EngineClient["connect"]> {
-    const home = this.os.homeFolder?.().then((folder) => void (this.home = folder), () => {});
     const info = await super.connect();
-    await home;
     if (this.startLive && livePreviewOn()) LIVE_ENGINES.ready(this.startLive);
     return info;
   }
