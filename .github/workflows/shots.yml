@@ -38,6 +38,7 @@ jobs:
         uses: ./.github/actions/ffmpeg-pinned
       - if: runner.os == 'macOS'
         name: The system sandbox profiles shot_make's walls build on
+        continue-on-error: true
         run: |
           for f in /System/Library/Sandbox/Profiles/bsd.sb /System/Library/Sandbox/Profiles/system.sb; do
             echo "===== $f ====="; cat "$f" 2>/dev/null || echo "(not readable)"
