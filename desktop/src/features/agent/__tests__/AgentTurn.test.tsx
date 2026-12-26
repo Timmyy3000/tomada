@@ -135,6 +135,12 @@ describe("an agent turn in the panel", () => {
     expect(done.activity!.steps).toEqual([{ id: "a", tool: "shot_make", server: "tomada", state: "done" }]);
     rerender(show(done));
     expect(screen.queryByText(/%/)).toBeNull();
+    // Refused, it says why in a sentence, not in the engine's own form.
+    const refused = (error: string) => at(start("a"), { type: "tool.finished", turnId: "t", toolId: "a", ok: false, error });
+    rerender(show(refused('{"error":{"code":"not_found","message":"Blender is not here yet."}}')));
+    expect(screen.getByText("Blender is not here yet.")).toBeInTheDocument();
+    rerender(show(refused("{broken")));
+    expect(screen.getByText("{broken")).toBeInTheDocument();
   });
 
   it("says whether ums are only looked for or taken out, and names a stretch cut out of the film", () => {
