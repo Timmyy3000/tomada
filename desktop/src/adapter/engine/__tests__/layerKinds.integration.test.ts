@@ -87,9 +87,13 @@ describe.skipIf(!BIN)("new kinds of layers in the engine (TOMADA_MCP)", { timeou
     await change("place", [
       { op: "add_clip", id: "card", media: hash, stream: "video", track: 0, start: "0", source_in: "0", duration: "2" },
       { op: "add_vector", id: "label", path: "M0 0H30V10H0Z", x: 100, y: 100, start: "0", duration: "2" },
+      { op: "add_vector", id: "sign", path: "M0 0H60V20H0Z", x: 200, y: 200, start: "0", duration: "2", group: "Sign" },
+      { op: "add_vector", id: "sign-2", path: "M0 0H60V20H0Z", x: 200, y: 240, start: "0", duration: "2", group: "Sign" },
     ]);
     // The middle of the card at the start, as the canvas shows it.
-    await change("follow", [{ op: "set_layer", layer: "label", follow: { clip: "card", x: (width * 52) / 320, y: (height * 72) / 180, at: "0" } }]);
+    const point = { clip: "card", x: (width * 52) / 320, y: (height * 72) / 180, at: "0" };
+    await change("follow", [{ op: "set_layer", layer: "label", follow: point }]);
+    await change("follow-group", [{ op: "set_group", group: "Sign", follow: point }]);
     mcp.close();
 
     let seq = (await client.openProject(id)).sequence;
@@ -100,6 +104,10 @@ describe.skipIf(!BIN)("new kinds of layers in the engine (TOMADA_MCP)", { timeou
     // It goes along to the right: 140 of the video's 320 pixels in the two seconds.
     expect(path.length).toBeGreaterThan(1);
     expect((path.at(-1)!.x - path[0]!.x) / width).toBeCloseTo(140 / 320, 1);
+    // A group is stuck to it as one: the keys are the group's own.
+    const sign = seq.layerGroups!.find((g) => g.path === "Sign")!;
+    expect(sign.follows).toBe("card");
+    expect(sign.keyframes!.find((l) => l.property === "position")!.keys.length).toBeGreaterThan(1);
     // Moved by hand it keeps the way it goes.
     seq = (await client.applyEdit(id, { type: "layers", ids: ["label"], act: { do: "move", dx: 25, dy: 0 } })).sequence;
     expect(layer().path!.map((k, i) => Math.round(k.x - path[i]!.x))).toEqual(path.map(() => 25));

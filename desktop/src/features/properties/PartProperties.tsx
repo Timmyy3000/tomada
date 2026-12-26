@@ -15,6 +15,7 @@ import { keyLabel } from "../../platform";
 import { useEditorApi } from "../../state/store";
 import { removePart, renamePart, setPart, takeApart } from "../timeline/partEdits";
 import { clipKind } from "./ClipProperties";
+import { FollowsRow } from "./FollowsRow";
 import { Fold, Head, Item, Items, Main, More, tenths } from "./parts";
 
 /** A part of the film as one: its name, whether it shows and can change, and what is in it. */
@@ -52,6 +53,7 @@ export function PartProperties({ project, part }: { project: Project; part: Part
         <PropertyRow wide label="Lock it">
           <Switch label="Lock it" checked={part.locked} onChange={(on) => setPart(api, part, "locked", on)} />
         </PropertyRow>
+        <FollowsRow project={project} of={seq.layerGroups?.find((g) => g.path === path)?.follows} />
         <PropertyRow label="">
           <Button title={`Everything stays where it is  ${keyLabel("Ctrl+Shift+G")}`} disabled={part.locked} onClick={() => void takeApart(api, path)}>
             Ungroup
