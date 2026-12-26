@@ -322,7 +322,7 @@ export type EngineOp =
   | { op: "rename_group"; group: string; to: string | null }
   | { op: "remove_layer"; id: string }
   | { op: "set_motion"; layer: string; motion: object | null }
-  | { op: "set_keyframes"; layer: string; property: string; effect?: string; param?: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }
+  | { op: "set_keyframes"; layer: string; property: string; part?: string; effect?: string; param?: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }
   | { op: "clear_keyframes"; layer: string; property: "scale" | "rotation" | "opacity" }
   | { op: "set_project_name"; name?: string }
   | { op: "set_canvas"; width: number; height: number }

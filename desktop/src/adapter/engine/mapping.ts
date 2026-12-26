@@ -6,7 +6,7 @@ import { VARIES } from "../../domain/speed";
 import { effectProblem } from "../../domain/effects";
 import { flagged, groupName, within, withGroups, type Layer, type LayerGroup } from "../../domain/layers";
 import { momentsOn, type Hangs, type Moment } from "../../domain/moments";
-import { animationOf, movesOf, type RawLane, type RawMotion } from "./layerMotion";
+import { animationOf, laneKey, lanesOf, movesOf, type RawFigure, type RawLane, type RawMotion } from "./layerMotion";
 import { changesIn, groupChange } from "../../domain/layerEdits";
 import { layerOps, SEPARATORS, type RawLayer } from "./layerOps";
 import { layersOnly, layerTargets } from "../../domain/parts";
@@ -157,10 +157,10 @@ const FILTERS = new Set(["blur", "colour_adjust", "glow", "soft_shadow", "green_
 /** "green_screen" as people say it. */
 const spoken = (name: unknown) => String(name ?? "").replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 /** What the engine calls its kinds of layers, where that isn't what people do. */
-const KINDS: Record<string, string> = { plot: "Graph", figure: "Character" };
+const KINDS: Record<string, string> = { plot: "Graph" };
 
 /** What a layer is besides text or a drawing, and what is in it. */
-function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; scene?: RawScene; effects?: { id: string; effect: string; bypass?: boolean; params?: unknown }[]; blend?: string; paths?: unknown[]; motion?: unknown }): Partial<Layer> & Pick<Layer, "kind"> {
+function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; scene?: RawScene; figure?: RawFigure | null; effects?: { id: string; effect: string; bypass?: boolean; params?: unknown }[]; blend?: string; paths?: unknown[]; motion?: unknown }): Partial<Layer> & Pick<Layer, "kind"> {
   const kind = l.kind ?? "text";
   const first = l.effects?.[0];
   const shared: Partial<Layer> = {
@@ -168,13 +168,18 @@ function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; s
     ...(l.blend && l.blend !== "normal" ? { blend: l.blend } : {}),
   };
   // Keys of an effect or of what is in a scene, which nothing else here shows.
-  const lanes = l.keyframes?.filter((k) => k.param) ?? [];
-  const params = l.effects?.length ? { inside: JSON.stringify([l.effects, lanes]) } : {};
+  const lanes = l.keyframes?.filter((k) => laneKey(k) !== k.property || k.property === "pose") ?? [];
+  const params = l.effects?.length || l.figure ? { inside: JSON.stringify([l.effects, l.figure, lanes]) } : {};
   if (kind === "text" || kind === "title") return { kind: "text", ...shared, ...params };
   if (kind === "vector") {
     // ponytail: the state doesn't say that a layer is empty but for its effect. add_vector with an effect gives that the
     // layer's id; a shape given a filter of the project's own that way is called an effect too.
     const effect = first && first.id === l.id && !FILTERS.has(first.effect) && !l.paths?.length && !l.motion;
+    // Joints and poses in a drawing (docs/figures.md of the engine).
+    if (l.figure) {
+      const poses = Object.keys(l.figure.poses ?? {}).map((name) => ({ name: spoken(name), what: "Pose" }));
+      return { kind: "vector", what: "Character", ...shared, ...params, ...(poses.length ? { parts: poses } : {}) };
+    }
     return { kind: "vector", ...(effect ? { what: "Effect" } : {}), ...shared, ...params };
   }
   if (kind === "scene") {
@@ -197,13 +202,13 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
   type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[]; number?: EngineNumber | null; word_times?: Time[]; start_on?: EngineTie; follow?: { clip?: string } | null } & Parameters<typeof madeOf>[0];
   const read = (layers as Raw[]).map((whole): Layer => {
     // From a newer engine: what isn't of a shape known here is left out.
-    const l: Raw = { ...whole, ...(whole.effects ? { effects: whole.effects.filter((e) => e && typeof e === "object") } : {}), ...(whole.keyframes ? { keyframes: whole.keyframes.filter((k) => typeof k?.property === "string" && Array.isArray(k.keys)) } : {}) };
+    const l: Raw = { ...whole, ...(whole.effects ? { effects: whole.effects.filter((e) => e && typeof e === "object") } : {}), ...(whole.keyframes || whole.figure ? { keyframes: lanesOf(whole).filter((k) => typeof k?.property === "string" && Array.isArray(k.keys)) } : {}) };
     const timed = l.start != null || l.duration != null ? l : (l.motion ?? {});
     const start = parseTime(timed.start ?? 0);
     const from = frameAt(start, fps);
     const animation = animationOf(l.motion, l.keyframes, start, { x: l.x ?? 0, y: l.y ?? 0 }, fps);
     // One key is a fixed value, not an animation; but the layer's own opacity isn't used while there is any.
-    const lane = (property: string) => l.keyframes?.find((k) => k.property === property)?.keys ?? [];
+    const lane = (property: string) => l.keyframes?.find((k) => laneKey(k) === property)?.keys ?? [];
     const made = madeOf(l);
     // It has no opacity but in keys: a single one is the value.
     const own = made.kind === "text" || made.kind === "vector";

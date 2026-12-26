@@ -20,14 +20,25 @@ export interface RawMotion {
 }
 export interface RawLane {
   property: string;
-  /** Which of several lanes of one property: an effect's value, or a part of a 3D scene. */
+  /** Which of several lanes of one property: a part of a character, an effect's value, or a value of a 3D scene. */
+  part?: string;
   effect?: string;
   param?: string;
   keys?: { at: Time; value?: unknown }[];
 }
 
 /** What tells a layer's lanes of keys apart. */
-export const laneKey = ({ property, effect, param }: Pick<RawLane, "property" | "effect" | "param">): string => (effect || param ? [property, effect ?? "", param ?? ""].join("|") : property);
+export const laneKey = ({ property, part, effect, param }: Pick<RawLane, "property" | "part" | "effect" | "param">): string => (part || effect || param ? [property, part ?? "", effect ?? "", param ?? ""].join("|") : property);
+
+/** What a character does: its poses, and the keys of its parts (docs/figures.md of the engine). */
+export interface RawFigure {
+  poses?: Record<string, unknown>;
+  keyframes?: RawLane[];
+  parts?: Record<string, { keyframes?: RawLane[] } | null>;
+}
+/** A layer's own lanes of keys and those of a character's poses and parts, each as set_keyframes names it. */
+export const lanesOf = <L extends RawLane>({ keyframes = [], figure }: { keyframes?: L[]; figure?: RawFigure | null }): L[] =>
+  figure ? [...keyframes, ...((figure.keyframes ?? []) as L[]), ...Object.entries(figure.parts ?? {}).flatMap(([part, p]) => ((p?.keyframes ?? []) as L[]).map((l) => ({ ...l, part })))] : keyframes;
 
 const instant = (t: Time | undefined) => t === undefined || toNumber(parseTime(t)) === 0;
 
@@ -68,7 +79,7 @@ export function animationOf(motion: RawMotion | undefined, lanes: RawLane[] | un
   for (const l of lanes ?? []) {
     const n = l.keys?.length ?? 0;
     // One key is a fixed value. What a number counts has a section of its own.
-    if (n > 1 && l.property !== "number") say(`${String(l.param ?? l.property).replace(/[._]/g, " ").replace(/^./, (c) => c.toUpperCase())}, ${n} keyframes`, l.keys![0]!.at);
+    if (n > 1 && l.property !== "number") say(`${String(l.param ?? (l.part ? `${l.part} ${l.property}` : l.property)).replace(/[._-]/g, " ").replace(/^./, (c) => c.toUpperCase())}, ${n} keyframes`, l.keys![0]!.at);
   }
   return out.sort((a, b) => a.at - b.at);
 }

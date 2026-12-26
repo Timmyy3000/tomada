@@ -192,6 +192,7 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
   /** A 3D scene and the like: no place or size of its own. */
   const full = one && filledReason(bar);
   const followed = one ? seq.clips.find((c) => c.id === last.follows) : undefined;
+  const holds = full ? "In the scene" : "Poses";
   const lost = lostSays(seq.moments, [...bar.layers.flatMap(momentsOn), ...(seq.layerGroups?.find((g) => g.path === bar.group)?.tied ?? []).map((t) => t.moment)]);
   const begins = one ? bar.layers.find((l) => l.start === bar.start)?.startsOn : undefined;
   /** In a line, the word that came on last. */
@@ -342,10 +343,10 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
           </Fold>
         )}
         {one && last.parts && (
-          <Fold id="inside" title="In the scene" state={`${last.parts.length}`}>
-            <Items label="In the scene">
+          <Fold id="inside" title={holds} state={`${last.parts.length}`}>
+            <Items label={holds}>
               {last.parts.map((p) => (
-                <Item key={p.name} name={p.name} detail={p.what} />
+                <Item key={p.name} name={p.name} detail={full ? p.what : undefined} />
               ))}
             </Items>
           </Fold>

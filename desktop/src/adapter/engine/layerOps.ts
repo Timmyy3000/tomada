@@ -3,7 +3,7 @@ import type { Separator } from "../../domain/count";
 import type { EngineEase, EngineKeyValue, EngineNumber, EngineOp, EngineTie, Time } from "./wire";
 import { EngineError } from "./mcp";
 import { add, eq, formatTime, frameAt, frameTime, parseTime, rational, sub, toNumber, type Rational } from "./time";
-import { laneKey, movesOf, type Channel, type RawLane, type RawMotion } from "./layerMotion";
+import { laneKey, lanesOf, movesOf, type RawFigure, type Channel, type RawLane, type RawMotion } from "./layerMotion";
 
 /** What parts thousands, as the engine writes it. */
 export const SEPARATORS = { none: undefined, comma: ",", point: ".", space: " " } as const satisfies Record<Separator, EngineNumber["separator"]>;
@@ -26,8 +26,9 @@ export interface RawLayer {
   duration?: Time | null;
   motion?: RawMotion;
   blend?: string;
+  figure?: RawFigure | null;
   start_on?: EngineTie;
-  keyframes?: { property: string; effect?: string; param?: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }[];
+  keyframes?: { property: string; part?: string; effect?: string; param?: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }[];
 }
 
 /** Places to a thousandth of a pixel; factors to nine digits, as a small drawing's is all in its decimals. */
@@ -43,8 +44,9 @@ type Key = NonNullable<RawLayer["keyframes"]>[number]["keys"][number];
  * One layer's change as engine ops, from what the engine has now. What stays as it is is left out: the engine refuses
  * an edit that changes nothing, and the whole group's with it.
  */
-export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefined, fps: Rational, /** Moments that move as much as the layer does. */ along: (moment: string) => boolean = () => false): EngineOp[] {
-  if (!raw) throw new EngineError("not_found", "It isn’t in the project any more.");
+export function layerOps({ id, patch: p }: LayerChange, stored: RawLayer | undefined, fps: Rational, /** Moments that move as much as the layer does. */ along: (moment: string) => boolean = () => false): EngineOp[] {
+  if (!stored) throw new EngineError("not_found", "It isn’t in the project any more.");
+  const raw: RawLayer = { ...stored, keyframes: lanesOf(stored) };
   // A 3D scene and the like have no numbers of their own: what can be changed of them by hand is in keys.
   const own_ = !raw.kind || raw.kind === "text" || raw.kind === "title" || raw.kind === "vector";
   const text = own_ && raw.kind !== "vector";
@@ -144,8 +146,8 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
   // Left as they are, keys that hang on a moment would stay at it when the layer goes.
   if (!eq(began, begins)) for (const l of raw.keyframes ?? []) if (!lanes.has(laneKey(l)) && l.keys.some((k) => k.on && !along(k.on.moment))) lanes.set(laneKey(l), l.keys);
   for (const [key, k] of lanes) {
-    const { property = key, effect, param } = raw.keyframes?.find((l) => laneKey(l) === key) ?? {};
-    ops.push({ op: "set_keyframes", layer: id, property, ...(effect ? { effect } : {}), ...(param ? { param } : {}), keys: k.map((one) => (one.on && along(one.on.moment) ? one : retied(one, lane(key), began, begins))) });
+    const { property = key, part, effect, param } = raw.keyframes?.find((l) => laneKey(l) === key) ?? {};
+    ops.push({ op: "set_keyframes", layer: id, property, ...(part ? { part } : {}), ...(effect ? { effect } : {}), ...(param ? { param } : {}), keys: k.map((one) => (one.on && along(one.on.moment) ? one : retied(one, lane(key), began, begins))) });
   }
   return ops;
 }
