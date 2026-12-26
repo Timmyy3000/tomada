@@ -8,7 +8,8 @@
 //! bend, and straight edges join them. What comes out is wound once everywhere, whatever the letter and the
 //! width: a renderer can fill it exactly, and nothing in it covers twice.
 
-use crate::contract::Rect;
+use crate::contract::{Rect, Result};
+use crate::letters::Letters;
 use crate::stroke;
 use crate::text::{Cmd, Shape};
 
@@ -98,6 +99,8 @@ struct Sweep {
     /// The sides being followed: left and right of each stretch.
     sides: Vec<Side>,
     shape: Shape,
+    /// How many edges and parts were gone through, those that were sorted eight times.
+    looked: std::cell::Cell<u64>,
 }
 
 impl Sweep {
@@ -119,6 +122,9 @@ impl Sweep {
                 found.push((pair[0].0, pair[1].0));
             }
         }
+        // What is there at this height is sorted too, which takes far longer than to look at it.
+        let there = found.len() + crossed.len();
+        self.looked.set(self.looked.get() + (1 + self.active.len() + self.edges.len() + 8 * there) as u64);
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut out: Vec<f64> = Vec::new();
         for (lo, hi) in found {
@@ -179,8 +185,9 @@ impl Sweep {
 }
 
 /// A letter, given as path commands in pixels, and everything within `reach` pixels of it, with round
-/// corners. Fill it with the non-zero rule.
-pub fn grown(cmds: &[Cmd], reach: f64) -> Shape {
+/// corners. Fill it with the non-zero rule. A letter with peaks without end is refused: at each height
+/// all of its edges are looked at.
+pub(crate) fn grown(cmds: &[Cmd], reach: f64, letters: &mut Letters) -> Result<Shape> {
     let loops = stroke::flatten(cmds);
     let mut parts: Vec<Part> = Vec::new();
     let mut edges = Vec::new();
@@ -209,7 +216,7 @@ pub fn grown(cmds: &[Cmd], reach: f64) -> Shape {
     let mut parts: Vec<(f64, f64, Part)> = parts.into_iter().map(|p| (p.heights(reach).0, p.heights(reach).1, p)).collect();
     parts.sort_by(|a, b| a.0.total_cmp(&b.0));
     heights.sort_by(f64::total_cmp);
-    let mut sweep = Sweep { reach, parts, active: Vec::new(), next: 0, edges, sides: Vec::new(), shape: Shape::new() };
+    let mut sweep = Sweep { reach, parts, active: Vec::new(), next: 0, edges, sides: Vec::new(), shape: Shape::new(), looked: Default::default() };
     heights.dedup();
     for pair in heights.windows(2) {
         let (from, to) = (pair[0], pair[1]);
@@ -230,10 +237,12 @@ pub fn grown(cmds: &[Cmd], reach: f64) -> Shape {
             let lower = sweep.at(if k + 1 == steps { y1 - inside } else { y1 });
             sweep.between((y0, &upper), (y1, &lower));
             above = Some(lower);
+            letters.swept(sweep.looked.take())?;
         }
     }
     sweep.end_sides();
-    sweep.shape
+    letters.split(sweep.shape.segs.len())?;
+    Ok(sweep.shape)
 }
 
 /// A shape somewhere else.
@@ -285,7 +294,7 @@ mod tests {
 
     /// Everywhere, the outline is what lies within its reach of the letter, and it is there once.
     fn holds(name: &str, cmds: &[Cmd], reach: f64) {
-        let made = grown(cmds, reach);
+        let made = grown(cmds, reach, &mut Letters::new()).unwrap();
         let mut ink = Shape::new();
         ink.add_outline(cmds, crate::text::Xf { sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 });
         let b = made.bounds;
@@ -322,7 +331,7 @@ mod tests {
 
     #[test]
     fn a_square_gets_straight_sides_and_round_corners() {
-        let made = grown(&of(&[&[(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)]]), 6.0);
+        let made = grown(&of(&[&[(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)]]), 6.0, &mut Letters::new()).unwrap();
         let area: f64 = made.segs.iter().map(|s| (s[3] - s[1]) * (s[0] + s[2]) / 2.0).sum::<f64>().abs();
         let expected = 400.0 + 4.0 * 20.0 * 6.0 + std::f64::consts::PI * 36.0;
         assert!((area - expected).abs() < 0.6, "{area}, not {expected}");

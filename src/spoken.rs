@@ -291,7 +291,7 @@ fn sized(shape: &Shape, s: f64, (cx, cy): (f64, f64)) -> Shape {
 
 impl Words {
     /// `texts` are the lines as wrapped, `outline` makes a letter's outline.
-    pub fn of(look: CaptionLook, highlight: Option<[u8; 3]>, texts: &[String], laid: &Laid, outline: impl Fn(usize, &crate::shape::Glyph) -> Option<Shape>) -> Words {
+    pub fn of(look: CaptionLook, highlight: Option<[u8; 3]>, texts: &[String], laid: &Laid, mut outline: impl FnMut(usize, &crate::shape::Glyph) -> Result<Option<Shape>>) -> Result<Words> {
         let mut words: Vec<Word> = Vec::new();
         for (text, line) in texts.iter().zip(&laid.lines) {
             // Which word each character is of: a line that runs to the left begins on the right.
@@ -317,7 +317,7 @@ impl Words {
                     if g.shape.is_empty() {
                         continue;
                     }
-                    let around = outline(k.font, g);
+                    let around = outline(k.font, g)?;
                     w.shadow.push(crate::outline::moved(around.as_ref().unwrap_or(&g.shape), 0.0, laid.drop));
                     w.outline.extend(around);
                     w.letters.push(g.shape.clone());
@@ -325,7 +325,7 @@ impl Words {
             }
         }
         let lit = highlight.unwrap_or(if look == CaptionLook::Pop { laid.color } else { HIGHLIGHT });
-        Words { look, words, size: laid.size, drop: laid.drop, color: laid.color, outline_color: laid.outline_color, lit, backed: laid.backing.is_some() }
+        Ok(Words { look, words, size: laid.size, drop: laid.drop, color: laid.color, outline_color: laid.outline_color, lit, backed: laid.backing.is_some() })
     }
 
     pub fn bytes(&self) -> usize {

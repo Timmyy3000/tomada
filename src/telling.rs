@@ -261,7 +261,9 @@ impl Telling {
         let words = words(&text.text, &line);
         let made = Arc::new(Version { text, line, rig, words });
         // A count of thousands is gone through once; what is shown next is laid out again.
-        if kept.len() >= 256 {
+        // Nor are more of them kept than a few letters with millions of edges.
+        let edges: usize = kept.values().flat_map(|v| &v.line.glyphs).map(|g| g.shape.segs.len() + g.outline.len()).sum();
+        if kept.len() >= 256 || edges > 4_000_000 {
             kept.clear();
         }
         kept.insert(number.to_string(), made.clone());
