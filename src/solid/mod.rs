@@ -118,6 +118,124 @@ pub enum Solid {
     Cylinder,
 }
 
+/// What a scene says of one material of a model, in place of what the file does.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Material {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metal: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rough: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glow: Option<f64>,
+}
+
+/// The names of the materials that parts of the model in `file` have, each once.
+pub fn materials(parts: &[glb::Part]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for p in parts {
+        if !names.contains(&p.material) {
+            names.push(p.material.clone());
+        }
+    }
+    names
+}
+
+/// What a video does when its file is over.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum End {
+    #[default]
+    Hold,
+    Loop,
+}
+
+/// A video on a part: a file of the project, linked as a clip's is.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Video {
+    pub media: String,
+    /// Where in the file it begins, in seconds of that.
+    #[serde(default = "zero")]
+    pub from: Time,
+    /// When it begins, in seconds after the layer appears. Before that its first frame stands still.
+    #[serde(default = "zero")]
+    pub start: Time,
+    /// How many times as fast as it was filmed.
+    #[serde(default = "one")]
+    pub speed: Time,
+    #[serde(default)]
+    pub end: End,
+}
+
+fn zero() -> Time {
+    Time::ZERO
+}
+
+fn one() -> Time {
+    Time::int(1)
+}
+
+/// Most videos in one scene.
+pub const MAX_VIDEOS: usize = 4;
+
+impl Video {
+    fn valid(&self) -> Result<()> {
+        let within = |name: &str, t: Time, most: i64| {
+            if t.is_negative() || t > Time::int(most) || t.den() > 1_000_000 {
+                return Err(invalid(format!("video.{name} must be from 0 to {most}, as a fraction whose denominator is at most 1000000, not {t}")));
+            }
+            Ok(())
+        };
+        within("from", self.from, 86_400)?;
+        within("start", self.start, 86_400)?;
+        within("speed", self.speed, 100)?;
+        if self.speed < Time::new(1, 100).expect("a time") {
+            return Err(invalid(format!("video.speed must be from 1/100 to 100, not {}: it cannot stand still or go backwards", self.speed)));
+        }
+        Ok(())
+    }
+
+    /// The second of the file that shows `t` seconds after the layer appeared, for a file that is over at `end`.
+    pub fn at(&self, t: Time, end: Time) -> Result<Time> {
+        // Fractions of many digits have no exact sum: then to the nearest millionth, as everywhere the same.
+        self.exactly(t, end).or_else(|_| self.nearly(t, end))
+    }
+
+    /// The frame of the file that shows then.
+    pub fn frame(&self, index: &crate::media::Index, t: Time, end: Time) -> Result<i64> {
+        // A time that is exact may still have too many digits to be counted in the file's own ticks.
+        self.exactly(t, end).and_then(|s| index.frame_at(s)).or_else(|_| index.frame_at(self.nearly(t, end)?))
+    }
+
+    fn nearly(&self, t: Time, end: Time) -> Result<Time> {
+        let [t, end, from, start, speed] = [t, end, self.from, self.start, self.speed].map(Time::as_f64);
+        let (into, long) = ((t - start).max(0.0) * speed, end - from);
+        let into = if self.end == End::Loop && long > 0.0 { into - (into / long).floor() * long } else { into };
+        Time::new(((from + into) * 1e6).round() as i64, 1_000_000).ok_or_else(|| Error::new(Code::Corrupt, "the time of a video on a surface is out of range"))
+    }
+
+    fn exactly(&self, t: Time, end: Time) -> Result<Time> {
+        let into = t.minus(self.start)?.max(Time::ZERO).times(self.speed)?;
+        let long = end.minus(self.from)?;
+        if self.end == End::Loop && long.is_positive() {
+            let rounds = into.over(long)?.floor();
+            return self.from.plus(into.minus(long.times(Time::int(rounds))?)?);
+        }
+        self.from.plus(into)
+    }
+}
+
+/// The frame of its video that a part shows: which one, and its picture.
+#[derive(Clone)]
+pub struct Shown {
+    pub media: String,
+    pub frame: i64,
+    pub picture: Arc<glb::Pic>,
+}
+
 /// One thing: exactly one of `model`, `word`, `outline`, `profile` and `shape`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -167,6 +285,12 @@ pub struct Part {
     /// The picture goes all the way round a profile, ball or cylinder.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub wrap: bool,
+    /// A video there instead. It keeps its shape and fills the front: what is over at its sides is cut off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video: Option<Video>,
+    /// Single materials of a model, by their names in it. They go before the part's own `color` and the like.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub materials: BTreeMap<String, Material>,
 }
 
 impl Default for Part {
@@ -192,6 +316,8 @@ impl Default for Part {
             glow: 0.0,
             picture: None,
             wrap: false,
+            video: None,
+            materials: BTreeMap::new(),
         }
     }
 }
@@ -263,6 +389,9 @@ impl Space {
             let said = |e: Error| invalid(format!("part {name:?}: {}", e.message));
             p.valid().map_err(said)?;
         }
+        if self.videos().count() > MAX_VIDEOS {
+            return Err(invalid(format!("a scene shows at most {MAX_VIDEOS} videos")));
+        }
         Ok(())
     }
 
@@ -283,6 +412,11 @@ impl Space {
             }
         }
         Ok(())
+    }
+
+    /// Its parts with a video, by name.
+    pub fn videos(&self) -> impl Iterator<Item = (&String, &Video)> {
+        self.parts.iter().filter_map(|(name, p)| Some((name, p.video.as_ref()?)))
     }
 
     /// The same but for what its shapes are made from, which can be long and which no key changes.
@@ -377,8 +511,25 @@ impl Part {
                 return Err(invalid(format!("a profile is 2 to 256 points [radius, height], the radius from 0 to {FAR}")));
             }
         }
-        if self.model.is_some() && self.picture.is_some() {
-            return Err(invalid("a picture goes on a word, outline, profile or shape; a model has its own"));
+        if self.model.is_some() && (self.picture.is_some() || self.video.is_some()) {
+            return Err(invalid("a picture or video goes on a word, outline, profile or shape; a model has its own. For a screen of a model lay a thin box on it"));
+        }
+        if self.picture.is_some() && self.video.is_some() {
+            return Err(invalid("takes picture or video, not both; null takes one away"));
+        }
+        if let Some(video) = &self.video {
+            video.valid()?;
+        }
+        if self.model.is_none() && !self.materials.is_empty() {
+            return Err(invalid("materials are those of a model; what is made here has color, metal, rough and glow"));
+        }
+        if self.materials.len() > MAX_PARTS || self.materials.keys().any(|n| n.is_empty() || n.chars().count() > glb::MAX_NAME) {
+            return Err(invalid(format!("materials are at most {MAX_PARTS}, by names of 1 to {} characters", glb::MAX_NAME)));
+        }
+        for (name, m) in &self.materials {
+            within(&format!("metal of material {name:?}"), m.metal.unwrap_or(0.0), 0.0, 1.0)?;
+            within(&format!("rough of material {name:?}"), m.rough.unwrap_or(0.0), 0.0, 1.0)?;
+            within(&format!("glow of material {name:?}"), m.glow.unwrap_or(0.0), 0.0, 10.0)?;
         }
         if self.wrap && self.profile.is_none() && !matches!(self.shape, Some(Solid::Ball | Solid::Cylinder)) {
             return Err(invalid("wrap takes a picture round a profile, ball or cylinder, and nothing else"));
@@ -412,13 +563,14 @@ impl Part {
 pub struct Shape {
     /// What it was made from: two of the same are one on the card.
     pub key: String,
-    pub mesh: Mesh,
+    pub mesh: Arc<Mesh>,
     pub pics: [Option<Arc<glb::Pic>>; 4],
 }
 
 /// One shape of a part, and what its file says of its surface.
 #[derive(Clone)]
 struct Piece {
+    material: String,
     shape: Arc<Shape>,
     /// Within the part.
     place: M4,
@@ -472,10 +624,18 @@ impl Laid {
                 }
                 None => p.pieces(&mut read, &mut room, &mut pictures).map_err(|e| Error::new(e.code, format!("part {name:?}: {}", e.message)))?,
             };
+            if let Some(unknown) = p.materials.keys().find(|n| !made.iter().any(|q| q.material == **n)) {
+                let mut names: Vec<&str> = made.iter().map(|q| q.material.as_str()).collect();
+                names.sort_unstable();
+                names.dedup();
+                let more = if names.len() > 24 { " and more" } else { "" };
+                names.truncate(24);
+                return Err(invalid(format!("part {name:?}: the model has no material {unknown:?}; it has {names:?}{more}")));
+            }
             pieces.insert(name.clone(), made);
         }
         let lanes: Vec<Keyframes> = keyframes.iter().filter(|l| l.property == Animated::Scene).cloned().collect();
-        let slab = (scene.ground.kind == GroundKind::Table).then(|| Arc::new(Shape { key: "table".into(), mesh: mesh::extrude(&[mesh::circle(1.0)], 0.07, 0.016).unwrap_or_default(), pics: Default::default() }));
+        let slab = (scene.ground.kind == GroundKind::Table).then(|| Arc::new(Shape { key: "table".into(), mesh: mesh::extrude(&[mesh::circle(1.0)], 0.07, 0.016).unwrap_or_default().into(), pics: Default::default() }));
         let (middle, radius) = ball_round(scene, &lanes, &pieces);
         let made = crate::state::sha256_hex(&serde_json::to_vec(scene).expect("a scene serialises"));
         Ok(Laid { scene: scene.light(), made, lanes, pieces, slab, middle, radius })
@@ -483,13 +643,35 @@ impl Laid {
 
     /// Whether anything in it changes with time.
     pub fn moves(&self) -> bool {
-        !self.lanes.is_empty()
+        !self.lanes.is_empty() || self.scene.videos().next().is_some()
+    }
+
+    pub fn videos(&self) -> impl Iterator<Item = (&String, &Video)> {
+        self.scene.videos()
+    }
+
+    /// What the files of its parts say. `end`: the second at which a video's file is over.
+    pub fn parts(&self, end: impl Fn(&str) -> Option<Time>) -> Vec<crate::contract::PartInspection> {
+        let of = |(id, pieces): (&String, &Vec<Piece>)| {
+            let p = self.scene.parts.get(id)?;
+            let mut materials = BTreeMap::new();
+            for q in pieces.iter().filter(|q| !q.material.is_empty()) {
+                let glow = q.glow.into_iter().fold(0.0, f64::max);
+                let told = Material { color: Some(written([q.base[0], q.base[1], q.base[2]])), metal: Some(q.metal), rough: Some(q.rough), glow: (glow > 0.0).then_some(glow) };
+                materials.entry(q.material.clone()).or_insert(told);
+            }
+            let video_end = p.video.as_ref().and_then(|v| end(&v.media));
+            let video_stops = p.video.as_ref().filter(|v| v.end == End::Hold).zip(video_end).and_then(|(v, end)| end.minus(v.from).and_then(|long| long.over(v.speed)).and_then(|long| v.start.plus(long)).ok());
+            (!materials.is_empty() || video_end.is_some()).then(|| crate::contract::PartInspection { id: id.clone(), materials, video_end, video_stops })
+        };
+        self.pieces.iter().filter_map(of).collect()
     }
 
     /// All that is drawn of it: at `t` or, with a shutter that is open for some
     /// time, at one moment of that for each look. `lay` is how the layer lies on the canvas.
-    pub fn frame(&self, t: Time, open: Option<Time>, lay: Affine) -> Result<draw::Frame> {
-        let moments: Vec<Time> = match open.filter(|_| self.moves()) {
+    /// `shown`: the frames of its videos, by part. One that is not there is a dark surface.
+    pub fn frame(&self, t: Time, open: Option<Time>, lay: Affine, shown: &BTreeMap<String, Shown>) -> Result<draw::Frame> {
+        let moments: Vec<Time> = match open.filter(|_| !self.lanes.is_empty()) {
             None => vec![t],
             Some(open) => {
                 let n = draw::LOOKS as i64;
@@ -502,10 +684,15 @@ impl Laid {
         scenes.iter().flat_map(Space::colors).for_each(|c| c.0.iter().for_each(|v| key.extend(v.to_le_bytes())));
         // What decides the light, the shadows and a camera nobody placed comes from all keys, not only from this moment.
         lay.iter().chain(&self.middle).chain([&self.radius]).for_each(|v| key.extend(v.to_le_bytes()));
-        Ok(draw::Frame { moments: scenes.iter().map(|s| self.moment(s)).collect(), middle: self.middle, size: self.radius / 0.9, lay, key })
+        for (part, s) in shown {
+            key.extend(format!("{part} {} {}", s.media, s.frame).into_bytes());
+        }
+        // The surface of a part with this frame on it, made once for all moments.
+        let screens: BTreeMap<&String, Arc<Shape>> = shown.iter().filter_map(|(part, s)| Some((part, Arc::new(on_front(&self.pieces.get(part)?.first()?.shape, s, self.scene.parts.get(part)?.wrap))))).collect();
+        Ok(draw::Frame { moments: scenes.iter().map(|s| self.moment(s, &screens)).collect(), middle: self.middle, size: self.radius / 0.9, lay, key })
     }
 
-    fn moment(&self, scene: &Space) -> draw::Moment {
+    fn moment(&self, scene: &Space, screens: &BTreeMap<&String, Arc<Shape>>) -> draw::Moment {
         let mut things = Vec::new();
         for (name, pieces) in &self.pieces {
             let p = &scene.parts[name];
@@ -515,20 +702,29 @@ impl Laid {
             let place = p.place();
             let color = p.color.map(light);
             for piece in pieces {
-                let shown = p.picture.is_some();
-                let base = color.map_or(piece.base, |c| [c[0], c[1], c[2], 1.0]);
-                let screen = shown && p.glow > 0.0;
-                let glow = match (p.glow > 0.0, screen) {
+                let film = screens.get(name);
+                let shown = p.picture.is_some() || film.is_some();
+                let own = p.materials.get(&piece.material);
+                let mut base = own.and_then(|m| m.color).map(light).or(color).map_or(piece.base, |c| [c[0], c[1], c[2], 1.0]);
+                let glows = own.and_then(|m| m.glow).unwrap_or(p.glow);
+                let screen = shown && glows > 0.0;
+                let glow = match (glows > 0.0, screen) {
+                    // Put out, where that is said of a material that glows in the file.
+                    (false, _) if own.is_some_and(|m| m.glow.is_some()) => [0.0; 3],
                     (false, _) => piece.glow,
-                    (true, true) => [p.glow; 3],
-                    (true, false) => times([base[0], base[1], base[2]], p.glow),
+                    (true, true) => [glows; 3],
+                    (true, false) if p.video.is_some() => [0.0; 3],
+                    (true, false) => times([base[0], base[1], base[2]], glows),
                 };
+                if p.video.is_some() && film.is_none() {
+                    base = [0.0, 0.0, 0.0, 1.0];
+                }
                 things.push(draw::Thing {
-                    shape: piece.shape.clone(),
+                    shape: film.unwrap_or(&piece.shape).clone(),
                     place: math::mul(place, piece.place),
                     base,
-                    metal: p.metal.unwrap_or(piece.metal),
-                    rough: p.rough.unwrap_or(piece.rough),
+                    metal: own.and_then(|m| m.metal).or(p.metal).unwrap_or(piece.metal),
+                    rough: own.and_then(|m| m.rough).or(p.rough).unwrap_or(piece.rough),
                     coat: if screen { p.coat.max(0.6) } else { p.coat },
                     glow,
                     screen,
@@ -573,7 +769,7 @@ impl Laid {
 
     /// The box on the canvas round its things at `t`, without ground and shadow.
     pub fn bounds(&self, t: Time, lay: Affine, canvas: Canvas) -> Result<Option<Rect>> {
-        let frame = self.frame(t, None, lay)?;
+        let frame = self.frame(t, None, lay, &BTreeMap::new())?;
         let moment = &frame.moments[0];
         let view = frame.view(moment, (canvas.width, canvas.height));
         let mut found: Option<Rect> = None;
@@ -599,6 +795,28 @@ impl Space {
     fn colors(&self) -> impl Iterator<Item = Rgb> + '_ {
         [self.light.color, self.ground.color].into_iter().chain(self.parts.values().filter_map(|p| p.color))
     }
+}
+
+/// `shape` with a frame of a video on it, as large as covers its front or, with `wrap`, all the way round.
+fn on_front(shape: &Shape, shown: &Shown, wrap: bool) -> Shape {
+    let (lo, hi) = shape.mesh.bounds();
+    let surface = if wrap { std::f64::consts::PI } else { 1.0 } * (hi[0] - lo[0]).max(1e-9) / (hi[1] - lo[1]).max(1e-9);
+    let video = shown.picture.width as f64 / shown.picture.height as f64;
+    // How much of the video's width and height there is room for.
+    let part = [(surface / video).min(1.0), (video / surface).min(1.0)];
+    let mut mesh = (*shape.mesh).clone();
+    for v in mesh.verts.iter_mut().filter(|v| v[6] > -5.0) {
+        for i in 0..2 {
+            v[6 + i] = (0.5 + (v[6 + i] as f64 - 0.5) * part[i]) as f32;
+        }
+    }
+    let picture = Some(shown.picture.clone());
+    Shape { key: format!("{} video {} {}", shape.key, shown.media, shown.frame), mesh: mesh.into(), pics: [picture, None, None, None] }
+}
+
+/// Light as people write its colour.
+fn written(c: V3) -> Rgb {
+    Rgb(c.map(|v| v.clamp(0.0, 1.0)).map(|v| if v < 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }).map(|v| v * 255.0))
 }
 
 /// sRGB as people write it, as light.
@@ -647,7 +865,7 @@ impl Part {
                 .enumerate()
                 .map(|(i, p)| {
                     let (low, high) = p.mesh.bounds();
-                    Piece { shape: Arc::new(Shape { key: format!("model {hash} {i}"), pics: p.pics.map(|k| pics.get(k?)?.clone()), mesh: p.mesh }), place, base: p.base, metal: p.metal, rough: p.rough, glow: p.glow, low, high }
+                    Piece { material: p.material, shape: Arc::new(Shape { key: format!("model {hash} {i}"), pics: p.pics.map(|k| pics.get(k?)?.clone()), mesh: p.mesh.into() }), place, base: p.base, metal: p.metal, rough: p.rough, glow: p.glow, low, high }
                 })
                 .collect());
         }
@@ -718,8 +936,8 @@ impl Part {
         (room.triangles, room.pieces) = left.ok_or_else(|| invalid(format!("the scene has more than {MAX_TRIANGLES} triangles with it")))?;
         let (place, low, high) = stood(&mesh, self.outline.is_some());
         let made = (&self.word, &self.font, &self.outline, &self.profile, &self.shape, self.size, self.depth, self.round, self.corner, &self.picture, self.wrap);
-        let shape = Shape { key: serde_json::to_string(&made).expect("it serialises"), mesh, pics: [pic, None, None, None] };
-        Ok(vec![Piece { shape: Arc::new(shape), place, base: [0.7, 0.7, 0.7, 1.0], metal: 0.0, rough: 0.4, glow: [0.0; 3], low, high }])
+        let shape = Shape { key: serde_json::to_string(&made).expect("it serialises"), mesh: mesh.into(), pics: [pic, None, None, None] };
+        Ok(vec![Piece { material: String::new(), shape: Arc::new(shape), place, base: [0.7, 0.7, 0.7, 1.0], metal: 0.0, rough: 0.4, glow: [0.0; 3], low, high }])
     }
 }
 

@@ -113,6 +113,13 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
     for g in state.layer_groups.iter().filter(|g| g.keyframes.iter().any(|k| k.property == Animated::Position) && g.follow.as_ref().is_some_and(|f| group.iter().any(|c| c.id == f.clip))) {
         said.push(format!("group {:?} follows a point of the old file and keeps those keys: clear its position keys, put it where it belongs, and send follow again", g.group));
     }
+    for l in &state.layers {
+        let Layer::Scene(s) = l else { continue };
+        let parts: Vec<String> = s.scene.videos().filter(|(_, v)| v.media == clip.media).map(|(name, _)| format!("{name:?}")).collect();
+        if !parts.is_empty() {
+            said.push(format!("the 3D scene {:?} still shows the old file on {}: set_scene with the new media in its video changes that", s.id, parts.join(", ")));
+        }
+    }
     let others: Vec<String> = tl.clips.iter().filter(|c| c.media == clip.media && !group.iter().any(|g| g.id == c.id)).map(|c| format!("{:?}", c.id)).collect();
     if !others.is_empty() {
         said.push(format!("the old file is still played by {}{}", others[..others.len().min(6)].join(", "), if others.len() > 6 { " and more" } else { "" }));

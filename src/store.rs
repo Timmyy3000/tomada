@@ -1823,6 +1823,7 @@ pub fn assets(conn: &Connection) -> Result<Vec<AssetInfo>> {
                 bytes: r.get::<_, i64>(3)? as u64,
                 width: r.get(4)?,
                 height: r.get(5)?,
+                materials: Vec::new(),
             })
         })
         .map_err(db)?;
@@ -1832,7 +1833,7 @@ pub fn assets(conn: &Connection) -> Result<Vec<AssetInfo>> {
 /// What an embedded asset is, without its bytes.
 pub fn asset_info(conn: &Connection, hash: &str) -> Result<AssetInfo> {
     let row = conn.query_row("SELECT kind, name, length(bytes), width, height FROM assets WHERE hash = ?1", [hash], |r| {
-        Ok(AssetInfo { hash: hash.to_string(), kind: kind_of(&r.get::<_, String>(0)?), name: r.get(1)?, bytes: r.get::<_, i64>(2)? as u64, width: r.get(3)?, height: r.get(4)? })
+        Ok(AssetInfo { hash: hash.to_string(), kind: kind_of(&r.get::<_, String>(0)?), name: r.get(1)?, bytes: r.get::<_, i64>(2)? as u64, width: r.get(3)?, height: r.get(4)?, materials: Vec::new() })
     });
     row.optional().map_err(db)?.ok_or_else(|| Error::new(Code::NotFound, format!("this project has no asset {hash}")))
 }
@@ -1860,6 +1861,7 @@ pub fn import_asset(conn: &mut Connection, name: &str, kind: AssetKind, bytes: &
 
 /// [`import_asset`] as part of a larger change.
 fn embed(tx: &Connection, name: &str, kind: AssetKind, bytes: &[u8]) -> Result<AssetInfo> {
+    let mut materials = Vec::new();
     let (width, height) = match kind {
         AssetKind::Image => {
             let img = image::decode_png(bytes)?;
@@ -1874,7 +1876,8 @@ fn embed(tx: &Connection, name: &str, kind: AssetKind, bytes: &[u8]) -> Result<A
             (Some(doc.view[2].ceil() as u32), Some(doc.view[3].ceil() as u32))
         }
         AssetKind::Model => {
-            crate::solid::glb::read(bytes, &mut Default::default()).map_err(|e| Error::new(Code::InvalidRequest, format!("the model cannot be used: {e}")))?;
+            let (parts, _) = crate::solid::glb::read(bytes, &mut Default::default()).map_err(|e| Error::new(Code::InvalidRequest, format!("the model cannot be used: {e}")))?;
+            materials = crate::solid::materials(&parts);
             (None, None)
         }
     };
@@ -1895,7 +1898,7 @@ fn embed(tx: &Connection, name: &str, kind: AssetKind, bytes: &[u8]) -> Result<A
     } else if known.as_deref() != Some(kind_name) {
         return Err(Error::new(Code::InvalidRequest, "these bytes are already embedded as a different kind"));
     }
-    Ok(AssetInfo { hash, kind, name: name.to_string(), bytes: bytes.len() as u64, width, height })
+    Ok(AssetInfo { hash, kind, name: name.to_string(), bytes: bytes.len() as u64, width, height, materials })
 }
 
 fn transitions_of(state: &State) -> Vec<crate::contract::Transition> {

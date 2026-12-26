@@ -37,19 +37,57 @@ A part is exactly one of these:
 | `profile` | 2 to 256 points `[radius, height]`, turned round the upright axis: a cup, a vase, a lamp. |
 | `shape`, `size` | `box`, `ball` or `cylinder`, so wide, high and deep. |
 
-And each has `at`, `turn` (degrees: tipped about the axis to the right, turned about the upright one, rolled about the one to the viewer), `scale`, `color`, `metal`, `rough` and `coat` from 0 to 1, and `glow` from 0 to 10. `round` is the radius of the edges, `corner` that of a box's four upright ones. `picture`, the hash of an imported PNG, lies over the part's `color`, which shows where the picture is clear; with `glow` it is a screen, shown as it is.
+And each has `at`, `turn` (degrees: tipped about the axis to the right, turned about the upright one, rolled about the one to the viewer), `scale`, `color`, `metal`, `rough` and `coat` from 0 to 1, and `glow` from 0 to 10. `round` is the radius of the edges, `corner` that of a box's four upright ones. `picture`, the hash of an imported PNG, lies over the part's `color`, which shows where the picture is clear; with `glow` it is a screen, shown as it is. [`video`](#a-video-on-a-surface) goes there instead.
 
 - **On a box, word or outline** it covers the front and the back.
 - **On a ball, cylinder or profile** it covers the front half of the outside, as seen from the front: as wide as the part at its widest and as high as all of it. So a PNG of the part's own proportions isn't stretched, and a logo needs clear room round it. Nothing of it is inside a cup, on a lid or at the back.
 - **`wrap`: true** takes it all the way round one of these, with its middle in front and its ends meeting at the back. A label that isn't stretched is 3.14 times the part's width wide, and as high as its side.
 
-A `color` on a model stands for the model's own colours and is multiplied with its picture.
+A `color` on a model stands for all of the model's own colours and is multiplied with its picture.
+
+**Single materials of a model** (contract 0.76.0) are changed by their names: `asset_import` answers with `materials`, the names the file has.
+
+```json
+{ "op": "set_scene", "layer": "product", "scene": { "parts": { "cup": {
+    "materials": { "Porcelain": { "color": "#1d4ed8", "rough": 0.2 } } } } } }
+```
+
+Each takes `color`, `metal`, `rough` and `glow`, and goes before what the part says of itself. A material without a name is `material-0`, `material-1` and so on, by its place in the file; `none` is what has no material. An unknown name is refused, with those there are. They take no keys.
 
 ## Keys
 
 `property` is `scene`, and `param` names the thing and its value: `camera.eye`, `camera.at`, `camera.fov`, `camera.blur`, `light.strength`, `light.turn`, `light.color`, `ground.color`, and of a part `at`, `turn`, `scale`, `color`, `metal`, `rough`, `coat` and `glow`. Points and turns are three numbers, `[x, y, z]`. Times and easings are those of every key, [moments](moments.md) too.
 
 The layer's own keys of position, scale, rotation and opacity move the finished picture on the canvas. It is drawn at the size it then has, so it stays sharp. [`set_shutter`](effects-keyframes-transitions.md#motion-blur) on the layer blurs what moves in the scene; what the layer's own keys move is not blurred with it.
+
+## A video on a surface
+
+**Contract 0.75.0.** A film on a phone, a screen or a poster: a part made here takes a `video` where it would take a `picture`.
+
+```json
+{ "op": "set_scene", "layer": "ad", "scene": { "parts": { "screen": {
+    "shape": "box", "size": [0.9, 1.6, 0.03], "corner": 0.08, "glow": 1,
+    "video": { "media": "<hash of film.mp4>", "from": 12, "start": "3/2", "speed": "1/2", "end": "hold" } } } } }
+```
+
+| | |
+| --- | --- |
+| `media` | A video from `media_import`. It stays the file it is, as a clip's does: `project_export` copies it along, and when it is missing that is said by its name. |
+| `from` | The second of the file it begins with. 0 by default. |
+| `start` | When it begins, in seconds after the layer appears. Until then its first frame stands still. 0 by default. |
+| `speed` | From 1/100 to 100 times as fast. 1 by default. |
+| `end` | `hold`, its last frame stays, or `loop`, from `from` on again. |
+
+Times and the speed are whole numbers or fractions, such as `"3/2"`. With `glow` 1 the video is a lit screen, shown as it is; without, a printed picture in the light of the scene. It keeps its shape and fills the front, so what is over at its sides is cut off. On a ball, cylinder or profile it lies where a picture does, with `wrap` too.
+
+`layer_inspect` says of each such part at which second its file is over (`video_end`, counted as `from` is) and when it stands still for good (`video_stops`, seconds after the layer appears). Of a model it lists the `materials` with the file's own values.
+
+- **Its sound** is not heard. Put the file's `audio` stream on the timeline as a clip, with the same start.
+- **For a screen of a model,** lay a thin box on it: a model has its own pictures.
+- At most 4 in a scene, each used at up to 2048 pixels a side. One with transparency shows the part's `color` where it is clear.
+- Not yet: other speeds on the way, backwards, keys on these values, and a `start` that hangs on a moment.
+- Which frame of the file shows is worked out from the project and the frame's time, as for a clip. In a preview that can't keep up frames are left out.
+- `replace_media` changes clips. If a scene shows the old file too, the notes name it: `set_scene` with the new `media`.
 
 ## How it is drawn
 
@@ -75,6 +113,6 @@ A `.glb` of glTF 2.0: triangles with their materials' colour, metal, roughness, 
 
 ## Not yet
 
-A video or another layer on a part, animation inside models, lights of your own, glass, and one part held by another. Render people, liquids and full realism in a 3D program such as Blender, and import the clip.
+Another layer on a part, animation inside models, lights of your own, glass, and one part held by another. Render people, liquids and full realism in a 3D program such as Blender, and import the clip.
 
-An engine before 0.68.0 answers `newer_format` to a project that has a scene. One that has none is stored as before.
+An engine before 0.68.0 answers `newer_format` to a project that has a scene, one before 0.75.0 to one with a video in it, and one before 0.76.0 to one that changes single materials. One that has none is stored as before.
