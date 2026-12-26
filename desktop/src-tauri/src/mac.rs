@@ -75,6 +75,8 @@ pub fn chosen(app: &AppHandle, event: MenuEvent) {
     }
     let (key, shift, typing) = match event.id().as_ref() {
         "quit" => {
+            // All of it, the floating preview too.
+            app.state::<crate::preview::Alone>().begins();
             let _ = window.close();
             return;
         }

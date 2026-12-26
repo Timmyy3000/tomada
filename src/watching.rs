@@ -83,6 +83,7 @@ pub fn run(args: impl Iterator<Item = String>, whole: impl Fn(String) -> PathBuf
     if system::closed_in() {
         return Err(itself("The film was not opened: programs started from here run closed in, and the person would not see the window."));
     }
+    let _turn = turn(&home);
     let ask = format!("{}-{}", std::process::id(), std::time::UNIX_EPOCH.elapsed().map(|t| t.as_millis()).unwrap_or_default());
     let mut words = vec![film.clone().into_os_string(), "--watch".into(), ask.clone().into()];
     if let Some(at) = at {
@@ -99,6 +100,20 @@ pub fn run(args: impl Iterator<Item = String>, whole: impl Fn(String) -> PathBuf
         std::thread::sleep(LOOK);
     }
     Err(itself(&format!("Tomada was started, but did not say within {} seconds that the film is there. It may have been closing just then: try once more. Or programs with a window may not be allowed from here.", PATIENCE.as_secs())))
+}
+
+/// One film at a time, until its answer is there: started twice in the same moment, a Mac's app would run twice. One that
+/// takes too long is not waited for, and where nothing can be written there is no turn to wait for.
+fn turn(home: &Path) -> Option<std::fs::File> {
+    let turn = std::fs::File::options().create(true).truncate(false).write(true).open(home.join("watch.lock")).ok()?;
+    let began = Instant::now();
+    while began.elapsed() < PATIENCE {
+        match turn.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(LOOK),
+            _ => break,
+        }
+    }
+    Some(turn)
 }
 
 /// The person's app, when it can do this.
@@ -288,6 +303,25 @@ mod tests {
         std::fs::write(home.join("sessions/2.json"), r#"{"watch":[{"ask":"7-1","shown":true,"says":"there"},{"ask":"7-3","shown":false,"says":"no"}]}"#).unwrap();
         assert!(answer(&home, "7-2").is_none());
         assert!(answer(&home, "7-1").is_some_and(|a| a.shown && a.says == "there"));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_second_one_waits_for_its_turn() {
+        let home = std::env::temp_dir().join(format!("tomada-watch-turn-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let first = turn(&home).unwrap();
+        let (tell, hear) = std::sync::mpsc::channel();
+        let there = home.clone();
+        let second = std::thread::spawn(move || {
+            let turn = turn(&there).unwrap();
+            tell.send(()).unwrap();
+            drop(turn);
+        });
+        assert!(hear.recv_timeout(LOOK * 2).is_err());
+        drop(first);
+        hear.recv_timeout(Duration::from_secs(10)).unwrap();
+        second.join().unwrap();
         std::fs::remove_dir_all(&home).unwrap();
     }
 

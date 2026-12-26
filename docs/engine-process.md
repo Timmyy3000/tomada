@@ -116,7 +116,7 @@ The app writes it to a temporary file and renames it, rewrites it when a project
 
 - `app.json` says where the app is, for `tomada-mcp watch`: `{"version": 1, "app_version": "0.9.0", "exe": "<absolute file>", "watch": true}`. The app writes it at each start; `watch` says that it can show a film without its editor.
 
-`tomada-mcp watch <film.toma> [--at <seconds>]` starts that program with `<film.toma> --watch <ask>`, where `ask` is a name for this one question, and waits for the app's answer in its session record: `"watch": [{"ask": "<ask>", "shown": true, "says": "<a sentence>"}]`, the last few of them. A running app takes it over from the second start. It ends with 0 when the film is shown and with 1 otherwise, and prints the sentence either way.
+`tomada-mcp watch <film.toma> [--at <seconds>]` starts that program with `<film.toma> --watch <ask>`, where `ask` is a name for this one question, and waits for the app's answer in its session record: `"watch": [{"ask": "<ask>", "shown": true, "says": "<a sentence>"}]`, the last few of them. A running app takes it over from the second start. Films asked for at once are shown one after the other (`watch.lock`). It ends with 0 when the film is shown and with 1 otherwise, and prints the sentence either way.
 
 What the server does with them:
 
