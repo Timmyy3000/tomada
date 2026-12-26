@@ -44,7 +44,7 @@ if (part === "sounds") {
     check("nothing is called missing", !/Missing media/.test(await words()));
   });
   await step("properties", async () => {
-    const hit = p.getByRole("button", { name: /^Impact, A3/ }); await hit.click(); await sleep(800);
+    const hit = p.getByRole("button", { name: /^Impact, A3/ }); await hit.click(); await sleep(800); await p.getByRole("tab", { name: "Properties" }).first().click(); await sleep(1200);
     await p.getByRole("button", { name: /^Sound/ }).last().click(); await sleep(800); await shot("properties"); console.log("PROPERTIES", (await words(p.locator("aside[aria-label='Right panels']"))).slice(0, 700));
     await p.getByRole("button", { name: /^Effects/ }).last().click(); await sleep(800); await shot("effects");
   });
