@@ -1165,7 +1165,10 @@ it("takes only the end along with a moment that a layer ends on, and says so", a
   expect(box()).toEqual(was);
   fireEvent.keyDown(bar(), { key: "Enter" });
   if (!screen.queryByText("Ends on")) fireEvent.click(screen.getByRole("button", { name: /^Time/ }));
-  expect(screen.getByText("Ends on").parentElement).toHaveTextContent(/boom, 0\.50? s after/);
+  expect(screen.getByText("Ends on").parentElement).toHaveTextContent(/boom, 0\.50? s after$/);
+  // Before its start it can't end there.
+  await act(async () => store.setState((s) => ({ project: { ...s.project!, sequence: { ...s.project!.sequence, moments: [{ id: "boom", at: 10 }] } } })));
+  expect(screen.getByText("Ends on").parentElement).toHaveTextContent(/boom, 0\.50? s after, now before its start$/);
   expect(screen.queryByText("Starts on")).toBeNull();
 });
 
