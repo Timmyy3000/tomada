@@ -523,7 +523,7 @@ fn lane(state: &State, id: &str, property: Animated, effect: &Option<String>, pa
 
 /// Where a new or moved key may be: from the moment the layer appears for as
 /// long as it stays.
-fn on_layer(layer: &Layer, at: Time) -> Result<()> {
+pub(crate) fn on_layer(layer: &Layer, at: Time) -> Result<()> {
     let stays = layer.time().and_then(|(_, duration)| duration);
     if at.is_negative() || stays.is_some_and(|d| at > d) {
         let until = stays.map_or("on".to_string(), |d| format!("to {d} s"));
@@ -533,6 +533,15 @@ fn on_layer(layer: &Layer, at: Time) -> Result<()> {
         )));
     }
     valid_key_time(at)
+}
+
+/// The same of a layer in the middle of an edit. Where one ends that hangs on a moment is not known
+/// here: `moments::timed` has judged that.
+fn on_layer_now(layer: &Layer, at: Time) -> Result<()> {
+    if layer.staging().is_some_and(|s| s.end_on.is_some()) && !at.is_negative() {
+        return valid_key_time(at);
+    }
+    on_layer(layer, at)
 }
 
 /// Apply `op` when it is one of a layer's: its stored form and its inverse.
@@ -654,7 +663,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                     None => {
                         let value = value.ok_or_else(|| invalid(format!("there is no key at {at} s; a new key needs a value")))?;
                         if live {
-                            on_layer(layer, *at)?;
+                            on_layer_now(layer, *at)?;
                         }
                         Keyframe {
                             at: *at,
@@ -701,7 +710,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             }
             edit(state, id, check, |layer| {
                 if live {
-                    on_layer(layer, *to)?;
+                    on_layer_now(layer, *to)?;
                 }
                 let keys = lane.keys(layer.staging_mut().expect("not a title"), id)?;
                 if keys.iter().any(|k| k.at == *to) {

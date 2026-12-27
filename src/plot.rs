@@ -918,6 +918,10 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&st
             if let Some(other) = s.group.as_ref().filter(|g| same.is_some() && Some(*g) != was_in.as_ref() && *g != group) {
                 kept.insert("group".into(), json!(other));
             }
+            // As long as this one is, where its end hangs on a moment that came before its start.
+            if let (true, Some(d)) = (kept.contains_key("end_on"), s.duration) {
+                kept.insert("duration".into(), json!(d));
+            }
             if !kept.is_empty() {
                 let mut op = json!({ "op": "set_layer", "layer": id });
                 op.as_object_mut().expect("an object").extend(kept);
