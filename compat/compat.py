@@ -164,7 +164,7 @@ CASES = {
     "a graph": (True, lambda e, f: e.edit(f, {"op": "set_plot", "group": "wave", "y": "sin(x)", "x": [0, "2*pi"], "start": 1, "draw": 3})),
     "a graph with another formula": (True, lambda e, f: (e.edit(f, {"op": "set_plot", "group": "wave", "y": "sin(x)", "start": 1}), e.edit(f, {"op": "set_plot", "group": "wave", "y": "sqrt(x)"}))),
     "a whole request undone": (True, asked),
-    "a layer that ends on a moment": (False, lambda e, f: (e.edit(f, {"op": "set_moment", "id": "boom", "at": 3}), e.edit(f, {k: v for k, v in dict(LABEL, end={"moment": "boom"}).items() if k != "duration"}))),
+    "a layer that ends on a moment": (True, lambda e, f: (e.edit(f, {"op": "set_moment", "id": "boom", "at": 3}), e.edit(f, {k: v for k, v in dict(LABEL, end={"moment": "boom"}).items() if k != "duration"}))),
     "edits from a file": (True, from_file),
 }
 new, old = Engine(NEW, "new"), Engine(OLD, "old")
