@@ -848,3 +848,32 @@ fn an_end_is_the_same_redone_restored_and_on_a_branch() {
     assert_eq!(f.span("hint").1, t(107, 25));
     f.replays();
 }
+
+#[test]
+fn a_moment_moved_and_removed_in_one_edit_leaves_all_of_it_where_it_went() {
+    let mut f = Film::explosion("move-remove");
+    f.edit(json!([{ "op": "set_sound", "id": "hit", "sound": "impact", "track": 2, "start": { "moment": "boom" } }]));
+    let sound = |f: &mut Film| {
+        let c = f.state().timeline.unwrap().clips.into_iter().find(|c| c.id == "hit").unwrap();
+        (c.start, c.sound.unwrap().start_on.is_some())
+    };
+    assert_eq!(sound(&mut f), (t(WORD.0, WORD.1), true));
+    let both = json!([{ "op": "move_clip", "id": "voice", "start": 2 }, { "op": "remove_moment", "id": "boom" }]);
+    let hash = f.hash();
+    f.edit(both.clone());
+    assert_eq!(sound(&mut f), (t(82, 25), false));
+    assert_eq!(f.layer("title"), (t(82, 25), vec![t(82, 25), t(87, 25)]));
+    assert_eq!(f.keys("shot", Animated::Position)[0], t(82, 25));
+    assert_eq!(f.keys("music", Animated::Gain)[1], t(82, 25));
+    f.replays();
+    f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
+    assert_eq!((f.hash(), sound(&mut f)), (hash, (t(WORD.0, WORD.1), true)));
+
+    // A locked layer refuses it, as it does the move alone.
+    f.edit(json!([{ "op": "set_layer", "layer": "title", "locked": true }]));
+    f.refused(both, "locked");
+    f.refused(json!([{ "op": "move_clip", "id": "voice", "start": 2 }]), "locked");
+    assert_eq!(f.layer("title").0, t(WORD.0, WORD.1));
+    // Nor does it let go of a moment that stays where it is.
+    f.refused(json!([{ "op": "remove_moment", "id": "boom" }]), "locked");
+}
