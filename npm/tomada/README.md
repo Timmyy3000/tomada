@@ -55,7 +55,7 @@ On Linux, one thing is left that Tomada can't change: an empty or relative entry
 
 Installing the package runs no scripts. These come later, and only if you agree:
 
-- **FFmpeg 9.0.2**, if your system has none that will do: 115 MB on Windows, 57 MB on a Mac, 67 MB on Linux. It comes from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) or [Martin Riedl's build server](https://ffmpeg.martin-riedl.de), and is checked against a hash in this package. It's a separate program under the GNU GPL 3.
+- **FFmpeg 9.0.2**, if your system has none that will do: 115 MB on Windows, 57 MB on a Mac, 69 MB on Linux. It comes from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) on Windows, [Martin Riedl's build server](https://ffmpeg.martin-riedl.de) on a Mac and [BtbN's builds on GitHub](https://github.com/FFmpeg-Builds/FFmpeg-Builds) on Linux, and is checked against a hash in this package. It's a separate program under the GNU GPL 3. On Linux, unpacking it needs `xz`, which most systems have.
 - **The desktop app**, on Windows, if you run `npx tomada app`: from [Tomada's releases on GitHub](https://github.com/Timmyy3000/tomada/releases), checked the same way.
 - **For cutouts,** if you ask your agent to cut out a person or thing: the models and ONNX Runtime, the program that runs them, together about 140 MB. They come from Hugging Face, GitHub and PyPI, and each file is checked against its hash. They go to `%LOCALAPPDATA%\Tomada\models` on Windows, `~/Library/Application Support/Tomada/models` on a Mac and `~/.local/share/tomada/models` on Linux.
 

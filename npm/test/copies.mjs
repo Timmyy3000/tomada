@@ -227,11 +227,14 @@ if (process.env.TOMADA_OLD !== "none") {
 if (!WINDOWS) {
   fresh({ other });
   const [real, bin] = ["cellar", "bin"].map((name) => join(home, name));
-  for (const dir of [real, bin]) mkdirSync(dir);
+  for (const dir of [real, join(real, "bin"), join(real, "lib"), bin]) mkdirSync(dir);
   for (const [name, from] of Object.entries({ ffmpeg: newest.env.TOMADA_FFMPEG, ffprobe: newest.env.TOMADA_FFPROBE })) {
-    copyFileSync(from, join(real, name));
-    symlinkSync(join(real, name), join(bin, name));
+    copyFileSync(from, join(real, "bin", name));
+    symlinkSync(join(real, "bin", name), join(bin, name));
   }
+  // The download for Linux looks for its libraries in ../lib.
+  const lib = join(dirname(newest.env.TOMADA_FFMPEG), "..", "lib");
+  if (existsSync(lib)) for (const name of readdirSync(lib).filter((n) => /^lib(av|sw)/.test(n))) copyFileSync(join(lib, name), join(real, "lib", name));
   said = run(`${start} setup claude --yes`, { PATH: [bin, env.PATH].join(delimiter) });
   check("the entry names the system's FFmpeg as it was found", said.ok && servers().tomada.env.TOMADA_FFMPEG === join(bin, "ffmpeg") && servers().tomada.env.TOMADA_FFPROBE === join(bin, "ffprobe"), JSON.stringify(servers().tomada));
   rmSync(bin, { recursive: true });

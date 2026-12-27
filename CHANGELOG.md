@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- On Linux, `npx tomada` offers another build of FFmpeg 9.0.2, by BtbN, all of it under the GPL 3. The one before had parts that are not free and may not be passed on. If you have it, Tomada goes on using it; delete `ffmpeg-9.0.2` in `~/.local/share/tomada/npm` and run `npx tomada setup` to get the new one.
 - Keep several versions of a film side by side: the menu beside the project's name shows which one is open, makes a new one, switches and renames. Ask in the chat for "a new version" and it opens. Undo and History are each version's own, and **Use as the main version** takes one over without losing the other. Once you have used one as the main version, Tomada 0.9.3 and older can't open the project any more.
 - Your agent can look at another version of your film the way it looks at the film itself: see frames, measure the sound, read the timeline and export it.
 - Your agent is told which version you have open in the app, so a change you ask for goes into the one you see.
