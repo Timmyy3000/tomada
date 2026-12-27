@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Look at a long film sooner: ask your agent for a draft, a smaller file that is ready much earlier where 3D scenes are drawn without a graphics card. See [drafts](docs/reference.md#a-smaller-quicker-draft).
+
 ## 0.9.2 (27 December 2026)
 
 Ask your agent for a graph of a formula, and the curve draws itself. Say "undo that", and it can take back everything it did for your last request. And change the videos and colours of a 3D scene yourself.
