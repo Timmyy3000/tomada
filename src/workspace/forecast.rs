@@ -57,6 +57,8 @@ struct Tried {
 struct Forecast {
     /// Of the film as asked for, and of a draft.
     seconds: f64,
+    /// The least it may be, by which it is refused or not.
+    least: f64,
     draft: f64,
     software: bool,
 }
@@ -142,11 +144,11 @@ fn room(seconds: f64) -> u64 {
 /// `None`: it is begun. Otherwise why not, or with `false` what is said of it when it is done.
 fn verdict(f: &Forecast, minutes: u32, scale: Option<f64>) -> Option<(bool, String)> {
     let given = minutes as f64 * 60.0;
-    if f.seconds <= given {
+    if f.least <= given {
         return None;
     }
     let about = spoken(f.seconds);
-    if f.seconds <= given * LENIENT {
+    if f.least <= given * LENIENT {
         return Some((false, format!("this export was expected to take about {about}, more than the {minutes} minutes it was given")));
     }
     let here = if f.software { ", which draws without a graphics card" } else { "" };
@@ -207,14 +209,15 @@ impl Workspace {
             return None;
         }
         let looks = |scale: Option<f64>| scale.map_or(LOOKS as f64, |s| Coarse::Draft(s).cost());
+        let (seconds, draft) = (total(&kinds, &tried, cost, looks(scale), !software), total(&kinds, &tried, |k| k.draft, looks(Some(DRAFT)), !software));
         // One place may have an effect at its height. Before it is refused for that, another is looked at.
         let costliest = tried[0].kind;
-        if total(&kinds, &tried, cost, looks(scale), !software) > most && kinds[costliest].run.1 >= 4 * TRIED {
+        if seconds > most && kinds[costliest].run.1 >= 4 * TRIED {
             let other = self.tried(conn, state, library, first, &plan, (costliest, &kinds[costliest]), 4)?;
             tried[0].base = tried[0].base.min(other.base);
             tried[0].look = [tried[0].look, other.look].into_iter().flatten().reduce(f64::min);
         }
-        Some(Forecast { seconds: total(&kinds, &tried, cost, looks(scale), !software), draft: total(&kinds, &tried, |k| k.draft, looks(Some(DRAFT)), !software), software })
+        Some(Forecast { seconds, least: total(&kinds, &tried, cost, looks(scale), !software), draft, software })
     }
 
     /// Three neighbours from its longest run: from the middle with `part` 2, a quarter into it with 4.
@@ -304,7 +307,7 @@ mod tests {
 
     #[test]
     fn only_what_is_clearly_too_long_is_refused() {
-        let f = |minutes: f64, draft: f64, software: bool| Forecast { seconds: minutes * 60.0, draft: draft * 60.0, software };
+        let f = |minutes: f64, draft: f64, software: bool| Forecast { seconds: minutes * 60.0, least: minutes * 60.0, draft: draft * 60.0, software };
         assert!(verdict(&f(10.0, 1.0, true), 10, None).is_none());
         let (refused, said) = verdict(&f(14.9, 1.0, true), 10, None).unwrap();
         assert!(!refused && said.contains("about 15 min"), "{said}");
@@ -312,6 +315,10 @@ mod tests {
         assert!(refused && said.contains("about 2 h 40 min on this computer, which draws without a graphics card") && said.contains("minutes: 200") && said.contains("scale: 0.33 it takes about 15 min") && said.contains("long as well: with minutes: 20"), "{said}");
         let (_, said) = verdict(&f(160.0, 5.0, false), 10, None).unwrap();
         assert!(!said.contains("graphics card") && said.contains("about 5 min") && !said.contains("long as well"), "{said}");
+        // The least it may be decides, and the likely time is what is said.
+        assert!(verdict(&Forecast { seconds: 1200.0, least: 500.0, draft: 60.0, software: true }, 10, None).is_none());
+        let (refused, said) = verdict(&Forecast { seconds: 2280.0, least: 1680.0, draft: 180.0, software: true }, 10, None).unwrap();
+        assert!(refused && said.contains("about 38 min") && said.contains("minutes: 50"), "{said}");
         // What a draft saves nothing on, and a draft itself, are offered none.
         assert!(!verdict(&f(60.0, 55.0, true), 10, None).unwrap().1.contains("scale"));
         assert!(!verdict(&f(60.0, 20.0, true), 10, Some(0.5)).unwrap().1.contains("scale"));
