@@ -632,8 +632,9 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
         } => {
             let lane = lane(state, id, *property, effect, param)?;
             let value = value.map(|v| valid_value(*property, v)).transpose()?;
-            let (_, (new, was)) = edit(state, id, check, |layer| {
+            let (_, (new, was, all)) = edit(state, id, check, |layer| {
                 let mut keys = lane.keys(layer.staging_mut().expect("not a title"), id).map(|k| k.clone()).unwrap_or_default();
+                let all = keys.clone();
                 let was = keys.iter().find(|k| k.at == *at).cloned();
                 let new = match &was {
                     Some(_) if value.is_none() && ease.is_none() && on.is_none() => return Err(invalid("set_keyframe on a key that exists needs value or ease")),
@@ -663,9 +664,11 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                 keys.push(new.clone());
                 keys.sort_by(|a, b| a.at.cmp(&b.at));
                 lane.put(layer.staging_mut().expect("not a title"), keys);
-                Ok((new, was))
+                Ok((new, was, all))
             })?;
             let inverse = match was {
+                // set_keyframe without a moment leaves a key on the one it has.
+                Some(k) if k.on.is_none() && new.on.is_some() => lane.set_all_op(id, all),
                 Some(k) => lane.set_op(id, k),
                 None => Op::RemoveKeyframe {
                     clip: None,
