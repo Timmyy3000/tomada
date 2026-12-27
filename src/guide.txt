@@ -422,7 +422,7 @@ shot_make {"project":"film.toma","name":"cup","settings":{"colour":[0.02,0.12,0.
 - Colours are linear, 0 to 1, not `#rrggbb`.
 - Film, sheet, script and settings are in `shots` beside the project. `project_export` takes the film if a clip uses it, not its script and settings: copy the `shots` folder too, or it can't be changed there.
 - A film from any other program is as good: `media_import`, then `add_clip` or `replace_media`. Each version is a new file.
-- A shot plays and exports on every computer. Only making one needs Blender: on Windows and Linux, and on a Mac with Apple silicon. On a Mac the script is shut in by a system sandbox; where that cannot be built, on an untried macOS, shot_make refuses in plain words rather than running it loose.
+- A shot plays and exports on every computer. Only making one needs Blender: on Windows, Linux, or a Mac with Apple silicon.
 
 === sound | Sound and loudness | music under a voice, levels, fades, -14 LUFS
 All tracks are summed. A clip has one level (`set_clip_gain`), a part of it another (`set_gain`), and its ends fade from and to silence (`set_fade`).
