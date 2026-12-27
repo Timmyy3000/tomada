@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Your agent can hand Tomada edits that its own script made as a file, instead of typing them out. Long films go faster.
+
 ## 0.9.1 (26 December 2026)
 
 Ask your agent for sounds, such as an impact or a whoosh, for a voice through a phone, or for your film on a 3D screen. Drag moments on the timeline, and see in the chat how far a long step is.

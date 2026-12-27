@@ -1184,7 +1184,7 @@ pub(crate) fn asset_check(conn: &Connection) -> impl AssetCheck + '_ {
 #[allow(clippy::too_many_arguments)]
 fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], measured: Option<&Measured>, batch_id: Option<&str>, label: Option<&str>, author: Option<&str>, write: bool) -> Result<(Commit, Option<Seen>)> {
     if ops.is_empty() {
-        return Err(Error::new(Code::InvalidOp, "ops is empty"));
+        return Err(Error::new(Code::InvalidOp, "ops is empty: give the operations in ops, or in ops_file the path of a .json file that holds them"));
     }
     if label.is_some_and(|l| l.len() > 2000) || batch_id.is_some_and(|b| b.is_empty() || b.len() > 200) {
         return Err(Error::new(Code::InvalidRequest, "label is limited to 2000 bytes and batch_id to 1..200"));

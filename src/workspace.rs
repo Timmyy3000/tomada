@@ -7216,7 +7216,12 @@ impl Workspace {
             }
             Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
             Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
-            Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
+            Request::EditApply { project, expected_revision, ops, ops_file, batch_id, label, branch } => {
+                let ops = match ops_file {
+                    Some(_) if !ops.is_empty() => return Err(Error::new(Code::InvalidRequest, "give ops or ops_file, not both")),
+                    Some(file) => crate::edits::read(&self.root, &file)?,
+                    None => ops,
+                };
                 let (branch, author) = (branch.as_deref().unwrap_or(store::MAIN), self.author.clone());
                 let measured = self.followed(&project, branch, expected_revision, &ops, batch_id.as_deref())?;
                 let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &ops, measured.as_ref(), batch_id.as_deref(), label.as_deref(), author.as_deref());
