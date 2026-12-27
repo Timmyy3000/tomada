@@ -12,6 +12,7 @@
     "description": "Read the project. Before a first edit use detail=start: revision, canvas, clips, layers, files, fonts, effects, in short. No detail: counts, settings, undo/redo. detail=full: the whole state, branches, media.",
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
+        "branch": {"type": "string", "description": "Its tip, or with revision one in its history. Default main"},
         "detail": {"enum": ["start", "full"]},
         "project": {"type": "string"},
         "revision": {"type": "integer"} } } },
@@ -146,6 +147,7 @@
     "description": "See a frame: the picture is in the reply (longer side halved to at most 1000 px; region gives full size). Without frame: background and every layer at rest. With frame: that timeline frame as rendered.",
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
+        "branch": {"type": "string"},
         "clean": {"type": "boolean", "description": "Skip the frame cache"},
         "frame": {"type": "integer", "description": "Frame k is at k/frame_rate s"},
         "only": {"items": {"type": "object"}, "type": "array", "description": "Just these, each {layer: id} or {clip: id}, on transparency"},
@@ -161,6 +163,7 @@
     "description": "Many frames as one sheet in the reply, each with time and frame number. Give frames, start/end/every or moments; default 12 over the timeline, at most 60.",
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
+        "branch": {"type": "string"},
         "clean": {"type": "boolean"},
         "end": {"type": ["string", "integer"]},
         "every": {"type": ["string", "integer"]},
@@ -178,6 +181,7 @@
     "description": "Measure layers as drawn: ink_bounds (tight box), outline and line boxes, canvas cut, text ranges, paths with id, a model's materials. With frame: as posed then, with draw order.",
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
+        "branch": {"type": "string"},
         "frame": {"type": "integer", "description": "Measure at this timeline frame, not at rest. Not with range or path"},
         "layer": {"type": "string", "description": "Omit for every visible layer's box, topmost first"},
         "path": {"type": "string", "description": "Vector: one path, with full data"},
@@ -231,6 +235,7 @@
     "description": "Cut people out of a video, for words behind someone or a soft background: gives the mask for set_mask. Give clip, or media with start/end. Everyone, unless person picks one. Look at sheet.path (the cutout over green); to correct, repeat with points (belongs true: missing; false: extra). At most 3600 frames. First use: as transcribe. More in guide cutouts.",
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
+        "branch": {"type": "string"},
         "clip": {"type": "string"},
         "download": {"type": ["string", "boolean"]},
         "end": {"type": ["string", "integer"], "description": "Source time, exclusive"},
@@ -256,6 +261,7 @@
     "description": "Words of media (source time), a clip (timeline time) or all clips transcribed before: [text, start ms, end ms, sure %, mark?]. To cut by words, cut in the pause: after one word's end and before the next one's start. Then call it without media or clip: is anything missing? 25 European languages. First use: refused with a size and a phrase; once the user agrees, repeat with it as download.",
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
+        "branch": {"type": "string"},
         "clip": {"type": "string"},
         "download": {"type": "string"},
         "media": {"type": "string"},
@@ -272,6 +278,7 @@
     "description": "The timeline without rendering: frames and samples of clips, draw order (lowest first), groups, hidden/locked, warnings such as gaps.",
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
+        "branch": {"type": "string"},
         "end": {"type": ["string", "integer"], "description": "Exclusive"},
         "project": {"type": "string"},
         "revision": {"type": "integer"},
@@ -280,7 +287,7 @@
     "description": "Render with sound to .mp4, for YouTube and watching, or .mkv, lossless and very large.",
     "inputSchema": { "type": "object", "required": ["project", "output"],
       "properties": {
-        "branch": {"type": "string", "description": "Its tip; not with revision"},
+        "branch": {"type": "string"},
         "clean": {"type": "boolean"},
         "end": {"type": ["string", "integer"], "description": "Exclusive"},
         "frame_hashes": {"type": "boolean", "description": "One hash per frame"},
@@ -310,6 +317,7 @@
     "inputSchema": { "type": "object", "required": ["project", "output"],
       "properties": {
         "absolute_media_paths": {"type": "boolean", "description": "Link media by absolute URL"},
+        "branch": {"type": "string"},
         "output": {"type": "string"},
         "overwrite": {"type": "boolean"},
         "project": {"type": "string"},
@@ -318,6 +326,7 @@
     "description": "Captions from transcribed words, as one edit; keeps those there. line: characters, words: at once",
     "inputSchema": { "type": "object", "required": ["project", "expected_revision"],
       "properties": {
+        "branch": {"type": "string"},
         "clip": {"type": "string"},
         "end": {"type": ["string", "integer"]},
         "expected_revision": {"type": "integer"},
@@ -330,6 +339,7 @@
     "description": "Take ums and long pauses out of transcribed speech, as one edit. First show the person list: true",
     "inputSchema": { "type": "object", "required": ["project", "expected_revision"],
       "properties": {
+        "branch": {"type": "string"},
         "clip": {"type": "string"},
         "end": {"type": ["string", "integer"]},
         "expected_revision": {"type": "integer"},
@@ -344,6 +354,7 @@
     "description": "Write captions as .srt or .vtt (by extension); styles are not carried.",
     "inputSchema": { "type": "object", "required": ["project", "output"],
       "properties": {
+        "branch": {"type": "string"},
         "output": {"type": "string"},
         "overwrite": {"type": "boolean"},
         "project": {"type": "string"},
@@ -358,6 +369,7 @@
     "description": "Compare cached frames with clean ones; wrong ones are deleted.",
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
+        "branch": {"type": "string"},
         "end": {"type": ["string", "integer"]},
         "project": {"type": "string"},
         "revision": {"type": "integer"},
@@ -393,6 +405,7 @@
     "description": "Loudness (LUFS), true and sample peak of a range of the mix, when it peaks and which clips do; absent for silence.",
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
+        "branch": {"type": "string"},
         "clean": {"type": "boolean"},
         "end": {"type": ["string", "integer"]},
         "master_gain_db": {"type": "number"},
@@ -411,6 +424,7 @@
     "description": "Write a PNG sheet of an effect (before/after, over time, each param low/default/high) with measurements and warnings.",
     "inputSchema": { "type": "object", "required": ["project", "effect", "output"],
       "properties": {
+        "branch": {"type": "string"},
         "clip": {"type": "string", "description": "Test on this; default a test picture"},
         "effect": {"type": "string", "description": "Name or hash"},
         "layer": {"type": "string", "description": "Or on this layer"},

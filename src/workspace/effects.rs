@@ -737,8 +737,23 @@ impl Workspace {
         layer: Option<&str>,
         overwrite: bool,
     ) -> Result<EffectTest> {
+        self.effect_test_in(project, None, effect, output, clip, layer, overwrite)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn effect_test_in(
+        &mut self,
+        project: &str,
+        branch: Option<&str>,
+        effect: &str,
+        output: &str,
+        clip: Option<&str>,
+        layer: Option<&str>,
+        overwrite: bool,
+    ) -> Result<EffectTest> {
         let conn = self.open(project)?;
-        let (_, state, _) = store::replay(&conn, None)?;
+        let at = branch.map(|b| store::tip(&conn, b)).transpose()?;
+        let (_, state, _) = store::replay(&conn, at)?;
         let library = self.library(&conn)?;
         if store::effects::find(&conn, effect)?.is_none() && builtin::find(effect).is_none() && (sounds::shape::find(effect).is_some() || sounds::file::own(effect).is_some() || store::effects::find_sound(&conn, effect)?.is_some()) {
             return Err(Error::new(Code::Unsupported, format!("effect_test draws pictures, and {effect:?} is sound: put it in the film and measure it with audio_measure, tracks naming its track alone")));

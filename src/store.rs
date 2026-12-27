@@ -162,7 +162,20 @@ pub fn tip(conn: &Connection, branch: &str) -> Result<i64> {
     })
 }
 
-fn branch_tips(conn: &Connection) -> Result<Vec<(String, i64, i64)>> {
+/// The revision a read of `branch` is of: the one given, which must be in the
+/// history of the branch, or its tip.
+pub fn on_branch(conn: &Connection, branch: &str, revision: Option<i64>) -> Result<i64> {
+    let tip = tip(conn, branch)?;
+    let Some(revision) = revision else { return Ok(tip) };
+    // A union takes each row once, so a damaged file does not send this round in circles.
+    let line = "WITH RECURSIVE line (id) AS (SELECT ?1 UNION SELECT parent FROM revisions JOIN line USING (id) WHERE parent IS NOT NULL) SELECT 1 FROM line WHERE id = ?2";
+    match conn.query_row(line, [tip, revision], |_| Ok(())).optional().map_err(db)? {
+        Some(()) => Ok(revision),
+        None => Err(Error::new(Code::InvalidRequest, format!("revision {revision} is not in the history of branch {branch:?}, whose tip is {tip}. Leave out revision for the tip, or branch for a revision of any branch"))),
+    }
+}
+
+pub(crate) fn branch_tips(conn: &Connection) -> Result<Vec<(String, i64, i64)>> {
     let mut q = conn.prepare("SELECT name, tip, origin FROM branches ORDER BY name != 'main', name").map_err(db)?;
     let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(db)?;
     rows.collect::<rusqlite::Result<_>>().map_err(db)
