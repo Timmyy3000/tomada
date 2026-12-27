@@ -24,6 +24,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -39,7 +40,7 @@ mod deep;
 mod effects;
 mod window;
 use window::Area;
-pub use effects::{apart, files, Frame, Limit, Looks, Raw, Side};
+pub use effects::{apart, files, Ended, Frame, Looks, Raw, Side};
 
 const SEG_FLOATS: usize = 10;
 const TILE_FLOATS: usize = 12;
@@ -474,6 +475,10 @@ pub enum GpuFault {
     Refused,
     /// Report a lost card once the frame is given to it, before it is fetched.
     LostLate,
+    /// Wait for it as long as for a card that is not believed any more.
+    Late,
+    /// The same for every frame from then on.
+    NeverDone,
 }
 
 /// The textures and buffers of the last frame, for the next to draw into.
@@ -555,7 +560,7 @@ impl Asked {
 /// Put a test's fault into the frame being drawn, once its textures are made.
 fn inject(fault: Option<GpuFault>, device: &wgpu::Device, faults: &Faults) {
     match fault {
-        None | Some(GpuFault::LostLate) => {}
+        None | Some(GpuFault::LostLate | GpuFault::Late | GpuFault::NeverDone) => {}
         Some(GpuFault::Memory) => {
             let words = "Validation Error\n\nCaused by:\n  In Device::create_texture, label = 'out'\n    Not enough memory left.\n";
             faults.note(Fault::of(words), words);
@@ -644,10 +649,15 @@ pub struct Renderer {
     keep_bytes: u64,
     /// One for each frame that was in flight at once.
     pools: Vec<Pool>,
-    /// Hand frames over this large, as RGBA: for a live preview.
+    /// Hand frames over this large, as RGBA: for a live preview or a draft.
     pub(crate) view: Option<(u32, u32)>,
+    /// Each of its pixels is the mean of all it covers, so that thin lines stay whole: for a draft.
+    pub(crate) shrinking: bool,
+    shrink: Option<wgpu::RenderPipeline>,
     faults: Faults,
     injected: Option<GpuFault>,
+    /// The next wait is to be as one that took too long: a test's fault.
+    late: Cell<bool>,
     /// Frames given to the card and not fetched since.
     flying: u32,
     device: wgpu::Device,
@@ -658,6 +668,8 @@ pub struct Renderer {
     told: Option<effects::Told>,
     /// Hashes of the effect files that ran out of turns in the last frame.
     spent: Vec<String>,
+    /// What each effect file takes, for the thread that waits.
+    clock: Arc<effects::Clock>,
     uniform_layout: wgpu::BindGroupLayout,
     bg_pipe: wgpu::RenderPipeline,
     plate_pipe: wgpu::RenderPipeline,
@@ -698,6 +710,29 @@ pub struct Renderer {
 
 fn err(msg: impl Into<String>) -> Error {
     Error::new(Code::Render, msg)
+}
+
+/// A wait for a card that took so long may have been given up by wgpu, which does not say so. See [`Renderer::finish`].
+const BELIEVED: Duration = Duration::from_secs(55);
+
+/// How such an error begins. The computer may only have been asleep, so the frame is drawn once more.
+pub const NOT_DONE: &str = "the graphics card was not done with a frame after a minute";
+
+/// Time since some moment, without what the computer slept. On Windows [`Instant`] counts sleep,
+/// on Linux and a Mac it does not.
+#[cfg(windows)]
+pub(crate) fn awake() -> Duration {
+    let mut ticks = 0u64;
+    // SAFETY: it writes one number, to a place that is there. It cannot fail with one.
+    unsafe { windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime(&mut ticks) };
+    // Each is 100 ns.
+    Duration::from_micros(ticks / 10)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn awake() -> Duration {
+    static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    BEGAN.get_or_init(Instant::now).elapsed()
 }
 
 fn whole(texture: &wgpu::Texture) -> wgpu::TexelCopyTextureInfo<'_> {
@@ -938,7 +973,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { deep: None, solid: None, asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), blend_pipes: Default::default(), compiled: Default::default(), masks })
+        Ok(Renderer { deep: None, solid: None, asked: Asked::default(), pools: Vec::new(), view: None, shrinking: false, shrink: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, late: Cell::new(false), flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), clock: Default::default(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), blend_pipes: Default::default(), compiled: Default::default(), masks })
     }
 
     /// For tiles painted with gradients, onto the picture or a `float` layer.
@@ -987,6 +1022,21 @@ impl Renderer {
         self.land(flight)
     }
 
+    fn area_pipe(&self) -> wgpu::RenderPipeline {
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shrink"), bind_group_layouts: &[&self.tex_layout], push_constant_ranges: &[] });
+        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shrink"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState { module: &self.shader, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState { module: &self.shader, entry_point: Some("fs_area"), compilation_options: Default::default(), targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())] }),
+            multiview: None,
+            cache: None,
+        })
+    }
+
     /// Give a frame to the card and return while it is drawn; [`Renderer::land`]
     /// waits for its pixels. The next frame can be launched before this one lands.
     pub fn launch(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Flight> {
@@ -997,6 +1047,9 @@ impl Renderer {
             self.compile(effects::files(steps_of(plates, groups, scopes)))?;
             if self.deep.is_none() && (!scopes.is_empty() || groups.iter().any(|g| g.solid.is_some()) || groups.iter().flat_map(|g| &g.paints).any(|p| !p.folds.is_empty())) {
                 self.deep = Some(deep::Pipes::new(&self.device, &self.tex_layout, &self.masks));
+            }
+            if self.shrinking && self.shrink.is_none() {
+                self.shrink = Some(self.area_pipe());
             }
             self.draw(width, height, background, plates, groups, scopes)
         });
@@ -1012,13 +1065,42 @@ impl Renderer {
         out
     }
 
+    /// Wait until the card has done all it was given. An error when that failed, or cannot be known.
+    pub(super) fn finish(&self) -> Result<()> {
+        self.wait(wgpu::Maintain::Wait, || self.device.poll(wgpu::Maintain::Poll).is_queue_empty().then_some(()))
+    }
+
+    /// Wait for the card with `once`, or on a processor that draws in its place until `done` gives something.
+    ///
+    /// wgpu waits a minute at the most, and then says that all is done, also when it is not: what is read
+    /// back then is whatever lay there, without a word of error. A processor can need longer for a large
+    /// frame. It is asked whether it is done instead, as often as it takes. A card is over long before that;
+    /// one that was not is not believed.
+    fn wait<T>(&self, once: wgpu::Maintain, done: impl Fn() -> Option<T>) -> Result<T> {
+        let began = Instant::now();
+        loop {
+            if !self.adapter.software {
+                let _ = self.device.poll(once.clone());
+            }
+            // Time asleep counts here, for a driver's own wait may count it too.
+            if self.late.take() || !self.adapter.software && began.elapsed() >= BELIEVED {
+                return Err(err(format!("{NOT_DONE}. Nothing of it was kept; try again, with fewer or smaller things in the frame")));
+            }
+            let there = done();
+            self.sound()?;
+            if let Some(there) = there {
+                return Ok(there);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Wait until the card has drawn all it was given, and fail if that failed.
     /// What is given to it next then answers for its own faults and time only.
     pub fn settle(&mut self) -> Result<()> {
         let faults = self.faults.clone();
         let out = faults.watch(|| {
-            let _ = self.device.poll(wgpu::Maintain::Wait);
-            self.sound()
+            self.finish()
         });
         self.flying = 0;
         if out.is_err() {
@@ -1037,6 +1119,11 @@ impl Renderer {
             eprintln!("{}", asked.line(&self.adapter, width, height));
         }
         out
+    }
+
+    /// Seconds that a look at each 3D scene took that was drawn to find that out, since this was last asked.
+    pub(crate) fn tasted(&mut self) -> Vec<f64> {
+        self.solid.as_mut().map(|s| std::mem::take(&mut s.tasted)).unwrap_or_default()
     }
 
     /// Give back the textures and buffers kept for the next frame.
@@ -1089,12 +1176,16 @@ impl Renderer {
 
     fn draw(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Flight> {
         self.spent.clear();
+        effects::held_up("others");
         // Which effect files are drawn, in the places where each can say that it ran out of turns.
         let files = effects::apart_from_each_other(effects::files(steps_of(plates, groups, scopes)));
         let told = self.told.as_ref().filter(|_| !files.is_empty());
         let (w, h) = (width, height);
         let clock = crate::timing::start();
         let injected = self.injected.take();
+        if matches!(injected, Some(GpuFault::Late | GpuFault::NeverDone)) {
+            self.late.set(true);
+        }
         let mut drawer = self.solid.take();
         let (device, queue) = (&self.device, &self.queue);
         use wgpu::TextureFormat as F;
@@ -1799,6 +1890,9 @@ impl Renderer {
         inject(injected, device, &self.faults);
         self.sound()?;
         let clock = crate::timing::add("gpu: make textures and upload", clock);
+        if let Some(told) = told {
+            told.start(queue);
+        }
         let mut enc = device.create_command_encoder(&Default::default());
         let marks = Marks::new(device);
         let mark = |enc: &mut wgpu::CommandEncoder, name| marks.iter().for_each(|m| m.at(enc, name));
@@ -1813,7 +1907,7 @@ impl Renderer {
             }
         }
         mark(&mut enc, "card: frame and blur clips");
-        effects::draw(&mut enc, &runs);
+        self.run(&mut enc, &runs)?;
         mark(&mut enc, "card: effect files");
         for p in &mask_passes {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(p.label), color_attachments: &[attach(&p.target, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))], ..Default::default() });
@@ -1911,7 +2005,7 @@ impl Renderer {
                 p.set_bind_group(0, &plate_binds[i], &[]);
                 p.draw(0..3, 0..1);
             }
-            effects::draw(&mut enc, &joined.run);
+            self.run(&mut enc, &joined.run)?;
         }
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         // The scopes that begin at a place in the order, the outer ones first, and where they all end or begin.
@@ -1945,7 +2039,7 @@ impl Renderer {
             while let Some(whole) = open.last().map(|i| &wholes[*i]).filter(|s| s.to == at) {
                 // It is all there: its effects, and down with it on what it lies on.
                 open.pop();
-                effects::draw(&mut enc, &whole.steps);
+                self.run(&mut enc, &whole.steps)?;
                 let (onto, pipe) = match open.last() {
                     Some(outer) => (&wholes[*outer].canvas, if whole.smears { smear_pipe(true) } else { self.deep.as_ref().map_or(&self.fade_pipe, |d| &d.fade) }),
                     None => (&out_view, if whole.smears { smear_pipe(false) } else { &self.fade_pipe }),
@@ -2069,8 +2163,8 @@ impl Renderer {
                 mark(&mut enc, "card: lay text and shapes");
             }
             if let Some(m) = making {
-                effects::draw(&mut enc, &m.blur);
-                effects::draw(&mut enc, &m.steps);
+                self.run(&mut enc, &m.blur)?;
+                self.run(&mut enc, &m.steps)?;
             }
             let (Some(alone), Some(plan)) = (alone, plan) else { continue };
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("paste"), color_attachments: &[attach(onto, wgpu::LoadOp::Load)], ..Default::default() });
@@ -2107,7 +2201,7 @@ impl Renderer {
                 let laid = bind("view", &self.tex_layout, &buffer("view", bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM), Some(&out_view));
                 let view = small.create_view(&Default::default());
                 let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("view"), color_attachments: &[attach(&view, wgpu::LoadOp::Clear(wgpu::Color::BLACK))], ..Default::default() });
-                p.set_pipeline(&self.plate_pipe);
+                p.set_pipeline(self.shrink.as_ref().filter(|_| self.shrinking).unwrap_or(&self.plate_pipe));
                 p.set_bind_group(0, &laid, &[]);
                 p.draw(0..3, 0..1);
                 drop(p);
@@ -2123,7 +2217,7 @@ impl Renderer {
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         if let Some(told) = told {
-            told.collect(queue, &mut enc);
+            told.collect(&mut enc);
         }
         mark(&mut enc, "card: copy for reading back");
         if let Some(marks) = &marks {
@@ -2149,9 +2243,15 @@ impl Renderer {
     fn read(&mut self, flight: Flight) -> Result<Vec<u8>> {
         let clock = crate::timing::start();
         let Flight { width: w, height: h, row, rgba, readback, submitted, mapped, used, marks, files, .. } = flight;
-        let _ = self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(submitted));
-        self.sound()?;
-        mapped.recv().map_err(|e| err(e.to_string()))?.map_err(|e| err(format!("map readback: {e}")))?;
+        // For this frame alone: the next one may be on its way.
+        let there = self.wait(wgpu::Maintain::WaitForSubmissionIndex(submitted), || {
+            let _ = self.device.poll(wgpu::Maintain::Poll);
+            match mapped.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                there => Some(there),
+            }
+        })?;
+        there.map_err(|e| err(e.to_string()))?.map_err(|e| err(format!("map readback: {e}")))?;
         let clock = crate::timing::add("gpu: wait for the frame", clock);
         let mut rgb = vec![0u8; (w * h * if rgba { 4 } else { 3 }) as usize];
         if rgba {
@@ -2184,6 +2284,27 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// wgpu gives up a wait after a minute and says that all is done. See [`Renderer::finish`].
+    #[test]
+    fn nothing_waits_for_the_card_but_what_really_waits() {
+        let mut open = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut found = Vec::new();
+        while let Some(dir) = open.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    open.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let waits = std::fs::read_to_string(&path).unwrap().matches(concat!("Maintain::", "Wait")).count();
+                    found.extend((waits > 0).then(|| (path.file_name().unwrap().to_string_lossy().into_owned(), waits)));
+                }
+            }
+        }
+        found.sort();
+        // What `finish` and `read` give to `wait`, and two that take times when TOMADA_TIMING asks for them.
+        assert_eq!(found, [("draw.rs".to_string(), 1), ("render.rs".to_string(), 3)], "wait with Renderer::finish");
+    }
 
     #[test]
     fn a_fault_is_told_by_its_words() {

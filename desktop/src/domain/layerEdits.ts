@@ -1,5 +1,5 @@
 import { around, atRest, textOf, type Count } from "./count";
-import { barOfGroup, barsFor, fills, groupsOf, whatIs, within, type Blend, type Layer, type LayerBar, type LayerGroup, type PartSet, type ScenePart } from "./layers";
+import { barOfGroup, barsFor, fills, graphPlace, groupsOf, isGraph, whatIs, within, type Blend, type Layer, type LayerBar, type LayerGroup, type PartSet, type ScenePart } from "./layers";
 import { throughGroups } from "./groupMotion";
 import type { Frames, Id, Sequence } from "./types";
 
@@ -132,8 +132,10 @@ export function wordsOf(bar: LayerBar): string | undefined {
   return words !== undefined && bar.layers.every((l) => l.words === words) ? words : undefined;
 }
 
-/** Where a bar is: the left- and topmost of its layers' places. */
+/** Where a bar is: the left- and topmost of its layers' places, or where its axes lie for a graph, whose layers say little of that. */
 export function placeOf(bar: Pick<LayerBar, "layers" | "end">): Point {
+  const graph = isGraph(bar.layers) && graphPlace(bar.layers);
+  if (graph) return graph;
   const now = bar.layers.filter((l) => l.end === bar.end);
   return { x: Math.min(...now.map((l) => l.x)), y: Math.min(...now.map((l) => l.y)) };
 }

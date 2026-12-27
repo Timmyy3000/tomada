@@ -110,10 +110,10 @@ def main():
     first = mcp.call("edit_apply", project=P, expected_revision=0, label="two shots", ops=ops)["revision"]
 
     # 1. Empty cache, full cache, no cache.
-    cold, cold_s = timed(mcp, "render_range", project=P, revision=first, output="cold.mkv", frame_hashes=True)
+    cold, cold_s = timed(mcp, "render_range", project=P, minutes=0, revision=first, output="cold.mkv", frame_hashes=True)
     after_cold = mcp.call("cache_status")
-    warm, warm_s = timed(mcp, "render_range", project=P, revision=first, output="warm.mkv", frame_hashes=True)
-    clean, clean_s = timed(mcp, "render_range", project=P, revision=first, output="clean.mkv", frame_hashes=True, clean=True)
+    warm, warm_s = timed(mcp, "render_range", project=P, minutes=0, revision=first, output="warm.mkv", frame_hashes=True)
+    clean, clean_s = timed(mcp, "render_range", project=P, minutes=0, revision=first, output="clean.mkv", frame_hashes=True, clean=True)
     assert cold["reuse"]["mode"] == "incremental" and clean["reuse"]["mode"] == "clean"
     assert cold["frame_hashes"] == warm["frame_hashes"] == clean["frame_hashes"], "cached frames are the frames a clean render draws"
     assert cold["file_sha256"] == warm["file_sha256"] == clean["file_sha256"] and cold["audio_sha256"] == clean["audio_sha256"]
@@ -123,7 +123,7 @@ def main():
     # 2. An edit in the second shot.
     second = mcp.call("edit_apply", project=P, expected_revision=first, label="SECOND becomes SECONDS",
                       ops=[{"op": "edit_text", "id": "second", "start": 6, "end": 6, "text": "S"}])["revision"]
-    edited, edited_s = timed(mcp, "render_range", project=P, revision=second, output="edited.mkv", frame_hashes=True)
+    edited, edited_s = timed(mcp, "render_range", project=P, minutes=0, revision=second, output="edited.mkv", frame_hashes=True)
     assert edited["reuse"]["rendered_frames"] == [list(two)], edited["reuse"]
     assert covers(edited["reuse"]["reused_frames"], 0, shot), "the first shot came from the cache"
     changed = [k for k in range(total) if edited["frame_hashes"][k] != cold["frame_hashes"][k]]
@@ -150,10 +150,10 @@ def main():
 
     # 5. A new process finds the same frames.
     mcp = Mcp(args.server, str(root), cache=True)
-    restarted, restarted_s = timed(mcp, "render_range", project=P, revision=second, output="restarted.mkv", frame_hashes=True)
+    restarted, restarted_s = timed(mcp, "render_range", project=P, minutes=0, revision=second, output="restarted.mkv", frame_hashes=True)
     assert restarted["reuse"]["rendered"] == 0 and restarted["file_sha256"] == edited["file_sha256"]
     # 6. Back to the first revision, as an undo would go.
-    undone, undone_s = timed(mcp, "render_range", project=P, revision=first, output="undone.mkv")
+    undone, undone_s = timed(mcp, "render_range", project=P, minutes=0, revision=first, output="undone.mkv")
     assert undone["reuse"]["rendered"] == 0 and undone["file_sha256"] == cold["file_sha256"]
 
     # 7. What blur costs: the same ten frames drawn clean with no blur, the authored one and a wide one.
@@ -162,7 +162,7 @@ def main():
     for name, blur in (("none", None), ("authored", authored), ("wide", {"base": 48 * scale})):
         tip = mcp.call("edit_apply", project=P, expected_revision=tip, label=f"blur: {name}",
                        ops=[{"op": "set_motion", "layer": "title", "motion": title_motion(one, blur)}])["revision"]
-        _, blur_s[name] = timed(mcp, "render_range", project=P, revision=tip, output=f"blur-{name}.mkv", clean=True, **span)
+        _, blur_s[name] = timed(mcp, "render_range", project=P, minutes=0, revision=tip, output=f"blur-{name}.mkv", clean=True, **span)
     status = mcp.call("cache_status")
     replay = mcp.call("project_replay", project=P)
     mcp.close()

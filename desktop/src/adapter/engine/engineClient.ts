@@ -22,7 +22,7 @@ import { enginePeaks } from "../peakSource";
 import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
 import type { FeedbackSent, Sharing } from "../../domain/sharing";
-import type { EngineClip, EngineCommit, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
+import type { EngineClip, EngineCommit, EngineGraph, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
 import { compareVersions, EXPECTED_ENGINE_CONTRACT, parseVersion } from "../host/engineVersion";
 
 /** The only engine contract this client speaks. */
@@ -152,6 +152,8 @@ interface Open {
   canvas: { width: number; height: number };
   /** The rest of the engine's state at `head` (layers, background, whatever else it reports), for enginePicture. */
   state: Record<string, unknown>;
+  /** What of it is a graph, as the engine works it out. */
+  graphs?: readonly EngineGraph[] | undefined;
   /** The ids of its text and graphics. */
   layers: Id[];
   /** The display name (0.24 set_project_name), when one is set. */
@@ -486,7 +488,7 @@ export class EngineClient implements TomadaClient {
       prune: async (plan) => (await store()).prune(prefix, files(plan)),
       stretch: (from, to, key, signal) =>
         // A progress token, as the engine's cancellable calls expect.
-        draw("render_range", file(key), { start: framesToTime(from, fps), end: framesToTime(to, fps) }, { signal, timeoutMs: PICTURE_TIMEOUT_MS, onProgress: () => {} }),
+        draw("render_range", file(key), { start: framesToTime(from, fps), end: framesToTime(to, fps), minutes: 0 }, { signal, timeoutMs: PICTURE_TIMEOUT_MS, onProgress: () => {} }),
     };
   }
 
@@ -792,7 +794,8 @@ export class EngineClient implements TomadaClient {
     const left = was && { head: was.head, hash: was.hash };
     const project = await this.read(id, options);
     const [w, head] = [this.watches.get(id), this.open.get(id)?.head ?? 0];
-    this.brought.set(id, this.madeBy(w, left?.head ?? head, head));
+    const from = left?.head ?? head;
+    this.brought.set(id, this.madeBy(w, from, head) ?? (w?.live && head > from ? await this.toldBy(project, from, head) : undefined));
     if (w) w.seen = w.seen.filter((n) => n.revision > head);
     if (id !== this.shown) this.opened(id, left);
     return project;
@@ -1297,6 +1300,17 @@ export class EngineClient implements TomadaClient {
   }
 
   private readonly brought = new Map<Id, BroughtStep[] | undefined>();
+  /** The same from the project's history: one more read, only for steps that no notice of their own told of. */
+  private async toldBy({ id }: Project, from: number, to: number): Promise<BroughtStep[] | undefined> {
+    if (to - from > HISTORY_PAGE) return undefined;
+    // The film is shown either way: who changed it is only said beside it.
+    const page = await this.mcp.callTool<{ steps?: EngineStep[] }>("history_list", { project: id, limit: to - from, before: to + 1 }).catch(() => undefined);
+    const steps = (page?.steps ?? []).filter((s) => s.revision > from);
+    // All of them: from the one shown now back to the one shown before.
+    if (steps[0]?.revision !== to || !((steps.at(-1)!.parent ?? to) <= from) || !steps.every((s) => s.author)) return undefined;
+    return steps.filter((s) => s.author !== PERSON).map((s) => ({ revision: s.revision, author: s.author! }));
+  }
+
   /** Who made the steps after `from` up to `to`, from the notices of them. Known only when those leave no gap. */
   private madeBy(w: Watch | undefined, from: number, to: number): BroughtStep[] | undefined {
     if (!w?.live) return undefined;
@@ -1304,8 +1318,7 @@ export class EngineClient implements TomadaClient {
     let at = to;
     while (at > from) {
       const n = w.seen.find((s) => s.revision === at);
-      // Commits that came close together are one notice, which names only the newest's maker.
-      // ponytail: said as not known; history_list would tell, for one more read.
+      // Commits that came close together, or in one call as an undo of a whole request, are one notice, which names only the newest's maker: toldBy.
       if (!n || n.previous_revision !== at - 1 || (!n.own && !n.author)) return undefined;
       if (!n.own) steps.push({ revision: at, author: n.author! });
       at = n.previous_revision;
@@ -1357,7 +1370,8 @@ export class EngineClient implements TomadaClient {
     }
     const seconds = sequenceDuration(p.seq) / p.seq.fps;
     const started = this.now();
-    const args = { project: p.rel, output, revision, overwrite: false, ...(quality ? { quality } : {}) };
+    // The person started it and sees how far it is: it takes as long as it takes. The limit is for agents.
+    const args = { project: p.rel, output, revision, overwrite: false, minutes: 0, ...(quality ? { quality } : {}) };
     // A render can take a while; a timeout here doesn't stop the engine, so be generous.
     const timeout = Math.min(4 * 3600_000, Math.max(10 * 60_000, seconds * 30_000));
     const call = { timeoutMs: timeout, ...(onProgress ? { onProgress } : {}), ...(signal ? { signal } : {}) };
@@ -1531,6 +1545,7 @@ export class EngineClient implements TomadaClient {
     p.timeline = timeline;
     p.canvas = status.state.canvas;
     p.state = { ...status.state };
+    p.graphs = status.graphs;
     p.name = status.state.name;
     p.layers = (status.state.layers ?? []).map((l) => l.id);
     // A rate change (0.24 set_timeline_rates) moves no time; the frames every clip is shown on follow the new rate.
@@ -1556,7 +1571,7 @@ export class EngineClient implements TomadaClient {
     const end = graphicsEnd(p.state.layers, p.fps);
     p.seq = { ...withLocalTracks(toSequence(p.timeline, p.canvas, p.fps, p.name), this.localTracks.get(p.rel), p.storedSolo, this.keepsState), ...(end ? { graphicsEnd: end } : {}) };
     const groups = layerGroupsOf(p.state.layer_groups as EngineLayerGroup[] | undefined, p.fps);
-    const layers = layersOf(p.state.layers, p.fps, sequenceDuration(p.seq), groups);
+    const layers = layersOf(p.state.layers, p.fps, sequenceDuration(p.seq), groups, p.graphs);
     if (layers.length) p.seq.layers = layers;
     if (groups.length) p.seq.layerGroups = groups;
     const moments = momentsOf(p.state.moments as EngineMoment[] | undefined, p.fps, (clip) => {

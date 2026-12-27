@@ -7,7 +7,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | Tool | What it does |
 | --- | --- |
 | `project_create` | New project with a fixed canvas. Give `frame_rate` for a timeline. Revision 0. |
-| `project_status` | A summary at a revision with its hash and counts. `detail: "start"` adds what an agent needs before its first edit: clips, layers, files, fonts and effects in short. Pass `detail: "full"` for state, branches, embedded assets and linked media. |
+| `project_status` | A summary at a revision with its hash and counts. `detail: "start"` adds what an agent needs before its first edit: clips, layers, files, fonts and effects in short. Pass `detail: "full"` for state, branches, embedded assets, linked media and which layers are [graphs](plots.md). |
 | `asset_import` | Embed a PNG, an OTF/TTF font or an SVG: paths, shapes, gradients, groups, `use` and clip paths. For a font, `path` can also be the name of a bundled one: `DM Sans` or `Noto Sans`, with a weight such as `DM Sans 700`. Returns its SHA-256, which edits refer to. |
 | `asset_read` | Read an embedded asset back by its hash: an SVG as `text`, a font or image as base64 in `data`. |
 | `media_import` | Link a video, sound or [picture](pictures.md) file by SHA-256 and index its frame times and samples. The file stays where it is. One in the project's folder or below it is stored by its path from that folder, so the two can be moved together; one from elsewhere by its path from the first workspace root. Replies give every path from the workspace root. |
@@ -19,7 +19,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `matte_make` | Cut people out of a clip or a media range on this machine, everyone or the person at a point: a matte linked to the project, ready for `set_mask`, and a contact sheet with the frames most likely to be wrong first. See [cutouts](cutouts.md). |
 | `shot_make` | A 3D shot that Blender draws from a script, shut in on this machine: a video with a clear background, linked to the project, with its script and settings beside it. See [3D shots](shots.md). |
 | `edit_apply` | Commit a batch as one revision on a branch, and say where the layers it changed came to lie ([looking](looking.md#where-an-edit-put-things)): `set_canvas`, `set_timeline_rates`, `set_target_duration`, `set_project_name`, `move_track`, `set_gain`, `remove_gain`, `set_clip_gain`, `set_fade`, `set_track`, `set_master_gain`, `set_duck`, `remove_duck`, `set_background`, `add_title`, `update_title`, `add_text`, `update_text`, `edit_text`, `set_range`, `remove_range`, `add_vector`, `update_vector`, `update_path`, `set_motion`, `set_layer`, `remove_layer`, `add_clip`, `move_clip`, `trim_clip`, `split_clip`, `join_clips`, `set_transform`, `add_effect`, `update_effect`, `remove_effect`, `set_mask`, `set_keyframe`, `move_keyframe`, `remove_keyframe`, `clear_keyframes`, `set_keyframes`, `add_transition`, `update_transition`, `remove_transition`, `set_captions`, `add_cue`, `update_cue`, `remove_cue`, `set_caption_style`, `set_caption_track`, `remove_clip`. |
-| `edit_undo` | Undo the newest edit on a branch not yet undone, as a new revision. With `to`: make everything as it was at that revision, as one new edit, with an optional `batch_id` for a retry. |
+| `edit_undo` | Undo the newest edit on a branch not yet undone, as a new revision. Refused when another client made it, unless `from` or `to` says so. With `from`: that edit and all since, as one; it is for a request that took several. See [undoing a whole request](history.md#undoing-a-whole-request). With `to`: make everything as it was at that revision, as one new edit, with an optional `batch_id` for a retry. |
 | `edit_redo` | Make again the edit the newest undo took back, as a new revision. Fails with `nothing_to_redo` once a new edit has been made. |
 | `branch_create` | Start a named version at any saved revision. |
 | `history_list` | Every revision with its parent and stored operations, and every branch. With `limit`: a page of steps with who, when and how much, without the operations. See [history](history.md). |
@@ -152,6 +152,30 @@ Measured on made-up films of 1920 × 1080 at 30 frames a second, against the pic
 | Small text, scrolling | 0.6, 0.9967 | 1.0, 0.9993 | 1.6, 0.9996 |
 
 Slower x264 presets took up to five times the processor time. They made the small files, titles and text, a little smaller and the large ones no better for their size, so `high` doesn't use one. An `.mkv` has no `quality`: it is lossless, and very large.
+
+### A long export
+
+An export asked for by an agent is held up before it begins when it would clearly take longer than `minutes` (contract 0.79.0), which is 10 when left out. The answer is `invalid_request` and says about how long it takes on this computer, which `minutes` to give when the person agrees, and how long a [draft](#a-smaller-quicker-draft) would take where that is much quicker. Nothing is drawn or written.
+
+- **The estimate** comes from the export's own frames: those in the cache cost nothing, and of up to three kinds of the others, or one in up to 300 frames, three neighbours are drawn, and of the costliest three more elsewhere before the export is refused. Of a 3D scene it draws two looks and reckons the rest. That takes some seconds, and longer where a single frame does.
+- **It is a guess,** so it is lenient: an export is refused only at more than 1.5 times `minutes`. Between the two it is made, and `warnings` says what was expected.
+- **Not estimated:** up to 30 frames to draw, or 900 with a graphics card, and an export for which an estimate fails. Those just begin. Sound, encoding and footage that is passed on as it is are not in the estimate.
+- **`minutes` 0** exports however long it takes, without an estimate. The app does so: the person started it and sees how far it is.
+
+### A smaller, quicker draft
+
+`render_range` takes `scale` (contract 0.78.0), from 0.1 to 1. Below 1 the file is a draft, so many times as wide and high, to the nearest even number of pixels: `"scale": 0.33` makes 634 × 356 of 1920 × 1080. The answer has its `width` and `height` and says under `draft` that it is not the finished film.
+
+- **The same film:** each frame is put together at full size and then made smaller, so places, text, timing and sound are those of the finished film. Fine text may be too small to read in a small draft.
+- **3D scenes are drawn coarser,** at the draft's size and as the mean of 8 looks, not 32. That is what makes it quick where they take the time, above all without a graphics card. A film without them gains little but a smaller file.
+- A draft neither reads nor fills the frame cache. Left out or 1, `scale` changes nothing.
+
+Without a graphics card, a frame of 1080p with a scene on a table took, on four processor cores:
+
+| | full size | `scale` 0.5 | `scale` 0.33 |
+| --- | --- | --- | --- |
+| Windows | 24.3 s | 2.3 s | 1.2 s |
+| Linux | 3.2 s | 0.4 s | 0.3 s |
 
 ## Limits
 

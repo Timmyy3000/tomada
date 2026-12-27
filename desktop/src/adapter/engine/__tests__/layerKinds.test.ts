@@ -147,6 +147,14 @@ const ctxOf = (raws: object[], groups: Parameters<typeof layerGroupsOf>[0], more
 const plan = () => ({ taken: new Set<string>(), local: new Map(), pictureFor: new Map(), rows: new Map() });
 const voice = (group?: string) => ({ id: "voice", trackId: "A1", start: 0, duration: 270, sourceIn: 0, ...(group ? { group } : {}) }) as unknown as Sequence["clips"][number];
 const said = [{ id: "boom", at: 60, follows: "the word “go”", clip: "voice" }];
+it("calls a drawing a character only where something in it is jointed, posed or changes its shape", () => {
+  const of = (figure: object) => one({ id: "wave-curve", kind: "vector", x: 0, y: 0, start: "1", duration: "3", figure }).what;
+  const keys = [{ at: "0", value: 0 }, { at: "1", value: 1 }];
+  // The curve of a graph, which only draws itself.
+  expect(of({ parts: { line: { keyframes: [{ property: "trim", keys }] } } })).toBeUndefined();
+  expect([of({ poses: { up: {} } }), of({ parts: { arm: { pivot: [1, 2] } } }), of({ parts: { mouth: { shapes: { o: "M0 0" } } } }), of({ parts: { arm: { keyframes: [{ property: "rotation", keys }] } } })]).toEqual(Array(4).fill("Character"));
+});
+
 const headline = (group?: string) => ({ id: "t", kind: "text", text: "Hi", x: 0, y: 0, start: "2", duration: "3", start_on: on, ...(group ? { group } : {}), keyframes: [{ property: "opacity", keys: [{ at: "0", value: 0 }, { at: "1/2", value: 1, on: { moment: "boom", offset: "1/2" } }] }] });
 
 it("leaves the distance alone where the clip of the moment moves as far in the same edit", () => {

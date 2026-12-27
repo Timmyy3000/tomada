@@ -188,6 +188,81 @@ fn zero(keys: &[Keyframe], from: Time, to: Option<Time>) -> bool {
     keys.get(first..=last).is_some_and(|part| part.iter().all(|k| matches!(k.value, KeyValue::Number(v) if v <= 0.0)))
 }
 
+/// Where there was a video clip before and is none now, inside the film as it
+/// is now. What was bare already is not named, also where it lies at another
+/// time now, nor a film that ends sooner.
+pub fn uncovered(before: &State, after: &State) -> Option<String> {
+    let now = after.timeline.as_ref()?;
+    let end = timeline::duration(after).ok()?;
+    let gone = left(shown(before), &shown(after));
+    let frame = |t: Time| timeline::frame_at_or_after(now, t).unwrap_or(0);
+    let gone: Vec<(Time, Time)> = gone.into_iter().map(|(a, b)| (a, b.min(end))).filter(|(a, b)| a < b && frame(*a) < frame(*b)).filter(|gap| !was_bare(before, after, *gap)).collect();
+    let bare = if after.background.is_some() { "only the background shows there" } else { "it is black there" };
+    let some: Vec<String> = gone.iter().take(MOST).map(|(a, b)| format!("from {a} to {b} s")).collect();
+    let more = if gone.len() > MOST { format!(" and in {} more places", gone.len() - MOST) } else { String::new() };
+    (!gone.is_empty()).then(|| format!("there is no video clip any more {}{more}, where there was one before: {bare} unless something else covers the frame. Look, and tell the person", some.join(", ")))
+}
+
+/// Whether the hole that `gap` lies in was there before between the same two clips, and as long.
+fn was_bare(before: &State, after: &State, gap: (Time, Time)) -> bool {
+    let holes = |state: &State| -> Vec<(Time, Time)> { std::iter::once(Time::ZERO).chain(shown(state).iter().map(|s| s.1)).zip(shown(state).iter().map(|s| s.0)).filter(|(a, b)| a < b).collect() };
+    // The names of the clips that end where a hole begins, and of those that begin where it ends.
+    let beside = |state: &State, (a, b): (Time, Time)| {
+        let ends = |at: Time, last: bool| pictures(state).into_iter().filter(|p| at == if last { p.2 } else { p.1 }).map(|p| p.0.to_string()).collect::<Vec<_>>();
+        (ends(a, true), ends(b, false))
+    };
+    let Some(now) = holes(after).into_iter().find(|h| h.0 <= gap.0 && gap.1 <= h.1) else { return false };
+    let long = |h: (Time, Time)| h.1.minus(h.0).unwrap_or(Time::ZERO);
+    let (left, right) = beside(after, now);
+    holes(before).into_iter().any(|was| {
+        let (l, r) = beside(before, was);
+        let same = |a: &[String], b: &[String]| a.iter().any(|id| b.contains(id));
+        long(was) >= long(now) && same(&r, &right) && (same(&l, &left) || l.is_empty() && left.is_empty())
+    })
+}
+
+/// The video clips that are not hidden: name, start and end.
+fn pictures(state: &State) -> Vec<(&str, Time, Time)> {
+    let Some(tl) = &state.timeline else { return Vec::new() };
+    let dark = |track: u32| tl.video_tracks.iter().any(|t| t.track == track && t.hidden);
+    let clips = tl.clips.iter().filter(|c| c.stream == Stream::Video && !dark(c.track) && !crate::footage::hidden(state, &c.group));
+    clips.filter_map(|c| Some((c.id.as_str(), c.start, c.start.plus(c.duration).ok()?))).collect()
+}
+
+/// The stretches with a video clip that is not hidden, in order, none touching another.
+fn shown(state: &State) -> Vec<(Time, Time)> {
+    let mut all: Vec<(Time, Time)> = pictures(state).into_iter().map(|p| (p.1, p.2)).collect();
+    all.sort();
+    let mut out: Vec<(Time, Time)> = Vec::new();
+    for (a, b) in all {
+        match out.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// What of `these` none of `those` covers, both as [`shown`] gives them.
+fn left(these: Vec<(Time, Time)>, those: &[(Time, Time)]) -> Vec<(Time, Time)> {
+    let mut out = Vec::new();
+    for (mut a, b) in these {
+        for &(from, until) in those {
+            if from >= b || until <= a {
+                continue;
+            }
+            if a < from {
+                out.push((a, from));
+            }
+            a = until;
+        }
+        if a < b {
+            out.push((a, b));
+        }
+    }
+    out
+}
+
 /// Sound that goes on after the last picture, over black.
 fn black_end(state: &State) -> Option<String> {
     let tl = state.timeline.as_ref().filter(|_| state.background.is_none())?;
