@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The frame cache packs and reads its frames a little faster: an export made again is 3 to 6 % quicker in our measurements. Frames kept by an earlier version are drawn again once.
+- **Exports of video are faster**, above all of 4K: the graphics card makes the colours of most footage, which FFmpeg did before. The card is first tried out on its own, and FFmpeg goes on doing it where the two are not alike. A long film also exports faster, as frames that don't fit into the cache are no longer packed for it. See [who makes the colours](docs/incremental-rendering.md#who-makes-the-colours).
 - Your agent can make 3D shots on a Mac with Apple silicon too, the same as on Windows and Linux. Blender runs shut in, unable to open your files or reach the internet; on a Mac the walls were tried on macOS 15 and 26.
 - The desktop app now decides whether a project folder is allowed by where the folder really is, so a link inside your workspace can't lead the engine or the agent to a folder outside it. Thanks to @Chukwuebuka-2003 (#2).
 
