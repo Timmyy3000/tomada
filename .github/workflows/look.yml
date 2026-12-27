@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [pictures]
+        part: [bar, versions, small]
     env:
       GH_TOKEN: ${{ github.token }}
       PART: ${{ matrix.part }}
@@ -30,9 +30,9 @@ jobs:
           New-Item -ItemType Directory -Force C:\in | Out-Null; Push-Location C:\in
           npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1 | Out-Null
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f | Out-Null
-          gh run download 52160068841 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
+          gh run download 52171033301 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
           $f = Get-ChildItem C:\in -Recurse -Filter *setup.exe | Select-Object -First 1
-          $h = (Get-FileHash $f.FullName).Hash.ToLower(); "installer $($f.Name) $h"; if ($h -ne "da3989910163f572363a004998bd16690fb0e561880e2adbe8f6483e56853d5d") { throw "another installer" }
+          $h = (Get-FileHash $f.FullName).Hash.ToLower(); "installer $($f.Name) $h"; if ($h -ne "76eef64caffb7769104b74cc77c972164d1ed5d2315bee7bc16b245d85578517") { throw "another installer" }
           # Nothing of a trial may be counted.
           Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n0.0.0.0 usage.tomada.video`n:: usage.tomada.video"; ipconfig /flushdns | Out-Null
           if ((Resolve-DnsName usage.tomada.video -ea 0 | ? { $_.IPAddress -and $_.IPAddress -notin '0.0.0.0', '::' })) { throw 'usage.tomada.video can still be reached' }
@@ -49,7 +49,8 @@ jobs:
             [IO.File]::WriteAllText("$env:USERPROFILE\.claude\settings.json", '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8766","ANTHROPIC_API_KEY":"sk-ant-made-up","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}}')
             Start-Process node -ArgumentList 'try\claudemodel.mjs', 'try\turns.json', 'C:\out\model.txt' -WindowStyle Hidden; Start-Sleep 2
           }
-          Start-Process "$env:LOCALAPPDATA\Tomada\tomada-desktop.exe" "`"$T\By the sea.toma`""
+          $film = if ($env:PART -eq 'bar') { Move-Item "$T\By the sea.toma" "$T\By the sea in winter.toma"; 'By the sea in winter.toma' } else { 'By the sea.toma' }
+          Start-Process "$env:LOCALAPPDATA\Tomada\tomada-desktop.exe" "`"$T\$film`""
           Start-Sleep 5; node try\look.mjs $env:PART; $code = $LASTEXITCODE
           Get-Content C:\out\model.txt -ea 0 | Select-Object -Last 12
           exit $code

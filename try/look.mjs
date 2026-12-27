@@ -28,7 +28,7 @@ async function outside(...calls) {
 await sleep(5000);
 const band = p.getByRole("complementary", { name: /Tomada counts/ }); if (await band.count()) await band.getByRole("button", { name: "OK" }).click();
 await p.getByRole("menubar", { name: "Editor" }).waitFor({ timeout: 60000 }); await sleep(3000);
-const P = "By the sea.toma";
+const P = part === "bar" ? "By the sea in winter.toma" : "By the sea.toma";
 
 if (part === "sounds") {
   await step("made", async () => {
@@ -190,7 +190,7 @@ if (part === "versions") {
   });
   await step("made and named by hand", async () => {
     await button().click(); await p.getByRole("menuitem", { name: "New version from this one" }).click(); await sleep(400); await p.getByRole("textbox", { name: "Name of the new version" }).fill("Für später"); await p.keyboard.press("Enter"); await sleep(3000); check("it is made and open", (await button().getAttribute("aria-label")).startsWith("Version: Für später"));
-    await button().click(); await p.getByRole("menuitem", { name: "Rename Für später" }).click({ force: true }); await sleep(400); await p.getByRole("textbox", { name: "Name of the version" }).fill("Kürzer"); await p.keyboard.press("Enter"); await sleep(1500); await shot("renamed"); await p.keyboard.press("Escape"); check("and has its new name", (await film()).branches.some((x) => x.title === "Kürzer"), S((await film()).branches.map((x) => [x.name, x.title])));
+    await button().click(); await p.getByRole("menuitem", { name: "Rename Für später" }).click({ force: true }); await sleep(400); await p.getByRole("textbox", { name: "Name of the version" }).fill("Kürzer"); await p.keyboard.press("Enter"); await sleep(1500); await shot("renamed"); await p.keyboard.press("Escape"); { const line = await says(); check("the line at the top has the new name", /“Kürzer”/.test(line) && !/Für später/.test(line), line); } check("and has its new name", (await film()).branches.some((x) => x.title === "Kürzer"), S((await film()).branches.map((x) => [x.name, x.title])));
   });
   await step("used as main", async () => {
     await to(/^Red title/); const [m, b] = [await film(), await film(V)]; await button().click(); await p.getByRole("menuitem", { name: "Use as the main version" }).click(); await sleep(600); await shot("use-main"); { const q = await words(p.getByRole("alertdialog")); console.log("PAGE question", q); check("the question names 0.9.4", /Tomada 0\.9\.4 and older can’t open the project after this/.test(q)); } await p.getByRole("alertdialog").getByRole("button", { name: "Use as the main version" }).click(); await sleep(4000); await shot("used"); console.log("PAGE status", await says());
@@ -223,6 +223,26 @@ if (part === "small") {
     const play = async (n) => { await at(0); await drawn(n + ", standing"); await btn("Play").first().click(); await sleep(1800); const r = await redOf("quarter-" + n); await shot("quarter-" + n); await stop(); return r; };
     const v = await play("version"); await to(/^Main version/); check("it stays chosen in the other version", /Quarter/.test(await q().getAttribute("aria-label"))); const m = await play("main"); await to(/^Red one/); const w = await play("version-again"); check("each plays its own film at Quarter", v > 1 && m < 0.2 && w > 1, JSON.stringify([v, m, w]));
     await at(1); await btn("Play").first().click(); await sleep(700); await to(/^Main version/); await stop(); await drawn("main, after a switch while it played"); const s = await redOf("switched-playing"); await shot("switched-playing"); check("a switch while it plays leaves nothing of the other", s < 0.2, String(s));
+  });
+}
+if (part === "bar") {
+  const { readFileSync } = fs, look = (0, eval)(`(${readFileSync("try/bar-check.txt", "utf8")})`), button = () => p.getByRole("button", { name: /^Version: / }), dir = `${T}\\exports`;
+  const wide = async (width) => { await c.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 2, mobile: false }); await sleep(700); };
+  const bar = async (n) => { const r = await p.evaluate(() => { const { width, height } = document.querySelector("header").getBoundingClientRect(); return { x: 0, y: 0, width, height: height + 4, scale: 1 }; }); fs.writeFileSync(`C:/out/bar-${n}.png`, Buffer.from((await c.send("Page.captureScreenshot", { format: "png", clip: r })).data, "base64")); };
+  const see = async (n, exporting, update) => { for (const width of [1100, 1366]) { await wide(width); if (update) await p.evaluate(() => { const w = document.querySelector("header [data-update] button span"); if (w && w.textContent === "Update") w.textContent = "Update waits"; }); const f = await p.evaluate(look, [exporting, update, false]); await bar(`${width}-${n}`); console.log("PAGE bar", width, n, await words(p.locator("header").first())); check(`${width}, ${n}`, !f.length, f.join("; ")); } };
+  const start = async () => { await btn("Export").first().click(); await sleep(1500); await p.getByRole("dialog").last().getByRole("button", { name: /^Export/ }).last().click(); await sleep(2500); await p.keyboard.press("Escape"); await sleep(1200); await p.locator("[data-testid=export-progress]").first().waitFor({ timeout: 30000 }); };
+  const stop = async (name) => { const r = await btn(name).first().boundingBox(); await p.mouse.click(r.x + r.width - 4, r.y + r.height / 2); await sleep(3000); const line = await words(p.locator("header").first()); check(`a click on the edge of “${name}” stops the export`, !/Exporting/.test(line), line); check("and leaves no film", !fs.existsSync(dir) || !fs.readdirSync(dir).some((x) => x.endsWith(".mp4"))); };
+  await step("long names", async () => {
+    const [s] = await outside(["project_status", { project: P }]); await outside(["branch_create", { project: P, name: "evening", revision: s.head_revision, title: "Evening at the start" }]); await sleep(2500);
+    await button().click(); await p.getByRole("menuitemradio", { name: /^Evening at the start/ }).first().click(); await sleep(6000); await see("nothing runs", false, false);
+    await wide(1100); await start(); await see("exporting", true, false); await wide(1100); await shot("window"); await stop("Cancel");
+  });
+  await step("with an update waiting", async () => {
+    await p.evaluate(() => localStorage.setItem("tomada.updates.last", JSON.stringify({ at: Date.now(), version: "9.9.9", says: "A made-up version." }))); await p.reload(); await sleep(6000);
+    if (!(await button().count())) { await p.getByText("By the sea in winter").first().click(); await sleep(1500); const g = p.getByRole("button", { name: "Continue", exact: true }); if (await g.count()) await g.click().catch(() => {}); } await button().waitFor({ timeout: 60000 }); await sleep(5000);
+    check("the long version is open again", /Evening at the start/.test(await button().getAttribute("aria-label"))); check("an update is offered", (await p.locator("header [data-update]").count()) === 1); await see("nothing runs, an update", false, true);
+    await wide(1100); await start(); await see("exporting, an update", true, true); await wide(1100); await shot("window-update");
+    await p.getByRole("button", { name: /^Sunset\.mp4, V1/ }).first().click(); await p.keyboard.press("Delete"); await sleep(1500); await see("an edit while exporting, an update", true, true); await wide(1100); await stop("Cancel export");
   });
 }
 if (part === "pictures") {
