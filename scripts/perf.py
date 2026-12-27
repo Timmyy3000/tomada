@@ -440,21 +440,21 @@ def render(server, work, media):
         {"op": "add_clip", "media": info["hash"], "stream": "video", "start": "0", "duration": "5"},
         {"op": "add_clip", "media": info["hash"], "stream": "audio", "start": "0", "duration": "5"}])
     out = {}
-    ms, _ = engine.timed("render_range", project=P, output="hd.mp4", start=0, end=5, overwrite=True)
+    ms, _ = engine.timed("render_range", project=P, minutes=0, output="hd.mp4", start=0, end=5, overwrite=True)
     out["render_1080p_ms_per_second"] = ms / 5
     # The same shot placed with a transform: every frame goes through the compositor.
     placed = {"op": "set_transform", "x": 120, "y": -60, "scale": 0.5, "rotation": 12, "opacity": 0.8, "framing": "fit"}
     status = engine.call("project_status", project=P, detail="full")
     shot = next(c["id"] for c in status["state"]["timeline"]["clips"] if c["stream"] == "video")
     made = engine.call("edit_apply", project=P, expected_revision=1, ops=[dict(placed, clip=shot)])
-    ms, _ = engine.timed("render_range", project=P, output="hd.mp4", start=0, end=5, overwrite=True)
+    ms, _ = engine.timed("render_range", project=P, minutes=0, output="hd.mp4", start=0, end=5, overwrite=True)
     out["render_1080p_transformed_ms_per_second"] = ms / 5
     # Two layers: the shot full frame, and the shot again as a translucent inset above it.
     made = engine.call("edit_undo", project=P, expected_revision=made["revision"])
     made = engine.call("edit_apply", project=P, expected_revision=made["revision"], ops=[
         {"op": "add_clip", "id": "inset", "media": info["hash"], "stream": "video", "track": 1, "start": "0", "duration": "5"},
         {"op": "set_transform", "clip": "inset", "x": 480, "y": 270, "scale": 0.4, "opacity": 0.8}])
-    ms, _ = engine.timed("render_range", project=P, output="hd.mp4", start=0, end=5, overwrite=True)
+    ms, _ = engine.timed("render_range", project=P, minutes=0, output="hd.mp4", start=0, end=5, overwrite=True)
     out["render_1080p_inset_ms_per_second"] = ms / 5
     engine.close()
     return out
@@ -547,7 +547,7 @@ def export10(server, work, media):
         def render_case(name, hits, clean=False):
             path = root / (name + ".mp4")
             out[f"export_{name}_10s_ms"], result = engine.timed(
-                "render_range", project=project, output=path.name, start=0, end=10, clean=clean)
+                "render_range", project=project, minutes=0, output=path.name, start=0, end=10, clean=clean)
             reuse = result["reuse"]
             if (reuse["reused"], reuse["rendered"], reuse["direct"]) != (hits, 300 - hits, 0):
                 sys.exit(f"{name}: expected {hits} cache hits, got {reuse}")

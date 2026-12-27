@@ -3172,6 +3172,10 @@ pub enum Request {
         /// From 0.1 to 1. Below 1 a draft, so many times as wide and high, with coarser 3D scenes.
         #[serde(default)]
         scale: Option<f64>,
+        /// The most it should take. Default 10. One that clearly would take longer is refused before
+        /// anything is drawn, with about how long that is. 0: whatever it takes, without an estimate.
+        #[serde(default)]
+        minutes: Option<u32>,
     },
     /// Render a range twice, once reusing cached frames and once from the
     /// project alone, and compare the two frame by frame.

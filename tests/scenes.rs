@@ -468,3 +468,40 @@ fn every_pixel_of_the_film_counts_in_a_draft() {
         }
     }
 }
+
+#[test]
+fn a_long_export_says_so_before_it_begins() {
+    let s = Studio::new("long");
+    let mut ws = Workspace::new(&s.root).unwrap();
+    let mut call = |tool: &str, mut args: Value| {
+        args["project"] = json!("long.toma");
+        ws.execute(serde_json::from_value::<Request>(json!({ "tool": tool, "args": args })).unwrap())
+    };
+    call("project_create", json!({ "width": W, "height": H, "frame_rate": 30 })).unwrap();
+    // Five minutes: a scene that moves in the middle, and before and after it a title alone.
+    call("edit_apply", json!({ "expected_revision": 0, "ops": [
+        { "op": "add_text", "id": "t", "text": "LONG", "font": "DM Sans Bold", "size_px": 24, "x": 10, "y": 30, "start": 0, "duration": 300 },
+        { "op": "set_scene", "layer": "a", "scene": { "ground": { "kind": "table" }, "parts": { "box": { "shape": "box", "color": "#e02020" }, "ball": { "shape": "ball", "at": [1, 0, 0] } } } },
+        { "op": "set_layer", "layer": "a", "start": 2, "duration": 296 },
+        { "op": "set_keyframes", "layer": "a", "property": "scene", "param": "box.turn", "keys": [{ "at": 0, "value": [0, 0, 0] }, { "at": 296, "value": [0, 3000, 0] }] }
+    ] })).unwrap();
+    let began = std::time::Instant::now();
+    let e = call("render_range", json!({ "output": "whole.mkv", "minutes": 1 })).unwrap_err();
+    assert!(e.code == Code::InvalidRequest && e.message.contains("Nothing was drawn") && e.message.contains("Tell the person"), "{e}");
+    assert!(e.message.contains("on this computer, which draws without a graphics card") && e.message.contains("scale: 0.33"), "{e}");
+    assert!(began.elapsed().as_secs() < 60, "{:?} to find out", began.elapsed());
+    assert!(std::fs::read_dir(&s.root).unwrap().all(|f| !f.unwrap().file_name().to_string_lossy().contains("whole.mkv")), "nothing is left behind");
+
+    // What was drawn to find out is in no film: the same frames with an estimate, with the cache, and without one.
+    let part = |more: Value| {
+        let mut args = json!({ "start": 1, "end": "5/2", "output": "part.mkv", "overwrite": true, "frame_hashes": true });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        args
+    };
+    let first = call("render_range", part(json!({}))).unwrap();
+    let clean = call("render_range", part(json!({ "minutes": 0, "clean": true }))).unwrap();
+    assert_eq!(first["frame_hashes"], clean["frame_hashes"]);
+    // All of it is in the cache now, so nothing is long about it.
+    let again = call("render_range", part(json!({ "minutes": 1 }))).unwrap();
+    assert_eq!((&again["frame_hashes"], &again["reuse"]["rendered"]), (&first["frame_hashes"], &json!(0)));
+}

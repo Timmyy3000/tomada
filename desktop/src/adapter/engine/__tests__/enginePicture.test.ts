@@ -39,7 +39,7 @@ it("hands on the whole state, and draws the shown revision in an engine of its o
   const name = /^asset:\/\/\/ws\/\.p\/run\/(part-\w+-s\.mp4)$/.exec(url)![1]!;
   expect(drawing).toEqual([
     { name: "render_png", args: { project: "film.toma", revision: 7, output: ".p/run/f.png", overwrite: true, frame: 12 } },
-    { name: "render_range", args: { project: "film.toma", revision: 7, output: `.p/run/${name}`, overwrite: true, start: "1001/500", end: "1001/250" } },
+    { name: "render_range", args: { project: "film.toma", revision: 7, output: `.p/run/${name}`, overwrite: true, start: "1001/500", end: "1001/250", minutes: 0 } },
   ]);
   expect(edits!.map((c) => c.name)).toEqual(["project_status"]);
   expect(spawn).toHaveBeenCalledTimes(1);

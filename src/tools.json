@@ -299,6 +299,7 @@
         "project": {"type": "string"},
         "quality": {"enum": ["draft", "standard", "high"], "description": "mp4"},
         "scale": {"type": "number", "description": "Below 1 a smaller, quick draft: 0.33"},
+        "minutes": {"type": "integer", "description": "Most it may take, default 10; if longer, refused with how long: tell the person"},
         "revision": {"type": "integer"},
         "start": {"$ref": "#/$defs/t"} } } },
   { "name": "render_compare",

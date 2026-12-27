@@ -486,7 +486,7 @@ export class EngineClient implements TomadaClient {
       prune: async (plan) => (await store()).prune(prefix, files(plan)),
       stretch: (from, to, key, signal) =>
         // A progress token, as the engine's cancellable calls expect.
-        draw("render_range", file(key), { start: framesToTime(from, fps), end: framesToTime(to, fps) }, { signal, timeoutMs: PICTURE_TIMEOUT_MS, onProgress: () => {} }),
+        draw("render_range", file(key), { start: framesToTime(from, fps), end: framesToTime(to, fps), minutes: 0 }, { signal, timeoutMs: PICTURE_TIMEOUT_MS, onProgress: () => {} }),
     };
   }
 
@@ -1357,7 +1357,8 @@ export class EngineClient implements TomadaClient {
     }
     const seconds = sequenceDuration(p.seq) / p.seq.fps;
     const started = this.now();
-    const args = { project: p.rel, output, revision, overwrite: false, ...(quality ? { quality } : {}) };
+    // The person started it and sees how far it is: it takes as long as it takes. The limit is for agents.
+    const args = { project: p.rel, output, revision, overwrite: false, minutes: 0, ...(quality ? { quality } : {}) };
     // A render can take a while; a timeout here doesn't stop the engine, so be generous.
     const timeout = Math.min(4 * 3600_000, Math.max(10 * 60_000, seconds * 30_000));
     const call = { timeoutMs: timeout, ...(onProgress ? { onProgress } : {}), ...(signal ? { signal } : {}) };
