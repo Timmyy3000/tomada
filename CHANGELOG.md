@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Your agent's undo leaves an edit you made yourself alone, unless you say so.
+
 ## 0.9.2 (27 December 2026)
 
 Ask your agent for a graph of a formula, and the curve draws itself. Say "undo that", and it can take back everything it did for your last request. And change the videos and colours of a 3D scene yourself.

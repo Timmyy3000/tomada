@@ -84,11 +84,14 @@ The edits of such calls are marked. Two edits are of one request only when the m
 |---|---|---|
 | with a mark | is of an earlier request with a mark, by the same author | all edits of that request |
 | within the same request | is of that request | that one edit: an agent takes back a step of its own |
-| any other | any | that one edit |
+| any other | by the same author | that one edit |
+| any other | it is not known by whom, or the caller gives no name | that one edit, and `notes` says so |
+| any other | by somebody else | nothing: see below. In Tomada's app, where a person presses Undo, that one edit |
 | with `from` | any | the edit `from` and all since |
 
 - `notes` in the reply names the author when what was taken back was somebody else's. It also lists what the same author did shortly before, with the call that takes that back too. And it says from when to when there is no video clip any more where there was one before the undo; that goes for `to` as well. A gap that was there already between the same two clips is not named, also when it lies at another time now.
 - `undone` lists the edits when there were several, the newest first.
+- **Somebody else's edit is the newest:** a call without `from` and `to` undoes nothing. The error names the edit and gives the calls to choose from: one takes back that edit. The other, when the caller has an edit in the film, takes back what the caller did last and everything since. The app is known by its name, `tomada-desktop`; its agents have longer ones.
 - **Somebody else's edit in between:** nothing is undone. The error names it and gives two calls: one takes back only what came after it, the other everything since the request began.
 - `edit_redo` makes all of it again at once, whoever calls it: `redone` lists the edits. **A client that keeps its own list of steps has to read it:** one call can add several revisions, and `revision` is the last.
 
@@ -100,7 +103,7 @@ New in contract 0.76.0.
 
 Undo and redo never remove a revision. Each adds one.
 
-- `edit_undo` finds the newest edit on the branch that has not been undone (or [several](#undoing-a-whole-request)) and commits its inverse operations as a revision of kind `undo`, which names the edit in `undoes`.
+- `edit_undo` finds the newest edit on the branch that has not been undone ([several](#undoing-a-whole-request), or none when somebody else made it) and commits its inverse operations as a revision of kind `undo`, which names the edit in `undoes`.
 - `edit_redo` walks back from the tip of the branch. The first undo it meets that no redo has answered is the one it takes back: it commits the undone edit's own operations again as a revision of kind `redo`, which names the undo in `redoes` and carries the edit's label. The state must hash to what the edit reached, or nothing is committed.
 - If that walk meets an edit before it meets such an undo, there is nothing to redo and the call fails with `nothing_to_redo`. So a new edit after an undo ends the chance to redo it, as in any editor. The undone edit is still in the history and can be branched from.
 - Several undos in a row are redone one call at a time, the last undone first, so edits come back in the order they were made. Those made by one call come back with one.
