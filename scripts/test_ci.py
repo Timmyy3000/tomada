@@ -85,6 +85,17 @@ class Plan(unittest.TestCase):
         self.assertEqual([f for f in code if reads.search((ROOT / f).read_text(encoding="utf-8"))], [])
 
 
+class Said(unittest.TestCase):
+    def test_the_question_names_the_last_release_without_versions(self):
+        """Tomada before the release that brought "Use as the main version" can't open a project after it. Here and not
+        with the app's tests, as those don't run when only the changelog changed."""
+        parts = re.split(r"^## ", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), flags=re.M)[1:]
+        brought = next(i for i, part in enumerate(parts) if "**Use as the main version** takes one over" in part)
+        last = parts[brought + 1].split()[0] + " and older can"
+        self.assertIn(f"Tomada {last}'t open", parts[brought], "CHANGELOG.md")
+        self.assertIn(f"Tomada {last}’t open", (ROOT / "desktop/src/app/VersionMenu.tsx").read_text(encoding="utf-8"), "VersionMenu.tsx")
+
+
 class Actions(unittest.TestCase):
     def test_every_action_is_pinned_to_a_commit(self):
         """A tag or a branch of somebody else's repository can be moved to other code; a commit can't."""

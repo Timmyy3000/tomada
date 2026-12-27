@@ -195,7 +195,7 @@ export function VersionMenu() {
             </>
           }
         >
-          <p className={styles.says}>The main version becomes like this one, and “{title}” stays as well. How the main version is now stays in its History, and one Undo brings it back. Tomada 0.9.3 and older can’t open the project after this.</p>
+          <p className={styles.says}>The main version becomes like this one, and “{title}” stays as well. How the main version is now stays in its History, and one Undo brings it back. Tomada 0.9.4 and older can’t open the project after this.</p>
         </DialogFrame>
       )}
     </>

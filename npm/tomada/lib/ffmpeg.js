@@ -76,7 +76,7 @@ export const folder = () => join(home(), LINUX_HERE ? "ffmpeg-9.0.2-btbn" : "ffm
 export const pair = (dir) => ({ ffmpeg: join(dir, exe("ffmpeg")), ffprobe: join(dir, exe("ffprobe")) });
 /** The programs of a download, there or not yet. */
 export const downloaded = () => pair(LINUX_HERE ? join(folder(), "bin") : folder());
-/** The build that 0.9.3 and older downloaded for Linux. Who has it goes on using it. */
+/** The build that 0.9.4 and older downloaded for Linux. Who has it goes on using it. */
 const before = () => (LINUX_HERE ? [pair(join(home(), "ffmpeg-9.0.2"))] : []);
 
 /** Whether these two programs run and can do what Tomada needs. What they lack, or null. */
