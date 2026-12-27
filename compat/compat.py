@@ -1,4 +1,4 @@
-"""compat.py <folder of the new programs> <folder of the public 0.9.0> <work folder>: which new things make a film the older Tomada refuses, and that it leaves such a film as it was."""
+"""compat.py <folder of the new programs> <folder of the public 0.9.1> <work folder>: which new things make a film the older Tomada refuses, and that it leaves such a film as it was."""
 import hashlib, json, os, subprocess, sys
 
 NEW, OLD, WORK = (os.path.abspath(p) for p in sys.argv[1:4])
@@ -109,6 +109,20 @@ def screen(e, f):
     e.edit(f, {"op": "set_scene", "layer": "ad", "scene": {"parts": {"screen": {"shape": "box", "size": [1.6, 0.9, 0.05], "glow": 1, "video": {"media": take}}}}}, {"op": "set_layer", "layer": "ad", "start": 0, "duration": 5})
 
 
+def asked(e, f):
+    """Two edits for one request, taken back together from the next one."""
+    def call(request, tool, **a):
+        r = e.rpc("tools/call", {"name": tool, "arguments": dict(a, project=f), "_meta": {"tomada/request": request}})["result"]
+        if r.get("isError"):
+            raise RuntimeError(f"{tool}: {r['content'][0]['text'][:500]}")
+        return r.get("structuredContent") or json.loads(r["content"][0]["text"])
+    head = lambda: e.call("project_status", f)["head_revision"]
+    call("chat-1", "edit_apply", expected_revision=head(), ops=[LABEL])
+    call("chat-1", "edit_apply", expected_revision=head(), ops=[dict(LABEL, id="two", y=250)])
+    undone = call("chat-2", "edit_undo", expected_revision=head())
+    print("   undone together:", json.dumps(undone.get("undone"))[:300])
+
+
 # name: what is done to a film that has the clip `one`. What is expected of the older Tomada: False, it refuses.
 CASES = {
     "nothing new": (True, lambda e, f: e.edit(f, LABEL)),
@@ -129,13 +143,17 @@ CASES = {
     "grade on a clip": (True, lambda e, f: e.edit(f, {"op": "add_effect", "clip": "one", "effect": "grade", "id": "look", "params": {"shadows": "#5f7f90"}})),
     "replace_media": (True, replaced),
     # Since 0.9.0.
-    "a made sound": (False, lambda e, f: e.edit(f, {"op": "set_sound", "id": "hit", "sound": "impact", "track": 2, "start": 3})),
+    "a made sound": (True, lambda e, f: e.edit(f, {"op": "set_sound", "id": "hit", "sound": "impact", "track": 2, "start": 3})),
     "a 3D model as it is": (True, model),
-    "a colour for one material": (False, lambda e, f: model(e, f, materials={"Left": {"color": "#1d4ed8"}})),
-    "a video in a 3D scene": (False, screen),
+    "a colour for one material": (True, lambda e, f: model(e, f, materials={"Left": {"color": "#1d4ed8"}})),
+    "a video in a 3D scene": (True, screen),
     "sparks on a floor": (True, lambda e, f: e.edit(f, {"op": "add_vector", "id": "burst", "effect": "sparks", "start": 1, "duration": 2, "params": {"ground": 0.8}})),
     "green screen with a shade": (True, lambda e, f: e.edit(f, {"op": "add_effect", "clip": "one", "effect": "green_screen", "id": "key", "params": {"shade": 0.5}})),
-    "a sound through a phone": (False, lambda e, f: e.edit(f, {"op": "add_effect", "clip": "one-sound", "effect": "phone", "id": "far"})),
+    "a sound through a phone": (True, lambda e, f: e.edit(f, {"op": "add_effect", "clip": "one-sound", "effect": "phone", "id": "far"})),
+    # Since 0.9.1.
+    "a graph": (False, lambda e, f: e.edit(f, {"op": "set_plot", "group": "wave", "y": "sin(x)", "x": [0, "2*pi"], "start": 1, "draw": 3})),
+    "a graph with another formula": (False, lambda e, f: (e.edit(f, {"op": "set_plot", "group": "wave", "y": "sin(x)", "start": 1}), e.edit(f, {"op": "set_plot", "group": "wave", "y": "sqrt(x)"}))),
+    "a whole request undone": (True, asked),
 }
 new, old = Engine(NEW, "new"), Engine(OLD, "old")
 print("NEW contract", new.contract, "- OLD contract", old.contract)
