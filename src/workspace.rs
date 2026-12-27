@@ -960,6 +960,72 @@ struct Heard {
     silent_tracks: Vec<u32>,
 }
 
+/// The size of an export, which `scale` makes a draft: even in both directions, as every format takes it.
+fn drafted(canvas: Canvas, scale: Option<f64>) -> (u32, u32) {
+    let part = |side: u32| scale.map_or(side, |s| ((side as f64 * s / 2.0).round() as u32 * 2).max(2));
+    (part(canvas.width), part(canvas.height))
+}
+
+/// A frame as an encoder takes it. One that was made smaller comes from the card with a fourth byte.
+fn packed(pixels: &Arc<Vec<u8>>, smaller: bool) -> Arc<Vec<u8>> {
+    if smaller { Arc::new(pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect()) } else { pixels.clone() }
+}
+
+type Hand = std::sync::mpsc::SyncSender<Arc<Vec<u8>>>;
+
+/// Frames are hashed and given to the encoder on a thread of their own, a few behind the one being drawn.
+struct Handing {
+    hand: Hand,
+    thread: std::thread::JoinHandle<Result<Handed>>,
+}
+
+struct Handed {
+    encoder: Encoder,
+    all: Sha256,
+    each: Option<Vec<String>>,
+    /// How many there were after the first, which waits for the encoder to begin, and the seconds they took.
+    after: (usize, f64),
+}
+
+impl Handing {
+    fn new(encoder: Encoder, frame_hashes: bool) -> Result<Handing> {
+        let (hand, take) = std::sync::mpsc::sync_channel::<Arc<Vec<u8>>>(FRAMES_AHEAD);
+        let thread = crate::memory::thread(move || -> Result<Handed> {
+            let mut to = Handed { encoder, all: Sha256::new(), each: frame_hashes.then(Vec::new), after: (0, 0.0) };
+            for (i, rgb) in take.into_iter().enumerate() {
+                let begun = Instant::now();
+                let clock = timing::start();
+                to.all.update(&rgb[..]);
+                if let Some(each) = to.each.as_mut() {
+                    each.push(sha256_hex(&rgb));
+                }
+                let clock = timing::add("beside: hash the frame", clock);
+                to.encoder.frame(&rgb)?;
+                timing::add("beside: write to the encoder", clock);
+                if i > 0 {
+                    to.after = (i, to.after.1 + begun.elapsed().as_secs_f64());
+                }
+            }
+            Ok(to)
+        })?;
+        Ok(Handing { hand, thread })
+    }
+
+    /// Once every frame is taken.
+    fn end(self) -> Result<Handed> {
+        drop(self.hand);
+        self.thread.join().unwrap_or_else(|_| Err(Error::new(Code::Render, "handing frames to the encoder failed")))
+    }
+
+    /// The seconds a frame takes the encoder, to the end of the file: it holds some back until then.
+    fn pace(self) -> Result<f64> {
+        let Handed { encoder, after: (count, seconds), .. } = self.end()?;
+        let begun = Instant::now();
+        encoder.finish()?;
+        Ok((seconds + begun.elapsed().as_secs_f64()) / count.max(1) as f64)
+    }
+}
+
 /// The sound of a render as it is written: what a `.wav` holds, or bare samples.
 struct SoundFile {
     file: std::io::BufWriter<std::fs::File>,
@@ -4355,8 +4421,9 @@ impl Workspace {
                     }
                 }
                 let scenes = now.iter().filter(|(i, it)| before.get(*i) != Some(*it)).count();
+                let filmed = now.values().any(|(_, films)| films.iter().any(Option::is_some));
                 before = now;
-                plan.push(forecast::Due { drawn: !(expected[offset] || direct[offset] || again), like: (stack.iter().map(|(clip, _)| *clip).collect(), layers), scenes });
+                plan.push(forecast::Due { drawn: !(expected[offset] || direct[offset] || again), like: (stack.iter().map(|(clip, _)| *clip).collect(), layers), scenes, filmed });
             }
             return Ok((stacks, false));
         }
@@ -6471,23 +6538,21 @@ impl Workspace {
         if end_frame - first_frame > MAX_RANGE_FRAMES {
             return Err(Error::new(Code::InvalidRequest, format!("a render is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
         }
-        // Even in both directions, as every format takes it.
-        let part = |side: u32| scale.map_or(side, |s| ((side as f64 * s / 2.0).round() as u32 * 2).max(2));
-        let (width, height) = (part(state.canvas.width), part(state.canvas.height));
+        let (width, height) = drafted(state.canvas, scale);
         if format != Format::Mkv && (width % 2 == 1 || height % 2 == 1) {
             return Err(Error::new(Code::InvalidRequest, "an .mp4 needs even canvas dimensions; render to .mkv instead"));
         }
         let (first_sample, end_sample) = (timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?);
         Self::programme(&state, options)?;
         let begun = Instant::now();
-        // Before anything is begun, and before anybody waits.
+        let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(&conn, project)?)?;
+        // Before anybody waits.
         let (estimated, long) = match options.minutes.filter(|m| *m > 0) {
-            Some(minutes) => self.agreed(minutes, &conn, &state, &library, (first_frame, end_frame), clean, scale)?,
+            Some(minutes) => self.agreed(minutes, &conn, &state, &library, (first_frame, end_frame), clean, scale, &forecast::Made { pending: &pending, format, samples: (first_sample, end_sample) })?,
             None => (false, None),
         };
         // One that already said it takes longer was not too low.
         let too_low = estimated && long.is_none();
-        let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(&conn, project)?)?;
         // A render with picture decodes its sound each time; only render_audio and audio_measure keep decoded sound.
         self.job.stage(0.0, 0.05);
         let mut sound = SoundFile::new(pending.side(), (end_sample - first_sample) as usize, None)?;
@@ -6497,38 +6562,17 @@ impl Workspace {
         let (audio_sha256, ..) = sound.finish()?;
 
         let encoder = Encoder::start(pending.tmp(), format, width, height, tl.frame_rate, pending.side(), tl.audio_rate)?;
-        // Frames are hashed and given to the encoder on a thread of their own, a few behind the one being drawn.
-        let (hand, take) = std::sync::mpsc::sync_channel::<Arc<Vec<u8>>>(FRAMES_AHEAD);
-        let handing = crate::memory::thread(move || -> Result<(Encoder, Sha256, Option<Vec<String>>)> {
-            let (mut encoder, mut all, mut each) = (encoder, Sha256::new(), frame_hashes.then(Vec::new));
-            for rgb in take {
-                let clock = timing::start();
-                all.update(&rgb[..]);
-                if let Some(each) = each.as_mut() {
-                    each.push(sha256_hex(&rgb));
-                }
-                let clock = timing::add("beside: hash the frame", clock);
-                encoder.frame(&rgb)?;
-                timing::add("beside: write to the encoder", clock);
-            }
-            Ok((encoder, all, each))
-        })?;
+        let handing = Handing::new(encoder, frame_hashes)?;
         self.job.stage(0.05, 0.97);
         // A draft is made smaller on the card, as for a viewer, and neither reads nor fills the cache.
         (self.view, self.coarse) = (scale.map(|_| (width, height)), scale.map(Coarse::Draft));
         let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean || scale.is_some(), |_, pixels| {
-            let rgb = match scale {
-                None => pixels.clone(),
-                Some(_) => Arc::new(pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect()),
-            };
-            hand.send(rgb).map_err(|_| Error::new(Code::Render, "the encoder stopped taking frames"))
+            handing.hand.send(packed(pixels, scale.is_some())).map_err(|_| Error::new(Code::Render, "the encoder stopped taking frames"))
         });
         (self.view, self.coarse) = (None, None);
-        // The thread ends once it has taken every frame. A render that failed or was cancelled ends here, and its encoder with it.
-        drop(hand);
-        let handed = handing.join().unwrap_or_else(|_| Err(Error::new(Code::Render, "handing frames to the encoder failed")));
-        // An encoder that failed first is why no more frames could be handed over.
-        let (encoder, all, each) = handed?;
+        // An encoder that failed first is why no more frames could be handed over. A render that failed or was
+        // cancelled ends here, and its encoder with it.
+        let Handed { encoder, all, each, .. } = handing.end()?;
         let pass = pass?;
         self.job.stage(0.97, 1.0);
         self.job.progress(0.0, "finishing the file");
