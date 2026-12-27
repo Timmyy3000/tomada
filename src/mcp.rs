@@ -33,7 +33,7 @@ EFFECTS: add_effect on a clip, layer or group: blur, colour_adjust (exposure, te
 SOUND: all tracks are summed. set_clip_gain is for a whole clip, set_gain for part of one, such as a word, set_fade for its ends, and keys of property gain, in dB, for a level that moves. For music under a voice, give the voice's track a role with set_track, then set_duck on the music's track. \
 At the end, audio_measure gives loudness, and render_range or render_audio with loudness_target (-14 for the web) and limiter sets it.\n\
 CAPTIONS: captions_make from speech, or add_cue; set_caption_style sets font, colour, outline.\n\
-VERSIONS: edit_undo (from: all edits of one request; to: back to a step of history_list) and edit_redo. What the person asks to change goes into the film they see, main; branch_create is only for a variant they ask for: nothing merges it back.\n\
+VERSIONS: edit_undo (from: all edits of one request; to: back to a step of history_list) and edit_redo. Edit the version the person sees: main or the branch in app_session. branch_create only if they ask for a variant; branch_to_main makes it main.\n\
 CHANGES: what waits for a word is tied to it whole, or half stays behind: set_moment, then every start and key, of its end and group too, as {\"moment\":id,\"offset\":s}. After a change of timing, compare the pauses around it with the old ones: only what was asked may differ, and no line may come before its picture. \
 A thing can be in several places (layers, clips, 3D scenes, effects): change all, and see a frame of each before saying it is done.";
 
@@ -256,12 +256,13 @@ const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(100
 const EARLY_CANCELS: usize = 1024;
 
 /// What a watch found, as the notification a client receives:
-/// `notifications/tomada/revision`, `notifications/tomada/media` or
-/// `notifications/tomada/watch_ended`, with the notice as `params`.
+/// `notifications/tomada/revision`, `notifications/tomada/media`,
+/// `notifications/tomada/branches` or `notifications/tomada/watch_ended`, with the notice as `params`.
 pub fn notification(event: &WatchEvent) -> Value {
     let (method, params) = match event {
         WatchEvent::Revision(n) => ("notifications/tomada/revision", json!(n)),
         WatchEvent::Media(n) => ("notifications/tomada/media", json!(n)),
+        WatchEvent::Branch(n) => ("notifications/tomada/branches", json!(n)),
         WatchEvent::Ended(n) => ("notifications/tomada/watch_ended", json!(n)),
     };
     json!({ "jsonrpc": "2.0", "method": method, "params": params })

@@ -129,15 +129,31 @@ fn names_another(journal: &Path) -> std::io::Result<bool> {
     Ok(end[8..] == [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7] && end[..4] != [0; 4])
 }
 
+/// A project holds tables and their indexes. No Tomada has written a view, a
+/// trigger or a virtual table: one of those runs what the file says when a
+/// table of that name is read or written, and may never come to an end. Told by
+/// the words SQLite itself begins every table and index with, so that a row of
+/// the schema that says it is a table and holds something else is refused too.
+fn only_tables(conn: &Connection) -> Result<()> {
+    let other = "SELECT 1 FROM main.sqlite_master WHERE (CASE type WHEN 'table' THEN sql LIKE 'CREATE TABLE %'
+        WHEN 'index' THEN sql IS NULL OR sql LIKE 'CREATE INDEX %' OR sql LIKE 'CREATE UNIQUE INDEX %' END) IS NOT TRUE LIMIT 1";
+    match conn.query_row(other, [], |_| Ok(())).optional().map_err(db)? {
+        None => Ok(()),
+        Some(()) => Err(corrupt("this project file holds a view, a trigger or a virtual table, which no Tomada writes. It is damaged, or somebody changed it: it is not opened")),
+    }
+}
+
 pub fn open(path: &Path) -> Result<Connection> {
     beside(path)?;
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(|e| Error::new(Code::NotFound, format!("cannot open project: {e}")))?;
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db)?;
+    let plain = only_tables(&conn);
     let pragma = |name: &str| conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0));
     match (pragma("application_id"), pragma("user_version")) {
-        (Ok(APPLICATION_ID), Ok(FORMAT)) => Ok(conn),
+        (Ok(APPLICATION_ID), Ok(FORMAT)) => plain.map(|()| conn),
         (Ok(APPLICATION_ID), Ok(1)) => {
+            plain?;
             // An M0 project: one line of history becomes the branch `main`.
             conn.execute_batch(&format!("BEGIN IMMEDIATE; {FORMAT_2} COMMIT;")).map_err(db)?;
             Ok(conn)
@@ -162,7 +178,20 @@ pub fn tip(conn: &Connection, branch: &str) -> Result<i64> {
     })
 }
 
-fn branch_tips(conn: &Connection) -> Result<Vec<(String, i64, i64)>> {
+/// The revision a read of `branch` is of: the one given, which must be in the
+/// history of the branch, or its tip.
+pub fn on_branch(conn: &Connection, branch: &str, revision: Option<i64>) -> Result<i64> {
+    let tip = tip(conn, branch)?;
+    let Some(revision) = revision else { return Ok(tip) };
+    // A union takes each row once, so a damaged file does not send this round in circles.
+    let line = "WITH RECURSIVE line (id) AS (SELECT ?1 UNION SELECT parent FROM revisions JOIN line USING (id) WHERE parent IS NOT NULL) SELECT 1 FROM line WHERE id = ?2";
+    match conn.query_row(line, [tip, revision], |_| Ok(())).optional().map_err(db)? {
+        Some(()) => Ok(revision),
+        None => Err(Error::new(Code::InvalidRequest, format!("revision {revision} is not in the history of branch {branch:?}, whose tip is {tip}. Leave out revision for the tip, or branch for a revision of any branch"))),
+    }
+}
+
+pub(crate) fn branch_tips(conn: &Connection) -> Result<Vec<(String, i64, i64)>> {
     let mut q = conn.prepare("SELECT name, tip, origin FROM branches ORDER BY name != 'main', name").map_err(db)?;
     let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(db)?;
     rows.collect::<rusqlite::Result<_>>().map_err(db)
@@ -254,6 +283,81 @@ pub fn branches(conn: &Connection) -> Result<Vec<Branch>> {
     branches_from(conn, &steps_of(conn)?)
 }
 
+/// Most characters a title has.
+pub const MAX_TITLE: usize = 60;
+
+/// A title as it is kept and shown, if it can be: a few characters of any
+/// script, all of which can be seen or join those that can. A title may come
+/// from somebody else's file: one that turns the direction of the text around
+/// it, or hides something in it, is none.
+fn as_title(title: &str) -> Option<&str> {
+    let title = title.trim();
+    let unseen = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{e000}'..='\u{f8ff}' | '\u{fdd0}'..='\u{fdef}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{ffff}' | '\u{e0000}'..)
+            || c as u32 & 0xfffe == 0xfffe
+    };
+    // These two and what picks a form of a letter only do something to others.
+    let joins = |c: char| matches!(c, '\u{200c}' | '\u{200d}' | '\u{180b}'..='\u{180f}' | '\u{fe00}'..='\u{fe0f}');
+    // Bytes first: a file can hold one of any length.
+    (title.len() <= MAX_TITLE * 4 && title.chars().count() <= MAX_TITLE && !title.chars().any(unseen) && !title.chars().all(|c| joins(c) || c.is_whitespace())).then_some(title)
+}
+
+fn asked_title(title: &str) -> Result<&str> {
+    as_title(title).ok_or_else(|| Error::new(Code::InvalidRequest, format!("a title is 1 to {MAX_TITLE} characters on one line, of any script, and none that cannot be seen")))
+}
+
+/// What the optional table `branch_notes` says of a branch: its title, and when
+/// and by whom it was made. It is a table of its own, as an older engine writes
+/// `branches` with three columns, and it passes this one by. Like the marks of
+/// requests it may come from somebody else: what is not as it is written here
+/// is not there.
+pub(crate) fn branch_note(conn: &Connection, name: &str) -> (Option<String>, Option<Created>) {
+    let read = || -> rusqlite::Result<(Option<String>, Option<Created>)> {
+        let mut q = conn.prepare_cached("SELECT title, at, author FROM branch_notes WHERE name = ?1")?;
+        let mut rows = q.query([name])?;
+        let Some(r) = rows.next()? else { return Ok(Default::default()) };
+        let text = |i: usize| -> rusqlite::Result<Option<&str>> {
+            Ok(match r.get_ref(i)? {
+                rusqlite::types::ValueRef::Text(t) if t.len() <= MAX_TITLE.max(MAX_AUTHOR) * 4 => std::str::from_utf8(t).ok(),
+                _ => None,
+            })
+        };
+        let title = text(0)?.and_then(as_title).map(str::to_string);
+        let at = if let rusqlite::types::ValueRef::Integer(at) = r.get_ref(1)? { crate::history::moment(at) } else { None };
+        let author = text(2)?.and_then(|a| as_kept(Some(a))).filter(|a| !a.chars().any(char::is_control)).map(str::to_string);
+        Ok((title, at.map(|at| Created { at, author })))
+    };
+    read().unwrap_or_default()
+}
+
+/// What the newest step of a branch was, whose tip it is.
+pub(crate) fn changed(conn: &Connection, tip: i64) -> Option<Changed> {
+    // An undo is spoken of as the edit it took back.
+    let row = "SELECT kind, CASE kind WHEN 'undo' THEN (SELECT label FROM revisions WHERE id = r.undoes) ELSE label END FROM revisions r WHERE id = ?1";
+    let (kind, label): (String, Option<String>) = conn.query_row(row, [tip], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+    let at = noted(conn, tip, tip).remove(&tip).and_then(|n| n.0).and_then(crate::history::moment);
+    Some(Changed { kind: kind_named(tip, &kind, conn).ok()?, at, author: author(conn, tip), label })
+}
+
+const BRANCH_NOTES: &str = "CREATE TABLE IF NOT EXISTS branch_notes (name TEXT PRIMARY KEY, title TEXT, at INTEGER, author TEXT)";
+
+/// Give a branch another title, or none. It is no edit: the history, every
+/// hash and the branch's `name` stay.
+pub fn branch_title(conn: &mut Connection, name: &str, title: Option<&str>) -> Result<Branch> {
+    let title = title.map(asked_title).transpose()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+    tip(&tx, name)?;
+    if branch_note(&tx, name).0.as_deref() != title {
+        tx.execute_batch(BRANCH_NOTES).map_err(db)?;
+        tx.execute("INSERT INTO branch_notes (name, title) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET title = excluded.title", params![name, title]).map_err(db)?;
+    }
+    let branch = branches(&tx)?.into_iter().find(|b| b.name == name).ok_or_else(|| corrupt("branch vanished"))?;
+    tx.commit().map_err(db)?;
+    Ok(branch)
+}
+
 fn branches_from(conn: &Connection, all: &[Step]) -> Result<Vec<Branch>> {
     let mut out = Vec::new();
     for (name, tip, origin) in branch_tips(conn)? {
@@ -263,7 +367,9 @@ fn branches_from(conn: &Connection, all: &[Step]) -> Result<Vec<Branch>> {
         let state_hash: String = conn.query_row("SELECT state_hash FROM revisions WHERE id = ?1", [tip], |r| r.get(0)).map_err(db)?;
         let (undo, redo) = (to_undo(all, tip), to_redo(all, tip));
         let label = |id: Option<i64>| id.and_then(|id| all[id as usize].label.clone());
-        out.push(Branch { name, tip, origin, state_hash, can_undo: undo.is_some(), can_redo: redo.is_some(), undo_label: label(undo), redo_label: label(redo.map(|(_, edit)| edit)) });
+        let (title, created) = branch_note(conn, &name);
+        let changed = changed(conn, tip);
+        out.push(Branch { name, title, changed, created, tip, origin, state_hash, can_undo: undo.is_some(), can_redo: redo.is_some(), undo_label: label(undo), redo_label: label(redo.map(|(_, edit)| edit)) });
     }
     Ok(out)
 }
@@ -306,11 +412,19 @@ fn sign(tx: &Connection) -> Result<()> {
     Ok(())
 }
 
+const BRANCH_NAME: &str = "a branch name is 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'";
+
+pub(crate) fn is_branch_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// Name an existing revision as the start of a new line of edits. Repeating
-/// the same call is a no-op, even after the branch has moved on.
-pub fn branch_create(conn: &mut Connection, name: &str, revision: i64) -> Result<Branch> {
-    if name.is_empty() || name.len() > 64 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-        return Err(Error::new(Code::InvalidRequest, "a branch name is 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
+/// the same call is a no-op, even after the branch has moved on or has got
+/// another title.
+pub fn branch_create(conn: &mut Connection, name: &str, revision: i64, title: Option<&str>, author: Option<&str>) -> Result<Branch> {
+    let title = title.map(asked_title).transpose()?;
+    if !is_branch_name(name) {
+        return Err(Error::new(Code::InvalidRequest, BRANCH_NAME));
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
     let known: Option<i64> = tx.query_row("SELECT origin FROM branches WHERE name = ?1", [name], |r| r.get(0)).optional().map_err(db)?;
@@ -323,6 +437,12 @@ pub fn branch_create(conn: &mut Connection, name: &str, revision: i64) -> Result
                 return Err(Error::new(Code::NotFound, format!("no revision {revision} to branch from")));
             }
             tx.execute("INSERT INTO branches VALUES (?1, ?2, ?2)", params![name, revision]).map_err(db)?;
+            tx.execute_batch(BRANCH_NOTES).map_err(db)?;
+            let note = tx.execute("INSERT OR REPLACE INTO branch_notes (name, title, at, author) VALUES (?1, ?2, ?3, ?4)", params![name, title, crate::history::now(), as_kept(author)]);
+            // Without a title a table of that name in some other shape is no reason to make no branch.
+            if title.is_some() {
+                note.map_err(db)?;
+            }
         }
     }
     let branch = branches(&tx)?.into_iter().find(|b| b.name == name).ok_or_else(|| corrupt("branch vanished"))?;
@@ -582,6 +702,11 @@ fn goes_back_to(ops: &[Op]) -> Option<i64> {
     ops.iter().find_map(|op| if let Op::RestoreState { revision, .. } = op { Some(*revision) } else { None })
 }
 
+/// The branch it takes that from, when it is not on the step's own line.
+fn from_branch(ops: &[Op]) -> Option<&str> {
+    ops.iter().find_map(|op| if let Op::RestoreState { branch, .. } = op { branch.as_deref() } else { None })
+}
+
 /// Most steps one page has.
 pub const HISTORY_PAGE: u32 = 500;
 
@@ -624,6 +749,7 @@ pub fn history_page(conn: &Connection, branch: &str, before: Option<i64>, limit:
             undoes: rev.undoes,
             redoes: rev.redoes,
             restores: goes_back_to(&rev.ops).filter(|_| rev.kind != RevisionKind::Undo),
+            branch: from_branch(&rev.ops).filter(|_| rev.kind != RevisionKind::Undo).map(str::to_string),
             batch_id: rev.batch_id.clone(),
             did: crate::history::did(&of.ops, &undoing(&tx, of.revision)),
             label,
@@ -643,10 +769,40 @@ pub fn history_page(conn: &Connection, branch: &str, before: Option<i64>, limit:
 /// in [`commit`], and like there it is kept with the revision. When all is
 /// like that already nothing is stored, and the revision is the one there was.
 pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batch_id: Option<&str>, by: By) -> Result<Restored> {
+    make_as(conn, branch, expected, Like::Revision(to), batch_id, by)
+}
+
+/// Make everything on `main` as it is at the tip of the branch `name`, as one
+/// new edit of `main`, in the way of [`restore`]. That branch stays as it is,
+/// and so does the history of `main`: one undo takes this back.
+pub fn branch_to_main(conn: &mut Connection, name: &str, expected: i64, batch_id: Option<&str>, by: By) -> Result<Restored> {
+    if name == MAIN {
+        return Err(Error::new(Code::InvalidRequest, "main is the main version already: name another branch"));
+    }
+    if !is_branch_name(name) {
+        return Err(Error::new(Code::InvalidRequest, format!("{BRANCH_NAME}; this one cannot be named in a step")));
+    }
+    make_as(conn, MAIN, expected, Like::Branch(name), batch_id, by)
+}
+
+/// What a step makes everything like.
+#[derive(Clone, Copy)]
+enum Like<'a> {
+    /// This one, behind it on its own line.
+    Revision(i64),
+    /// The tip of this branch.
+    Branch(&'a str),
+}
+
+fn make_as(conn: &mut Connection, branch: &str, expected: i64, like: Like, batch_id: Option<&str>, by: By) -> Result<Restored> {
     if batch_id.is_some_and(|b| b.is_empty() || b.len() > 200) {
         return Err(Error::new(Code::InvalidRequest, "batch_id is limited to 1..200 bytes"));
     }
-    let request_hash = sha256_hex(&serde_json::to_vec(&("restore", branch, expected, to)).unwrap());
+    let request = match like {
+        Like::Revision(to) => serde_json::to_vec(&("restore", branch, expected, to)),
+        Like::Branch(name) => serde_json::to_vec(&("branch_to_main", name, expected)),
+    };
+    let request_hash = sha256_hex(&request.unwrap());
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
     if let Some(batch_id) = batch_id {
         let prior: Option<(i64, Option<String>, String)> =
@@ -657,6 +813,11 @@ pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batc
             }
             let changes = noted(&tx, revision, revision).remove(&revision).and_then(|n| n.1);
             let notes = kept_notes(&tx, revision).unwrap_or_default();
+            // The branch may have moved on since: what was taken then counts.
+            let to = match like {
+                Like::Revision(to) => to,
+                Like::Branch(_) => stored(&tx)?.0.get(revision as usize).and_then(|r| goes_back_to(&r.ops)).ok_or_else(|| corrupt(format!("revision {revision} does not say what it made everything like")))?,
+            };
             return Ok(Restored { revision, restored_revision: to, state_hash, changes, retried: true, notes });
         }
     }
@@ -666,16 +827,29 @@ pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batc
     }
     let base = rebuild(&tx, Some(head), true)?;
     let (all, marks) = stored(&tx)?;
-    if ancestry(&all, head).binary_search(&to).is_err() {
+    let (to, name) = match like {
+        Like::Revision(to) => (to, None),
+        Like::Branch(name) => (tip(&tx, name)?, Some(name)),
+    };
+    let behind = ancestry(&all, head).binary_search(&to).is_ok();
+    if !behind && name.is_none() {
         return Err(Error::new(Code::NotFound, format!("revision {to} is not in the history of branch {branch:?}; history_list with a limit lists what is. To go on from a revision of another branch, use branch_create")));
     }
     let then = rebuild_from(&tx, Some(to), true, &all, &marks)?;
     let (Some(there), Some(back)) = (crate::history::between(&base.state, &then.state), crate::history::between(&then.state, &base.state)) else {
-        let notes = vec![format!("everything is as it was at revision {to} already: nothing changed, and there is no new revision")];
+        let notes = vec![match name {
+            None => format!("everything is as it was at revision {to} already: nothing changed, and there is no new revision"),
+            Some(name) => format!("main is as branch {name:?} is already: nothing changed, and there is no new revision"),
+        }];
         return Ok(Restored { revision: head, restored_revision: to, state_hash: base.hash, changes: Some(Changes::default()), retried: false, notes });
     };
-    let ops = vec![Op::RestoreState { revision: to, patch: Box::new(there) }];
-    let inverse = vec![Op::RestoreState { revision: head, patch: Box::new(back) }];
+    // Named only where it must be: an engine before 0.82.0 reads the other kind.
+    let ops = vec![Op::RestoreState { revision: to, branch: name.filter(|_| !behind).map(str::to_string), patch: Box::new(there) }];
+    let inverse = vec![Op::RestoreState { revision: head, branch: None, patch: Box::new(back) }];
+    let label = match name {
+        None => format!("As it was at step {to}"),
+        Some(name) => format!("Main version from {}", branch_note(&tx, name).0.as_deref().unwrap_or(name)),
+    };
     // Both ways are tried before either is stored.
     let revision = next_revision(&tx)?;
     let (mut state, mut again) = (base.state.clone(), then.state.clone());
@@ -684,10 +858,13 @@ pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batc
     if state_hash(&state) != then.hash || state_hash(&again) != base.hash {
         return Err(Error::new(Code::Corrupt, format!("the way back to revision {to} does not lead there; nothing was changed")));
     }
+    // And held to what opening the project will hold them to.
+    restores(&ops, &then.hash, revision, Some(head), &all)?;
+    restores(&inverse, &base.hash, revision, Some(head), &all)?;
     let ops_json = serde_json::to_string(&ops).unwrap();
     tx.execute(
         "INSERT INTO revisions (id, parent, kind, batch_id, request_hash, label, ops, inverse, state_hash) VALUES (?1, ?2, 'edit', ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![revision, head, batch_id, request_hash, format!("As it was at step {to}"), ops_json, serde_json::to_string(&inverse).unwrap(), then.hash],
+        params![revision, head, batch_id, request_hash, label, ops_json, serde_json::to_string(&inverse).unwrap(), then.hash],
     )
     .map_err(db)?;
     advance(&tx, branch, head, revision)?;
@@ -832,11 +1009,17 @@ fn replay_failed(conn: &Connection, e: Error) -> Error {
 }
 
 /// Hold a revision that makes the state what it was at another to that: it
-/// does nothing else, the other lies behind it on its own line, and both
-/// committed the same state. What such a patch sets is checked by nothing else.
-fn restores<R: Borrow<Revision>>(ops: &[Op], hash: &str, parent: Option<i64>, all: &[R]) -> Result<()> {
+/// does nothing else, the other lies behind it on its own line, or is an
+/// earlier one when the step names the branch it is from, and both committed
+/// the same state. What such a patch sets is checked by nothing else. The line
+/// of another branch is not replayed for it; [`verify`] replays every one.
+fn restores<R: Borrow<Revision>>(ops: &[Op], hash: &str, revision: i64, parent: Option<i64>, all: &[R]) -> Result<()> {
     let Some(of) = goes_back_to(ops) else { return Ok(()) };
-    let behind = std::iter::successors(parent, |id| all.get(*id as usize)?.borrow().parent).any(|id| id == of);
+    let behind = match from_branch(ops) {
+        // Always an earlier one, as every parent is: nothing goes round in a circle.
+        Some(name) => is_branch_name(name) && name != MAIN && (0..revision).contains(&of),
+        None => std::iter::successors(parent, |id| all.get(*id as usize)?.borrow().parent).any(|id| id == of),
+    };
     if ops.len() == 1 && behind && all.get(of as usize).is_some_and(|r| r.borrow().state_hash == hash) {
         return Ok(());
     }
@@ -844,7 +1027,7 @@ fn restores<R: Borrow<Revision>>(ops: &[Op], hash: &str, parent: Option<i64>, al
 }
 
 fn step<R: Borrow<Revision>>(state: &mut State, rev: &Revision, all: &[R]) -> Result<()> {
-    restores(&rev.ops, &rev.state_hash, rev.parent, all)?;
+    restores(&rev.ops, &rev.state_hash, rev.revision, rev.parent, all)?;
     STEPS.with(|s| s.set(s.get() + 1));
     for (k, op) in rev.ops.iter().enumerate() {
         state::apply(state, op, rev.revision, k, None).map_err(|e| corrupt(format!("revision {} does not replay: {}", rev.revision, e.message)))?;
@@ -1823,7 +2006,7 @@ fn undo_one(tx: &Connection, branch: &str, head: i64, target: i64, author: Optio
         state::apply(&mut state, op, revision, i, None).map_err(|e| corrupt(format!("revision {target} cannot be undone: {}", e.message)))?;
     }
     let hash = state_hash(&state);
-    restores(&inverse, &hash, Some(head), &stored(tx)?.0)?;
+    restores(&inverse, &hash, revision, Some(head), &stored(tx)?.0)?;
     tx.execute(
         "INSERT INTO revisions (id, parent, kind, undoes, ops, inverse, state_hash) VALUES (?1, ?2, 'undo', ?3, ?4, ?5, ?6)",
         params![revision, head, target, inverse_json, original, hash],

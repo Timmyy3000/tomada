@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Keep several versions of a film side by side: the menu beside the project's name shows which one is open, makes a new one, switches and renames. Ask in the chat for "a new version" and it opens. Undo and History are each version's own, and **Use as the main version** takes one over without losing the other. Once you have used one as the main version, Tomada 0.9.3 and older can't open the project any more.
+- Your agent can look at another version of your film the way it looks at the film itself: see frames, measure the sound, read the timeline and export it.
+- Your agent is told which version you have open in the app, so a change you ask for goes into the one you see.
+- A damaged or hostile project file can't make Tomada hang when it is opened. Such a file is refused.
+
 ## 0.9.4 (27 December 2026)
 
 Exports of video are faster with a graphics card: on one computer, a 60-second film took 22 % less time at 1080p and 35 % less at 4K. And your agent can now make Blender shots on a Mac with Apple silicon.

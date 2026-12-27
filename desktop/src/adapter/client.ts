@@ -7,6 +7,7 @@ import type { EnginePicture } from "./engine/engineClient";
 import type { PreviewAudio, PreviewPin } from "./engine/previewAudio";
 import type { ProviderEvent } from "../../agent-host/events";
 import type { AgentConnection, AgentModel, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../domain/types";
+import type { FilmVersion, VersionNews } from "../domain/versions";
 
 export interface ImportResult {
   imported: MediaAsset[];
@@ -185,6 +186,16 @@ export interface TomadaClient {
    * (the engine can only delete the edge tracks). Optional: absent means `unsupported(op.type)` decides.
    */
   unsupportedEdit?(op: EditOp, seq: Sequence): string | null;
+
+  /** Every version of the project's film, main first, as last heard. A version's project has an id of its own (domain/versions.ts). */
+  versions?(projectId: Id): FilmVersion[];
+  /** `heard` for each version that is made, renamed or changed, by anyone, while the project is watched. */
+  watchVersions?(projectId: Id, heard: (news: VersionNews) => void): () => void;
+  /** A new version that begins as this one is shown: its id, to open. */
+  createVersion?(projectId: Id, title: string): Promise<Id>;
+  renameVersion?(projectId: Id, title: string): Promise<void>;
+  /** One step on this version that makes everything as in the version `name`. Null when both are alike. */
+  useVersion?(projectId: Id, name: string): Promise<EditResult | null>;
 
   /**
    * The project the app shows now (null on Home). The desktop app reports it, with the revision shown, in its

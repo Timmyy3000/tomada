@@ -2601,12 +2601,12 @@ impl Workspace {
             _ => path.clone(),
         };
         let branch = open.branch.clone().unwrap_or_else(|| "main".into());
-        let tip = self.open(&path).and_then(|conn| store::tip(&conn, &branch));
-        let (revision, note) = match tip {
-            Ok(revision) => (Some(revision), None),
-            Err(e) => (None, Some(e.message)),
+        let tip = self.open(&path).and_then(|conn| Ok((store::tip(&conn, &branch)?, store::branch_note(&conn, &branch).0)));
+        let (revision, title, note) = match tip {
+            Ok((revision, title)) => (Some(revision), title, None),
+            Err(e) => (None, None, Some(e.message)),
         };
-        OpenProject { path, project, branch: open.branch, shown_revision: open.revision, revision, note }
+        OpenProject { path, project, branch: open.branch, title, shown_revision: open.revision, revision, note }
     }
 
     fn open(&self, project: &str) -> Result<Connection> {
@@ -2642,16 +2642,18 @@ impl Workspace {
         Ok(status)
     }
 
-    fn status_summary(&mut self, project: &str, revision: Option<i64>) -> Result<serde_json::Value> {
+    fn status_summary(&mut self, project: &str, branch: Option<&str>, revision: Option<i64>) -> Result<serde_json::Value> {
         let conn = self.open(project)?;
         let read = store::HistoryRead::new(&conn)?;
+        let revision = branch.map(|b| store::on_branch(&read.tx, b, revision)).transpose()?.or(revision);
         let (revision, state, state_hash) = read.replay(revision)?;
         let branches = read.branches()?;
-        let head_revision = store::head(&read.tx)?;
+        let head_revision = store::tip(&read.tx, branch.unwrap_or(store::MAIN))?;
+        let asked = branch.and_then(|name| branches.iter().find(|b| b.name == name));
         let main = branches.iter().find(|b| b.name == store::MAIN).ok_or_else(|| Error::new(Code::Corrupt, "missing main branch"))?;
         let (assets, embedded_bytes, media) = read.library_counts()?;
         // Never send a partial state that a caller could mistake for a complete one.
-        Ok(serde_json::json!({
+        let mut out = serde_json::json!({
             "contract": CONTRACT_VERSION, "revision": revision, "state_hash": state_hash,
             "head_revision": head_revision, "name": state.name, "canvas": state.canvas,
             "main": { "can_undo": main.can_undo, "can_redo": main.can_redo },
@@ -2662,25 +2664,38 @@ impl Workspace {
                 "target_duration": t.target_duration, "clip_count": t.clips.len()
             })),
             "hint": "Call project_status with detail=full for state, branches, assets and media."
-        }))
+        });
+        if let Some(asked) = asked {
+            out["branch"] = serde_json::json!(asked);
+        }
+        Ok(out)
     }
 
     pub fn project_status(&mut self, project: &str, revision: Option<i64>) -> Result<ProjectStatus> {
+        self.project_status_on(project, None, revision)
+    }
+
+    /// The project as one of its branches has it: at its tip, or at a revision
+    /// in its history.
+    pub fn project_status_on(&mut self, project: &str, branch: Option<&str>, revision: Option<i64>) -> Result<ProjectStatus> {
         let conn = self.open(project)?;
         let read = store::HistoryRead::new(&conn)?;
         let conn = &read.tx;
+        let revision = branch.map(|b| store::on_branch(conn, b, revision)).transpose()?.or(revision);
         let (revision, state, state_hash) = read.replay(revision)?;
+        let branches = read.branches()?;
         let assets = store::assets(conn)?;
         let graphs = crate::plot::graphs(&state, |hash, most| store::svg_head(conn, hash, most));
         Ok(ProjectStatus {
             contract: CONTRACT_VERSION.into(),
             revision,
-            head_revision: store::head(conn)?,
+            head_revision: store::tip(conn, branch.unwrap_or(store::MAIN))?,
+            branch: branch.and_then(|name| branches.iter().find(|b| b.name == name).cloned()),
             state_hash,
             state,
             embedded_bytes: assets.iter().map(|a| a.bytes).sum(),
             assets,
-            branches: read.branches()?,
+            branches,
             notes: Vec::new(),
             graphs,
             media: {
@@ -3492,8 +3507,17 @@ impl Workspace {
     /// workspace included. The server sends what [`Workspace::poll_watches`]
     /// finds as notifications; an SDK caller calls it itself.
     pub fn project_watch(&mut self, project: &str, branch: Option<&str>) -> Result<Watching> {
+        self.watch(project, branch, false)
+    }
+
+    /// [`Workspace::project_watch`] that tells of every branch as well: see [`BranchNotice`].
+    pub fn project_watch_branches(&mut self, project: &str, branch: Option<&str>) -> Result<Watching> {
+        self.watch(project, branch, true)
+    }
+
+    fn watch(&mut self, project: &str, branch: Option<&str>, branches: bool) -> Result<Watching> {
         let path = self.root.existing(project, "toma")?;
-        self.watches.add(project, &path, branch.unwrap_or(store::MAIN), self.root.path())
+        self.watches.add(project, &path, branch.unwrap_or(store::MAIN), branches, self.root.path())
     }
 
     pub fn project_unwatch(&mut self, project: &str) -> Result<Unwatched> {
@@ -3564,7 +3588,38 @@ impl Workspace {
 
     /// Start a named version at any saved revision. Existing branches are untouched.
     pub fn branch_create(&mut self, project: &str, name: &str, revision: i64) -> Result<Branch> {
-        store::branch_create(&mut self.open(project)?, name, revision)
+        self.branch_create_titled(project, name, revision, None)
+    }
+
+    /// [`Workspace::branch_create`] with the title a person reads.
+    pub fn branch_create_titled(&mut self, project: &str, name: &str, revision: i64, title: Option<&str>) -> Result<Branch> {
+        let author = self.author.clone();
+        self.naming(project, name, |conn| store::branch_create(conn, name, revision, title, author.as_deref()))
+    }
+
+    /// Give a branch another title, or none. See [`store::branch_title`].
+    pub fn branch_title(&mut self, project: &str, name: &str, title: Option<&str>) -> Result<Branch> {
+        self.naming(project, name, |conn| store::branch_title(conn, name, title))
+    }
+
+    /// Make `main` as another branch is, as one new edit. See [`store::branch_to_main`].
+    pub fn branch_to_main(&mut self, project: &str, name: &str, expected_revision: i64, batch_id: Option<&str>) -> Result<Restored> {
+        let (author, request) = self.by();
+        self.committing(project, |conn| store::branch_to_main(conn, name, expected_revision, batch_id, store::By { author: author.as_deref(), request: request.as_deref() }), |r| r.revision)
+    }
+
+    fn naming(&mut self, project: &str, name: &str, write: impl FnOnce(&mut Connection) -> Result<Branch>) -> Result<Branch> {
+        let path = self.root.existing(project, "toma")?;
+        let mut conn = store::open(&path)?;
+        // As in `committing`: marked before any watch can see it.
+        let watches = self.watches.clone();
+        let mut list = watches.lock();
+        let branch = write(&mut conn)?;
+        if list.made(&path, name) {
+            drop(list);
+            watches.wake();
+        }
+        Ok(branch)
     }
 
     pub fn branch_list(&mut self, project: &str) -> Result<Vec<Branch>> {
@@ -5777,14 +5832,14 @@ impl Workspace {
         Ok((out, exact, fresh))
     }
 
-    /// The revision a render reads: the one given, or the tip of the branch
-    /// given, read once so the whole render comes from that one state
+    /// The revision a read of the film is of: the one given, which must be in
+    /// the history of the branch when that is given too, or the tip of the
+    /// branch, read once so the whole of a render comes from that one state
     /// however the branch moves meanwhile. Neither: main's tip.
     fn pinned(&mut self, project: &str, revision: Option<i64>, branch: Option<&str>) -> Result<Option<i64>> {
-        match (revision, branch) {
-            (Some(_), Some(_)) => Err(Error::new(Code::InvalidRequest, "give revision or branch, not both")),
-            (_, None) => Ok(revision),
-            (None, Some(branch)) => Ok(Some(store::tip(&self.open(project)?, branch)?)),
+        match branch {
+            None => Ok(revision),
+            Some(branch) => store::on_branch(&self.open(project)?, branch, revision).map(Some),
         }
     }
 
@@ -7457,10 +7512,89 @@ impl Workspace {
         Ok(seen)
     }
 
+    /// Which other version of the film the person has before them, in words,
+    /// when a call that reads or edits the film named none and so meant `main`.
+    /// Nothing when an app shows `main`, or none that is followed has it open.
+    fn elsewhere(&self, request: &Request) -> Option<String> {
+        let project = match request {
+            Request::ProjectStatus { project, revision: None, branch: None, .. }
+            | Request::RenderPng { project, revision: None, branch: None, .. }
+            | Request::RenderSheet { project, revision: None, branch: None, .. }
+            | Request::LayerInspect { project, revision: None, branch: None, .. }
+            | Request::TimelineInspect { project, revision: None, branch: None, .. }
+            | Request::RenderRange { project, revision: None, branch: None, .. }
+            | Request::RenderVerify { project, revision: None, branch: None, .. }
+            | Request::TimelineExport { project, revision: None, branch: None, .. }
+            | Request::CaptionsExport { project, revision: None, branch: None, .. }
+            | Request::RenderAudio { project, revision: None, branch: None, .. }
+            | Request::AudioMeasure { project, revision: None, branch: None, .. }
+            | Request::MatteMake { project, media: None, revision: None, branch: None, .. }
+            | Request::Transcribe { project, media: None, revision: None, branch: None, .. }
+            | Request::EffectTest { project, branch: None, clip: Some(_), .. }
+            | Request::EffectTest { project, branch: None, layer: Some(_), .. }
+            | Request::EditApply { project, branch: None, .. }
+            | Request::EditUndo { project, branch: None, .. }
+            | Request::EditRedo { project, branch: None, .. }
+            | Request::HistoryList { project, branch: None, .. }
+            | Request::CaptionsMake { project, branch: None, .. }
+            | Request::SpeechTighten { project, branch: None, .. } => project,
+            _ => return None,
+        };
+        let home = self.root.app()?;
+        let file = std::fs::canonicalize(self.root.existing(project, "toma").ok()?).ok()?;
+        let open = crate::session::sessions(home).into_iter().flat_map(|app| app.projects);
+        let mut shown: Vec<String> = open.filter(|o| std::fs::canonicalize(&o.path).is_ok_and(|p| p == file)).map(|o| o.branch.unwrap_or_else(|| store::MAIN.into())).collect();
+        if shown.iter().any(|b| b == store::MAIN) {
+            return None;
+        }
+        let name = shown.pop().filter(|name| store::is_branch_name(name))?;
+        let conn = store::open(&file).ok()?;
+        store::tip(&conn, &name).ok()?;
+        let called = store::branch_note(&conn, &name).0.map(|t| format!("titled {t:?}, ")).unwrap_or_default();
+        Some(format!("this was main, and the person has another version of the film open in the Tomada app: {called}branch {name:?}. If they mean what they see, give branch {name:?}"))
+    }
+
     /// Run any contract request. This is the single entry point the MCP service uses.
     pub fn execute(&mut self, request: Request) -> Result<serde_json::Value> {
+        let elsewhere = self.elsewhere(&request);
+        let answer = self.answer(request);
+        let Some(note) = elsewhere else { return answer };
+        match answer {
+            Ok(mut reply) => {
+                if let Some(o) = reply.as_object_mut() {
+                    if let Some(notes) = o.entry("notes").or_insert_with(|| serde_json::json!([])).as_array_mut() {
+                        notes.push(note.into());
+                    }
+                }
+                Ok(reply)
+            }
+            Err(mut e) => {
+                e.message = format!("{}. Note: {note}", e.message.trim_end_matches('.'));
+                Err(e)
+            }
+        }
+    }
+
+    fn answer(&mut self, request: Request) -> Result<serde_json::Value> {
         fn out<T: serde::Serialize>(v: T) -> Result<serde_json::Value> {
             Ok(serde_json::to_value(v).expect("results serialise"))
+        }
+        let mut request = request;
+        // What reads the film reads one revision of it: here a branch becomes that.
+        if let Request::MatteMake { project, revision, branch, .. }
+        | Request::Transcribe { project, revision, branch, .. }
+        | Request::RenderPng { project, revision, branch, .. }
+        | Request::RenderSheet { project, revision, branch, .. }
+        | Request::LayerInspect { project, revision, branch, .. }
+        | Request::TimelineInspect { project, revision, branch, .. }
+        | Request::RenderRange { project, revision, branch, .. }
+        | Request::RenderVerify { project, revision, branch, .. }
+        | Request::TimelineExport { project, revision, branch, .. }
+        | Request::CaptionsExport { project, revision, branch, .. }
+        | Request::RenderAudio { project, revision, branch, .. }
+        | Request::AudioMeasure { project, revision, branch, .. } = &mut request
+        {
+            *revision = self.pinned(project, *revision, branch.as_deref())?;
         }
         match request {
             Request::ProjectCreate { project, width, height, frame_rate, audio_rate } => match frame_rate {
@@ -7468,17 +7602,17 @@ impl Workspace {
                 None if audio_rate.is_some() => Err(Error::new(Code::InvalidRequest, "audio_rate needs frame_rate")),
                 None => out(self.project_create(&project, width, height)?),
             },
-            Request::ProjectStatus { project, revision, detail: Some(StatusDetail::Full) } => out(self.project_status(&project, revision)?),
-            Request::ProjectStatus { project, revision, detail: Some(StatusDetail::Start) } => self.status_to_start(&project, revision),
-            Request::ProjectStatus { project, revision, detail: None } => self.status_summary(&project, revision),
+            Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Full) } => out(self.project_status_on(&project, branch.as_deref(), revision)?),
+            Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Start) } => self.status_to_start(&project, branch.as_deref(), revision),
+            Request::ProjectStatus { project, revision, branch, detail: None } => self.status_summary(&project, branch.as_deref(), revision),
             Request::AssetImport { project, path, kind } => out(self.asset_import(&project, &path, kind)?),
             Request::MediaImport { project, path } => out(self.media_import(&project, &path)?),
             Request::MediaImportMany { project, paths } => out(self.media_import_many(&project, &paths)?),
             Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),
             Request::MediaPeaks { project, media, start_s, end_s, columns, format } => out(self.media_peaks(&project, &media, start_s, end_s, columns, format)?),
             Request::ShotMake { project, name, script, settings, seconds, quality, minutes, download } => out(self.shot_make(&project, &ShotOrder { name, script, settings, seconds, quality, minutes, download })?),
-            Request::MatteMake { project, clip, media, revision, start, end, person, points, download } => out(self.matte_make(&project, &MatteOrder { clip, media, revision, start, end, person, points, download })?),
-            Request::Transcribe { project, media, clip, revision, start, end, download } => out(self.transcribe(&project, &SpeechOrder { media, clip, revision, start, end, download })?),
+            Request::MatteMake { project, clip, media, revision, branch: _, start, end, person, points, download } => out(self.matte_make(&project, &MatteOrder { clip, media, revision, start, end, person, points, download })?),
+            Request::Transcribe { project, media, clip, revision, branch: _, start, end, download } => out(self.transcribe(&project, &SpeechOrder { media, clip, revision, start, end, download })?),
             Request::CaptionsMake { project, expected_revision, branch, clip, start, end, line, words, replace } => {
                 out(self.captions_make_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &CaptionOrder { clip, start, end, line, words, replace })?)
             }
@@ -7486,7 +7620,9 @@ impl Workspace {
                 out(self.speech_tighten_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &TightenOrder { clip, start, end, pause, fillers, words, keep, list })?)
             }
             Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
-            Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
+            Request::BranchCreate { project, name, revision, title } => out(self.branch_create_titled(&project, &name, revision, title.as_deref())?),
+            Request::BranchTitle { project, name, title } => out(self.branch_title(&project, &name, title.as_deref())?),
+            Request::BranchToMain { project, name, expected_revision, batch_id } => out(self.branch_to_main(&project, &name, expected_revision, batch_id.as_deref())?),
             Request::EditApply { project, expected_revision, ops, ops_file, batch_id, label, branch } => {
                 let ops = match ops_file {
                     Some(_) if !ops.is_empty() => return Err(Error::new(Code::InvalidRequest, "give ops or ops_file, not both")),
@@ -7513,13 +7649,12 @@ impl Workspace {
             Request::EditRedo { project, expected_revision, branch } => out(self.edit_redo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
             Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
             Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
-            Request::TimelineInspect { project, revision, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
-            Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, scale, minutes } => {
-                let revision = self.pinned(&project, revision, branch.as_deref())?;
+            Request::TimelineInspect { project, revision, branch: _, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
+            Request::RenderRange { project, output, revision, branch: _, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, scale, minutes } => {
                 out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, scale, minutes: Some(minutes.unwrap_or(forecast::MINUTES)), ..MixOptions::default() })?)
             }
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
-            Request::RenderVerify { project, revision, start, end } => out(self.render_verify(&project, revision, start, end)?),
+            Request::RenderVerify { project, revision, branch: _, start, end } => out(self.render_verify(&project, revision, start, end)?),
             Request::CacheStatus {} => out(self.cache_status()),
             Request::Guide { topic } => out(crate::guide::read(topic.as_deref())?),
             Request::Feedback { kind, text, model } => match &mut self.telemetry {
@@ -7531,22 +7666,22 @@ impl Workspace {
                 None => Err(Error::new(Code::Unsupported, "this engine has no feedback and no usage counts")),
             },
             Request::AppSession {} => out(self.app_session()),
-            Request::ProjectWatch { project, branch } => out(self.project_watch(&project, branch.as_deref())?),
+            Request::ProjectWatch { project, branch, branches } => out(self.watch(&project, branch.as_deref(), branches)?),
             Request::ProjectUnwatch { project } => out(self.project_unwatch(&project)?),
             Request::TimelineDiff { project, from_revision, to_revision } => out(self.timeline_diff(&project, from_revision, to_revision)?),
             Request::CacheClear {} => out(self.cache_clear()),
-            Request::TimelineExport { project, output, revision, overwrite, absolute_media_paths } => out(self.timeline_export(&project, &output, revision, overwrite, absolute_media_paths)?),
+            Request::TimelineExport { project, output, revision, branch: _, overwrite, absolute_media_paths } => out(self.timeline_export(&project, &output, revision, overwrite, absolute_media_paths)?),
             Request::ProjectExport { project, output } => out(self.project_export(&project, &output)?),
-            Request::CaptionsExport { project, output, revision, overwrite } => out(self.captions_export(&project, &output, revision, overwrite)?),
+            Request::CaptionsExport { project, output, revision, branch: _, overwrite } => out(self.captions_export(&project, &output, revision, overwrite)?),
             Request::RenderPng { only: Some(only), .. } if only.is_empty() => Err(Error::new(Code::InvalidRequest, "only names nothing: give at least one layer or clip, or leave it out for the whole frame")),
             Request::RenderPng { only: Some(_), without, .. } if !without.is_empty() => Err(Error::new(Code::InvalidRequest, "give only or without, not both: two calls make two pictures")),
             Request::RenderSheet { output: None, picture: Some(false), .. } | Request::RenderPng { output: None, picture: Some(false), .. } => Err(Error::new(Code::InvalidRequest, "give output for a file, or leave picture out to have the picture in the reply")),
-            Request::RenderSheet { project, output, picture, revision, frames, start, end, every, moments, of, region, overwrite, clean } => {
+            Request::RenderSheet { project, output, picture, revision, branch: _, frames, start, end, every, moments, of, region, overwrite, clean } => {
                 let look = picture.unwrap_or(output.is_none());
                 out(self.render_sheet(&project, output.as_deref(), look, revision, &Moments { frames, start, end, every, of_kind: moments, of }, region, overwrite, clean)?)
             }
             Request::RenderPng { only: Some(_), region: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "only is cut to what shows of its items already: leave region out")),
-            Request::RenderPng { project, output, picture, region, scale, revision, overwrite, frame, only, without, clean } => {
+            Request::RenderPng { project, output, picture, region, scale, revision, branch: _, overwrite, frame, only, without, clean } => {
                 let look = picture.unwrap_or(output.is_none() || region.is_some() || scale.is_some()).then_some(Look { region, scale });
                 let (output, look) = (output.as_deref(), look.as_ref());
                 match only {
@@ -7557,10 +7692,9 @@ impl Workspace {
             Request::LayerInspect { layer: None, range, path, .. } if range.is_some() || path.is_some() => Err(Error::new(Code::InvalidRequest, "range and path are parts of one layer: name it with layer")),
             Request::LayerInspect { project, layer: None, revision, frame, .. } => out(self.boxes(&project, revision, frame)?),
             Request::AssetRead { project, asset } => out(self.asset_read(&project, &asset)?),
-            Request::LayerInspect { project, layer: Some(layer), revision, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
+            Request::LayerInspect { project, layer: Some(layer), revision, branch: _, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
-            Request::RenderAudio { project, output, revision, branch, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
-                let revision = self.pinned(&project, revision, branch.as_deref())?;
+            Request::RenderAudio { project, output, revision, branch: _, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
                 out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, quality: None, scale: None, minutes: None })?)
             }
             Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean } => {
@@ -7568,11 +7702,11 @@ impl Workspace {
             }
             Request::AudioPrewarm { project, revision, start_sample, n_samples, tracks } => out(self.audio_prewarm(&project, revision, start_sample, n_samples, tracks.as_deref())?),
             Request::EffectCreate { project, source, path } => out(self.effect_create(&project, source.as_deref(), path.as_deref())?),
-            Request::EffectTest { project, effect, output, clip, layer, overwrite } => out(self.effect_test_on(&project, &effect, &output, clip.as_deref(), layer.as_deref(), overwrite)?),
+            Request::EffectTest { project, effect, output, branch, clip, layer, overwrite } => out(self.effect_test_in(&project, branch.as_deref(), &effect, &output, clip.as_deref(), layer.as_deref(), overwrite)?),
             Request::EffectList { project } => out(self.effect_list(project.as_deref())?),
             Request::EffectRead { effect, project } => out(self.effect_read(&effect, project.as_deref())?),
             Request::EffectAllow { project, effect } => out(self.effect_allow(&project, effect.as_deref())?),
-            Request::AudioMeasure { project, revision, start, end, tracks, master_gain_db, clean } => {
+            Request::AudioMeasure { project, revision, branch: _, start, end, tracks, master_gain_db, clean } => {
                 out(self.audio_measure(&project, &MixOptions { revision, start, end, tracks, master_gain_db, clean, ..MixOptions::default() })?)
             }
         }

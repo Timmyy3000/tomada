@@ -223,8 +223,9 @@ fn over_mcp_progress_comes_before_the_reply_and_a_cancel_stops_the_call() {
     let (_, by_revision) = mcp.until(8);
     let (b, r) = (&by_branch["result"]["structuredContent"], &by_revision["result"]["structuredContent"]);
     assert_eq!((b["revision"].as_i64(), &b["audio_sha256"]), (Some(quiet), &r["audio_sha256"]), "{by_branch}");
-    mcp.call(9, "render_range", json!({ "project": P, "output": "x.mkv", "branch": "quiet", "revision": revision }), None);
+    mcp.call(9, "render_range", json!({ "project": P, "output": "x.mkv", "branch": "main", "revision": quiet }), None);
     let (_, both) = mcp.until(9);
+    // One of another branch.
     assert_eq!(both["result"]["structuredContent"]["error"]["code"], "invalid_request", "{both}");
     mcp.call(10, "render_range", json!({ "project": P, "output": "x.mkv", "branch": "nowhere", "end": 1 }), None);
     let (_, missing) = mcp.until(10);

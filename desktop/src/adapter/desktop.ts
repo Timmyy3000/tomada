@@ -1,4 +1,5 @@
 import type { AgentConnection, AgentModel, ChatMessage, MediaAsset, RecentProject } from "../domain/types";
+import { fileOf, titleOf, versionOf } from "../domain/versions";
 import { AgentLink, type ProviderEvent } from "./agent";
 import type { AgentSendResult, ChatProgram, ExportProgress, ExportQuality, ExportResult, ImportResult, ProjectCopyResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
@@ -90,11 +91,14 @@ export class DesktopEngineClient extends EngineClient {
 
   /** The project's file: the native side starts the agent host in its folder. */
   private projectFile(projectId: string): string {
-    return this.os.resolveInWorkspace(this.workspace, projectId);
+    return this.os.resolveInWorkspace(this.workspace, fileOf(projectId));
   }
 
   override sendAgentMessage(projectId: string, chatId: string, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
-    return this.agent.send(chatId, this.projectFile(projectId), projectId, message, model, onEvent);
+    const branch = versionOf(projectId);
+    const versions = this.versions(projectId);
+    const film = { project: fileOf(projectId), branch, title: titleOf(branch, versions.find((v) => v.name === branch)?.title), others: versions.filter((v) => v.name !== branch) };
+    return this.agent.send(chatId, this.projectFile(projectId), film, message, model, onEvent);
   }
 
   signedInAnew(provider: "claude" | "codex"): void {
@@ -126,9 +130,9 @@ export class DesktopEngineClient extends EngineClient {
 
   readonly backgroundExport: boolean;
 
-  /** The session record lists the project shown (none on Home), on the main branch, the only one the app shows. */
-  protected override reportShown(shown: { path: string; revision: number } | null): void {
-    void this.os.reportProjects(shown ? [{ path: shown.path, branch: "main", revision: shown.revision }] : []);
+  /** The session record lists the project shown (none on Home), and which version of it. */
+  protected override reportShown(shown: { path: string; branch: string; revision: number } | null): void {
+    void this.os.reportProjects(shown ? [shown] : []);
   }
 
   /**

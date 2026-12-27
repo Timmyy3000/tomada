@@ -55,6 +55,8 @@ In the reply, `result.structuredContent` is the typed result (a reply with a pic
 
 From contract 0.28.0, `project_status` defaults to a summary. It returns `contract`, `revision`, `state_hash`, `name`, `canvas` and `timeline` (rates, master gain, target duration and clip count, or null). The current project supplies `head_revision`, `main.can_undo`, `main.can_redo`, `embedded_bytes` and counts of branches, media and assets. The layer count is for the requested revision.
 
+From contract 0.82.0, `project_status` takes `branch` in every `detail`. `revision` and `head_revision` are then the tip of that branch, and `branch` in the reply holds its record: `name`, `title`, `tip`, `origin`, `state_hash`, `can_undo`, `can_redo` and their labels. `main` stays in the summary as it was. Without `branch` the reply is the one it always was.
+
 For a complete read, including the `state` object, pass `"detail":"full"` in the arguments. Engines from 0.24.0 accept this option. The Rust SDK method `Workspace::project_status` always returns the complete project status.
 
 ## Progress and cancel
@@ -69,25 +71,27 @@ A long render can be followed and stopped. Both are standard MCP.
 
 - **Progress.** A `tools/call` with `_meta.progressToken` is sent `notifications/progress` while it runs, at most every 100 ms, always before its reply. `progress` rises from 0 to 100 of `total` 100 and never goes back; the last is 100. `message` says what it is doing: `mixing sound`, `drawing frames`, `finishing the file`, `writing the file`, `done`. `render_range`, `render_audio`, `render_verify` and `render_compare` report through their whole run; any other call that mixes sound or draws frames reports while it does. `media_peaks` and `media_silences` report `reading sound` while they decode a file's sound the first time, and nothing when its levels are already kept. `project_export` reports `preparing` and `copying media`, and a cancel stops it within a megabyte and removes the folder it had started. A call that succeeds always ends with 100; one that fails or is cancelled does not.
 - **Cancel.** `notifications/cancelled` with the call's `requestId` stops a render at its next frame or clip, or before its file is published, and a first `media_peaks` or `media_silences` within a fraction of a second, keeping nothing. The call is then answered with the error `cancelled`; MCP lets a client ignore that reply, and the server sends it so a client that waits for every reply is never left waiting. The file the render had started is removed and nothing else changes. A cancel that comes before its call is answered the same way without running it. A call with nothing to stop part-way, such as an edit, runs to its end once started.
-- **Which revision.** `render_range` and `render_audio` take `branch` as well as `revision`, not both. The branch's tip is read once when the call starts, so an export made while editing goes on is wholly of that one revision, which its result names.
+- **Which revision.** every tool that reads a film takes `branch` and `revision`: neither is the tip of `main`, `branch` alone is its tip, and `revision` alone is that revision, whatever branch it is on. With both, the revision must be in the history of the branch, or the call is refused. The tip is read once when the call starts, so an export made while editing goes on is wholly of that one revision, which its result names. Before contract 0.82.0 only `render_range` and `render_audio` took `branch`, and not together with `revision`.
 
 ## Watching a project
 
-An app that shows a project wants to know when someone else edits it. `project_watch {project, branch?}` starts that, `project_unwatch {project}` stops it, and closing the server stops everything.
+An app that shows a project wants to know when someone else edits it. `project_watch {project, branch?, branches?}` starts that, `project_unwatch {project}` stops it, and closing the server stops everything.
 
 While a project is watched, the server sends one line per event:
 
 ```json
 {"jsonrpc":"2.0","method":"notifications/tomada/revision","params":{"project":"film.toma","branch":"main","revision":13,"state_hash":"...","previous_revision":12,"can_undo":true,"can_redo":false,"undo_label":"Tighten the intro","author":"an agent","own":false}}
 {"jsonrpc":"2.0","method":"notifications/tomada/media","params":{"project":"film.toma","added":[{"hash":"...","name":"take2.mp4"}],"removed":[]}}
+{"jsonrpc":"2.0","method":"notifications/tomada/branches","params":{"project":"film.toma","name":"short-cut","title":"The short one","tip":14,"origin":12,"author":"an agent","own":false,"changed":{"kind":"edit","at":"...","author":"an agent","label":"Shorter intro"},"created":{"at":"...","author":"an agent"}}}
 {"jsonrpc":"2.0","method":"notifications/tomada/watch_ended","params":{"project":"film.toma","reason":"..."}}
 ```
 
 - **`revision`** is sent when the tip of the watched branch moves: an edit, an undo or a redo, by any process. A commit made through this server is reported too, with `own: true`, so a client has one path for "the timeline changed" and skips a revision it has already applied. `author` is the name the committing MCP client gave in `initialize`, when the file records one; `history_list` shows it per revision. It is kept beside the history and is no part of the state or its hash.
 - Commits that land between two looks at the file arrive as one notification. `previous_revision` is the tip this watch last reported. When it is not the revision the client last applied, the client asks for the diff from the one it did apply.
 - **`media`** is sent when a file is linked or relinked. An import makes no revision, so it has its own notification; `added` holds whole media records.
+- **`branches`** is sent only when the watch was started with `branches: true`, from contract 0.82.0. There is one for each branch that was made, moved or given another title since the last look, the watched one too, after its `revision`. `author` is who made the tip, or the branch when it is new; it is left out when only the title changed. `title` is left out when there is none. `changed` and `created` are those of the [list of branches](reference.md#titles-of-versions), so a client knows at once who made a new branch. To have the whole list without a gap, start the watch first and then read `project_status` with `detail: "full"`.
 - **`watch_ended`** is sent once if the file can no longer be read, and the watch is gone.
-- Watching one project again moves its watch to the branch named. A watch follows one branch of one project.
+- Watching one project again moves its watch to the branch named. A watch follows one branch of one project; `branches: true` adds where the others are.
 
 To apply a change, call `timeline_diff {project, from_revision, to_revision}`. It returns whole clips in `clips.added` and `clips.changed` as they are at `to_revision`, ids in `clips.removed`, track settings in `audio_tracks`, the highest track with a clip per stream in `tracks`, and in `sections` the names of other parts that differ and are read again with `project_status` using `detail: "full"`. The two revisions may be any distance apart, in either order, on any branches. `state_hash` is that of `to_revision`. A `from_revision` the file does not hold gives `{"reset": true}`: read `project_status` with `detail: "full"`.
 
@@ -123,7 +127,8 @@ What the server does with them:
 
 - The folder of each project in a live record counts as a workspace root for as long as the record lists it (a project at the top of a disk is the exception: the whole disk is never a root). This is read on every call, so a project the app has just opened is reachable at once and one it has closed is not.
 - Each of `files`, which may be left out, can be read for as long as a live record lists it: see [Single files](#single-files).
-- `app_session` returns the roots, the single files and, for each running app, its open projects: `path`, `project` (what to pass to every other tool), `branch`, `shown_revision` (what the app wrote) and `revision` (the tip of that branch in the file now, which is what the next edit must expect). The server's instructions tell an agent to call it first when the user gives no path.
+- `app_session` returns the roots, the single files and, for each running app, its open projects: `path`, `project` (what to pass to every other tool), `branch`, `shown_revision` (what the app wrote) and `revision` (the tip of that branch in the file now, which is what the next edit must expect), and `title` when that branch has one. The server's instructions tell an agent to call it first when the user gives no path.
+- A call that reads or edits the film without `branch` or `revision` means `main`. When the app shows another version of that project and not `main`, the reply has a line in `notes` that says which, and an error has it at the end of its message.
 - `--no-app` turns all of this off: the server reads neither record, and `app_session` reports only its roots.
 
 Anything running as the user can write these records, so they can widen what a server reaches to any folder that user can name. A server that must stay inside the folders it was given is started with `--no-app`. The rules for outputs are the same in every root: no output replaces a project or a source file it links.
