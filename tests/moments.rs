@@ -798,11 +798,11 @@ fn an_end_in_a_batch_is_where_the_batch_has_put_it() {
     f.refused(json!([{ "op": "move_clip", "id": "voice", "start": 1 }, { "op": "set_keyframe", "layer": "hint", "property": "opacity", "at": "3/2", "value": 0 }]), "is not on layer");
     f.edit(json!([{ "op": "set_keyframe", "layer": "hint", "property": "opacity", "at": 1, "value": 0 }]));
     f.refused(json!([{ "op": "move_keyframe", "layer": "hint", "property": "opacity", "from": 1, "to": 3 }]), "is not on layer");
-    // Taken off, or left without its moment, it ends where it did, though the start has moved.
+    // Taken off, or left without its moment, it stays as long as it was, and goes where its start goes.
     f.edit(json!([{ "op": "set_moment", "id": "from", "at": "1/2" }, { "op": "set_layer", "layer": "hint", "start": { "moment": "from" } }]));
     for off in [json!({ "op": "set_layer", "layer": "hint", "end_on": null }), json!({ "op": "remove_moment", "id": "boom" })] {
         f.edit(json!([{ "op": "set_moment", "id": "from", "at": "3/2" }, { "op": "move_clip", "id": "voice", "start": 3 }, off]));
-        assert_eq!(f.span("hint"), (t(3, 2), t(82, 25)));
+        assert_eq!(f.span("hint"), (t(3, 2), t(107, 25)));
         f.replays();
         f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
         assert_eq!(f.span("hint"), (t(1, 2), t(82, 25)));
@@ -821,48 +821,63 @@ fn between(name: &str) -> Film {
 }
 
 #[test]
-fn an_end_let_go_of_stays_whatever_the_start_does_later_in_the_batch() {
+fn a_layer_that_lets_go_of_its_end_stays_as_long_as_it_was_in_any_order() {
     let mut f = between("end-loose");
-    let (hash, end) = (f.hash(), t(WORD.0, WORD.1));
-    let voice = |at: Value| json!({ "op": "move_clip", "id": "voice", "start": at });
+    f.edit(json!([{ "op": "trim_clip", "id": "shot", "edge": "end", "to": "6/5" }, { "op": "group_range", "group": "g", "clips": ["shot"] }]));
+    let (hash, long, start) = (f.hash(), t(4, 5), t(37, 25));
+    let voice = |at: &str| json!({ "op": "move_clip", "id": "voice", "start": at });
     let gone = |id: &str| json!({ "op": "remove_moment", "id": id });
-    let off = |what: &str| json!({ "op": "set_layer", "layer": "hint", what: null });
+    let set = |what: &str, v: Value| json!({ "op": "set_layer", "layer": "hint", what: v });
     let by = json!({ "op": "move_group", "group": "g", "by": 1 });
-    let mut ends = |ops: Vec<Value>, span: (Time, Time)| {
+    let push = json!({ "op": "set_speed", "clip": "shot", "speed": "1/2", "push": true });
+    let mut ends = |ops: Vec<Value>, from: Time, long: Time| {
         f.edit(json!(ops));
-        assert_eq!(f.span("hint"), span, "{ops:?}");
+        assert_eq!(f.span("hint"), (from, from.plus(long).unwrap()), "{ops:?}");
         f.replays();
         f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
         assert_eq!(f.hash(), hash, "{ops:?}");
     };
-    let start = t(37, 25);
-    for e in [gone("boom"), off("end_on")] {
-        for s in [gone("big"), off("start_on")] {
-            for at in [json!("3/2"), json!(0)] {
-                ends(vec![voice(at.clone()), e.clone(), s.clone()], (start, end));
-                ends(vec![voice(at.clone()), s.clone(), e.clone()], (start, end));
-                ends(vec![e.clone(), voice(at.clone()), s.clone()], (start, end));
+    let later = |by: Time| start.plus(by).unwrap();
+    for e in [gone("boom"), set("end_on", json!(null))] {
+        for s in [gone("big"), set("start_on", json!(null))] {
+            for at in ["3/2", "0", "4"] {
+                // Let go of at both ends it stays where it was.
+                ends(vec![voice(at), e.clone(), s.clone()], start, long);
+                ends(vec![voice(at), s.clone(), e.clone()], start, long);
+                ends(vec![e.clone(), voice(at), s.clone()], start, long);
             }
-            // Let go of at both ends it went with its group.
-            ends(vec![by.clone(), e.clone(), s.clone()], (t(62, 25), t(82, 25)));
-            ends(vec![by.clone(), s.clone(), e.clone()], (t(62, 25), t(82, 25)));
+            ends(vec![by.clone(), e.clone(), s.clone()], later(Time::int(1)), long);
+            ends(vec![by.clone(), s.clone(), e.clone()], later(Time::int(1)), long);
         }
-        // Its start goes with the word alone, there and back.
-        ends(vec![voice(json!("3/2")), e.clone()], (t(99, 50), end));
-        ends(vec![e.clone(), voice(json!("3/2"))], (t(99, 50), end));
-        ends(vec![voice(json!("3/2")), e.clone(), voice(json!(1))], (start, end));
-        // On a word its group doesn't move it.
-        ends(vec![by.clone(), e.clone()], (start, end));
-        ends(vec![e.clone(), by.clone()], (start, end));
-        ends(vec![by.clone(), voice(json!("3/2")), e.clone()], (t(99, 50), end));
-        // By hand it goes whole once its end is free, and has the length it is given.
-        ends(vec![voice(json!("3/2")), e.clone(), json!({ "op": "set_layer", "layer": "hint", "start": 3 })], (Time::int(3), t(19, 5)));
-        ends(vec![voice(json!("3/2")), e.clone(), json!({ "op": "set_layer", "layer": "hint", "duration": 2 })], (t(99, 50), t(199, 50)));
+        // With its start on the word it goes with the word, past where it ended too.
+        for (at, moved) in [("3/2", t(1, 2)), ("4", Time::int(3))] {
+            ends(vec![voice(at), e.clone()], later(moved), long);
+            ends(vec![e.clone(), voice(at)], later(moved), long);
+        }
+        ends(vec![voice("3/2"), e.clone(), voice("1")], start, long);
+        // What moves the others beside it doesn't take it off the word.
+        for op in [&by, &push] {
+            ends(vec![op.clone(), e.clone()], start, long);
+            ends(vec![e.clone(), op.clone()], start, long);
+        }
+        ends(vec![by.clone(), voice("3/2"), e.clone()], later(t(1, 2)), long);
+        // By hand it goes whole, and has the length it is given.
+        ends(vec![voice("3/2"), e.clone(), set("start", json!(3))], Time::int(3), long);
+        ends(vec![e.clone(), set("start", json!(1)), voice("3/2")], t(3, 2), long);
+        ends(vec![voice("4"), set("start", json!(4)), e.clone()], Time::int(4), long);
+        ends(vec![voice("3/2"), set("duration", json!(2)), e.clone()], later(t(1, 2)), Time::int(2));
+        ends(vec![voice("3/2"), e.clone(), set("duration", json!(2))], later(t(1, 2)), Time::int(2));
+        // Trimmed, it is as long as that made it.
+        ends(vec![json!({ "op": "trim_group", "group": "g", "edge": "end", "to": 2 }), e.clone()], start, t(13, 25));
+        // A start by hand while the end still hangs leaves the end where it was.
+        ends(vec![voice("3/2"), set("start", json!(1)), e.clone()], Time::int(1), t(32, 25));
+        // Another of that name has nothing of it.
+        let new = json!({ "op": "add_vector", "id": "hint", "path": "M0 0H4V4H0Z", "start": { "moment": "big" }, "duration": 1 });
+        ends(vec![e.clone(), json!({ "op": "remove_layer", "id": "hint" }), new, voice("3/2")], later(t(1, 2)), Time::int(1));
+        // A key is judged by the length it has.
+        let key = |at: &str| json!({ "op": "set_keyframe", "layer": "hint", "property": "opacity", "at": at, "value": 1 });
+        ends(vec![voice("4"), e.clone(), key("4/5")], later(Time::int(3)), long);
     }
-    // Past its end it stays as long as it was, and that is told.
-    let notes = f.edit(json!([voice(json!(4)), gone("boom")]));
-    assert_eq!(f.span("hint"), (t(112, 25), t(132, 25)));
-    assert!(notes.iter().any(|n| n.contains("came off the moment at its end")), "{notes:?}");
 }
 
 #[test]
@@ -872,6 +887,9 @@ fn both_ends_on_one_moment_come_off_it_in_any_order() {
     let was = f.span("hint");
     let (voice, gone) = (json!({ "op": "move_clip", "id": "voice", "start": 2 }), json!({ "op": "remove_moment", "id": "boom" }));
     let off = |what: &str| json!({ "op": "set_layer", "layer": "hint", what: null });
+    f.edit(json!([voice, off("end_on")]));
+    assert_eq!(f.span("hint"), (was.0.plus(Time::int(1)).unwrap(), was.1.plus(Time::int(1)).unwrap()), "with its start");
+    f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
     for ops in [json!([voice, gone]), json!([voice, off("end_on"), gone]), json!([voice, off("start_on"), gone]), json!([voice, off("end_on"), off("start_on")])] {
         f.edit(ops);
         assert_eq!(f.span("hint"), was);
@@ -905,8 +923,8 @@ fn a_layer_that_never_could_end_does_not_stay_to_the_end_of_the_film() {
     f.edit(json!([late(), { "op": "remove_moment", "id": "boom" }, { "op": "set_layer", "layer": "late", "duration": 2 }]));
     assert_eq!(f.span("late"), (Time::int(5), Time::int(7)));
     f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
-    // Given a start before it, it ends there.
-    f.edit(json!([late(), { "op": "set_layer", "layer": "late", "start": 1, "end_on": null }]));
+    // Given a start before it, it has an end, also once that is let go of.
+    f.edit(json!([late(), { "op": "set_layer", "layer": "late", "start": 1 }, { "op": "set_layer", "layer": "late", "end_on": null }]));
     assert_eq!(f.span("late"), (Time::int(1), t(WORD.0, WORD.1)));
     // Asked for by hand again it is refused, also in the place of one that had come there by itself.
     f.edit(json!([{ "op": "set_layer", "layer": "hint", "start": 2 }]));
