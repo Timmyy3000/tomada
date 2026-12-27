@@ -1113,6 +1113,8 @@ pub struct Workspace {
     decoder: Option<(String, bool)>,
     /// Who the revisions this workspace commits are recorded as made by.
     author: Option<String>,
+    /// What stands for the request the calls are for: [`store::request_mark`].
+    request: Option<String>,
     /// Only where the program gave one: see [`crate::telemetry`].
     pub telemetry: Option<crate::telemetry::Telemetry>,
     /// The projects this workspace watches for commits by anyone.
@@ -2357,7 +2359,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2611,6 +2613,7 @@ impl Workspace {
         let conn = &read.tx;
         let (revision, state, state_hash) = read.replay(revision)?;
         let assets = store::assets(conn)?;
+        let graphs = crate::plot::graphs(&state, |hash, most| store::svg_head(conn, hash, most));
         Ok(ProjectStatus {
             contract: CONTRACT_VERSION.into(),
             revision,
@@ -2621,6 +2624,7 @@ impl Workspace {
             assets,
             branches: read.branches()?,
             notes: Vec::new(),
+            graphs,
             media: {
                 let mut media = store::media_infos(conn)?;
                 media.iter_mut().for_each(|m| self.place(conn, m));
@@ -3365,9 +3369,9 @@ impl Workspace {
 
     /// Commit a batch at the tip of a branch. `expected_revision` must be that tip.
     pub fn edit_apply_on(&mut self, project: &str, branch: &str, expected_revision: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>) -> Result<Commit> {
-        let author = self.author.clone();
+        let (author, request) = self.by();
         let measured = self.followed(project, branch, expected_revision, ops, batch_id)?;
-        Ok(self.committing(project, |conn| store::commit_seen(conn, branch, expected_revision, ops, measured.as_ref(), batch_id, label, author.as_deref()), |c| c.0.revision)?.0)
+        Ok(self.committing(project, |conn| store::commit_seen(conn, branch, expected_revision, ops, measured.as_ref(), batch_id, label, store::By { author: author.as_deref(), request: request.as_deref() }), |c| c.0.revision)?.0)
     }
 
     /// Run a commit with the watch list held, and mark what it made as this
@@ -3393,6 +3397,17 @@ impl Workspace {
         if let Some(t) = &mut self.telemetry {
             t.called_by(author);
         }
+    }
+
+    /// Record the revisions that follow as made for `request`, whatever the
+    /// caller names it, so that an undo can take back all of one. `None`: the
+    /// caller says nothing of it. Set [`Workspace::set_author`] before.
+    pub fn set_request(&mut self, request: Option<&str>) {
+        self.request = request.and_then(|r| store::request_mark(self.author.as_deref().map(str::trim), r));
+    }
+
+    fn by(&self) -> (Option<String>, Option<String>) {
+        (self.author.clone(), self.request.clone())
     }
 
     /// Run the calls that follow under `job`, which another thread can
@@ -3448,8 +3463,13 @@ impl Workspace {
     }
 
     pub fn edit_undo_on(&mut self, project: &str, branch: &str, expected_revision: i64) -> Result<Undo> {
-        let author = self.author.clone();
-        self.committing(project, |conn| store::undo(conn, branch, expected_revision, author.as_deref()), |u| u.revision)
+        self.edit_undo_from(project, branch, expected_revision, None)
+    }
+
+    /// Take back the edit `from` and all since, as one. See [`store::undo`].
+    pub fn edit_undo_from(&mut self, project: &str, branch: &str, expected_revision: i64, from: Option<i64>) -> Result<Undo> {
+        let (author, request) = self.by();
+        self.committing(project, |conn| store::undo(conn, branch, expected_revision, from, store::By { author: author.as_deref(), request: request.as_deref() }), |u| u.revision)
     }
 
     /// Make everything as it was at revision `to`, as one new edit. See [`store::restore`].
@@ -3458,8 +3478,8 @@ impl Workspace {
     }
 
     pub fn edit_restore_on(&mut self, project: &str, branch: &str, expected_revision: i64, to: i64, batch_id: Option<&str>) -> Result<Restored> {
-        let author = self.author.clone();
-        self.committing(project, |conn| store::restore(conn, branch, expected_revision, to, batch_id, author.as_deref()), |r| r.revision)
+        let (author, request) = self.by();
+        self.committing(project, |conn| store::restore(conn, branch, expected_revision, to, batch_id, store::By { author: author.as_deref(), request: request.as_deref() }), |r| r.revision)
     }
 
     /// Make again the edit the newest undo took back. See [`store::redo`].
@@ -3468,8 +3488,8 @@ impl Workspace {
     }
 
     pub fn edit_redo_on(&mut self, project: &str, branch: &str, expected_revision: i64) -> Result<Redo> {
-        let author = self.author.clone();
-        self.committing(project, |conn| store::redo(conn, branch, expected_revision, author.as_deref()), |r| r.revision)
+        let (author, request) = self.by();
+        self.committing(project, |conn| store::redo(conn, branch, expected_revision, store::By { author: author.as_deref(), request: request.as_deref() }), |r| r.revision)
     }
 
     /// Start a named version at any saved revision. Existing branches are untouched.
@@ -7230,9 +7250,9 @@ impl Workspace {
             Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
             Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
-                let (branch, author) = (branch.as_deref().unwrap_or(store::MAIN), self.author.clone());
+                let (branch, (author, request)) = (branch.as_deref().unwrap_or(store::MAIN), self.by());
                 let measured = self.followed(&project, branch, expected_revision, &ops, batch_id.as_deref())?;
-                let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &ops, measured.as_ref(), batch_id.as_deref(), label.as_deref(), author.as_deref());
+                let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &ops, measured.as_ref(), batch_id.as_deref(), label.as_deref(), store::By { author: author.as_deref(), request: request.as_deref() });
                 let (commit, seen) = self.committing(&project, made, |c| c.0.revision)?;
                 // Of what was measured, the notes say enough: there can be a key for every frame.
                 let brief = if measured.is_none() { brief::ops(&ops, &commit, seen.as_ref()) } else { Some(serde_json::json!(ops)) };
@@ -7243,9 +7263,10 @@ impl Workspace {
                 }
                 Ok(reply)
             }
-            Request::EditUndo { project, expected_revision, branch, to: Some(to), batch_id } => out(self.edit_restore_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, to, batch_id.as_deref())?),
-            Request::EditUndo { to: None, batch_id: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "batch_id goes with to; an undo of the newest edit takes none")),
-            Request::EditUndo { project, expected_revision, branch, to: None, batch_id: None } => out(self.edit_undo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
+            Request::EditUndo { to: Some(_), from: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "give from or to, not both: from takes back that edit and all since, to makes everything as it was at a revision")),
+            Request::EditUndo { project, expected_revision, branch, to: Some(to), batch_id, from: None } => out(self.edit_restore_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, to, batch_id.as_deref())?),
+            Request::EditUndo { to: None, batch_id: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "batch_id goes with to; any other undo takes none")),
+            Request::EditUndo { project, expected_revision, branch, to: None, batch_id: None, from } => out(self.edit_undo_from(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, from)?),
             Request::EditRedo { project, expected_revision, branch } => out(self.edit_redo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
             Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
             Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),

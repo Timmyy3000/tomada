@@ -278,3 +278,104 @@ fn another_canvas_moves_the_graph_once() {
         assert!((was[k].as_f64().unwrap() - now[k].as_f64().unwrap()).abs() < 8.0, "{was} {now}");
     }
 }
+
+#[test]
+fn status_says_what_is_a_graph() {
+    let mut b = Board::new("listed");
+    let graphs = |b: &mut Board| b.call("project_status", json!({ "detail": "full" })).unwrap()["graphs"].clone();
+    let edit = |b: &mut Board, ops: Value| b.head = b.call("edit_apply", json!({ "expected_revision": b.head, "ops": ops })).unwrap_or_else(|e| panic!("{e}"))["revision"].as_i64().unwrap();
+    // A group somebody made themselves, called as a graph's layers are.
+    edit(&mut b, json!([
+        { "op": "add_vector", "id": "mine-curve", "group": "mine", "path": "M0 0H50V50H0Z" },
+        { "op": "add_vector", "id": "mine-axes", "group": "mine", "path": "M0 0H50V50H0Z" },
+        { "op": "add_text", "id": "mine-value", "group": "mine", "text": "7", "font": "DM Sans 700", "size_px": 30, "x": 9, "y": 40 },
+    ]));
+    assert!(graphs(&mut b).is_null(), "none, and so nothing is said");
+    b.plot(json!({ "y": " sin( x )", "frame": frame(), "draw": 2 })).unwrap();
+    let status = b.call("project_status", json!({ "detail": "full" })).unwrap();
+    let ids: Vec<Value> = b.layers().iter().map(|l| l["id"].clone()).collect();
+    let numbers: Vec<&Value> = ids.iter().filter(|id| id.as_str().unwrap().starts_with("g-x") || id.as_str().unwrap().starts_with("g-y")).collect();
+    assert!(numbers.len() > 8);
+    assert_eq!(status["graphs"], json!([{ "group": "g", "y": "sin( x )", "frame": { "x": 100.0, "y": 100.0, "width": 800.0, "height": 300.0 }, "axes": "g-axes", "curves": ["g-curve"], "points": ["g-point"], "values": ["g-value"], "formulas": ["g-formula"], "numbers": numbers }]));
+    // It is no part of the state, nor of the short answers.
+    assert!(status["state"].get("graphs").is_none());
+    for detail in [Value::Null, json!("start")] {
+        assert!(b.call("project_status", json!({ "detail": detail })).unwrap().get("graphs").is_none());
+    }
+    // What was deleted or put elsewhere is not in it, and under another name it is the same.
+    edit(&mut b, json!([{ "op": "remove_layer", "id": "g-point" }, { "op": "set_layer", "layer": "g-formula", "group": "titles" }, { "op": "rename_group", "group": "g", "to": "card/wave" }]));
+    let g = graphs(&mut b)[0].clone();
+    assert_eq!((&g["group"], &g["points"], &g["formulas"], &g["curves"]), (&json!("card/wave"), &json!([]), &json!([]), &json!(["g-curve"])));
+    // A second one, and then one without its curve, which is none.
+    b.call("edit_apply", json!({ "expected_revision": b.head, "ops": [{ "op": "set_plot", "group": "two", "y": format!("x{}", "+x".repeat(200)) }] })).unwrap();
+    b.head += 1;
+    let both = graphs(&mut b);
+    assert_eq!(both.as_array().unwrap().len(), 2);
+    let y = both[1]["y"].as_str().unwrap();
+    assert!(y.chars().count() == 120 && y.ends_with('…'), "{y}");
+    edit(&mut b, json!([{ "op": "remove_layer", "id": "g-curve" }]));
+    assert_eq!(graphs(&mut b).as_array().unwrap().len(), 1);
+    // An earlier step has what it had.
+    let then = b.call("project_status", json!({ "detail": "full", "revision": 2 })).unwrap();
+    assert_eq!(then["graphs"], status["graphs"]);
+}
+
+#[test]
+fn a_strangers_drawing_is_no_graph_and_no_trouble() {
+    let mut b = Board::new("strangers");
+    let mut ops = Vec::new();
+    let add = |b: &mut Board, ops: &mut Vec<Value>, n: usize, desc: &str| {
+        std::fs::write(b.root.join("s.svg"), format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 9 9\">{desc}<path d=\"M0 0H9V{n}Z\"/></svg>")).unwrap();
+        let svg = b.call("asset_import", json!({ "path": "s.svg", "kind": "svg" })).unwrap()["hash"].clone();
+        ops.push(json!({ "op": "add_vector", "id": format!("s{n}-curve"), "group": format!("s{n}"), "svg": svg }));
+    };
+    let far = format!("<!--{}--><desc>plot {{\"y\":\"x\"}}</desc>", "é".repeat(20_000));
+    let long = format!("<desc>plot {{\"y\":\"{}\"}}</desc>", "(".repeat(400));
+    let huge = format!("<desc>plot {{\"y\":\"x{}\"}}</desc>", "+x".repeat(3_000));
+    let deep = format!("<desc>plot {}</desc>", "[".repeat(9_000));
+    for (n, desc) in ["", "<desc>plot </desc>", "<desc>plot {}</desc>", "<desc>plot {\"y\":7}</desc>", "<desc>plot {\"y\":\"system(x)\"}</desc>", "<desc>plot {\"y\":\"x\",\"z\":1}</desc>", "<desc>a plot of x</desc>", "<desc>plot {\"y\":\"\"}</desc>", &far, &long, &huge, &deep].iter().enumerate() {
+        add(&mut b, &mut ops, n + 1, desc);
+    }
+    // Hundreds of drawings that say nothing.
+    for n in 100..500 {
+        ops.push(json!({ "op": "add_vector", "id": format!("s{n}-curve"), "group": format!("s{n}"), "path": format!("M0 0H{n}V9Z") }));
+    }
+    b.call("edit_apply", json!({ "expected_revision": 0, "ops": ops })).unwrap();
+    b.head = 1;
+    let began = std::time::Instant::now();
+    let status = b.call("project_status", json!({ "detail": "full" })).unwrap();
+    assert!(status.get("graphs").is_none(), "{}", status["graphs"]);
+    assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+    // A real one among them is found, whatever they are.
+    b.plot(json!({ "y": "x^2" })).unwrap();
+    let graphs = b.call("project_status", json!({ "detail": "full" })).unwrap()["graphs"].clone();
+    assert_eq!((graphs.as_array().unwrap().len(), &graphs[0]["y"]), (1, &json!("x^2")));
+}
+
+#[test]
+fn a_graph_says_where_it_is_now() {
+    let mut b = Board::new("where");
+    let place = |b: &mut Board| b.call("project_status", json!({ "detail": "full" })).unwrap()["graphs"][0]["frame"].clone();
+    let edit = |b: &mut Board, ops: Value| b.head = b.call("edit_apply", json!({ "expected_revision": b.head, "ops": ops })).unwrap_or_else(|e| panic!("{e}"))["revision"].as_i64().unwrap();
+    b.plot(json!({ "y": "sin(x)", "frame": frame(), "draw": 2 })).unwrap();
+    edit(&mut b, json!([{ "op": "move_group", "group": "g", "dx": 40, "dy": -20 }]));
+    let moved = json!({ "x": 140.0, "y": 80.0, "width": 800.0, "height": 300.0 });
+    assert_eq!(place(&mut b), moved);
+    // A new formula begins its layers anew, and the graph has not moved.
+    b.plot(json!({ "y": "cos(x)" })).unwrap();
+    assert_eq!(place(&mut b), moved);
+    edit(&mut b, json!([{ "op": "move_group", "group": "g", "dx": 1, "dy": 1 }]));
+    assert_eq!(place(&mut b), json!({ "x": 141.0, "y": 81.0, "width": 800.0, "height": 300.0 }));
+    // What keys of the group do comes after it.
+    edit(&mut b, json!([{ "op": "set_group", "group": "g", "keyframes": [{ "property": "scale", "keys": [{ "at": 0, "value": 0.5 }] }, { "property": "position", "keys": [{ "at": 0, "value": { "x": 90, "y": 0 } }] }] }]));
+    assert_eq!(place(&mut b)["x"], 141.0);
+    // The title may stand anywhere. The curve away from its axes, there is no one place.
+    edit(&mut b, json!([{ "op": "update_text", "id": "g-formula", "x": 5 }]));
+    assert_eq!(place(&mut b)["x"], 141.0);
+    edit(&mut b, json!([{ "op": "update_vector", "id": "g-curve", "x": 300 }]));
+    assert!(place(&mut b).is_null());
+    b.plot(json!({ "frame": frame() })).unwrap();
+    assert_eq!(place(&mut b)["x"], 100.0);
+    edit(&mut b, json!([{ "op": "set_keyframes", "layer": "g-axes", "property": "scale", "keys": [{ "at": 0, "value": 2 }] }]));
+    assert!(place(&mut b).is_null());
+}
