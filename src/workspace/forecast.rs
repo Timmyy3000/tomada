@@ -86,16 +86,40 @@ fn kinds(plan: &[Due], cost: fn(&Kind) -> Work) -> Vec<Kind> {
 }
 
 /// Seconds for all of them. One that was not tried counts as the quickest that was: rather too little than too much.
-fn total(kinds: &[Kind], tried: &[Tried], cost: fn(&Kind) -> Work, looks: f64) -> f64 {
+/// `beside`: a card draws the looks while the next frame is prepared, so the longer of the two counts.
+fn total(kinds: &[Kind], tried: &[Tried], cost: fn(&Kind) -> Work, looks: f64, beside: bool) -> f64 {
     let least = tried.iter().map(|t| t.base).fold(f64::MAX, f64::min);
-    let seen: Vec<f64> = tried.iter().filter_map(|t| t.look).collect();
-    let mean = seen.iter().sum::<f64>() / seen.len().max(1) as f64;
+    let quick = tried.iter().filter_map(|t| t.look).reduce(f64::min).unwrap_or(0.0);
     let one = |(i, k): (usize, &Kind)| {
         let own = tried.iter().find(|t| t.kind == i);
         let work = cost(k);
-        work.frames as f64 * own.map_or(least, |t| t.base) + work.scenes as f64 * looks * own.and_then(|t| t.look).unwrap_or(mean)
+        let rest = work.frames as f64 * own.map_or(least, |t| t.base);
+        let scenes = work.scenes as f64 * looks * own.and_then(|t| t.look).unwrap_or(quick);
+        if beside { rest.max(scenes) } else { rest + scenes }
     };
     kinds.iter().enumerate().map(one).sum()
+}
+
+/// What a few neighbouring frames say of any one like them: its seconds without 3D scenes, and those of a look.
+/// `ready`: when each was, from the beginning; the one after the last of these was drawn by then too, if there is one.
+/// `looks`: how long one took at each scene, in the order they were drawn. `anew`: how many scenes each frame draws.
+///
+/// While one frame is on the card the next is prepared, so a frame takes what lies between the first two being
+/// ready: all that the third needs, and the second's rest. What only a first frame takes is left out: starting
+/// decoders, and layers that rest.
+fn reckoned(ready: &[f64], looks: &[f64], anew: &[usize]) -> Option<(f64, Option<f64>)> {
+    let last = anew[ready.len().min(anew.len() - 1)];
+    let own = &looks[looks.len().saturating_sub(last)..];
+    // Those of scenes that rest are not what the moving ones take.
+    let look = if own.is_empty() { looks.iter().copied().reduce(f64::min) } else { Some(own.iter().sum::<f64>() / own.len() as f64) };
+    let two = Coarse::Taste.cost();
+    let base = match ready {
+        [] => return None,
+        // The next was drawn before the first was handed over.
+        [a] => (a - two * looks.iter().sum::<f64>()) / 2.0,
+        [a, b, ..] => b - a - two * own.iter().sum::<f64>(),
+    };
+    Some((base.max(0.0), look))
 }
 
 /// As people say it.
@@ -140,7 +164,7 @@ impl Workspace {
     pub(super) fn agreed(&mut self, minutes: u32, conn: &Connection, state: &State, library: &Library, range: (i64, i64), clean: bool, scale: Option<f64>) -> Result<Option<String>> {
         // What is drawn to find out is not progress of the export.
         self.job.stage(0.0, 0.0);
-        let found = self.forecast(conn, state, library, range, clean, scale);
+        let found = self.forecast(conn, state, library, range, clean, scale, minutes as f64 * 60.0 * LENIENT);
         self.coarse = None;
         self.job.check()?;
         match found.and_then(|f| verdict(&f, minutes, scale)) {
@@ -149,7 +173,8 @@ impl Workspace {
         }
     }
 
-    fn forecast(&mut self, conn: &Connection, state: &State, library: &Library, (first, end): (i64, i64), clean: bool, scale: Option<f64>) -> Option<Forecast> {
+    #[allow(clippy::too_many_arguments)]
+    fn forecast(&mut self, conn: &Connection, state: &State, library: &Library, (first, end): (i64, i64), clean: bool, scale: Option<f64>, most: f64) -> Option<Forecast> {
         let mut told = Told { plan: Some(Vec::new()), ..Default::default() };
         let planned = self.frames_held(conn, state, library, first, end, clean, false, None, &mut told, |_, _| Ok(()));
         if let Some(cache) = self.cache.as_mut() {
@@ -174,30 +199,34 @@ impl Workspace {
             if !tried.is_empty() && begun.elapsed() > PATIENCE {
                 break;
             }
-            tried.push(self.tried(conn, state, library, first, &plan, i, kind)?);
+            tried.push(self.tried(conn, state, library, first, &plan, (i, kind), 2)?);
         }
         if tried.is_empty() {
             return None;
         }
         let looks = |scale: Option<f64>| scale.map_or(LOOKS as f64, |s| Coarse::Draft(s).cost());
-        Some(Forecast { seconds: total(&kinds, &tried, cost, looks(scale)), draft: total(&kinds, &tried, |k| k.draft, looks(Some(DRAFT))), software })
+        // One place may have an effect at its height. Before it is refused for that, another is looked at.
+        let costliest = tried[0].kind;
+        if total(&kinds, &tried, cost, looks(scale), !software) > most && kinds[costliest].run.1 >= 4 * TRIED {
+            let other = self.tried(conn, state, library, first, &plan, (costliest, &kinds[costliest]), 4)?;
+            tried[0].base = tried[0].base.min(other.base);
+            tried[0].look = [tried[0].look, other.look].into_iter().flatten().reduce(f64::min);
+        }
+        Some(Forecast { seconds: total(&kinds, &tried, cost, looks(scale), !software), draft: total(&kinds, &tried, |k| k.draft, looks(Some(DRAFT)), !software), software })
     }
 
-    /// Three neighbours from the middle of its longest run. While one is on the card the next is prepared, so
-    /// a frame takes what lies between the first two being ready: all that the third needs, and the second's
-    /// rest. What only a first frame takes is left out: starting decoders, and layers that rest.
+    /// Three neighbours from its longest run: from the middle with `part` 2, a quarter into it with 4.
     #[allow(clippy::too_many_arguments)]
-    fn tried(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, plan: &[Due], kind: usize, of: &Kind) -> Option<Tried> {
-        let from = of.run.0 + (of.run.1 - TRIED) / 2;
-        let begun = Instant::now();
-        let mut ready = Vec::new();
-        let mut long = false;
+    fn tried(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, plan: &[Due], (kind, of): (usize, &Kind), part: usize) -> Option<Tried> {
+        let from = of.run.0 + (of.run.1 - TRIED) / part;
         self.renderer().ok()?.tasted();
         self.coarse = Some(Coarse::Taste);
-        let at = first + from as i64;
+        let (begun, at) = (Instant::now(), first + from as i64);
+        let (mut ready, mut long) = (Vec::new(), false);
         let drawn = self.frames(conn, state, library, at, at + TRIED as i64, true, |_, _| {
             ready.push(begun.elapsed().as_secs_f64());
-            long = begun.elapsed() > PATIENCE && ready.len() < TRIED;
+            // So slow that what a beginning takes hardly counts.
+            long = ready.len() == 1 && begun.elapsed() > 2 * PATIENCE;
             if long { Err(Error::new(Code::Cancelled, "one frame is enough to know")) } else { Ok(()) }
         });
         self.coarse = None;
@@ -205,16 +234,9 @@ impl Workspace {
             drawn.ok()?;
         }
         let looks = self.renderer().ok()?.tasted();
-        let look = (!looks.is_empty()).then(|| looks.iter().sum::<f64>() / looks.len() as f64);
-        // In the time that is taken lie the two looks at each scene that the last frame drew anew.
-        let anew = plan[from + TRIED - 1].scenes as f64 * Coarse::Taste.cost();
-        let took = match ready[..] {
-            [a, b, ..] => b - a,
-            // The next was drawn before the first was handed over.
-            [a] => a / 2.0,
-            [] => return None,
-        };
-        Some(Tried { kind, base: (took - anew * look.unwrap_or(0.0)).max(0.0), look })
+        let anew: Vec<usize> = plan[from..from + TRIED].iter().map(|d| d.scenes).collect();
+        let (base, look) = reckoned(&ready, &looks, &anew)?;
+        Some(Tried { kind, base, look })
     }
 }
 
@@ -242,9 +264,31 @@ mod tests {
         assert_eq!(kinds.iter().map(|k| (k.film, k.draft, k.run)).collect::<Vec<_>>(), [(work(40, 40), work(100, 40), (100, 100)), (work(5, 10), work(5, 10), (200, 5)), (work(100, 0), work(100, 0), (0, 100))]);
         // Two were tried: the rest of a frame takes a second or two, a look half a second.
         let tried = [Tried { kind: 0, base: 2.0, look: Some(0.5) }, Tried { kind: 2, base: 1.0, look: None }];
-        assert_eq!(total(&kinds, &tried, film, 32.0), 40.0 * 2.0 + 40.0 * 16.0 + 5.0 * 1.0 + 10.0 * 16.0 + 100.0 * 1.0);
+        assert_eq!(total(&kinds, &tried, film, 32.0, false), 40.0 * 2.0 + 40.0 * 16.0 + 5.0 * 1.0 + 10.0 * 16.0 + 100.0 * 1.0);
         // A draft draws those in the cache as well, with cheaper looks.
-        assert_eq!(total(&kinds, &tried, |k| k.draft, 2.0), 100.0 * 2.0 + 40.0 * 1.0 + 5.0 * 1.0 + 10.0 * 1.0 + 100.0 * 1.0);
+        assert_eq!(total(&kinds, &tried, |k| k.draft, 2.0, false), 100.0 * 2.0 + 40.0 * 1.0 + 5.0 * 1.0 + 10.0 * 1.0 + 100.0 * 1.0);
+    }
+
+    #[test]
+    fn a_frame_takes_what_it_takes_and_not_what_a_beginning_does() {
+        let near = |got: Option<(f64, Option<f64>)>, base: f64, look: Option<f64>| {
+            let (b, l) = got.unwrap();
+            assert!((b - base).abs() < 1e-9 && l.zip(look).map_or(l.is_none() && look.is_none(), |(a, b)| (a - b).abs() < 1e-9), "{b} {l:?}, not {base} {look:?}");
+        };
+        // A table that rests, at 4 s a look, and a logo that turns, at 0.4: only the logo is drawn for each frame.
+        near(reckoned(&[13.0, 14.8, 16.0], &[4.0, 0.4, 0.4, 0.4], &[2, 1, 1]), 1.0, Some(0.4));
+        // All of it rests: the frames take what is over it, and a look the least that was seen.
+        near(reckoned(&[13.0, 14.0, 15.0], &[4.0, 3.0], &[2, 0, 0]), 1.0, Some(3.0));
+        // No scene at all, after a slow beginning.
+        near(reckoned(&[9.0, 9.5, 10.0], &[], &[0, 0, 0]), 0.5, None);
+        // So slow that it stopped after one, when two were drawn.
+        near(reckoned(&[90.0], &[4.0, 4.0], &[1, 1, 1]), 37.0, Some(4.0));
+        near(reckoned(&[25.0], &[4.0], &[1, 0, 0]), 8.5, Some(4.0));
+        assert!(reckoned(&[], &[], &[0, 0, 0]).is_none());
+        // With a card a frame is prepared while the looks of the one before are drawn.
+        let plan: Vec<Due> = (0..100).map(|_| due(true, &[1], 1)).collect();
+        let (kinds, tried) = (kinds(&plan, |k| k.film), [Tried { kind: 0, base: 0.02, look: Some(0.001) }]);
+        assert!((total(&kinds, &tried, |k| k.film, 32.0, true) - 3.2).abs() < 1e-9 && (total(&kinds, &tried, |k| k.film, 32.0, false) - 5.2).abs() < 1e-9);
     }
 
     #[test]

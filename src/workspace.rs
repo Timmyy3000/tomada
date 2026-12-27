@@ -1758,6 +1758,18 @@ impl Drawn {
         })
     }
 
+    /// The same bytes in two frames that show its 3D scene alike, but for its videos. `None`: it is none, or
+    /// does not show. Quick, as it is asked of every frame of a film.
+    fn posed_key(&self, frame: i64) -> Result<Option<Vec<u8>>> {
+        let Laid::Scene(laid, _) = &self.laid else { return Ok(None) };
+        let Some(poser) = self.poser.as_ref().filter(|p| laid.moves() || p.keyed()) else { return Ok(Some(Vec::new())) };
+        let pose = self.pose_in(frame, &[])?;
+        if pose.is_some_and(|p| p.flat()) {
+            return Ok(None);
+        }
+        Ok(Some(laid.frame(poser.seconds(frame)?, None, pose.map_or(svg::IDENTITY, |p| p.map()), &BTreeMap::new())?.key))
+    }
+
     /// Where it is while the shutter is open: see [`Poser::smear`].
     fn smear(&self, frame: i64, carried: &[String]) -> Result<Vec<svg::Affine>> {
         // A scene has its own shutter, for what moves in it.
@@ -4129,6 +4141,9 @@ impl Workspace {
         if let Some(plan) = told.plan.as_mut() {
             let mut before = HashMap::new();
             for (offset, stack) in stacks.iter().enumerate() {
+                if offset % 256 == 0 {
+                    self.job.check()?;
+                }
                 // One like the frame before it is drawn once.
                 let again = offset > 0 && keys[offset].is_some() && keys[offset] == keys[offset - 1];
                 let shows = |i: usize| seats[offset][i].is_some() && scene.layers[i].covers(first + offset as i64);
@@ -4137,8 +4152,8 @@ impl Workspace {
                 let mut now = HashMap::new();
                 for i in layers.iter().copied().filter(|i| matches!(scene.layers[*i].laid, Laid::Scene(..))) {
                     let films: Vec<Option<i64>> = screens.iter().filter(|s| s.layer == i).map(|s| s.frames[offset]).collect();
-                    if let Some(solid) = scene.layers[i].solid(Some(first + offset as i64), &[], &BTreeMap::new(), None)? {
-                        now.insert(i, (sha256_hex(&solid.key), films));
+                    if let Some(key) = scene.layers[i].posed_key(first + offset as i64)? {
+                        now.insert(i, (key, films));
                     }
                 }
                 let scenes = now.iter().filter(|(i, it)| before.get(*i) != Some(*it)).count();
