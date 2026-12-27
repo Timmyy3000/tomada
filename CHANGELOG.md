@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.5 (27 December 2026)
+
+Keep several versions of a film side by side, and switch between them beside your project's name. And choose how sharp the preview is while it plays, so that 4K and heavy scenes run more smoothly.
 
 - Choose how sharp the preview is while a film plays or you scrub: **Auto**, **Full**, **Half** or **Quarter**, beside the sound under the picture. Auto starts at full and goes lower only where the film is too much for your computer. A paused picture is always sharp, and exports stay as they are.
 - A 4K film plays more smoothly in the preview, at full quality too.
