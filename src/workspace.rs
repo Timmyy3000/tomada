@@ -6202,10 +6202,12 @@ impl Workspace {
         Self::programme(&state, options)?;
         let begun = Instant::now();
         // Before anything is begun, and before anybody waits.
-        let long = match options.minutes.filter(|m| *m > 0) {
+        let (estimated, long) = match options.minutes.filter(|m| *m > 0) {
             Some(minutes) => self.agreed(minutes, &conn, &state, &library, (first_frame, end_frame), clean, scale)?,
-            None => None,
+            None => (false, None),
         };
+        // One that already said it takes longer was not too low.
+        let too_low = estimated && long.is_none();
         let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(&conn, project)?)?;
         // A render with picture decodes its sound each time; only render_audio and audio_measure keep decoded sound.
         self.job.stage(0.0, 0.05);
@@ -6266,7 +6268,7 @@ impl Workspace {
         self.job.stage(0.0, 1.0);
         let video = timeline::video_spans(tl, &stacks, first_frame)?;
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
-        let over = options.minutes.filter(|m| *m > 0).and_then(|m| forecast::overrun(begun.elapsed().as_secs_f64(), m));
+        let over = options.minutes.filter(|m| *m > 0).and_then(|m| forecast::overrun(begun.elapsed().as_secs_f64(), m, too_low));
         let encoded = (normalization.is_some() && format != Format::Mkv).then(|| "loudness and true peak are of the sound before it is encoded: AAC can put a peak a few tenths of a dB higher. For a strict limit ask for a lower peak_ceiling, or render an .mkv".to_string());
         Ok(RangeRender {
             path: path.to_string_lossy().into_owned(),

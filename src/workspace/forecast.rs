@@ -145,10 +145,17 @@ fn spoken(seconds: f64) -> String {
     }
 }
 
-/// Said of an export that took clearly longer than it was given: an estimate let it begin.
-pub(super) fn overrun(seconds: f64, minutes: u32) -> Option<String> {
+/// `1 minute`, `2 minutes`.
+fn many(minutes: u32) -> String {
+    format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
+}
+
+/// Said of an export that took clearly longer than it was given. `too_low`: an estimate said that
+/// it would not.
+pub(super) fn overrun(seconds: f64, minutes: u32, too_low: bool) -> Option<String> {
     let given = minutes as f64 * 60.0;
-    (seconds > given * 1.2).then(|| format!("this export took {}, longer than the {minutes} minutes it was given: that is checked against an estimate before it begins, and it was too low", spoken(seconds)))
+    let why = if too_low { ": the estimate before it was too low" } else { "" };
+    (seconds > given * 1.2).then(|| format!("this export took {}, longer than the {} it was given{why}", spoken(seconds), many(minutes)))
 }
 
 /// Minutes to ask for: with room, so that the next estimate, a little different, is not refused.
@@ -164,10 +171,10 @@ fn verdict(f: &Forecast, minutes: u32) -> Option<(bool, String)> {
     }
     let about = spoken(f.seconds);
     if f.least <= given * LENIENT {
-        return Some((false, format!("this export was expected to take about {about}, more than the {minutes} minutes it was given")));
+        return Some((false, format!("this export was expected to take about {about}, more than the {} it was given", many(minutes))));
     }
     let here = if f.software { ", which draws without a graphics card" } else { "" };
-    let mut said = format!("this export would take about {about} on this computer{here}, going by a few of its frames, and it was given {minutes} minutes. Nothing was drawn. Tell the person how long it takes, and when they want that call again with minutes: {}", room(f.seconds));
+    let mut said = format!("this export would take about {about} on this computer{here}, going by a few of its frames, and it was given {}. Nothing was drawn. Tell the person how long it takes, and when they want that call again with minutes: {}", many(minutes), room(f.seconds));
     if let Some(draft) = f.draft.filter(|d| *d < f.seconds * 0.7) {
         said += &format!(". Or offer a smaller draft: with scale: {DRAFT} it takes about {}", spoken(draft));
         if draft > given {
@@ -180,14 +187,15 @@ fn verdict(f: &Forecast, minutes: u32) -> Option<(bool, String)> {
 impl Workspace {
     /// Refuses an export that clearly takes longer than `minutes`. What it gives is said with the finished one.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn agreed(&mut self, minutes: u32, conn: &Connection, state: &State, library: &Library, range: (i64, i64), clean: bool, scale: Option<f64>) -> Result<Option<String>> {
+    pub(super) fn agreed(&mut self, minutes: u32, conn: &Connection, state: &State, library: &Library, range: (i64, i64), clean: bool, scale: Option<f64>) -> Result<(bool, Option<String>)> {
         // What is drawn to find out is not progress of the export.
         self.job.stage(0.0, 0.0);
         let found = self.forecast(conn, state, library, range, clean, scale, minutes as f64 * 60.0 * LENIENT);
         self.job.check()?;
+        let estimated = found.is_some();
         match found.and_then(|f| verdict(&f, minutes)) {
             Some((true, said)) => Err(Error::new(Code::InvalidRequest, said)),
-            said => Ok(said.map(|(_, said)| said)),
+            said => Ok((estimated, said.map(|(_, said)| said))),
         }
     }
 
@@ -354,7 +362,11 @@ mod tests {
         // What a draft saves nothing on, and a draft itself, are offered none.
         assert!(!verdict(&f(60.0, 55.0, true), 10).unwrap().1.contains("scale"));
         assert!(!verdict(&Forecast { draft: None, ..f(60.0, 0.0, true) }, 10).unwrap().1.contains("scale"));
-        assert!(overrun(700.0, 10).is_none() && overrun(1920.0, 15).unwrap().contains("took 32 min, longer than the 15 minutes"));
+        assert!(overrun(700.0, 10, true).is_none());
+        assert_eq!(overrun(1920.0, 15, true).unwrap(), "this export took 32 min, longer than the 15 minutes it was given: the estimate before it was too low");
+        // Of one that was too short for an estimate none is spoken of.
+        assert_eq!(overrun(90.0, 1, false).unwrap(), "this export took 2 min, longer than the 1 minute it was given");
+        assert!(verdict(&f(20.0, 1.0, true), 1).unwrap().1.contains("it was given 1 minute. Nothing"));
         // Asked again with what it says, it is not refused, also when the next estimate is a third higher.
         for minutes in [16.0, 61.0, 160.0, 900.0] {
             assert!(verdict(&f(minutes * 1.33, 1.0, true), room(minutes * 60.0) as u32).is_none_or(|(refused, _)| !refused));
