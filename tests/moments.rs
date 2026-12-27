@@ -787,3 +787,64 @@ fn an_end_is_a_moment_and_says_how_long_alone() {
     assert!(read(json!({ "op": "set_layer", "layer": "a", "end": { "moment": "m" }, "duration": 2 })).contains("leave out duration"));
     assert!(read(json!({ "op": "set_sound", "id": "a", "sound": "impact", "end": { "moment": "m" } })).contains("end"));
 }
+
+#[test]
+fn an_end_in_a_batch_is_where_the_batch_has_put_it() {
+    let mut f = leaves("end-batch");
+    // A key on the word, once that has made the layer longer; and none past its end.
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 2 }, { "op": "set_keyframe", "layer": "hint", "property": "opacity", "at": { "moment": "boom" }, "value": 1 }]));
+    assert_eq!(f.layer("hint").1, [t(82, 25)]);
+    f.refused(json!([{ "op": "set_keyframe", "layer": "hint", "property": "opacity", "at": 3, "value": 0 }]), "is not on layer");
+    f.refused(json!([{ "op": "move_clip", "id": "voice", "start": 1 }, { "op": "set_keyframe", "layer": "hint", "property": "opacity", "at": "3/2", "value": 0 }]), "is not on layer");
+    f.edit(json!([{ "op": "set_keyframe", "layer": "hint", "property": "opacity", "at": 1, "value": 0 }]));
+    f.refused(json!([{ "op": "move_keyframe", "layer": "hint", "property": "opacity", "from": 1, "to": 3 }]), "is not on layer");
+    // Taken off, or left without its moment, it ends where that is by then.
+    let from = json!([{ "op": "set_moment", "id": "from", "at": "1/2" }, { "op": "set_layer", "layer": "hint", "start": { "moment": "from" } }]);
+    f.edit(from);
+    for off in [json!({ "op": "set_layer", "layer": "hint", "end_on": null }), json!({ "op": "remove_moment", "id": "boom" })] {
+        f.edit(json!([{ "op": "set_moment", "id": "from", "at": "3/2" }, { "op": "move_clip", "id": "voice", "start": 3 }, off]));
+        assert_eq!(f.span("hint"), (t(3, 2), t(107, 25)));
+        f.replays();
+        f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
+        assert_eq!(f.span("hint"), (t(1, 2), t(82, 25)));
+    }
+    // One that never could end there does not end up without an end.
+    let late = json!({ "op": "add_vector", "id": "late", "path": "M0 0H4V4H0Z", "start": 5, "end": { "moment": "boom" } });
+    f.refused(json!([late, { "op": "remove_moment", "id": "boom" }]), "an end comes after the start");
+    f.refused(json!([late, { "op": "set_layer", "layer": "late", "end_on": null }]), "an end comes after the start");
+}
+
+#[test]
+fn an_end_of_a_graph_that_came_before_its_start_lets_the_graph_be_changed() {
+    let mut f = Film::explosion("end-graph");
+    f.edit(json!([{ "op": "set_plot", "group": "g", "y": "sin(x)", "start": "3/2", "duration": 3 }]));
+    f.edit(json!([{ "op": "set_layer", "layer": "g-formula", "end": { "moment": "boom" } }]));
+    let was = f.span("g-formula");
+    assert_eq!(was.1, t(WORD.0, WORD.1));
+    f.edit(json!([{ "op": "set_plot", "group": "g", "color": "#00ff00" }]));
+    assert_eq!(f.span("g-formula"), was);
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 0 }]));
+    assert_eq!(f.span("g-formula"), was, "as long as it was");
+    f.edit(json!([{ "op": "set_plot", "group": "g", "color": "#ff0000" }]));
+    assert_eq!(f.span("g-formula"), was, "and still");
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 2 }]));
+    assert_eq!(f.span("g-formula"), (was.0, t(82, 25)));
+    f.replays();
+}
+
+#[test]
+fn an_end_is_the_same_redone_restored_and_on_a_branch() {
+    let mut f = leaves("end-history");
+    let (first, hash) = (f.head, f.hash());
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 2 }]));
+    let moved = f.hash();
+    f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
+    assert_eq!(f.hash(), hash);
+    f.head = f.ws.edit_redo(P, f.head).unwrap().revision;
+    assert_eq!((f.hash(), f.span("hint").1), (moved, t(82, 25)));
+    f.head = f.ws.edit_restore(P, f.head, first, None).unwrap().revision;
+    assert_eq!((f.hash(), f.span("hint").1), (hash, t(WORD.0, WORD.1)));
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 3 }]));
+    assert_eq!(f.span("hint").1, t(107, 25));
+    f.replays();
+}

@@ -1272,6 +1272,15 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
         if matches!(op, Op::FollowMoments { .. }) {
             return Err(refused(Error::new(Code::InvalidOp, "follow_moments is what the engine stores; times that hang on a moment follow by themselves")));
         }
+        // What hangs on a moment that goes stays where that is by now, not where it was before this edit.
+        if matches!(op, Op::RemoveMoment { .. }) && !stored.is_empty() {
+            if let Some(op) = crate::moments::follow(&base.state, &state, &stored, &heard).map_err(refused)?.0 {
+                let (s, inv) = state::apply_new(&mut state, &op, revision, i, &Check(&tx), &mut held).map_err(refused)?;
+                stored.push(s);
+                came_of.push(i);
+                inverse.push(inv);
+            }
+        }
         let hung;
         let op = match crate::moments::set(&state, op, &heard).and_then(|set| if set.is_some() { Ok(set) } else { crate::moments::timed(&base.state, &state, &stored, op, &heard) }).map_err(refused)? {
             Some(made) => {
