@@ -175,6 +175,8 @@ jobs:
       # The one thing a server without a graphics card needs.
       - if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1 > /dev/null
+      - if: runner.os == 'Linux'
+        run: bash npm/test/publish.sh
       - run: node --version && npm --version && bash npm/test/registry.sh tgz
       - run: npx -y "$TOMADA" --version
       - name: First edit with npx, on a machine without FFmpeg

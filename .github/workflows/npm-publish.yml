@@ -23,7 +23,8 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Two kinds are waited for, the engines and then tomada, up to 40 minutes each (npm/publish.sh), so a little over 80.
+    timeout-minutes: 90
     environment: npm
     permissions:
       contents: read
@@ -35,6 +36,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      # For npm/publish.sh alone, and beside the packages: npm reads settings from the folder it runs in.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          path: code
       - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
         with:
           node-version: 24
@@ -57,19 +63,6 @@ jobs:
           diff <(ls tgz | sort) <( (echo "tomada-$VERSION.tgz"; sed "s/$/-$VERSION.tgz/" engines) | sort)
           tar -xzOf "tgz/tomada-$VERSION.tgz" package/release.json | tee release.json
           jq -e '.files | length > 0' release.json
-      # The engines first: the package that names them must never be there without them.
-      - run: |
-          npm --version
-          # A run that broke off is started again: what npm has already, to the byte, is left out. Anything else under the
-          # same number is a fault.
-          one() {
-            has=$(npm view "$1@$VERSION" dist.integrity 2>/dev/null || true)
-            ours="sha512-$(openssl dgst -sha512 -binary "$2" | base64 -w0)"
-            if [ "$has" = "$ours" ]; then echo "$1 $VERSION is on npm already"; return; fi
-            [ -z "$has" ] || { echo "::error::npm has another $1 $VERSION"; exit 1; }
-            npm publish "$2" --access public
-            for _ in $(seq 60); do [ "$(npm view "$1@$VERSION" dist.integrity --prefer-online 2>/dev/null || true)" = "$ours" ] && return; sleep 5; done
-            echo "::error::npm doesn't hand out $1 yet: start this again later"; exit 1
-          }
-          while read -r name; do one "@${name/-//}" "./tgz/$name-$VERSION.tgz"; done < engines
-          one tomada "./tgz/tomada-$VERSION.tgz"
+      # The engines first, all at once, then the package that names them: it must never be there without them. A run
+      # that broke off and is started again leaves out what npm has already, to the byte. See npm/publish.sh.
+      - run: bash code/npm/publish.sh
