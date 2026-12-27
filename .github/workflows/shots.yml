@@ -18,8 +18,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # ci/shots-linux and so on: that system alone, for a quick answer.
-        os: ${{ fromJSON(endsWith(github.ref, '-linux') && '["ubuntu-24.04"]' || endsWith(github.ref, '-windows') && '["windows-latest"]' || endsWith(github.ref, '-mac') && '["macos-15"]' || '["ubuntu-24.04", "windows-latest", "macos-15"]') }}
+        # ci/shots-linux and so on: that system alone, for a quick answer. The walls build on a system profile Apple
+        # changes between releases, so the Mac runs cover three: the oldest still offered, the current, and the newest.
+        os: ${{ fromJSON(endsWith(github.ref, '-linux') && '["ubuntu-24.04"]' || endsWith(github.ref, '-windows') && '["windows-latest"]' || endsWith(github.ref, '-mac') && '["macos-14", "macos-15", "macos-26"]' || '["ubuntu-24.04", "windows-latest", "macos-14", "macos-15", "macos-26"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     env:

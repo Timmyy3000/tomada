@@ -56,6 +56,8 @@ Drag Tomada from Applications to the Trash. Your projects stay in **Documents > 
 
 `.github/workflows/mac-app.yml` builds the `.dmg` on an Intel Mac, for Apple silicon, on every release branch and by hand. It takes the same engine as the Windows installer: for a release the pinned one, else the commit's own. Then it tries the file on a clean Mac (`desktop/scripts/mac-try.sh`): install, open, play, export, close and open again, with both agents installed. The files are the run's artifacts `tomada-mac` and `tomada-mac-trial`. The app carries the engine, the agent host and FFmpeg 9.0.2 (GPL 3, a program of its own; its notes are inside the app under `Contents/Resources/licenses`).
 
+Making a 3D shot (`shot_make`) shuts Blender in with a `sandbox-exec` profile built on the system's own `bsd.sb` and `system.sb`, which Apple changes between releases. `.github/workflows/shots.yml` draws a real scene and proves the walls hold on three macOS versions: 14, 15 and 26 (the oldest still offered, the current and the newest). Versions in between, and newer ones, aren't tried; where the profile can't be built or Blender won't start under it, `shot_make` refuses in plain words rather than drawing a scene unconfined.
+
 Without an Apple developer account the app is signed "ad hoc", which proves that it wasn't damaged but not who made it. The workflow signs and notarises properly as soon as an environment called `mac-signing` has these secrets, which only `main`, release branches and version tags can read:
 
 | Secret | What it is |

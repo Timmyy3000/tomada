@@ -73,17 +73,6 @@ fn left_over() -> Vec<String> {
 }
 
 #[test]
-fn macos_says_it_is_not_available_yet() {
-    if tomada::shots_available() {
-        return;
-    }
-    let root = Root::new("off");
-    let mut ws = root.workspace(320, 180);
-    let e = ws.shot_make(P, &order("cup", SCENE)).unwrap_err();
-    assert!(e.code == Code::Unsupported && e.message.contains("not available on macOS yet"), "{e}");
-}
-
-#[test]
 fn what_cannot_be_is_refused_before_anything_runs() {
     let root = Root::new("refused");
     let mut ws = root.workspace(320, 180);
