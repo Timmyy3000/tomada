@@ -20,37 +20,77 @@ const SOME_SECONDS = 10_000;
 /** Wait `ms`, synchronously. The install runs in step, and nothing else is going on meanwhile. */
 const nap = (ms) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-/** Throw if `file` is no longer the one that was checked. If it can't be read yet (still held), say nothing: the next start will. */
-function changed(file, sha256) {
+/** Whether `file` can be read now and is still the one that was checked. `false`: it can't be read yet, so it is still
+ * held — wait on. Throws if it can be read but has changed: that file is never started. */
+function free(file, sha256) {
   let bytes;
   try {
     bytes = readFileSync(file);
   } catch {
-    return;
+    return false;
   }
   const got = createHash("sha256").update(bytes).digest("hex");
   if (got !== sha256) throw new Error(`${file} was changed by another program while it was held open, so it wasn't started: its SHA-256 is now ${got}, not ${sha256}. Nothing of the changed file was used.`);
+  return true;
+}
+
+/** The error when a held file is never freed. `held` marks it so the caller keeps the file for starting by hand. */
+function heldError(file) {
+  const e = new Error(`Tomada couldn't start ${file}: another program is holding it open — a virus scanner looking at the fresh download, say — or Windows or a rule here won't let it start. It lies at ${file}: wait a moment and run "npx tomada@latest app" again, or start that file yourself.`);
+  e.held = true;
+  return e;
 }
 
 /**
  * Start the downloaded installer. A program that holds the fresh file open — most often a virus scanner looking at it —
  * makes the start fail for a moment; that, and only that, is waited out for [`SOME_SECONDS`]. The file that is started
- * must still be the one that was checked, so after each wait its hash is looked at again, and a file changed while it
- * was held is not started. `spawn` and `sleep` are passed only by the test.
+ * must still be the one that was checked, so after each wait the file is looked at, and it is started again only once a
+ * look has succeeded and found it unchanged; a file that can't be read counts as still held. `spawn` and `sleep` are
+ * passed only by the test.
  */
 export function startInstaller(file, args, sha256, spawn = spawnSync, sleep = nap) {
   const held = (e) => !!e && HELD.has(e.code);
-  for (let waited = 0, pause = 200; ; pause = Math.min(pause * 2, 2000)) {
+  let waited = 0;
+  let pause = 200;
+  for (;;) {
     const said = spawn(file, args, { encoding: "utf8", windowsHide: true });
     if (!said.error && said.status === 0) return said.stdout;
     if (!held(said.error)) {
       if (said.error) throw new Error(`${file} ${args[0] ?? ""} couldn't start: ${said.error.message}`);
       throw new Error(`${file} ${args[0] ?? ""} ended with an error (${said.status}): ${(said.stderr ?? "").trim()}`);
     }
-    if (waited + pause > SOME_SECONDS) throw new Error(`another program is holding ${file} open, most likely a virus scanner looking at the fresh download, so Tomada couldn't start it. It lies at ${file}: wait a moment and run "npx tomada@latest app" again, or start that file yourself.`);
-    sleep(pause);
-    waited += pause;
-    changed(file, sha256);
+    // Held by another program. Wait, then look; start again only once a look has succeeded and the file is unchanged.
+    do {
+      if (waited + pause > SOME_SECONDS) throw heldError(file);
+      sleep(pause);
+      waited += pause;
+      pause = Math.min(pause * 2, 2000);
+    } while (!free(file, sha256));
+  }
+}
+
+/**
+ * Run `use(work)` with a fresh temporary folder. It is removed afterwards — unless the work stopped because a held
+ * installer was never freed (`e.held`), when the folder is kept so the file it names can be started by hand. A
+ * clean-up that itself fails (the held file can't be removed either) never hides the first error. `clean` is passed
+ * only by the test.
+ */
+export async function inWork(use, clean = remove) {
+  const work = mkdtempSync(join(tmpdir(), "tomada-app-"));
+  let keep = false;
+  try {
+    return await use(work);
+  } catch (e) {
+    keep = e?.held === true;
+    throw e;
+  } finally {
+    if (!keep) {
+      try {
+        clean(work);
+      } catch {
+        // Leave it to the OS to clear its temporary folder: a failed clean-up must not replace the real error.
+      }
+    }
   }
 }
 
@@ -136,15 +176,12 @@ Your agent can use Tomada without the app. To connect it, ${byHand("setup")}`);
   if (dry) return 0;
   if (!(await ask("Install it?", yes))) return 1;
   if (system.running()) throw new Error("Tomada is open. Close it, then run this again");
-  const work = mkdtempSync(join(tmpdir(), "tomada-app-"));
-  try {
+  return inWork(async (work) => {
     const to = join(work, file.name);
     await download(file.url, to, file);
     const open = system.install(to, where, file.sha256);
     open();
     console.log("Tomada is installed and opens now. To update it later, run this in a folder of your own: npx tomada@latest app");
-  } finally {
-    remove(work);
-  }
-  return 0;
+    return 0;
+  });
 }
