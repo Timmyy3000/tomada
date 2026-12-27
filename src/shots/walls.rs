@@ -388,8 +388,10 @@ mod system {
 /// global name so that what the walls leave reachable is as small as Blender will still start with. `trustd` and
 /// `trustd.agent` can fetch a URL named in a certificate, which would be a way out past the closed network, so they
 /// go first; the rest are telemetry, activity scheduling, and directory and preference lookups. Each name that a
-/// machine grants is proven denied by `a_mach_service_off_the_list_is_refused`. Kept, because Blender will not start
-/// without them: none confirmed yet — this is the full candidate set, pared against a real Mac runner.
+/// machine grants is proven denied by `a_mach_service_off_the_list_is_refused`. Left reachable, because Blender
+/// needs them to start on macOS 26 (it draws without them on 15, but on 26 its daemon aborts): the opendirectoryd
+/// `libinfo` and `membership` lookups — resolving the user and its groups, identity only, no network or file reach.
+/// `trustd`, `runningboard`, `cfprefsd` and the rest stay denied; Blender starts without them, shown on 15 and 26.
 #[cfg(target_os = "macos")]
 const DENIED: &[&str] = &[
     // A way out: a certificate can name a URL to fetch.
@@ -398,9 +400,9 @@ const DENIED: &[&str] = &[
     // Scheduling and lifecycle a lone, short-lived program does not need.
     "com.apple.runningboard",
     "com.apple.xpc.activity.unmanaged",
-    // Directory and preference lookups; the preference store is cfprefsd (a local-name entry is denied beside these).
-    "com.apple.system.opendirectoryd.membership",
-    "com.apple.system.opendirectoryd.libinfo",
+    // Directory and preference lookups Blender starts without. Its own user/group resolution (opendirectoryd
+    // libinfo and membership) is NOT here: macOS 26's Blender daemon needs those to start. cfprefsd is the
+    // preference store (a local-name entry is denied beside these).
     "com.apple.system.DirectoryService.libinfo_v1",
     "com.apple.cfprefsd.daemon",
     "com.apple.cfprefsd.agent",
