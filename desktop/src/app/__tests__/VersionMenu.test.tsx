@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { FixtureClient } from "../../adapter/fixtureClient";
 import { versionId } from "../../domain/versions";
 import { createEditorStore, StoreContext } from "../../state/store";
+import { nodeModule } from "../../adapter/engine/__tests__/nodeTransport";
 import { ActionStatus } from "../ActionStatus";
 import { lastChange, VersionMenu } from "../VersionMenu";
 
@@ -66,6 +67,19 @@ it("asks before it makes main like this one, and says what stays", async () => {
   await waitFor(() => expect(id()).toBe(FILM));
   expect(store.getState().project!.sequence.clips.map((c) => c.id)).not.toContain("c-street");
   expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
+});
+
+it("names the last Tomada that can't open a project once a version was used as main", async () => {
+  const { readFile } = await nodeModule<{ readFile(p: string, as: "utf8"): Promise<string> }>("node:fs/promises");
+  // The one before the release that brought it, whichever that turns out to be; until then the newest there is.
+  const [with_, before] = (await readFile("../CHANGELOG.md", "utf8")).split(/^## /m).slice(1).flatMap((s, i, all) => (s.includes("**Use as the main version** takes one over") ? [s, all[i + 1]!] : []));
+  const last = `${before!.split(" ")[0]} and older can`;
+  expect(with_).toContain(last);
+  const { user, button, store } = await setup();
+  await act(async () => void (await store.getState().newVersion("Short")));
+  await user.click(button());
+  await user.click(screen.getByRole("menuitem", { name: "Use as the main version" }));
+  expect(screen.getByRole("alertdialog")).toHaveTextContent(`Tomada ${last}`);
 });
 
 it("marks what an agent did elsewhere until it is opened", async () => {
