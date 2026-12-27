@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Say "undo that", and your agent can take back everything it did for a request at once, not only its last edit. Redo brings all of it back. If you edited in between, nothing is undone until you choose. An undo that leaves a gap in the picture says where.
+
 ## 0.9.1 (26 December 2026)
 
 Ask your agent for sounds, such as an impact or a whoosh, for a voice through a phone, or for your film on a 3D screen. Drag moments on the timeline, and see in the chat how far a long step is.
