@@ -172,10 +172,6 @@ if (part === "versions") {
     await p.locator('[data-layer-bar][data-name="Red"]').first().click(); await p.getByRole("tab", { name: "Properties" }).first().click(); await sleep(1000); const x = panel.getByRole("textbox", { name: "Position X in pixels", exact: true }); await x.click(); await x.fill("700");
     await to(/^Main version/); const b = await film(V); check("it is saved in the version it was typed in", b.xs.red === 700, S(b.xs)); check("and main has nothing of it", S((await film()).texts) === "[]"); await to(/^Red title/);
   });
-  await step("the small window", async () => {
-    await p.getByRole("button", { name: /small window|floating/i }).first().click(); await sleep(3500); const small = b.contexts()[0].pages().find((x) => /preview\.html/.test(x.url())); check("the small window is there", !!small);
-    const take = async (n) => { fs.writeFileSync(`C:/out/versions-small-${n}.png`, await small.screenshot()); }; await drawn("the version"); await take("version"); await to(/^Main version/); await drawn("main"); await sleep(1500); await take("main"); check("and still there after the switch", !small.isClosed()); await to(/^Red title/); await p.getByRole("button", { name: /small window|floating/i }).first().click(); await sleep(1500);
-  });
   await step("switching during an export", async () => {
     const V0 = await film(V); await btn("Export").first().click(); await sleep(1500); await shot("export"); const d = p.getByRole("dialog").last(); console.log("PAGE export", (await words(d)).slice(0, 200)); const name = await d.getByRole("textbox").first().inputValue(); check("it is named after the version", /Red title/.test(name), name);
     await d.getByRole("button", { name: /^Export/ }).last().click(); await sleep(2500); await p.keyboard.press("Escape"); await sleep(600); await to(/^Main version/); await shot("export-elsewhere"); console.log("PAGE status", await says());
@@ -205,6 +201,20 @@ if (part === "versions") {
     const again = async () => { await p.getByRole("button", { name: /^Back to projects/ }).first().click(); await sleep(2500); await p.getByText("By the sea").first().click(); const c = p.getByRole("button", { name: "Continue", exact: true }); if (await c.count()) await c.click().catch(() => {}); await button().waitFor(); await sleep(2500); };
     await to(/^Red title/); await again(); check("it opens where it was left", (await button().getAttribute("aria-label")).startsWith("Version: Red title"));
     await p.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith("tomada.version.")) localStorage.setItem(k, "nowhere"); }); const home = p.getByRole("button", { name: /^Back to projects/ }).first(); await home.click(); await sleep(1500); await p.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith("tomada.version.")) localStorage.setItem(k, "nowhere"); }); await p.getByText("By the sea").first().click(); await button().waitFor(); await sleep(1500); await shot("gone"); console.log("PAGE status", await says()); check("one that is gone gives way to main, and it is said", (await button().getAttribute("aria-label")).startsWith("Version: Main version") && /didn’t open/.test(await says()));
+  });
+}
+if (part === "small") {
+  const button = () => p.getByRole("button", { name: /^Version: / });
+  const find = async () => { for (let i = 0; i < 60; i++) { const c = i % 10 === 9 ? await chromium.connectOverCDP("http://127.0.0.1:9448") : b; const x = c.contexts().flatMap((y) => y.pages()).find((y) => /preview\.html/.test(y.url())); if (x && (await x.locator("main").count().catch(() => 0))) return x; await sleep(500); } console.log("PAGE pages", b.contexts().flatMap((y) => y.pages()).map((y) => y.url()).join(" ")); };
+  const to = async (name) => { await button().click(); await p.getByRole("menuitemradio", { name }).first().click(); await sleep(2500); };
+  await step("the small window", async () => {
+    const [s] = await outside(["project_status", { project: P }]); await outside(["branch_create", { project: P, name: "red", revision: s.head_revision, title: "Red one" }], ["edit_apply", { project: P, branch: "red", expected_revision: s.head_revision, label: "Red", ops: [{ op: "add_text", id: "red", text: "Red", font: "DM Sans 700", size_px: 300, x: 960, y: 540, align: "center", color: "#ff3b30", start: 0, duration: 5 }] }]);
+    await sleep(2500); console.log("PAGE status", await words(p.locator('[data-testid="action-status"]').first())); await shot("made"); await to(/^Red one/); await drawn("the version");
+    await p.getByRole("button", { name: "Floating preview" }).click(); const small = await find(); check("the small window is there", !!small); await sleep(2500);
+    /** How much of it is the title's red. */
+    const red = async (n) => { const f = `C:/out/small-${n}.png`; await small.screenshot({ path: f }); console.log("shot", n); return p.evaluate(async (d) => { const i = new Image(); i.src = d; await i.decode(); const c = document.createElement("canvas"); [c.width, c.height] = [i.width, i.height]; const x = c.getContext("2d"); x.drawImage(i, 0, 0); const a = x.getImageData(0, 0, c.width, c.height).data; let k = 0; for (let j = 0; j < a.length; j += 4) if (a[j] > 200 && a[j + 1] < 110 && a[j + 2] < 110) k++; return +((400 * k) / a.length).toFixed(2); }, "data:image/png;base64," + fs.readFileSync(f).toString("base64")); };
+    const a = await red("version"); await to(/^Main version/); await drawn("main"); await sleep(2000); const m = await red("main"); await to(/^Red one/); await drawn("the version again"); await sleep(2000); const z = await red("version-again"); check("it shows the version that is open, each time", a > 1 && m < 0.2 && z > 1, JSON.stringify([a, m, z])); check("and stays open", !small.isClosed());
+    await small.getByRole("button", { name: "Play" }).first().click({ force: true }).catch((e) => console.log("PAGE play", e.message.split("\n")[0])); await sleep(2500); await shot("playing"); check("it plays the version", /Red one/.test(await button().getAttribute("aria-label")));
   });
 }
 if (part === "undo") {
