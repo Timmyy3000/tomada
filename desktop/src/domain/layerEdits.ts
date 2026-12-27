@@ -1,5 +1,5 @@
 import { around, atRest, textOf, type Count } from "./count";
-import { barOfGroup, barsFor, fills, groupsOf, whatIs, within, type Blend, type Layer, type LayerBar, type LayerGroup } from "./layers";
+import { barOfGroup, barsFor, fills, groupsOf, whatIs, within, type Blend, type Layer, type LayerBar, type LayerGroup, type PartSet, type ScenePart } from "./layers";
 import { throughGroups } from "./groupMotion";
 import type { Frames, Id, Sequence } from "./types";
 
@@ -40,6 +40,8 @@ export type LayerAct =
   /** 0–100. `balance`: what each layer had before the whole was faded to nothing. */
   | { do: "opacity"; to: number; balance?: Record<Id, number> }
   | { do: "blend"; to: Blend }
+  /** Of a thing in a 3D scene, by its id. */
+  | { do: "part"; part: string; set: PartSet }
   | { do: "shift"; by: Frames }
   | { do: "trim"; edge: "start" | "end"; by: Frames }
   | { do: "restore"; to: Record<Id, LayerPatch> };
@@ -72,6 +74,7 @@ export interface LayerPatch {
   placed?: number;
   opacity?: number;
   blend?: Blend;
+  part?: { id: string; set: PartSet };
   /** Degrees. */
   turn?: number;
   /** Its position keys' values. */
@@ -88,6 +91,9 @@ export interface LayerChange {
   id: Id;
   patch: LayerPatch;
 }
+
+const withSet = (x: ScenePart, set: PartSet): Partial<ScenePart> =>
+  "video" in set ? { video: set.video, ...(set.again ? { from: 0 } : {}) } : "material" in set ? { painted: { ...x.painted, [set.material]: set.color } } : { color: set.color };
 
 /** A layer after a change, as the engine will have it. */
 export function patched(l: Layer, p: LayerPatch): Layer {
@@ -106,6 +112,7 @@ export function patched(l: Layer, p: LayerPatch): Layer {
     ...(grow !== 1 && l.kind === "vector" ? { scale: (l.scale ?? 100) * grow, placed: (l.placed ?? 1) * grow } : {}),
     ...(l.path && (dx || dy || grow !== 1) ? { path: l.path.map((k) => ({ x: l.x + dx + (k.x - l.x) * grow, y: l.y + dy + (k.y - l.y) * grow })) } : {}),
     ...given,
+    ...(p.part && l.parts ? { parts: l.parts.map((x) => (x.id === p.part!.id ? { ...x, ...withSet(x, p.part!.set) } : x)) } : {}),
     ...(p.blend ? { blend: p.blend === "normal" ? undefined : p.blend } : {}),
     start: p.start ?? Math.max(0, l.start + shift),
     end: p.end ?? (l.open ? l.end : l.end + shift),
@@ -273,6 +280,8 @@ export function changesTo(bar: LayerBar, act: LayerAct): LayerChange[] {
       return faded(bar, act.to, act.balance);
     case "blend":
       return all(bar, () => ({ blend: act.to }));
+    case "part":
+      return bar.layers.filter((l) => l.parts?.some((x) => x.id === act.part)).map((l) => ({ id: l.id, patch: { part: { id: act.part, set: act.set } } }));
     case "shift": {
       const by = shiftBy(bar, act.by);
       return by ? all(bar, () => ({ shift: by })) : [];
@@ -306,7 +315,7 @@ export function filledReason(bar: Pick<LayerBar, "layers">): string | null {
   const l = bar.layers.find(fills);
   if (!l) return null;
   const what = whatIs(l);
-  return bar.layers.length === 1 ? "It fills the picture. Ask the chat to move or change what is in it." : `There is a ${what === "3D scene" ? what : what.toLowerCase()} in it, which fills the picture. Ask the chat to change this.`;
+  return bar.layers.length === 1 ? "It fills the picture. Ask the chat to move what is in it." : `There is a ${what === "3D scene" ? what : what.toLowerCase()} in it, which fills the picture. Ask the chat to change this.`;
 }
 
 /** The bar of these layers as they are now; when they are no bar any more, each of them on its own. */

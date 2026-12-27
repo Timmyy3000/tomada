@@ -140,6 +140,11 @@ export function layerOps({ id, patch: p }: LayerChange, stored: RawLayer | undef
     if (starts || stays) ops.push({ op: "set_layer", layer: id, ...(starts ? { start: say(start) } : {}), ...(stays ? { duration: say(length as Rational) } : {}) });
   }
   if (p.retime) ops.push(...retime(id, raw, p.retime, { began, lasted, start: p.start, length: p.end === undefined && p.start === undefined ? null : true }, lanes, fps));
+  if (p.part) {
+    const { id: part, set } = p.part;
+    const now = "video" in set ? { video: { media: set.video, ...(set.again ? { from: null } : {}) } } : "material" in set ? { materials: { [set.material]: { color: set.color } } } : { color: set.color };
+    ops.push({ op: "set_scene", layer: id, scene: { parts: { [part]: now } } });
+  }
   if (p.blend && p.blend !== (raw.blend ?? "normal")) ops.push({ op: "set_layer", layer: id, blend: p.blend });
   const wish = p.start !== undefined ? frameTime(p.start, fps) : add(began, frameTime(p.shift ?? 0, fps));
   const begins = wish.n < 0n ? rational(0n) : wish;

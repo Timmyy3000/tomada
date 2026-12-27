@@ -18,7 +18,7 @@ says so when it first starts, with a switch for each. See [feedback and usage co
 - Installs Tomada for the current user only. It needs no administrator rights and touches no other account.
 - Puts the app and the programs it runs in one folder:
   - `tomada-desktop.exe`, the app;
-  - `tomada-mcp.exe`, the editing engine, built from the commit in `desktop/engine-pin.json`;
+  - `tomada-mcp.exe`, the editing engine, in a release built from the commit in `desktop/engine-pin.json`;
   - `tomada-agent.exe`, the agent host;
   - `ffmpeg.exe` and `ffprobe.exe` (FFmpeg 9.0.2, a GPL build, which the engine uses to read and export media).
     Their license and source notes are in `licenses\`.
@@ -99,12 +99,18 @@ records and models stay either way.
 
 ## How the installer is built
 
-GitHub Actions builds it with the **Installer** workflow (`.github/workflows/installer.yml`): on every push to `main` and
-`release/**`, on other branches when what goes into it changes, and by hand. The installer is the
-`tomada-windows-installer` artifact of that run.
+GitHub Actions builds it with the **Installer** workflow (`.github/workflows/installer.yml`): on every push to `main`, `next`
+and `release/**`, on `feat/**` and `ui2/**` when the branch itself changed what goes into it, and by hand on any branch: **Run
+workflow** on the workflow's page. The installer is the `tomada-windows-installer` artifact of that run. What goes into it is
+the list `PATHS` in `scripts/installer_plan.py`; a change to the app's pages alone isn't among it.
+
+An installer from `next` or another branch has the engine of its own commit, and that engine sends no usage counts or
+feedback. `main`, `release/**` and version tags take the engine that `desktop/engine-pin.json` names, and stop when it isn't
+the same as the commit's own (`scripts/engine_pin.py`).
 
 To release a version, set it in `desktop/src-tauri/tauri.conf.json`, `desktop/src-tauri/Cargo.toml` and
-`desktop/package.json`, write `docs/releases/v<version>.md`, push a `release/**` branch, and when its Installer run is
+`desktop/package.json`, name the commit it starts from in `desktop/engine-pin.json`, write `docs/releases/v<version>.md`,
+push a `release/**` branch, and when its Installer run is
 green push the tag `v<version>` on the same commit. The workflow then puts that run's installer and `SHA256SUMS.txt` on a
 **draft** release: the same file that was built and can be tried before the tag. If that commit has no green run on a
 release branch, the tag builds the installer itself. It never publishes a release, and never changes one that is

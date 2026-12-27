@@ -72,6 +72,6 @@ describe("the sound of a clip at another speed", () => {
         <Viewer />
       </StoreContext.Provider>,
     );
-    expect(screen.getByText(/^The sound of a clip at another speed can’t be played here/)).toBeInTheDocument();
+    expect(screen.getByText(/^The sound of a clip can’t be played here/)).toBeInTheDocument();
   });
 });

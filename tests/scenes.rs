@@ -233,3 +233,147 @@ fn a_picture_lies_right_on_what_is_round() {
     let said = s.refused(json!([{ "op": "set_scene", "layer": "a", "scene": { "parts": { "it": { "wrap": true } } } }]));
     assert!(said.contains("wrap takes a picture round"), "{said}");
 }
+
+#[test]
+fn a_video_plays_on_a_surface() {
+    let mut s = Studio::new("video");
+    // A second each of red, green and blue.
+    let one = |c: &str| format!("color=c={c}:s=64x36:r=10:d=1");
+    let (r, g, b) = (one("0xff0000"), one("0x00ff00"), one("0x0000ff"));
+    ffmpeg(&s.root, &["-f", "lavfi", "-i", &r, "-f", "lavfi", "-i", &g, "-f", "lavfi", "-i", &b, "-filter_complex", "concat=n=3", "-c:v", "ffv1", "-pix_fmt", "bgr0", "colours.mkv"]);
+    ffmpeg(&s.root, &["-f", "lavfi", "-i", "color=c=0xffff00:s=64x36:r=10:d=3", "-c:v", "ffv1", "-pix_fmt", "bgr0", "new.mkv"]);
+    let film = s.call("media_import", json!({ "path": "colours.mkv" })).unwrap()["hash"].as_str().unwrap().to_string();
+    let new = s.call("media_import", json!({ "path": "new.mkv" })).unwrap()["hash"].as_str().unwrap().to_string();
+    let scene = |video: Value| json!({ "camera": { "eye": [0, 0.5, 3], "at": [0, 0.5, 0] }, "parts": { "screen": { "shape": "box", "size": [1.6, 0.9, 0.05], "glow": 1, "video": video } } });
+    s.edit(json!([{ "op": "set_scene", "layer": "a", "scene": scene(json!({ "media": film, "from": "1/2", "start": "1/2", "speed": 2 })) }]));
+    let main = |px: &[u8]| {
+        let c = at(px, W / 2, H / 2);
+        (0..3).max_by_key(|i| c[*i]).map(|i| (i, c[i] > 200)).unwrap()
+    };
+    let part = s.call("layer_inspect", json!({ "layer": "a" })).unwrap()["parts"][0].clone();
+    assert_eq!(part, json!({ "id": "screen", "video_end": tomada::Time::int(3), "video_stops": tomada::Time::new(7, 4).unwrap() }));
+    // Red stands for half a second; from there half a second of the file goes by in a quarter.
+    let colours: Vec<usize> = [0, 5, 7, 8, 12, 13, 19].map(|k| s.frame(k).1).iter().map(|px| { let (i, bright) = main(px); assert!(bright, "{:?}", at(px, W / 2, H / 2)); i }).collect();
+    assert_eq!(colours, [0, 0, 0, 1, 1, 2, 2]);
+    // The export has the same pictures, also from the middle, in any order and after a restart.
+    let alone: Vec<String> = [3, 9, 15].map(|k| s.frame(k).0).to_vec();
+    let range = s.call("render_range", json!({ "start": 0, "end": 2, "output": "out.mkv", "frame_hashes": true, "overwrite": true, "clean": true })).unwrap();
+    assert_eq!([3, 9, 15].map(|k| range["frame_hashes"][k].as_str().unwrap().to_string()).to_vec(), alone);
+    s.ws = Workspace::new(&s.root).unwrap();
+    assert_eq!(s.frame(9).0, alone[1]);
+    // Round and round, from its beginning again after three seconds of the file.
+    s.edit(json!([{ "op": "set_scene", "layer": "a", "scene": { "parts": { "screen": { "video": { "from": null, "start": null, "speed": 3, "end": "loop" } } } } }]));
+    let round: Vec<usize> = [0, 4, 7, 10, 14, 17].map(|k| main(&s.frame(k).1).0).to_vec();
+    assert_eq!(round, [0, 1, 2, 0, 1, 2]);
+
+    // The clip gets another file: the scene keeps the old one, and that is said.
+    s.edit(json!([{ "op": "add_clip", "id": "take", "media": film, "stream": "video", "track": 1, "start": 0, "duration": 1 }]));
+    let said = s.edit(json!([{ "op": "replace_media", "clip": "take", "media": new }]))["notes"].to_string();
+    assert!(said.contains("3D scene") && said.contains("screen") && said.contains("still shows the old file"), "{said}");
+    // It goes along with the project.
+    s.call("project_export", json!({ "output": "copy" })).unwrap();
+    let there: Vec<String> = std::fs::read_dir(s.root.join("copy/media")).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(there.iter().any(|f| f.contains("colours")), "{there:?}");
+    // A picture is no video, and a file that is gone is named.
+    let still = s.refused(json!([{ "op": "set_scene", "layer": "a", "scene": { "parts": { "screen": { "video": { "media": "0123" } } } } }]));
+    assert!(still.contains("is not imported"), "{still}");
+    let late = s.refused(json!([{ "op": "set_scene", "layer": "a", "scene": { "parts": { "screen": { "video": { "from": 3 } } } } }]));
+    assert!(late.contains("ends at 3 s"), "{late}");
+    std::fs::rename(s.root.join("colours.mkv"), s.root.join("elsewhere")).unwrap();
+    s.ws = Workspace::new(&s.root).unwrap();
+    let gone = s.call("render_png", json!({ "frame": 1, "output": "gone.png" })).unwrap_err();
+    assert!(gone.message.contains("colours.mkv"), "{gone}");
+}
+
+/// Playing with a video on a surface that comes in after a second: it has its decoder before that, and
+/// neither it nor the clip below starts another on the way.
+#[test]
+fn a_video_on_a_surface_plays_live_without_starting_over() {
+    let mut s = Studio::new("live");
+    ffmpeg(&s.root, &["-f", "lavfi", "-i", "color=black:s=320x180:r=10:d=8,format=gray,geq=lum='40+N*2'", "-c:v", "libx264", "-preset", "veryfast", "-crf", "8", "-g", "20", "-pix_fmt", "yuv420p", "grey.mp4"]);
+    let grey = s.call("media_import", json!({ "path": "grey.mp4" })).unwrap()["hash"].as_str().unwrap().to_string();
+    s.edit(json!([
+        { "op": "remove_clip", "id": "film" },
+        { "op": "add_clip", "id": "under", "media": grey, "stream": "video", "start": 0, "duration": 4 },
+        { "op": "set_scene", "layer": "a", "scene": { "camera": { "eye": [0, 0.5, 3], "at": [0, 0.5, 0] }, "parts": { "screen": { "shape": "box", "size": [1.6, 0.9, 0.05], "glow": 1, "video": { "media": grey, "from": 4 } } } } },
+        { "op": "set_layer", "layer": "a", "start": 1, "duration": 3 }
+    ]));
+    let sharp: Vec<[u8; 3]> = [12, 20, 35].map(|k| at(&s.frame(k).1, W / 2, H / 2)).to_vec();
+    assert!(sharp[0][0] + 10 < sharp[2][0], "it goes on: {sharp:?}");
+    s.ws = Workspace::new(&s.root).unwrap();
+    let film = s.ws.live_film(P, None).unwrap();
+    s.ws.watch_live();
+    s.ws.live_playing(true);
+    let started = s.ws.frame_decoders_started();
+    let mut live = Vec::new();
+    for k in 0..40 {
+        let px = s.ws.live_frame(&film, k, (W as u32, H as u32)).unwrap();
+        live.push(px[(H / 2 * W + W / 2) * 4]);
+        // As the preview does: once a frame is out, what comes next is opened.
+        if k % 5 == 0 {
+            s.ws.live_ahead(&film, k, || false).unwrap();
+        }
+        assert!(s.ws.frame_decoders_started() - started <= 2, "frame {k}: {} decoders", s.ws.frame_decoders_started() - started);
+    }
+    assert_eq!(s.ws.frame_decoders_started() - started, 2);
+    for (k, sharp) in [12, 20, 35].into_iter().zip(&sharp) {
+        assert!(live[k].abs_diff(sharp[0]) <= 2, "frame {k}: {} and {sharp:?}", live[k]);
+    }
+}
+
+#[test]
+fn an_effect_sheet_of_a_scene_shows_its_video() {
+    let mut s = Studio::new("sheet");
+    ffmpeg(&s.root, &["-f", "lavfi", "-i", "color=c=0xff0000:s=64x36:r=10:d=2", "-c:v", "ffv1", "-pix_fmt", "bgr0", "red.mkv"]);
+    let red = s.call("media_import", json!({ "path": "red.mkv" })).unwrap()["hash"].as_str().unwrap().to_string();
+    s.edit(json!([{ "op": "set_scene", "layer": "a", "scene": { "camera": { "eye": [0, 0.5, 1.5], "at": [0, 0.5, 0] }, "parts": { "screen": { "shape": "box", "size": [1.6, 0.9, 0.05], "glow": 1, "video": { "media": red } } } } }]));
+    s.call("effect_test", json!({ "effect": "glow", "layer": "a", "output": "sheet.png" })).unwrap();
+    let sheet = ffmpeg(&s.root, &["-i", "sheet.png", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+    let red = sheet.chunks_exact(3).filter(|p| p[0] > 180 && p[1] < 80 && p[2] < 80).count();
+    assert!(red > 1000, "{red} red pixels on the sheet");
+}
+
+/// Playing on through a loop's beginning, a held end and a scene that nobody sees: no frame waits for a
+/// decoder, and none is opened for what is behind a clip.
+#[test]
+fn loops_held_ends_and_covered_scenes_play_live() {
+    let mut s = Studio::new("live-ends");
+    ffmpeg(&s.root, &["-f", "lavfi", "-i", "color=black:s=320x180:r=10:d=1.5,format=gray,geq=lum='40+N*8'", "-c:v", "libx264", "-preset", "veryfast", "-crf", "8", "-g", "15", "-pix_fmt", "yuv420p", "short.mp4"]);
+    let short = s.call("media_import", json!({ "path": "short.mp4" })).unwrap()["hash"].as_str().unwrap().to_string();
+    let scene = |end: &str| json!({ "camera": { "eye": [0, 0.5, 3], "at": [0, 0.5, 0] }, "parts": { "screen": { "shape": "box", "size": [1.6, 0.9, 0.05], "glow": 1, "video": { "media": short, "end": end } } } });
+    s.edit(json!([
+        { "op": "remove_clip", "id": "film" },
+        { "op": "add_vector", "id": "long", "path": "M0 0H1V1H0Z", "x": 0, "y": 0, "start": 0, "duration": 6 },
+        { "op": "set_scene", "layer": "a", "scene": scene("loop") }
+    ]));
+    for end in ["loop", "hold"] {
+        if end == "hold" {
+            s.edit(json!([{ "op": "set_scene", "layer": "a", "scene": scene("hold") }]));
+        }
+        let mut ws = Workspace::without_cache(&s.root).unwrap();
+        let film = ws.live_film(P, None).unwrap();
+        ws.watch_live();
+        ws.live_playing(true);
+        for k in 0..55 {
+            let opened = ws.frame_decoders_started();
+            ws.live_frame(&film, k, (W as u32, H as u32)).unwrap();
+            assert!(k == 0 || ws.frame_decoders_started() == opened, "{end}: frame {k} waited for a decoder");
+            if k % 5 == 0 {
+                ws.live_ahead(&film, k, || false).unwrap();
+            }
+        }
+        // Held, there is nothing more to open but one that stands by.
+        assert!(end == "loop" || ws.frame_decoders_started() <= 2, "{}", ws.frame_decoders_started());
+    }
+    // Under a clip that fills the picture.
+    let green = s.call("media_import", json!({ "path": "film.mkv" })).unwrap()["hash"].as_str().unwrap().to_string();
+    s.edit(json!([{ "op": "add_clip", "id": "over", "media": green, "stream": "video", "start": 0, "duration": 2 }, { "op": "set_layer", "layer": "a", "below_track": 0, "duration": 2 }]));
+    let mut ws = Workspace::without_cache(&s.root).unwrap();
+    let film = ws.live_film(P, None).unwrap();
+    ws.watch_live();
+    for k in 0..15 {
+        ws.live_frame(&film, k, (W as u32, H as u32)).unwrap();
+        ws.live_ahead(&film, k, || false).unwrap();
+    }
+    assert_eq!(ws.frame_decoders_started(), 1, "that of the clip alone");
+}

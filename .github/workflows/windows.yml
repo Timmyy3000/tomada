@@ -15,12 +15,16 @@ concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true
 
+# Nobody looks into these builds with a debugger, and Windows takes minutes to write what one needs.
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+# Of the branches only main and the queue's write a cache: another one could only read its own again, and the store is small.
 jobs:
   check:
     runs-on: windows-latest
     timeout-minutes: 30
-    env:
-      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -29,13 +33,14 @@ jobs:
         with:
           toolchain: 1.91.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/queue/') }}
       - run: cargo check --locked --target x86_64-pc-windows-msvc --all-targets
 
   folder:
     runs-on: windows-latest
     timeout-minutes: 40
     env:
-      CARGO_INCREMENTAL: 0
       # As in a release: see installer.yml.
       RUSTFLAGS: -C target-feature=+crt-static -C link-arg=/NODEFAULTLIB:libucrt.lib -C link-arg=/DEFAULTLIB:ucrt.lib
     steps:
@@ -46,11 +51,15 @@ jobs:
         with:
           toolchain: 1.91.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/queue/') }}
       # A computer without Vulkan is one where its loader is looked for further on, which is what the test is about.
       - run: |
           $loader = "$env:SystemRoot\System32\vulkan-1.dll"
           if (Test-Path $loader) { takeown /f $loader; icacls $loader /grant "*S-1-5-32-544:F"; Remove-Item -Force $loader }
           if (Test-Path $loader) { throw "the loader is still there" }
+      # One build for the two below: apart, the second waits for the first and then compiles the engine once more.
+      - run: cargo test --locked --target x86_64-pc-windows-msvc --no-run --lib --test own_folder --test ends_with_engine
       - run: cargo test --locked --target x86_64-pc-windows-msvc --test own_folder --test ends_with_engine
       - run: "cargo test --locked --target x86_64-pc-windows-msvc --lib -- folder:: leftovers::"
 
@@ -58,8 +67,6 @@ jobs:
   follow:
     runs-on: windows-latest
     timeout-minutes: 30
-    env:
-      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -76,4 +83,18 @@ jobs:
         with:
           toolchain: 1.91.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/queue/') }}
       - run: cargo test --locked --test follow
+
+  # GitHub calls a job that took too long cancelled, and the run then as well. This makes it a no.
+  passed:
+    name: Windows passed
+    needs: [check, folder, follow]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: echo "$RESULTS" && test "$RESULTS" = "success success success"

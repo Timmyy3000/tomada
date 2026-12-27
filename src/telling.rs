@@ -12,7 +12,7 @@ use crate::timeline::value_at;
 /// Where the number stands in a layer's text.
 pub const NUMBER: &str = "{number}";
 /// Most decimals of a number, and the largest it may be either way.
-const MAX_DECIMALS: u32 = 6;
+pub const MAX_DECIMALS: u32 = 6;
 pub const MAX_NUMBER: f64 = 1e12;
 /// How long a word takes to appear, from its time on.
 const FADE: f64 = 0.1;
@@ -261,7 +261,9 @@ impl Telling {
         let words = words(&text.text, &line);
         let made = Arc::new(Version { text, line, rig, words });
         // A count of thousands is gone through once; what is shown next is laid out again.
-        if kept.len() >= 256 {
+        // Nor are more of them kept than a few letters with millions of edges.
+        let edges: usize = kept.values().flat_map(|v| &v.line.glyphs).map(|g| g.shape.segs.len() + g.outline.len()).sum();
+        if kept.len() >= 256 || edges > 4_000_000 {
             kept.clear();
         }
         kept.insert(number.to_string(), made.clone());

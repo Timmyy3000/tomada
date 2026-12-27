@@ -97,7 +97,7 @@ The edits of such calls are marked. Two edits are of one request only when the m
 
 In the history each edit still has an undo of its own, written together or not at all. An older engine reads and redoes them one by one. The marks are in a table beside the history, `requests`: a short hash of the author and the request, never the text itself. As with the authors, they are no part of any hash, and an older engine passes the table by. `history_list` with a `limit` gives the mark as `request`.
 
-New in contract 0.999.0.
+New in contract 0.76.0.
 
 ## Undo and redo
 

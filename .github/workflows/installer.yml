@@ -1,14 +1,15 @@
 name: Installer
 
-# The Windows installer: a per-user NSIS setup .exe with the engine at the pin, the agent host and ffmpeg beside the
-# app. Unsigned for the alpha. See docs/install.md. On a v* tag it also goes on a draft GitHub release: the one its
+# The Windows installer: a per-user NSIS setup .exe with the engine, the agent host and ffmpeg beside the app. For a release
+# that is the engine at the pin, for every other build its own commit's (scripts/engine_pin.py). Unsigned for the alpha. See docs/install.md. On a v* tag it also goes on a draft GitHub release: the one its
 # release branch already built and tested at that commit, or else one built here.
 on:
   workflow_dispatch:
-  # The plan job says whether to build: always on main and release branches, on others when what goes in changed.
+  # The plan job says whether to build: always on main, next and release branches, on others when the branch itself changed
+  # what goes in. Whoever wants an installer of another branch starts this by hand there.
   push:
     tags: ["v*"]
-    branches: [main, "feat/**", "ui2/**", "release/**"]
+    branches: [main, next, "feat/**", "ui2/**", "release/**"]
 
 # Only the release job may write, and only on a tag.
 permissions:
@@ -26,6 +27,8 @@ env:
   FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip
   FFMPEG_SHA256: 60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba
   TRIPLE: x86_64-pc-windows-msvc
+  # GitHub keeps 10 GB of caches, and a branch reads only its own and those of main. So only main and next write any.
+  KEEPS_CACHES: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/next' }}
 
 jobs:
   plan:
@@ -45,7 +48,9 @@ jobs:
           filter: blob:none
           persist-credentials: false
       - run: python3 -m unittest scripts/test_installer_plan.py
-      - run: cd scripts && python3 -m unittest test_engine_release
+      - run: cd scripts && python3 -m unittest test_engine_release test_engine_pin
+      # First of all: a release whose pin nobody raised stops here, also one that takes the installer built before.
+      - run: python3 scripts/engine_pin.py
       # Also: one version everywhere, and a tag that matches it, or the installer would say another.
       - id: plan
         env:
@@ -60,39 +65,6 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # Beside the build, which takes longer.
-  host-tests:
-    needs: plan
-    if: needs.plan.outputs.build == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: pwsh
-        working-directory: desktop/src-tauri
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # src-tauri/rust-toolchain.toml names it too; the variable is for the steps that run elsewhere.
-      - name: Install the app's Rust toolchain
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal
-          echo "RUSTUP_TOOLCHAIN=1.100.1" >> $env:GITHUB_ENV
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: desktop/src-tauri -> target
-      # The build script wants the engine and the agent host to be there. No test starts them.
-      - name: Stand-ins for the programs beside the app
-        run: |
-          New-Item -ItemType Directory -Force -Path binaries | Out-Null
-          foreach ($f in "tomada-mcp", "tomada-agent") { New-Item -ItemType File -Path "binaries/$f-$env:TRIPLE.exe" | Out-Null }
-      - name: The desktop host's tests
-        run: |
-          cargo test --locked
-          if ($LASTEXITCODE) { throw "the desktop host's tests failed" }
-          # Tomada Dev's side of it (src/dev_app.rs), which no release build compiles.
-          cargo test --locked --features dev-app
-          if ($LASTEXITCODE) { throw "Tomada Dev's tests failed" }
-
   windows:
     needs: plan
     if: needs.plan.outputs.build == 'true'
@@ -104,19 +76,21 @@ jobs:
         working-directory: desktop
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Read the engine pin
+      - name: Which engine
         id: pin
-        run: echo "commit=$((Get-Content engine-pin.json -Raw | ConvertFrom-Json).engineCommit)" >> $env:GITHUB_OUTPUT
-      # The engine at the pin, built once per pin and version and then restored from the cache.
-      - name: Restore the pinned engine
+        run: |
+          python ../scripts/engine_pin.py
+          if ($LASTEXITCODE) { throw "no engine for this build" }
+      # Built once for each state of its sources, and for a release once more with its version in it.
+      - name: Restore the engine
         id: engine-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/tomada-engine/tomada-mcp.exe
           # "static-vcruntime" names how it was linked: change it with the flags below, or the old exe comes back.
-          key: tomada-mcp-${{ runner.os }}-release-static-vcruntime-${{ steps.pin.outputs.commit }}-${{ needs.plan.outputs.version }}
+          key: tomada-mcp-${{ runner.os }}-static-vcruntime-${{ steps.pin.outputs.sources }}-${{ steps.pin.outputs.release == 'yes' && needs.plan.outputs.version || 'own' }}
       # Even on a cache hit: its smoke test runs against the bundled ffmpeg below.
-      - name: Check out the engine at the pin
+      - name: Check out the engine
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ steps.pin.outputs.commit }}
@@ -124,7 +98,7 @@ jobs:
       - name: Install the engine's Rust toolchain
         if: steps.engine-cache.outputs.cache-hit != 'true'
         run: rustup toolchain install 1.91.1 --profile minimal
-      # What the engine depends on changes less often than the pin.
+      # What the engine depends on changes less often than itself.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.engine-cache.outputs.cache-hit != 'true'
         with:
@@ -132,7 +106,8 @@ jobs:
           shared-key: pinned-engine
           # The one below tidies up first, and would take cargo itself away from this one.
           cache-bin: false
-      - name: Build the pinned engine
+          save-if: ${{ env.KEEPS_CACHES == 'true' }}
+      - name: Build the engine
         if: steps.engine-cache.outputs.cache-hit != 'true'
         working-directory: engine-pin
         # A fresh Windows has no VCRUNTIME140.dll, so the engine carries the VC runtime (SQLite too: cc follows
@@ -140,7 +115,7 @@ jobs:
         # (tauri-build does the same), so its maths, and the frames drawn with it, don't change.
         env:
           RUSTFLAGS: -C target-feature=+crt-static -C link-arg=/NODEFAULTLIB:libucrt.lib -C link-arg=/DEFAULTLIB:ucrt.lib
-          TOMADA_RELEASE: tomada-release:${{ needs.plan.outputs.version }}:app
+          TOMADA_RELEASE: ${{ steps.pin.outputs.release == 'yes' && format('tomada-release:{0}:app', needs.plan.outputs.version) || '' }}
         run: |
           cargo build --locked --release --bin tomada-mcp --target $env:TRIPLE
           if ($LASTEXITCODE) { throw "the engine didn't build" }
@@ -148,10 +123,16 @@ jobs:
           Copy-Item "target/$env:TRIPLE/release/tomada-mcp.exe" ~/tomada-engine/
           # The key of the app's cache below names every toolchain there is: it must be the same without this build.
           rustup toolchain uninstall 1.91.1
-      - name: The engine knows its version
+      - name: Keep the engine
+        if: env.KEEPS_CACHES == 'true' && steps.engine-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/tomada-engine/tomada-mcp.exe
+          key: ${{ steps.engine-cache.outputs.cache-primary-key }}
+      - name: A release's engine knows its version, and any other knows none
         run: |
-          python ../scripts/engine_release.py "$HOME/tomada-engine/tomada-mcp.exe" "${{ needs.plan.outputs.version }}" app
-          if ($LASTEXITCODE) { throw "the engine doesn't know its version" }
+          python ../scripts/engine_release.py "$HOME/tomada-engine/tomada-mcp.exe" "${{ steps.pin.outputs.release == 'yes' && needs.plan.outputs.version || 'none' }}" app
+          if ($LASTEXITCODE) { throw "the engine says something else of itself" }
       - name: Put the engine where the bundle expects it
         run: |
           New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
@@ -184,7 +165,7 @@ jobs:
           $encoders = & $ff -hide_banner -encoders
           if ($LASTEXITCODE) { throw "the bundled ffmpeg couldn't list its encoders" }
           if (-not ($encoders -match "libx264")) { throw "the bundled ffmpeg has no libx264, which MP4 export needs" }
-      # The engine at the pin, on the bundled copies: import, preview, edit, undo, reopen (scripts/engine_smoke.py).
+      # The engine on the bundled copies: import, preview, edit, undo, reopen (scripts/engine_smoke.py).
       - name: The engine smoke test on the bundled ffmpeg
         working-directory: engine-pin
         env:
@@ -197,6 +178,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.5.0
+          no-cache: ${{ env.KEEPS_CACHES != 'true' }}
       - run: bun install --frozen-lockfile
       # From here on, all that asks for Rust means the app's: without the variable, a step outside src-tauri would fetch
       # the engine's.
@@ -213,6 +195,7 @@ jobs:
         with:
           workspaces: desktop/src-tauri -> target
           cache-bin: false
+          save-if: ${{ env.KEEPS_CACHES == 'true' }}
       # Release config: NSIS only, ffmpeg and ffprobe beside the app, the WebView2 bootstrapper inside. How it is
       # compressed is "compression" there. Measured on 0.2.0, one machine: bzip2 29 s and 157 MB, zlib 40 s and 168 MB,
       # lzma (Tauri's default) 177 s and 126 MB.
@@ -278,6 +261,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.5.0
+          no-cache: ${{ env.KEEPS_CACHES != 'true' }}
       - run: bun install --frozen-lockfile --ignore-scripts
         working-directory: desktop
       - name: The question before a newer Codex, and a chat after a crash
@@ -295,13 +279,14 @@ jobs:
           retention-days: 7
 
   # The release step without its write access: its tests on every run, and on a tag a dry run on the installer. Not on
-  # other runs: once a version is published, the script refuses it, as it should. After a build all of it must have
-  # passed; without one there is nothing to wait for but the plan.
+  # other runs: once a version is published, the script refuses it, as it should. After a build it must have passed;
+  # without one there is nothing to wait for but the plan. The app's native tests are in ci.yml, whose "CI passed" a tag
+  # waits for below.
   release-check:
-    needs: [plan, host-tests, windows]
+    needs: [plan, windows]
     if: >-
       !cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.build == 'false'
-      || (needs.host-tests.result == 'success' && needs.windows.result == 'success'))
+      || needs.windows.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:

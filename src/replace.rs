@@ -33,6 +33,7 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
         return Err(invalid("replace_media changes nothing"));
     }
     let new = check.media(media)?.ok_or_else(|| invalid(format!("media {media:?} is not imported; call media_import with the file first")))?;
+    crate::state::no_recipe(&new)?;
     if ends(&new, clip.stream).is_none() {
         let what = if clip.stream == Stream::Video { "picture" } else { "sound" };
         return Err(invalid(format!("{:?} has no {what}, and clip {id:?} is {what}", new.name)));
@@ -48,7 +49,11 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
     }
     let mut made = Vec::with_capacity(group.len());
     for p in &group {
-        let mut now = Clip { media: media.clone(), resampler: None, clear: true, ..(*p).clone() };
+        // A sound that was made is a file's from now on.
+        let mut now = Clip { media: media.clone(), resampler: None, clear: true, sound: None, ..(*p).clone() };
+        if let Some(tie) = p.sound.as_ref().and_then(|s| s.start_on.as_ref()) {
+            said.push(format!("clip {:?} plays a file now, so it stays where it is and no longer goes along with the moment {:?}", p.id, tie.moment));
+        }
         if p.stream == Stream::Video {
             let still = is_still(&new);
             if still != p.still {
@@ -112,6 +117,13 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
     }
     for g in state.layer_groups.iter().filter(|g| g.keyframes.iter().any(|k| k.property == Animated::Position) && g.follow.as_ref().is_some_and(|f| group.iter().any(|c| c.id == f.clip))) {
         said.push(format!("group {:?} follows a point of the old file and keeps those keys: clear its position keys, put it where it belongs, and send follow again", g.group));
+    }
+    for l in &state.layers {
+        let Layer::Scene(s) = l else { continue };
+        let parts: Vec<String> = s.scene.videos().filter(|(_, v)| v.media == clip.media).map(|(name, _)| format!("{name:?}")).collect();
+        if !parts.is_empty() {
+            said.push(format!("the 3D scene {:?} still shows the old file on {}: set_scene with the new media in its video changes that", s.id, parts.join(", ")));
+        }
     }
     let others: Vec<String> = tl.clips.iter().filter(|c| c.media == clip.media && !group.iter().any(|g| g.id == c.id)).map(|c| format!("{:?}", c.id)).collect();
     if !others.is_empty() {

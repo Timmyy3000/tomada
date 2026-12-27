@@ -44,7 +44,29 @@ mod tests {
     #[test]
     fn every_topic_is_short_and_found_by_its_name() {
         let names: Vec<&str> = topics().map(|t| t.name).collect();
-        assert_eq!(names, ["first film", "cutting", "zoom", "speed", "moments", "parts", "titles", "effects", "3d", "characters", "captions", "cutouts", "shots", "sound", "checking", "watching", "going back", "trouble"]);
+        // One to a line, for the same reason as the words below.
+        assert_eq!(names, [
+            "first film",
+            "cutting",
+            "zoom",
+            "speed",
+            "moments",
+            "parts",
+            "titles",
+            "effects",
+            "3d",
+            "characters",
+            "maths",
+            "captions",
+            "cutouts",
+            "shots",
+            "sound",
+            "sounds",
+            "checking",
+            "watching",
+            "going back",
+            "trouble",
+        ]);
         let index = read(None).unwrap();
         for t in topics() {
             assert!(t.text.chars().count() <= 3_000, "{}: {} characters", t.name, t.text.chars().count());
@@ -58,20 +80,141 @@ mod tests {
         assert!(none.code == Code::InvalidRequest && none.message.contains("- trouble: "), "{none}");
     }
 
+    /// The tool's description names the topics, which is all an agent sees before it asks.
+    #[test]
+    fn the_tool_list_names_every_topic() {
+        let listed = serde_json::to_value(crate::mcp::tools()).unwrap();
+        let tools = listed.as_array().or_else(|| listed["tools"].as_array()).unwrap();
+        let guide = tools.iter().find(|t| t["name"] == "guide").unwrap()["description"].as_str().unwrap();
+        let named = guide.split_once("Topics: ").unwrap().1;
+        assert_eq!(named, topics().map(|t| t.name).collect::<Vec<_>>().join(", "));
+    }
+
     /// Every tool, operation and field in code marks exists, so that the guide
     /// doesn't outlive what it speaks of.
     #[test]
     fn it_speaks_only_of_what_there_is() {
         let listed = serde_json::to_string(&crate::mcp::tools()).unwrap();
         // What replies and refusals say, and values of fields.
-        let known = "hash audio length notes note revision source_start layers leaves bounds sheet mask did author shows cell_width normalization nothing_to_redo stale_revision newer_format effect_not_allowed not_found gpu_lost gpu_memory out_of_memory unsafe_path talk next title music voiceover dialogue all cuts keys spring back fit fill rest eyes mouth shapes left right up open image kind svg true false start position green_screen sparks grade view matte key tolerance softness template screen multiply model shape picture word outline profile size turn color metal rough coat glow wrap round corner depth camera ground light table shadow strength box ball cylinder eye blur fov outline_bounds npx bunx npm params require shots frames seconds fps width height";
+        // Sorted, one to a line: two branches that each add one then seldom clash.
+        let known = "
+            all
+            audio
+            author
+            back
+            ball
+            blur
+            bounds
+            box
+            bunx
+            camera
+            cell_width
+            coat
+            color
+            corner
+            cuts
+            cylinder
+            depth
+            dialogue
+            did
+            effect_not_allowed
+            eye
+            eyes
+            false
+            fill
+            fit
+            fov
+            fps
+            frames
+            glow
+            gpu_lost
+            gpu_memory
+            grade
+            green_screen
+            ground
+            hash
+            height
+            image
+            key
+            keys
+            kind
+            layers
+            leaves
+            left
+            length
+            light
+            loop
+            mask
+            materials
+            matte
+            metal
+            model
+            mouth
+            multiply
+            music
+            newer_format
+            next
+            normalization
+            not_found
+            note
+            notes
+            nothing_to_redo
+            npm
+            npx
+            open
+            out_of_memory
+            outline
+            outline_bounds
+            params
+            picture
+            position
+            profile
+            require
+            rest
+            revision
+            right
+            rough
+            round
+            screen
+            seconds
+            shade
+            shadow
+            shape
+            shapes
+            sheet
+            shots
+            shows
+            size
+            softness
+            source_start
+            sparks
+            spring
+            stale_revision
+            start
+            strength
+            svg
+            table
+            talk
+            template
+            title
+            tolerance
+            true
+            turn
+            unsafe_path
+            up
+            view
+            voiceover
+            width
+            word
+            wrap
+        ";
         for t in topics() {
             for (i, code) in t.text.replace("```", "").split('`').enumerate().filter(|(i, _)| i % 2 == 1) {
                 let word = code.split([' ', ':']).next().unwrap_or(code).trim_matches('"');
                 if word.len() < 3 || !word.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
                     continue;
                 }
-                assert!(listed.contains(word) || known.split(' ').any(|k| k == word), "{}, {i}: {code:?} is not in the tool list", t.name);
+                assert!(listed.contains(word) || known.split_whitespace().any(|k| k == word), "{}, {i}: {code:?} is not in the tool list", t.name);
             }
         }
     }

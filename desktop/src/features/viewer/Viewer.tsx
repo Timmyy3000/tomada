@@ -10,7 +10,7 @@ import { cutOf, dissolveAt } from "../../domain/transitions";
 import type { StoreApi } from "zustand";
 import { trace, tracing } from "./trace";
 import { LOOKAHEAD_SETTLE_MS, assignElements, continues, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, nextPictures, nextVoices, picturesAt, sameMapping, withDissolve, seekTime, shouldSeek, shownOf, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
-import { heardAtSpeed, levelAt, masterAmp, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../../domain/mix";
+import { heardByEngine, levelAt, masterAmp, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../../domain/mix";
 import { onOutputChange, outputEpoch, resumeMix, setLevel, setMasterLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
@@ -586,7 +586,7 @@ function ViewerBody({ project }: { project: Project }) {
   soundItems.current = assignElements(soundItems.current, [...heard, ...upcoming], shownOf);
   const slots = soundItems.current;
   const dropped = scheduled ? 0 : (timelineMix?.dropped ?? 0);
-  const unheard = !scheduled && !isSource && heardAtSpeed(seq, frame);
+  const unheard = !scheduled && !isSource && heardByEngine(seq, frame);
   const silent = previewMuted || reverse;
   useEffect(() => {
     if (forward) resumeMix();

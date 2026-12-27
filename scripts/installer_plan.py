@@ -23,8 +23,9 @@ from draft_release import fail
 WORKFLOW = ".github/workflows/installer.yml"
 TESTS = ".github/workflows/ci.yml"
 ARTIFACT = "tomada-windows-installer"
-# What goes into the installer. main, release branches, tags and runs by hand don't ask: they always build.
-PATHS = re.compile(r"\.github/workflows/installer\.yml|desktop/src-tauri/.+|desktop/engine-pin\.json|desktop/scripts/(build-agent\.mjs|check-imports\.ps1)|scripts/(test_)?(draft_release|installer_plan|mac_release)\.py|docs/releases/.+")
+# What goes into the installer: the app's native part and its settings, the programs beside the app, and how it is built.
+# main, next, release branches, tags and runs by hand don't ask: they always build.
+PATHS = re.compile(r"\.github/workflows/installer\.yml|desktop/src-tauri/.+|desktop/engine-pin\.json|desktop/agent-host/(?!__tests__/).+|desktop/(package\.json|bun\.lock)|desktop/scripts/(build-agent\.mjs|check-imports\.ps1|check-agent-folder\.mjs|check-claude-npm\.mjs|try-codex\.mjs)|scripts/(test_)?(draft_release|installer_plan|mac_release|engine_release|update_manifest|engine_pin)\.py|docs/releases/.+")
 
 
 def ask(path):
@@ -54,7 +55,7 @@ def version(ref, root=pathlib.Path(".")):
 
 
 def must_build(event, ref, changed):
-    if event != "push" or ref == "refs/heads/main" or ref.startswith(("refs/heads/release/", "refs/tags/")):
+    if event != "push" or ref in ("refs/heads/main", "refs/heads/next") or ref.startswith(("refs/heads/release/", "refs/tags/")):
         return True
     return any(PATHS.fullmatch(f) for f in changed())
 
@@ -162,19 +163,34 @@ def built(repo, branch, api):
                 yield of["head_sha"]
 
 
+def git(*args):
+    return subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+
+
+def left():
+    """Where this branch left `next` or `main`, whichever it was later: what is in there isn't its own."""
+    found = None
+    for trunk in ("origin/main", "origin/next"):
+        base = git("merge-base", trunk, "HEAD").stdout.strip()
+        if base and (not found or not git("merge-base", "--is-ancestor", found, base).returncode):
+            found = base
+    return found
+
+
 def changed(repo, branch, api=ask):
-    """What changed since this branch's last installer, or since main when it has none. Not since the last push: that
-    one's run may have been cancelled, or red."""
-    git = lambda *args: subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+    """What this branch changed itself, and since its last installer when it has one. Not since the last push: that one's
+    run may have been cancelled, or red."""
     try:
-        since = next(built(repo, branch, api), None) or git("merge-base", "origin/main", "HEAD").stdout.strip()
+        since = [left(), next(built(repo, branch, api), None)]
     except (SystemExit, KeyError, ValueError) as e:
         print(f"what was built before couldn't be read ({e})")
         return [WORKFLOW]
-    diff = git("diff", "--no-renames", "--name-only", "-z", since, "HEAD")
-    print(f"compared with {since or 'nothing'}")
-    # Not known: build.
-    return diff.stdout.split("\0")[:-1] if since and not diff.returncode else [WORKFLOW]
+    print(f"compared with where it began, {since[0] or 'unknown'}, and with its last installer, {since[1] or 'none'}")
+    diffs = [git("diff", "--no-renames", "--name-only", "-z", commit, "HEAD") for commit in since if commit]
+    if not since[0] or any(d.returncode for d in diffs):
+        # Not known: build.
+        return [WORKFLOW]
+    return sorted(set.intersection(*(set(d.stdout.split("\0")[:-1]) for d in diffs)))
 
 
 def main():

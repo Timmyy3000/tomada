@@ -1,6 +1,6 @@
 import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
 import type { StoreApi } from "zustand";
-import { clipName } from "../../domain/clips";
+import { assetOf, clipName } from "../../domain/clips";
 import { clipEnd, withLinked } from "../../domain/edits";
 import { formatCompact } from "../../domain/time";
 import type { Clip, Frames, Id } from "../../domain/types";
@@ -24,6 +24,8 @@ export type Drag = At &
     | { kind: "range"; start: Frames; end: Frames }
     /** A part of the film: how far it goes from `start`, and what stops it there. */
     | { kind: "part"; path: string; start: Frames; by: Frames; stop: string | null; snap: SnapTarget | null }
+    /** Names of a time on the ruler, `at` its new one. `let`: let go, and there until it is saved. */
+    | { kind: "moments"; ids: Id[]; at: Frames; by: Frames; snap: SnapTarget | null; let?: true }
   );
 
 /** Row under the pointer: a track id, "new" for a ghost row of `kind`, or undefined. */
@@ -142,7 +144,7 @@ export function useClipDrag(
     // An edge press selects the clip as a body press would, then trims; a click without movement just selects.
     if (e.altKey) api.getState().selectClips([clip.id]);
     else if (!api.getState().selectedClipIds.includes(clip.id)) api.getState().selectClips(withLinked(p.sequence, [clip.id]));
-    const asset = p.media.find((m) => m.id === clip.assetId);
+    const asset = assetOf(p.media, clip);
     // A clip without a file (a title) has no source to run out of, as in applyEdit.
     const assetDur = asset?.duration ?? Number.MAX_SAFE_INTEGER;
     // Linked picture and sound trim together unless Alt is held.

@@ -2,7 +2,7 @@
 
     python3 -m unittest scripts/test_installer_plan.py
 """
-import contextlib, copy, hashlib, io, json, os, pathlib, re, sys, tempfile, unittest, zipfile
+import contextlib, copy, hashlib, io, json, os, pathlib, re, subprocess, sys, tempfile, unittest, zipfile
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -135,11 +135,11 @@ class Tests(unittest.TestCase):
 
 class Plan(unittest.TestCase):
     def test_releases_main_and_runs_by_hand_always_build(self):
-        for event, ref in (("push", "refs/heads/main"), ("push", "refs/heads/release/v1"), ("push", "refs/tags/v1.2.3"), ("workflow_dispatch", "refs/heads/feat/x")):
+        for event, ref in (("push", "refs/heads/main"), ("push", "refs/heads/next"), ("push", "refs/heads/release/v1"), ("push", "refs/tags/v1.2.3"), ("workflow_dispatch", "refs/heads/feat/x")):
             self.assertTrue(installer_plan.must_build(event, ref, list), ref)
 
     def test_a_feature_branch_builds_when_what_goes_in_changed(self):
-        for file, builds in (("desktop/src-tauri/src/lib.rs", True), ("desktop/engine-pin.json", True), ("docs/releases/v1.md", True), ("desktop/src/app/App.tsx", False), ("docs/audio.md", False)):
+        for file, builds in (("desktop/src-tauri/src/lib.rs", True), ("desktop/engine-pin.json", True), ("docs/releases/v1.md", True), ("desktop/agent-host/codex.ts", True), ("desktop/scripts/build-agent.mjs", True), ("desktop/bun.lock", True), ("desktop/src-tauri/tauri.release.conf.json", True), (".github/workflows/installer.yml", True), ("desktop/agent-host/__tests__/codex.test.ts", False), ("src/store.rs", False), ("desktop/src/app/App.tsx", False), ("docs/audio.md", False)):
             self.assertEqual(installer_plan.must_build("push", "refs/heads/feat/x", lambda: ["README.md", file]), builds, file)
 
     def test_compares_with_the_last_installer_not_the_last_push(self):
@@ -152,6 +152,52 @@ class Plan(unittest.TestCase):
             # A commit that isn't here any more, and no answer from GitHub: build.
             self.assertEqual(installer_plan.changed(REPO, "feat/x", api), [installer_plan.WORKFLOW])
             self.assertEqual(installer_plan.changed(REPO, "feat/x", mock.Mock(side_effect=SystemExit("no"))), [installer_plan.WORKFLOW])
+
+    def test_what_is_in_next_already_is_not_the_branchs_own(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=1+t@users.noreply.github.com", *a], cwd=tmp, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout.strip()
+
+            def commit(file, text="x"):
+                path = pathlib.Path(tmp, file)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+                git("add", "-A"), git("commit", "-qm", file)
+                return git("rev-parse", "HEAD")
+
+            def own(*last):
+                ours = [{"workflow_run": {"id": 1, "head_sha": sha, "head_branch": "feat/x", "head_repository_id": 1, "repository_id": 1}} for sha in last]
+                api = lambda path: {"artifacts": ours} if "/artifacts?" in path else {"conclusion": "success", "path": installer_plan.WORKFLOW}
+                with contextlib.redirect_stdout(io.StringIO()):
+                    return installer_plan.changed(REPO, "feat/x", api)
+
+            git("init", "-q"), git("update-ref", "refs/remotes/origin/main", commit("README.md"))
+            git("update-ref", "refs/remotes/origin/next", commit("desktop/src-tauri/next.rs"))
+            before, here = git("rev-parse", "HEAD"), os.getcwd()
+            self.addCleanup(os.chdir, here)
+            os.chdir(tmp)
+            commit("desktop/src/page.tsx")
+            self.assertEqual(own(), ["desktop/src/page.tsx"])
+            built = commit("desktop/src-tauri/own.rs")
+            self.assertEqual(own(), ["desktop/src-tauri/own.rs", "desktop/src/page.tsx"])
+            # Since its last installer nothing of its own went in, though `next` brought something along.
+            git("checkout", "-q", "--detach", before)
+            git("update-ref", "refs/remotes/origin/next", commit("desktop/src-tauri/later.rs"))
+            git("checkout", "-q", "--detach", built), git("merge", "-q", "--no-edit", "origin/next")
+            commit("docs/x.md")
+            self.assertEqual(own(built), ["docs/x.md"])
+            # Without `next` it is compared with main, and without either it builds.
+            git("update-ref", "-d", "refs/remotes/origin/next")
+            self.assertIn("desktop/src-tauri/next.rs", own())
+            git("update-ref", "-d", "refs/remotes/origin/main")
+            self.assertEqual(own(), [installer_plan.WORKFLOW])
+
+    def test_a_tag_goes_by_the_native_tests_too(self):
+        """They are in ci.yml, and "CI passed" is what `--tests` asks for."""
+        read = lambda name: (pathlib.Path(__file__).resolve().parent.parent / ".github/workflows" / name).read_text(encoding="utf-8")
+        self.assertNotIn("host-tests", read("installer.yml"))
+        self.assertRegex(read("ci.yml"), r"name: CI passed\n    needs: \[[^\]]*\bhost-tests\b")
+        check = read("installer.yml").split("\n  release-check:")[1].split("\n  sign:")[0]
+        self.assertRegex(check, r"if: startsWith\(github\.ref, 'refs/tags/v'\)\n        env:\n          GH_TOKEN: .*\n        run: python3 scripts/installer_plan\.py --tests")
 
     def test_one_version_everywhere_and_a_tag_that_matches_it(self):
         with tempfile.TemporaryDirectory() as tmp:
