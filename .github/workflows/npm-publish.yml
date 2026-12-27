@@ -36,6 +36,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      # For npm/publish.sh alone, and beside the packages: npm reads settings from the folder it runs in.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          path: code
       - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
         with:
           node-version: 24
@@ -60,4 +65,4 @@ jobs:
           jq -e '.files | length > 0' release.json
       # The engines first, all at once, then the package that names them: it must never be there without them. A run
       # that broke off and is started again leaves out what npm has already, to the byte. See npm/publish.sh.
-      - run: bash npm/publish.sh
+      - run: bash code/npm/publish.sh
