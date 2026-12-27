@@ -7,6 +7,7 @@
 - Your agent can look at another version of your film the way it looks at the film itself: see frames, measure the sound, read the timeline and export it.
 - Give a version of your film a name in your own words, and make it the main version when you like it better. One undo takes that back. Once you use a version as the main one, Tomada 0.9.3 and older can't open the project, and undoing it doesn't change that.
 - Your agent is told which version you have open in the app, so a change you ask for goes into the one you see.
+- A damaged or hostile project file can't make Tomada hang when it is opened. Such a file is refused.
 
 ## 0.9.3 (27 December 2026)
 

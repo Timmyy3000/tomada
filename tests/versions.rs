@@ -560,3 +560,61 @@ fn a_call_that_meant_main_hears_of_the_version_on_screen() {
     shows(&[json!("alt")]);
     assert!(said(&s.call("project_status", json!({})).unwrap()).is_empty());
 }
+
+/// A branch in a stranger's file can have a name no Tomada gives.
+#[test]
+fn a_step_that_could_not_be_opened_again_is_not_made() {
+    let mut s = Studio::two("named");
+    let head = s.tip("main");
+    for bad in ["bad name", "do\nthis", "ünï", ""] {
+        sql(&s).execute("UPDATE branches SET name = ?1 WHERE name <> 'main'", [bad]).unwrap();
+        let e = s.call("branch_to_main", json!({ "name": bad, "expected_revision": head })).unwrap_err();
+        assert!(e.code == Code::InvalidRequest && e.message.contains("a branch name is"), "{bad:?}: {e}");
+        tomada::store::forget();
+        assert_eq!(s.call("project_status", json!({})).unwrap()["head_revision"], json!(head), "{bad:?}");
+        s.call("project_replay", json!({})).unwrap();
+    }
+}
+
+/// What a file runs when it is read or written is none of a project. Such a
+/// file is refused before any of it runs: these would never come to an end.
+#[test]
+fn a_file_that_runs_something_is_refused() {
+    let endless = "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)";
+    let row = "UPDATE sqlite_master SET type = 'table' WHERE name = 'branch_notes'";
+    let files = [
+        format!("DROP TABLE branch_notes; CREATE VIEW branch_notes AS {endless} SELECT 'x' AS name, 'x' AS title, i AS at, 'x' AS author FROM n WHERE i < 0;"),
+        format!("ALTER TABLE branches RENAME TO b; CREATE VIEW branches AS {endless} SELECT 'x' AS name, i AS tip, i AS origin FROM n WHERE i < 0;"),
+        format!("CREATE VIEW unread AS {endless} SELECT i FROM n;"),
+        "CREATE TRIGGER t AFTER INSERT ON revisions BEGIN UPDATE branches SET tip = 0; END;".to_string(),
+        "CREATE VIRTUAL TABLE v USING fts5(x);".to_string(),
+        // One that says it is a table.
+        format!("DROP TABLE branch_notes; CREATE VIEW branch_notes AS {endless} SELECT 'x' AS name, 'x' AS title, i AS at, 'x' AS author FROM n WHERE i < 0; PRAGMA writable_schema = 1; {row};"),
+        "CREATE TRIGGER t AFTER INSERT ON revisions BEGIN UPDATE branches SET tip = 0; END; PRAGMA writable_schema = 1; UPDATE sqlite_master SET type = 'table' WHERE name = 't';".to_string(),
+        "CREATE VIRTUAL TABLE v USING fts5(x); PRAGMA writable_schema = 1; UPDATE sqlite_master SET sql = 'CREATE  VIRTUAL TABLE v USING fts5(x)' WHERE name = 'v';".to_string(),
+        // And one of the first format, which is made anew as it is opened.
+        format!("DROP TABLE branches; DROP TABLE media; CREATE VIEW unread AS {endless} SELECT i FROM n; PRAGMA user_version = 1;"),
+    ];
+    let mut s = Studio::two("runs");
+    let path = s.root.join(P);
+    let whole = std::fs::read(&path).unwrap();
+    for file in files {
+        std::fs::write(&path, &whole).unwrap();
+        let db = sql(&s);
+        // A virtual table needs its module, which this build of SQLite may lack.
+        if let Err(e) = db.execute_batch(&file) {
+            assert!(e.to_string().contains("no such module"), "{e}: {file}");
+            continue;
+        }
+        drop(db);
+        tomada::store::forget();
+        let before = std::fs::read(&path).unwrap();
+        for (tool, args) in [("project_status", json!({})), ("history_list", json!({})), ("project_watch", json!({ "branches": true })), ("branch_create", json!({ "name": "new", "revision": 1 })), ("project_export", json!({ "output": "out" }))] {
+            let e = s.call(tool, args).unwrap_err();
+            assert!(matches!(e.code, Code::Corrupt | Code::Io), "{tool}: {e}: {file}");
+        }
+        assert!(before == std::fs::read(&path).unwrap(), "a refusal leaves the file as it was: {file}");
+    }
+    std::fs::write(&path, &whole).unwrap();
+    s.call("project_replay", json!({})).unwrap();
+}

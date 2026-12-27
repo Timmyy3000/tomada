@@ -258,11 +258,11 @@ fn a_whole_request_goes_or_nothing_does() {
     d.draws(CLAUDE, nothing(), "b");
     d.draws(CLAUDE, nothing(), "c");
     let head = d.head;
-    // The third row of the undo cannot be written.
-    d.sql().execute_batch(&format!("CREATE TRIGGER full BEFORE INSERT ON revisions WHEN new.id = {} BEGIN SELECT RAISE(ABORT, 'no room'); END", head + 3)).unwrap();
+    // The third row of the undo cannot be written: the index has no value for it.
+    d.sql().execute_batch(&format!("CREATE INDEX full ON revisions (abs(CASE WHEN id = {} THEN -9223372036854775808 ELSE 0 END))", head + 3)).unwrap();
     d.undo(CLAUDE, nothing(), json!({ "from": first })).unwrap_err();
     assert_eq!((d.sql().query_row("SELECT max(id) FROM revisions", [], |r| r.get::<_, i64>(0)).unwrap(), d.shapes().as_str()), (head, "a b c"));
-    d.sql().execute_batch("DROP TRIGGER full").unwrap();
+    d.sql().execute_batch("DROP INDEX full").unwrap();
     d.undo(CLAUDE, nothing(), json!({ "from": first })).unwrap();
     assert_eq!(d.shapes(), "");
 }

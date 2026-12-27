@@ -129,15 +129,31 @@ fn names_another(journal: &Path) -> std::io::Result<bool> {
     Ok(end[8..] == [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7] && end[..4] != [0; 4])
 }
 
+/// A project holds tables and their indexes. No Tomada has written a view, a
+/// trigger or a virtual table: one of those runs what the file says when a
+/// table of that name is read or written, and may never come to an end. Told by
+/// the words SQLite itself begins every table and index with, so that a row of
+/// the schema that says it is a table and holds something else is refused too.
+fn only_tables(conn: &Connection) -> Result<()> {
+    let other = "SELECT 1 FROM main.sqlite_master WHERE (CASE type WHEN 'table' THEN sql LIKE 'CREATE TABLE %'
+        WHEN 'index' THEN sql IS NULL OR sql LIKE 'CREATE INDEX %' OR sql LIKE 'CREATE UNIQUE INDEX %' END) IS NOT TRUE LIMIT 1";
+    match conn.query_row(other, [], |_| Ok(())).optional().map_err(db)? {
+        None => Ok(()),
+        Some(()) => Err(corrupt("this project file holds a view, a trigger or a virtual table, which no Tomada writes. It is damaged, or somebody changed it: it is not opened")),
+    }
+}
+
 pub fn open(path: &Path) -> Result<Connection> {
     beside(path)?;
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(|e| Error::new(Code::NotFound, format!("cannot open project: {e}")))?;
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db)?;
+    let plain = only_tables(&conn);
     let pragma = |name: &str| conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0));
     match (pragma("application_id"), pragma("user_version")) {
-        (Ok(APPLICATION_ID), Ok(FORMAT)) => Ok(conn),
+        (Ok(APPLICATION_ID), Ok(FORMAT)) => plain.map(|()| conn),
         (Ok(APPLICATION_ID), Ok(1)) => {
+            plain?;
             // An M0 project: one line of history becomes the branch `main`.
             conn.execute_batch(&format!("BEGIN IMMEDIATE; {FORMAT_2} COMMIT;")).map_err(db)?;
             Ok(conn)
@@ -392,6 +408,8 @@ fn sign(tx: &Connection) -> Result<()> {
     Ok(())
 }
 
+const BRANCH_NAME: &str = "a branch name is 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'";
+
 pub(crate) fn is_branch_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
@@ -402,7 +420,7 @@ pub(crate) fn is_branch_name(name: &str) -> bool {
 pub fn branch_create(conn: &mut Connection, name: &str, revision: i64, title: Option<&str>, author: Option<&str>) -> Result<Branch> {
     let title = title.map(asked_title).transpose()?;
     if !is_branch_name(name) {
-        return Err(Error::new(Code::InvalidRequest, "a branch name is 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
+        return Err(Error::new(Code::InvalidRequest, BRANCH_NAME));
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
     let known: Option<i64> = tx.query_row("SELECT origin FROM branches WHERE name = ?1", [name], |r| r.get(0)).optional().map_err(db)?;
@@ -757,6 +775,9 @@ pub fn branch_to_main(conn: &mut Connection, name: &str, expected: i64, batch_id
     if name == MAIN {
         return Err(Error::new(Code::InvalidRequest, "main is the main version already: name another branch"));
     }
+    if !is_branch_name(name) {
+        return Err(Error::new(Code::InvalidRequest, format!("{BRANCH_NAME}; this one cannot be named in a step")));
+    }
     make_as(conn, MAIN, expected, Like::Branch(name), batch_id, by)
 }
 
@@ -833,6 +854,9 @@ fn make_as(conn: &mut Connection, branch: &str, expected: i64, like: Like, batch
     if state_hash(&state) != then.hash || state_hash(&again) != base.hash {
         return Err(Error::new(Code::Corrupt, format!("the way back to revision {to} does not lead there; nothing was changed")));
     }
+    // And held to what opening the project will hold them to.
+    restores(&ops, &then.hash, revision, Some(head), &all)?;
+    restores(&inverse, &base.hash, revision, Some(head), &all)?;
     let ops_json = serde_json::to_string(&ops).unwrap();
     tx.execute(
         "INSERT INTO revisions (id, parent, kind, batch_id, request_hash, label, ops, inverse, state_hash) VALUES (?1, ?2, 'edit', ?3, ?4, ?5, ?6, ?7, ?8)",
