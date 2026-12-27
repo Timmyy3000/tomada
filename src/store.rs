@@ -2147,6 +2147,15 @@ pub fn asset_bytes(conn: &Connection, hash: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// The first `most` bytes of an SVG of the project, and how large all of it is.
+/// Only to look at: nothing says that they are what the hash is of. `None`:
+/// there is none, or it is larger than an SVG may be.
+pub(crate) fn svg_head(conn: &Connection, hash: &str, most: usize) -> Option<(Vec<u8>, usize)> {
+    let mut read = conn.prepare_cached("SELECT substr(bytes, 1, ?2), length(bytes) FROM assets WHERE hash = ?1 AND kind = 'svg' AND length(bytes) <= ?3").ok()?;
+    let (head, all): (Vec<u8>, i64) = read.query_row(params![hash, most as i64, svg::MAX_SVG_BYTES as i64], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+    Some((head, all as usize))
+}
+
 /// Validate and embed an asset under its content hash. Importing the same
 /// bytes twice is a no-op. Assets are not part of the edit history.
 pub fn import_asset(conn: &mut Connection, name: &str, kind: AssetKind, bytes: &[u8]) -> Result<AssetInfo> {

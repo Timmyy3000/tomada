@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- See a [graph from a formula](docs/plots.md) on the timeline for what it is: its curve, point and axes by name, and the numbers along the axes on one line that opens. **Position** says where the graph is.
 - Your agent's undo leaves an edit you made yourself alone, unless you say so.
 
 ## 0.9.2 (27 December 2026)

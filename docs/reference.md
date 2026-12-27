@@ -7,7 +7,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | Tool | What it does |
 | --- | --- |
 | `project_create` | New project with a fixed canvas. Give `frame_rate` for a timeline. Revision 0. |
-| `project_status` | A summary at a revision with its hash and counts. `detail: "start"` adds what an agent needs before its first edit: clips, layers, files, fonts and effects in short. Pass `detail: "full"` for state, branches, embedded assets and linked media. |
+| `project_status` | A summary at a revision with its hash and counts. `detail: "start"` adds what an agent needs before its first edit: clips, layers, files, fonts and effects in short. Pass `detail: "full"` for state, branches, embedded assets, linked media and which layers are [graphs](plots.md). |
 | `asset_import` | Embed a PNG, an OTF/TTF font or an SVG: paths, shapes, gradients, groups, `use` and clip paths. For a font, `path` can also be the name of a bundled one: `DM Sans` or `Noto Sans`, with a weight such as `DM Sans 700`. Returns its SHA-256, which edits refer to. |
 | `asset_read` | Read an embedded asset back by its hash: an SVG as `text`, a font or image as base64 in `data`. |
 | `media_import` | Link a video, sound or [picture](pictures.md) file by SHA-256 and index its frame times and samples. The file stays where it is. One in the project's folder or below it is stored by its path from that folder, so the two can be moved together; one from elsewhere by its path from the first workspace root. Replies give every path from the workspace root. |
