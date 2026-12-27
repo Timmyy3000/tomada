@@ -25,7 +25,7 @@ TESTS = ".github/workflows/ci.yml"
 ARTIFACT = "tomada-windows-installer"
 # What goes into the installer: the app's native part and its settings, the programs beside the app, and how it is built.
 # main, next, release branches, tags and runs by hand don't ask: they always build.
-PATHS = re.compile(r"\.github/workflows/installer\.yml|desktop/src-tauri/.+|desktop/engine-pin\.json|desktop/agent-host/(?!__tests__/).+|desktop/(package\.json|bun\.lock)|desktop/scripts/(build-agent\.mjs|check-imports\.ps1|check-agent-folder\.mjs|check-claude-npm\.mjs|try-codex\.mjs)|scripts/(test_)?(draft_release|installer_plan|mac_release|engine_release|update_manifest)\.py|docs/releases/.+")
+PATHS = re.compile(r"\.github/workflows/installer\.yml|desktop/src-tauri/.+|desktop/engine-pin\.json|desktop/agent-host/(?!__tests__/).+|desktop/(package\.json|bun\.lock)|desktop/scripts/(build-agent\.mjs|check-imports\.ps1|check-agent-folder\.mjs|check-claude-npm\.mjs|try-codex\.mjs)|scripts/(test_)?(draft_release|installer_plan|mac_release|engine_release|update_manifest|engine_pin)\.py|docs/releases/.+")
 
 
 def ask(path):
