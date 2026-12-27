@@ -67,14 +67,43 @@ It is one new edit. Nothing that came after that revision is lost, undo takes th
 4. **Say what it does.** Everything becomes as it was at that revision, so an edit made after the undo, such as a track muted in between, is not in the result. It stays in the history, and one undo brings it back. Making a usual edit again keeps such changes; this does not.
 5. **Take "this changes nothing" for done.** The call is refused with `invalid_op` when everything is as it was at that revision already. No step is made.
 
+## Undoing a whole request
+
+An agent often needs several edits for one thing a person asks. These belong together when they are undone.
+
+**How the engine knows.** A call can say which request it is for, in `_meta`:
+
+- `"tomada/request"`: any text, the same for all calls of one request and never used again, such as the chat and its turn. A client that knows its turns sends this.
+- `"x-codex-turn-metadata"` with a `turn_id`, and its `session_id`: what Codex sends by itself.
+
+The edits of such calls are marked. Two edits are of one request only when the mark and the author are the same; one without a mark belongs to none. Pauses decide nothing: two requests can follow each other within seconds.
+
+**What `edit_undo` takes back**
+
+| Call | Newest edit | Taken back |
+|---|---|---|
+| with a mark | is of an earlier request with a mark, by the same author | all edits of that request |
+| within the same request | is of that request | that one edit: an agent takes back a step of its own |
+| any other | any | that one edit |
+| with `from` | any | the edit `from` and all since |
+
+- `notes` in the reply names the author when what was taken back was somebody else's. It also lists what the same author did shortly before, with the call that takes that back too. And it says from when to when there is no video clip any more where there was one before the undo; that goes for `to` as well. A gap that was there already between the same two clips is not named, also when it lies at another time now.
+- `undone` lists the edits when there were several, the newest first.
+- **Somebody else's edit in between:** nothing is undone. The error names it and gives two calls: one takes back only what came after it, the other everything since the request began.
+- `edit_redo` makes all of it again at once, whoever calls it: `redone` lists the edits. **A client that keeps its own list of steps has to read it:** one call can add several revisions, and `revision` is the last.
+
+In the history each edit still has an undo of its own, written together or not at all. An older engine reads and redoes them one by one. The marks are in a table beside the history, `requests`: a short hash of the author and the request, never the text itself. As with the authors, they are no part of any hash, and an older engine passes the table by. `history_list` with a `limit` gives the mark as `request`.
+
+New in contract 0.76.0.
+
 ## Undo and redo
 
 Undo and redo never remove a revision. Each adds one.
 
-- `edit_undo` finds the newest edit on the branch that has not been undone and commits its inverse operations as a revision of kind `undo`, which names the edit in `undoes`.
+- `edit_undo` finds the newest edit on the branch that has not been undone (or [several](#undoing-a-whole-request)) and commits its inverse operations as a revision of kind `undo`, which names the edit in `undoes`.
 - `edit_redo` walks back from the tip of the branch. The first undo it meets that no redo has answered is the one it takes back: it commits the undone edit's own operations again as a revision of kind `redo`, which names the undo in `redoes` and carries the edit's label. The state must hash to what the edit reached, or nothing is committed.
 - If that walk meets an edit before it meets such an undo, there is nothing to redo and the call fails with `nothing_to_redo`. So a new edit after an undo ends the chance to redo it, as in any editor. The undone edit is still in the history and can be branched from.
-- Several undos in a row are redone one call at a time, the last undone first, so edits come back in the order they were made.
+- Several undos in a row are redone one call at a time, the last undone first, so edits come back in the order they were made. Those made by one call come back with one.
 - A redo counts as an edit for undo: `edit_undo` after a redo takes that redo back, and `edit_redo` can then make it again.
 - The walk follows one branch's own ancestry. An undo on one branch is never redone on another. A branch created at an undo revision has that undo behind it and can redo it on its own.
 

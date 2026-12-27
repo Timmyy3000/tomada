@@ -546,7 +546,9 @@ render_sheet {"project":"film.toma","moments":"all"}
 === going back | Going back | undo, redo, earlier steps, trying another version
 Every `edit_apply` is one step. Nothing is lost by an undo: it's a new step of its own.
 
-- **The last step:** `edit_undo`. **Bring it back:** `edit_redo`, as long as no new edit came between.
+- **What you did for the last request:** when it took several edits, `edit_undo` with `from`, the revision of its first. They go as one, and `edit_redo` brings all back, as long as no new edit came between. One edit: plain `edit_undo`.
+- **Read `notes` in the reply.** They name edits that may belong with the one undone, and where the film has no picture now. Never call an undo done over a new gap: tell the person, or fix it.
+- **Nothing was undone:** somebody else edited in between. The error has the two calls to choose from; ask the person which.
 - **Further back:** `history_list` with a `limit`, then `edit_undo` with `to` the revision you want. It makes everything as it was there, as one step that can be undone too.
 - **Try something without touching the film:** `branch_create`, then pass the name as `branch` to `edit_apply` and `render_range`. `render_compare` compares two revisions.
 - **One thing back and the rest kept:** no undo. Make an edit that sets that thing as it was.
