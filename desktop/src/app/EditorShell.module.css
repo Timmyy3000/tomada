@@ -28,9 +28,11 @@
 /* Before the film's names are cut. */
 .save:is([data-kind="saved"], [data-kind="saving"]) { flex-shrink: 100000; min-width: min-content; }
 /* Its reason takes two lines, and gives way like any other status (ActionStatus.module.css). */
-.save[data-kind="failed"] { min-width: 0; color: var(--color-error); white-space: normal; }
+.save[data-kind="failed"] { flex-wrap: wrap; height: 32px; min-width: 16px; overflow: hidden; color: var(--color-error); white-space: normal; }
+/* With no room for a readable reason it goes to a second line, which isn't shown. The sign stays, and says it when pointed at. */
+.save[data-kind="failed"]::before { content: ""; width: 0; height: 32px; margin-right: -6px; }
 .save svg { flex: none; }
-.why { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 16px; overflow-wrap: anywhere; }
+.why { flex: 1 1 84px; min-width: 0; max-width: max-content; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 16px; overflow-wrap: anywhere; }
 .save { margin-left: var(--space-8); }
 .spacer { flex: 1; }
 .panelButton[aria-expanded="true"]:not(:hover) { background: transparent; color: var(--color-text-muted); }

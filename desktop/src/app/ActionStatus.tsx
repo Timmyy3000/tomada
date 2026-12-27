@@ -158,7 +158,7 @@ export function GivesWay({ first, whole, children }: { first?: true; whole?: tru
 }
 
 /** Words over two lines get no narrower than this, which a short one doesn't fill. */
-export const readable = (text: string) => `min(84px, ${text.length * 0.8}ch)`;
+const readable = (text: string) => `min(68px, ${text.length * 0.8}ch)`;
 
 /** What runs in the background: a video export or an Editable project copy (20), of whichever project it's from. */
 export function useWork() {

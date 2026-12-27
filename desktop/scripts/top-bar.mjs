@@ -7,8 +7,8 @@ import { createServer } from "vite";
 
 const out = process.argv[2];
 if (out) mkdirSync(out, { recursive: true });
-/** The narrowest the app's window gets (tauri.conf.json), and a small laptop's. */
-const WIDTHS = [1100, 1366];
+/** The narrowest the app's window gets (tauri.conf.json), where an update's words come back, and a small laptop's. */
+const WIDTHS = [1100, 1241, 1366];
 const NAMES = {
   short: ["Long", "Main version"],
   long: ["By the sea in winter", "Evening at the start"],
@@ -20,6 +20,8 @@ const later = "Later edits won’t be included.";
 const STATES = {
   saved: () => ({ toast: null }),
   "save failed": () => ({ toast: null, saveState: { kind: "failed", message: "Couldn’t save. The disk is full, so make some room and try again." } }),
+  "a failed save while exporting": () => ({ ...STATES["save failed"](), exporting: true, exportProgress: at, toast: running(later) }),
+  "a failed save and a refusal while exporting": () => ({ ...STATES["refused while exporting"](), saveState: STATES["save failed"]().saveState }),
   "saving while exporting": () => ({ exporting: true, exportProgress: at, saveState: { kind: "saving" }, toast: running(later) }),
   exporting: () => ({ exporting: true, exportProgress: at, toast: running(later) }),
   copying: ([name]) => ({ projectCopy: { status: "running", progress: at }, exportProgress: null, toast: running(`Copying ${name}. ${later}`) }),
@@ -96,6 +98,20 @@ try {
               const parts = [...header.children].filter((e) => box(e).width > 0 && getComputedStyle(e).position !== "absolute" && !e.matches(".visually-hidden"));
               parts.forEach((e, i) => { const next = parts[i + 1]; if (next && box(e).right > box(next).left + 1) faults.push(`“${said(e)}” lies over “${said(next)}” by ${Math.round(box(e).right - box(next).left)} px`); });
               if (box(parts.at(-1)).right > innerWidth + 9) faults.push(`the bar is ${Math.round(box(parts.at(-1)).right - innerWidth)} px too wide`);
+              // Nor do the words in them, as far as they are shown: a box can be narrower than what it holds.
+              for (const e of header.querySelectorAll("span, svg")) {
+                if (e.closest(".visually-hidden") || (e.localName === "span" && ![...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim()))) continue;
+                let { left, right, top, bottom } = box(e);
+                for (let a = e.parentElement; a !== header; a = a.parentElement) if (getComputedStyle(a).overflowX !== "visible") { const c = box(a); left = Math.max(left, c.left); right = Math.min(right, c.right); top = Math.max(top, c.top); bottom = Math.min(bottom, c.bottom); }
+                if (right - left < 2 || bottom - top < 2) continue;
+                const mine = parts.find((p) => p.contains(e));
+                for (const x of [left + 1, (left + right) / 2, right - 1]) {
+                  const hit = document.elementFromPoint(x, (top + bottom) / 2);
+                  const other = parts.find((p) => p !== mine && p.contains(hit));
+                  if (mine && other) { faults.push(`“${said(e) || said(mine)}” and “${said(other)}” lie over each other`); break; }
+                }
+                if (mine && right > box(mine).right + 1) faults.push(`“${said(e)}” stands out of its place`);
+              }
               const status = header.querySelector("[data-testid=action-status]");
               if (exporting) {
                 const whole = [...status.querySelectorAll("button, [class*=percent], [class*=elapsed]")];
