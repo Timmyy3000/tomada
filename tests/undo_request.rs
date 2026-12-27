@@ -327,15 +327,106 @@ fn work_of_somebody_else_in_between_is_never_taken_back_unasked() {
     let done = d.undo(CLAUDE, nothing(), json!({ "from": first })).unwrap();
     assert!(notes(&done).contains(&format!("made by {PERSON}, not by you")), "{done}");
 
-    // Theirs is the newest: a plain undo takes back that one and says whose it was.
+    // Theirs is the newest, and named by from it is the end of what goes.
     let mut d = Desk::new("newest");
     let first = d.draws(CODEX, codex("1"), "a");
     let theirs = d.draws(PERSON, nothing(), "theirs");
     let said = d.undo(CODEX, codex("2"), json!({ "from": first })).unwrap_err();
     assert!(said.contains("nothing of the request after it"), "{said}");
-    let done = d.undo(CODEX, codex("2"), json!({})).unwrap();
-    assert_eq!(notes(&done), format!("revision {theirs} (\"Draw theirs\") was made by {PERSON}, not by you"));
+    assert!(said.contains(&format!("revision {theirs}")) && d.shapes() == "a theirs", "{said}");
+}
+
+/// Asked to undo, an agent means what it did itself: with and without a mark, from another program too.
+#[test]
+fn a_plain_undo_leaves_the_newest_edit_of_somebody_else() {
+    for (name, who, meta) in [("codex", CODEX, codex("1")), ("claude", CLAUDE, nothing())] {
+        let later = if name == "codex" { codex("2") } else { nothing() };
+        let film = |tag: &str| {
+            let mut d = Desk::new(&format!("others-{name}-{tag}"));
+            d.draws(PERSON, nothing(), "mine");
+            d.draws(who, meta.clone(), "a");
+            d.draws(who, meta.clone(), "b");
+            let theirs = d.draws("Pats-editor", nothing(), "theirs");
+            (d, theirs)
+        };
+        let (mut d, theirs) = film("that");
+        let said = d.undo(who, later.clone(), json!({})).unwrap_err();
+        assert!(said.starts_with("nothing was undone") && said.contains(&format!("revision {theirs} (\"Draw theirs\"), was made by Pats-editor, not by you")), "{said}");
+        assert_eq!((d.shapes().as_str(), d.head), ("mine a b theirs", theirs));
+        // One way out is that edit, and then its own are the newest.
+        let done = d.undo(who, later.clone(), json!({ "from": number(&said, "and from ") })).unwrap();
+        assert_eq!(d.shapes(), "mine a b");
+        assert!(notes(&done).contains("made by Pats-editor, not by you"), "{done}");
+        // The other is all since what it did last: the whole request, where that is known.
+        let (mut d, _) = film("all");
+        let said = d.undo(who, later.clone(), json!({})).unwrap_err();
+        d.undo(who, later, json!({ "to": number(&said, "and to ") })).unwrap();
+        assert_eq!(d.shapes(), if name == "codex" { "mine" } else { "mine a" });
+    }
+    // Within the request, to correct itself, it means the one step below.
+    let mut d = Desk::new("others-within");
+    d.draws(CODEX, codex("7"), "a");
+    d.draws(CODEX, codex("7"), "b");
+    d.draws(PERSON, nothing(), "theirs");
+    let said = d.undo(CODEX, codex("7"), json!({})).unwrap_err();
+    d.undo(CODEX, codex("7"), json!({ "to": number(&said, "and to ") })).unwrap();
     assert_eq!(d.shapes(), "a");
+    // Several by others on top, one of them made again, and on a branch.
+    let mut d = Desk::new("others-several");
+    d.draws(CLAUDE, nothing(), "a");
+    d.draws(CLAUDE, nothing(), "b");
+    d.draws(PERSON, nothing(), "x");
+    d.draws("Pats-editor", nothing(), "y");
+    d.undo(PERSON, nothing(), json!({})).unwrap();
+    d.redo(CLAUDE).unwrap();
+    let tip = d.head;
+    d.call(PERSON, nothing(), "branch_create", json!({ "name": "other", "revision": tip })).unwrap();
+    d.draws(PERSON, nothing(), "z");
+    let on = |d: &mut Desk, more: Value| {
+        let mut args = json!({ "branch": "other", "expected_revision": tip });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        d.call(CLAUDE, nothing(), "edit_undo", args)
+    };
+    // Whoever made it again, it is still Pat's.
+    let said = on(&mut d, json!({})).unwrap_err();
+    assert!(said.contains("made by Pats-editor") && said.contains("Below it others made revision 3 (\"Draw x\")") && said.contains("branch \"other\""), "{said}");
+    let left = |d: &mut Desk, revision: i64| {
+        let state = d.call(PERSON, nothing(), "project_status", json!({ "detail": "full", "revision": revision })).unwrap();
+        state["state"]["layers"].as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap().to_string()).collect::<Vec<_>>().join(" ")
+    };
+    let done = on(&mut d, json!({ "to": number(&said, "and to ") })).unwrap();
+    assert_eq!((left(&mut d, done["revision"].as_i64().unwrap()).as_str(), d.shapes().as_str()), ("a", "a b x y z"));
+    // Who did nothing here has the one way.
+    let mut d = Desk::new("others-none");
+    d.draws(PERSON, nothing(), "mine");
+    let said = d.undo(CLAUDE, nothing(), json!({})).unwrap_err();
+    assert!(said.contains("and from 1 takes back that edit") && !said.contains("and to "), "{said}");
+}
+
+/// The person's Undo in the app takes back what came last, as ever, and an author nobody knows is none.
+#[test]
+fn undo_in_the_app_takes_back_whatever_came_last() {
+    let mut d = Desk::new("app");
+    d.draws(CLAUDE, nothing(), "a");
+    d.draws(CODEX, codex("1"), "b");
+    d.draws(CODEX, codex("1"), "c");
+    let done = d.undo(PERSON, json!({}), json!({})).unwrap();
+    assert!(done.get("undone").is_none() && d.shapes() == "a b", "{done}");
+    d.undo(PERSON, json!({}), json!({})).unwrap();
+    d.undo(PERSON, json!({}), json!({})).unwrap();
+    assert_eq!(d.shapes(), "");
+    // An agent of the app is not the person.
+    d.draws(PERSON, nothing(), "mine");
+    d.undo("tomada-desktop-agent-claude", app("1"), json!({})).unwrap_err();
+    // As in a file from before authors were kept.
+    d.sql().execute("DELETE FROM authors", []).unwrap();
+    let done = d.undo(CLAUDE, nothing(), json!({})).unwrap();
+    assert!(d.shapes().is_empty() && notes(&done).contains("does not say who made"), "{done}");
+    // A caller that gives no name is not held back, and told.
+    d.draws(PERSON, nothing(), "mine");
+    d.ws.set_author(None);
+    let done = d.ws.edit_undo(P, d.head).unwrap();
+    assert!(done.notes[0].contains("made by tomada-desktop"), "{:?}", done.notes);
 }
 
 #[test]

@@ -3627,6 +3627,31 @@ pub struct ProjectStatus {
     /// From `project_create` alone: what to know of where the project lies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// Which layers are graphs that `set_plot` made. Worked out when asked:
+    /// no part of the state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub graphs: Vec<Graph>,
+}
+
+/// A graph made by [`Op::SetPlot`] as it is in the state: the ids of its layers
+/// that are still in its group, each kind in paint order.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Graph {
+    pub group: String,
+    /// Its formula, as it was asked with. A long one is cut.
+    pub y: String,
+    /// Where its axes lie now, in canvas pixels, before what keys of the group
+    /// do. Absent: the axes and the curve are not in one place any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<crate::plot::Frame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axes: Option<String>,
+    pub curves: Vec<String>,
+    pub points: Vec<String>,
+    pub values: Vec<String>,
+    pub formulas: Vec<String>,
+    /// The labels along the axes.
+    pub numbers: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

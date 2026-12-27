@@ -404,6 +404,34 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     project = await a.openProject(project.id);
   });
 
+  it("says whose steps they were when an agent takes back all of a request in one call", async () => {
+    await fresh();
+    const changed = vi.fn();
+    const stop = a.watchChanges(project.id, changed, () => {});
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const agent = new McpClient(t, { clientName: "an agent" });
+    try {
+      await agent.initialize();
+      await waitFor(async () => expect(await a.changedElsewhere(project.id)).toBe(false));
+      const head = async () => (await agent.callTool<{ head_revision: number }>("project_status", { project: project.id })).head_revision;
+      const first = (await head()) + 1;
+      for (const name of ["One", "Two"]) await agent.callTool("edit_apply", { project: project.id, expected_revision: await head(), ops: [{ op: "set_project_name", name }] });
+      await waitFor(() => expect(changed).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 200));
+      await a.openProject(project.id);
+      changed.mockClear();
+      const undo = await agent.callTool<{ revision: number }>("edit_undo", { project: project.id, expected_revision: await head(), from: first });
+      expect(undo.revision).toBe(first + 3);
+      await waitFor(() => expect(changed).toHaveBeenCalled());
+      await a.openProject(project.id);
+      expect(a.broughtBy(project.id)).toEqual([{ revision: first + 3, author: "an agent" }, { revision: first + 2, author: "an agent" }]);
+    } finally {
+      stop();
+      agent.close();
+    }
+  });
+
   it("reopens the same timeline and history after a restart", async () => {
     await fresh();
     await a.applyEdit(project.id, { type: "track", trackId: "A1", patch: { muted: true } });

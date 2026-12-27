@@ -70,6 +70,19 @@ export interface EngineTie {
   moment: string;
   offset?: Time;
 }
+/** A graph from a formula, as project_status lists it (docs/plots.md): the ids of its layers that are there. */
+export interface EngineGraph {
+  group?: string;
+  y?: string;
+  /** Where its axes lie now, in canvas pixels; absent when it has no one place. */
+  frame?: { x: number; y: number };
+  axes?: string;
+  curves?: string[];
+  points?: string[];
+  values?: string[];
+  formulas?: string[];
+  numbers?: string[];
+}
 /** A name for a time, with what it follows. */
 export interface EngineMoment {
   id: string;
@@ -247,6 +260,8 @@ export interface EngineStatus {
     timeline?: EngineTimeline;
   };
   media: EngineMedia[];
+  /** The graphs that are there, worked out as they are asked for. Absent from an older engine. */
+  graphs?: EngineGraph[];
   /** Each branch with its undo and redo state (contract 0.12.0). */
   branches: EngineBranch[];
 }

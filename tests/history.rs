@@ -104,7 +104,7 @@ fn a_list_says_who_when_what_and_how_much() {
         json!([{ "op": "add_vector", "id": "a", "svg": svg, "x": 1, "y": 2 }, { "op": "add_vector", "id": "b", "svg": svg, "x": 1, "y": 2 },
         { "op": "add_cue", "id": "c", "start": 0, "end": 1, "text": "word" }, { "op": "set_track", "track": 1, "muted": true }]),
     );
-    s.ws.set_author(Some("the person"));
+    s.ws.set_author(Some("tomada-desktop"));
     s.edit(None, json!([{ "op": "update_vector", "id": "a", "x": 5 }, { "op": "remove_layer", "id": "b" }, { "op": "split_clip", "id": "v0", "at": 1, "new_id": "v0b" }, { "op": "set_project_name", "name": "film" }]));
     let undone = s.go("edit_undo", json!({}));
     assert_eq!(
@@ -153,15 +153,15 @@ fn a_list_says_who_when_what_and_how_much() {
     assert!(word[0].as_str().unwrap().starts_with("add_"), "{word}");
     assert_eq!(
         steps[0],
-        json!({ "revision": 7, "parent": 6, "kind": "redo", "redoes": 6, "label": "voice, music and effects", "did": eight, "author": "the person", "changes": { "video_clips": { "added": 2 }, "audio_clips": { "added": 12 } } })
+        json!({ "revision": 7, "parent": 6, "kind": "redo", "redoes": 6, "label": "voice, music and effects", "did": eight, "author": "tomada-desktop", "changes": { "video_clips": { "added": 2 }, "audio_clips": { "added": 12 } } })
     );
     assert_eq!(
         steps[2],
-        json!({ "revision": 5, "parent": 4, "kind": "undo", "undoes": 2, "label": "a word", "did": word, "author": "the person", "changes": { "layers": { "removed": 2 }, "cues": { "removed": 1 }, "other": ["audio_tracks", "caption_track"] } })
+        json!({ "revision": 5, "parent": 4, "kind": "undo", "undoes": 2, "label": "a word", "did": word, "author": "tomada-desktop", "changes": { "layers": { "removed": 2 }, "cues": { "removed": 1 }, "other": ["audio_tracks", "caption_track"] } })
     );
     assert_eq!(
         steps[4],
-        json!({ "revision": 3, "parent": 2, "kind": "edit", "did": ["update_vector a (x)", "remove_layer b", "split_clip v0", "set_project_name (name)"], "author": "the person", "undone": true, "changes": { "video_clips": { "added": 1, "changed": 1 }, "layers": { "removed": 1, "changed": 1 }, "other": ["name"] } })
+        json!({ "revision": 3, "parent": 2, "kind": "edit", "did": ["update_vector a (x)", "remove_layer b", "split_clip v0", "set_project_name (name)"], "author": "tomada-desktop", "undone": true, "changes": { "video_clips": { "added": 1, "changed": 1 }, "layers": { "removed": 1, "changed": 1 }, "other": ["name"] } })
     );
     assert_eq!(steps[7], json!({ "revision": 0, "kind": "create", "changes": {} }));
     assert!(list.to_string().len() < 4000, "{} bytes", list.to_string().len());

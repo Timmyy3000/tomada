@@ -1682,6 +1682,10 @@ fn retried_notes(conn: &Connection, parent: i64, revision: i64, ops: &[Op]) -> R
 /// each other faster.
 const PAUSE: i64 = 10 * 60_000;
 
+/// What Tomada's app calls itself where a person works in it: Undo there takes
+/// back what came last, whoever made it. Its agents have longer names.
+const APP: &str = "tomada-desktop";
+
 /// What an undo is about to take back, the newest first, and what to say of it.
 fn asked_back(conn: &Connection, all: &[Step], branch: &str, head: i64, from: Option<i64>, by: By) -> Result<(Vec<i64>, Vec<String>)> {
     let there: Vec<i64> = undoable(all, head).collect();
@@ -1709,7 +1713,27 @@ fn asked_back(conn: &Connection, all: &[Step], branch: &str, head: i64, from: Op
     } else {
         let mut notes = Vec::new();
         match (author(newest), me) {
+            // An agent asked to undo means what it did itself.
+            (Some(theirs), Some(me)) if theirs != me && me != APP => {
+                // What it did last, from the start of the request where that is known.
+                let mine = there.iter().position(|id| author(*id) == Some(me)).map(|k| match request(there[k]) {
+                    // Within a request it means the one step, as ever.
+                    Some(r) if Some(r.as_str()) != by.request => there.iter().rposition(|id| request(*id) == Some(r)).unwrap_or(k),
+                    _ => k,
+                });
+                let before = mine.map_or(String::new(), |k| {
+                    let start = all[there[k] as usize].parent.unwrap_or(0);
+                    format!("; edit_undo with expected_revision {head}{on} and to {start} makes the film as it was before what you did last, from {} on, without that and what others did since", named(there[k]))
+                });
+                // The other edits that call takes back too; where it did nothing here, all there are.
+                let theirs_too: Vec<i64> = there[..mine.unwrap_or(there.len())].iter().skip(1).copied().filter(|id| author(*id) != Some(me)).collect();
+                let some: Vec<String> = theirs_too.iter().take(3).map(|id| named(*id)).collect();
+                let more = if theirs_too.len() > 3 { format!(" and {} more", theirs_too.len() - 3) } else { String::new() };
+                let below = if some.is_empty() { String::new() } else { format!(". Below it others made {}{more}", some.join(", ")) };
+                return Err(Error::new(Code::InvalidRequest, format!("nothing was undone: the newest edit, {}, was made by {theirs}, not by you{below}. Ask the person, or choose: edit_undo with expected_revision {head}{on} and from {newest} takes back that edit{before}. To keep it and undo your own, make an edit that sets yours back", named(newest))));
+            }
             (Some(theirs), me) if me != Some(theirs) => notes.push(format!("{} was made by {theirs}, not by you", named(newest))),
+            (None, Some(me)) if me != APP => notes.push(format!("the file does not say who made {}: if it was not you, tell the person", named(newest))),
             _ => {
                 let mut at = noted(conn, 0, head);
                 let mut when = |id: i64| at.remove(&id).and_then(|n| n.0);
@@ -2121,6 +2145,15 @@ pub fn asset_bytes(conn: &Connection, hash: &str) -> Result<Vec<u8>> {
         return Err(corrupt(format!("embedded asset {hash} does not match its hash")));
     }
     Ok(bytes)
+}
+
+/// The first `most` bytes of an SVG of the project, and how large all of it is.
+/// Only to look at: nothing says that they are what the hash is of. `None`:
+/// there is none, or it is larger than an SVG may be.
+pub(crate) fn svg_head(conn: &Connection, hash: &str, most: usize) -> Option<(Vec<u8>, usize)> {
+    let mut read = conn.prepare_cached("SELECT substr(bytes, 1, ?2), length(bytes) FROM assets WHERE hash = ?1 AND kind = 'svg' AND length(bytes) <= ?3").ok()?;
+    let (head, all): (Vec<u8>, i64) = read.query_row(params![hash, most as i64, svg::MAX_SVG_BYTES as i64], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+    Some((head, all as usize))
 }
 
 /// Validate and embed an asset under its content hash. Importing the same
