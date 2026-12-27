@@ -602,3 +602,22 @@ fn a_gap_that_only_moves_is_not_named() {
     let back = d.undo(CLAUDE, nothing(), json!({})).unwrap();
     assert!(!notes(&back).contains("no video clip"), "{back}");
 }
+
+/// An edit whose operations came in a file is of the same author and for the same request.
+#[test]
+fn an_edit_from_a_file_is_whose_it_is() {
+    let mut d = Desk::new("filed");
+    let filed = |d: &mut Desk, who: &str, meta: Value, id: &str| {
+        std::fs::write(d.root.join("ops.json"), json!([{ "op": "add_vector", "id": id, "path": "M0 0H9V9H0Z" }]).to_string()).unwrap();
+        d.call(who, meta, "edit_apply", json!({ "expected_revision": d.head, "label": format!("Draw {id}"), "ops_file": "ops.json" })).unwrap();
+    };
+    let empty = d.ws.project_status(P, None).unwrap().state_hash;
+    // One request in two steps, one typed and one from a file; the next request takes both back.
+    d.draws(CODEX, codex("t1"), "a");
+    filed(&mut d, CODEX, codex("t1"), "b");
+    d.call(CODEX, codex("t2"), "edit_undo", json!({ "expected_revision": d.head })).unwrap();
+    assert_eq!(d.ws.project_status(P, None).unwrap().state_hash, empty);
+    // And another agent's undo leaves it alone.
+    filed(&mut d, CODEX, codex("t3"), "c");
+    assert!(d.call(CLAUDE, nothing(), "edit_undo", json!({ "expected_revision": d.head })).unwrap_err().contains("was made by"));
+}

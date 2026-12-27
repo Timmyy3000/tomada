@@ -611,7 +611,7 @@ pub fn warnings(tl: &Timeline, library: &Library, timings: &[ClipTiming], spans:
         out.push(format!("audio track {} holds a solo stored by an older Tomada; solo no longer changes any mix, render or export, so the track is heard unless it is muted. Clear it with set_track and solo false", t.track));
     }
     for s in spans.iter().filter(|s| s.clip.is_none()) {
-        out.push(format!("no video clip covers frames {} .. {}; the still background or black is shown", s.first_frame, s.end_frame));
+        out.push(format!("no video clip covers frames {} .. {}: any layers there are drawn over the still background or black", s.first_frame, s.end_frame));
     }
     for c in tl.clips.iter().filter(|c| c.stream == Stream::Video) {
         if let Some(v) = library.get(&c.media).and_then(|m| m.info.video.as_ref()) {

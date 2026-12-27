@@ -396,7 +396,7 @@ fn a_draft_is_the_same_film_smaller_and_changes_nothing_of_the_full_one() {
     let full = range(&mut s, "full.mkv", json!({}));
     let draft = range(&mut s, "draft.mkv", json!({ "scale": 0.33 }));
     assert_eq!((&draft["width"], &draft["height"], &draft["end_frame"], &draft["audio_sha256"]), (&json!(64), &json!(36), &full["end_frame"], &full["audio_sha256"]));
-    assert!(draft["draft"].as_str().unwrap().contains("the film is 192x108") && full["draft"].is_null(), "{draft}");
+    assert!(draft["draft"].as_str().unwrap().contains("The finished film is 192x108") && full["draft"].is_null(), "{draft}");
     // Frame for frame the film, but for what is coarser in the scene.
     let (large, small) = (pixels(&s, "full.mkv", "64:36"), pixels(&s, "draft.mkv", "64:36"));
     assert_eq!(large.len(), small.len());

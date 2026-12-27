@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Your agent sees at once what a 3D scene is made of, so that a new colour reaches the wall in the scene as well as the one drawn beside it.
+- Your agent sees the names of what is in a 3D scene as soon as it opens the project.
+- Your agent can hand Tomada edits that its own script made as a file, instead of typing them out. Long films go faster.
 - Look at a long film sooner: ask your agent for a draft, a smaller file that is ready much earlier where 3D scenes are drawn without a graphics card. See [drafts](docs/reference.md#a-smaller-quicker-draft).
 - A frame that takes longer than a minute to draw, on a computer without a graphics card, is always waited for to its end. Until now, when the computer was paused for over a minute in the middle of such a frame, it could come out black, and nothing said so.
 - One slow frame no longer ruins a long export. On a computer without a graphics card, an effect such as `grade` over a 3D scene could be switched off for the rest of the render, and every frame after it failed.
