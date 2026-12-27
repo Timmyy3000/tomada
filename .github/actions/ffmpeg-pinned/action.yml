@@ -11,7 +11,9 @@ outputs:
 runs:
   using: composite
   steps:
-    # Static builds by Martin Riedl (GPL 3: they have libx264). The hashes are the ones published beside them.
+    # Static builds by Martin Riedl. The one for Mac is under the GPL 3 (it has libx264), and the Mac app carries it.
+    # The one for Linux is built with --enable-nonfree and may not be passed on: use it for tests, and never put it
+    # in anything that is published. The hashes are the ones published beside them.
     - id: fetch
       shell: bash
       env:

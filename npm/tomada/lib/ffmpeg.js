@@ -11,8 +11,10 @@ const NEEDS = ["libx264", "ffv1", "aac"];
 
 /**
  * The FFmpeg to download where the system has none that will do: the build the Windows installer carries, and the same
- * version for the others. Each address holds this one version, and nothing is unpacked before its hash fits. All are
- * under the GPL 3.
+ * version for the others. Each address holds this one version, and nothing is unpacked before its hash fits. Those for
+ * Windows and Mac are under the GPL 3. The one for Linux also has parts that are not free (`--enable-nonfree`, for
+ * DeckLink cards) and says of itself that it is "not legally redistributable": the person's computer gets it from its
+ * maker, and Tomada must never carry it or pass it on.
  */
 const RIEDL = "https://ffmpeg.martin-riedl.de/download";
 export const BUILDS = {
@@ -29,6 +31,7 @@ export const BUILDS = {
   },
   "linux-x64": {
     by: "Martin Riedl",
+    nonfree: true,
     files: [
       { url: `${RIEDL}/linux/amd64/1789931100_9.0.2/ffmpeg.zip`, sha256: "fa8ecf4abbd290d98f7d188b8649cc6b391ae209a98452be955a15aab1909d7f", bytes: 33326445, holds: ["ffmpeg"] },
       { url: `${RIEDL}/linux/amd64/1789931100_9.0.2/ffprobe.zip`, sha256: "3f428c49070be3d24ec338602b76d412e401ffcb8a5641ef0e729181a232fc32", bytes: 33223234, holds: ["ffprobe"] },
@@ -36,9 +39,17 @@ export const BUILDS = {
   },
 };
 
-const NOTICE = `These are ffmpeg and ffprobe 9.0.2, unmodified, by the FFmpeg project (https://ffmpeg.org).
-Tomada starts them as programs of their own. They are under the GNU General Public License, version 3:
-https://www.gnu.org/licenses/gpl-3.0.html
+const GPL = `They are under the GNU General Public License, version 3:
+https://www.gnu.org/licenses/gpl-3.0.html`;
+const NONFREE = `They are made of parts under the GNU General Public License, version 3
+(https://www.gnu.org/licenses/gpl-3.0.html), and of parts that are not free, for DeckLink cards. FFmpeg says of such
+a build: "This version of ffmpeg has nonfree parts compiled in. Therefore it is not legally redistributable." Your
+computer downloaded it from its maker. Use it here, and don't pass it on to others.`;
+
+/** What lies beside the programs, for each system. */
+export const notice = (system) => `These are ffmpeg and ffprobe 9.0.2, unmodified, by the FFmpeg project (https://ffmpeg.org).
+Tomada starts them as programs of their own and is no part of them.
+${BUILDS[system].nonfree ? NONFREE : GPL}
 
 Built by gyan.dev (Windows, https://www.gyan.dev/ffmpeg/builds/) or Martin Riedl (Mac and Linux,
 https://ffmpeg.martin-riedl.de), whose build script names the source of every library inside:
@@ -92,7 +103,7 @@ async function fetchBuild(build) {
       await download(file.url, zip, file);
       unzip(zip, Object.fromEntries(file.holds.map((name) => [name, join(dir, name.split("/").pop())])));
     }
-    writeFileSync(join(dir, "README.txt"), NOTICE);
+    writeFileSync(join(dir, "README.txt"), notice(SYSTEM));
     const why = await lacks(pair(dir));
     if (why) throw new Error(`the downloaded FFmpeg can't be used here: ${why}`);
     remove(folder());
@@ -118,7 +129,7 @@ export async function ensure({ yes = false } = {}) {
   console.log(`  Download   FFmpeg 9.0.2 by ${build.by}, ${megabytes(build.files.reduce((sum, f) => sum + f.bytes, 0))}, checked against its hash
   From       ${build.files.map((f) => f.url).join("\n             ")}
   Goes to    ${folder()}
-  License    GNU GPL 3; it is a program of its own beside Tomada`);
+  License    ${build.nonfree ? "GNU GPL 3, with parts that are not free: for you to use, not to pass on. You get it from its maker, not from\n             Tomada, and it is a program of its own" : "GNU GPL 3; it is a program of its own beside Tomada"}`);
   if (!(await ask("Download it?", yes))) return false;
   await fetchBuild(build);
   console.log("FFmpeg is there, and it runs.");

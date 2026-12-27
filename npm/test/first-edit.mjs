@@ -17,7 +17,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
-import { find } from "../tomada/lib/ffmpeg.js";
+import { find, folder } from "../tomada/lib/ffmpeg.js";
 
 const split = process.argv.indexOf("--") + 1 || process.argv.length;
 let [command, ...args] = process.argv.slice(split);
@@ -79,6 +79,9 @@ if (download) {
   const said = await attempt("media_import", { project, path: "clip.mp4" });
   check("the import says how to get FFmpeg", said.isError && JSON.stringify(said.structuredContent).includes("npx tomada ffmpeg"), said.structuredContent);
   execSync(download, { stdio: "inherit", cwd: work });
+  // The build for Linux may not be passed on, and says so where it lies.
+  const beside = readFileSync(join(folder(), "README.txt"), "utf8");
+  check("its notice says what this build is", beside.includes("not legally redistributable") === (process.platform === "linux"), beside);
 }
 const { use, from } = entry ? { use: { ffmpeg: env.TOMADA_FFMPEG, ffprobe: env.TOMADA_FFPROBE }, from: "the entry" } : await find();
 check("there is an FFmpeg now", !!use);
