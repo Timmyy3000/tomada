@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.80.0";
+pub const CONTRACT_VERSION: &str = "0.81.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -3006,8 +3006,12 @@ pub enum Request {
         expected_revision: i64,
         /// Each may call the clip or layer it acts on `id`, whatever its own
         /// name for it; what is stored has that name.
-        #[serde(deserialize_with = "crate::asked::ops")]
+        #[serde(default, deserialize_with = "crate::asked::ops")]
         ops: Vec<Op>,
+        /// Instead of `ops`: a `.json` file inside the roots that holds the same
+        /// list, of at most 4 MB.
+        #[serde(default)]
+        ops_file: Option<String>,
         #[serde(default)]
         batch_id: Option<String>,
         #[serde(default)]

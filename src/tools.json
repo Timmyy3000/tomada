@@ -23,8 +23,8 @@
         "path": {"type": "string"},
         "project": {"type": "string"} } } },
   { "name": "edit_apply",
-    "description": "Commit ops as one revision, all or none. Returns revision, ops with ids, notes, layers' boxes. New wording: update_text. Times: seconds, 2 or \"1/5\", no decimal.",
-    "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project", "expected_revision", "ops"],
+    "description": "Commit ops (or ops_file) as one revision, all or none. Returns revision, ids, notes, boxes. New wording: update_text. Times: seconds, 2 or \"1/5\", no decimal.",
+    "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project", "expected_revision"],
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Seconds: 2 or \"1/5\", no decimals"},
         "m": {"type": ["string", "integer", "object"], "description": "t, or {moment, offset}"},
@@ -45,6 +45,7 @@
         "branch": {"type": "string", "description": "Default main"},
         "expected_revision": {"type": "integer", "description": "Head revision this was planned against; refused if it moved"},
         "label": {"type": "string"},
+        "ops_file": {"type": "string", "description": "Instead of ops: path of a .json file with that list, such as your script wrote"},
         "ops": { "minItems": 1, "type": "array", "items": { "type": "object", "oneOf": [
           {"description": "Imported image as the background still, stretched; null clears.", "properties": {"op": {"const": "set_background"}, "asset": {"type": ["string", "null"], "description": "Image asset hash"}}, "required": ["op", "asset"]},
           {"description": "Old title layers only; otherwise update_text.", "properties": {"op": {"const": "update_title"}, "align": {"enum": ["left", "center", "right"]}, "color": {"type": "string"}, "font": {"type": "string"}, "id": {"type": "string"}, "opacity": {"$ref": "#/$defs/opacity"}, "size_px": {"type": "number"}, "text": {"type": "string"}, "tracking_px": {"type": "number"}, "x": {"type": "number"}, "y": {"type": "number"}}, "required": ["op", "id"]},

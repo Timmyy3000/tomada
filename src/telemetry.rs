@@ -502,7 +502,7 @@ impl Telemetry {
         if self.setup.forced().is_some() {
             return;
         }
-        for name in ["project", "path", "output"].iter().filter_map(|k| args.get(k)?.as_str()).filter(|n| n.len() < 1000) {
+        for name in ["project", "path", "output", "ops_file"].iter().filter_map(|k| args.get(k)?.as_str()).filter(|n| n.len() < 1000) {
             let whole = Path::new(name).with_extension("");
             whole.iter().for_each(|part| self.names.heard(&part.to_string_lossy()));
         }

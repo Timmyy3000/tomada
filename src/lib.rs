@@ -25,6 +25,7 @@ pub mod contract;
 mod cueing;
 pub mod cutout;
 mod easing;
+mod edits;
 pub mod effects;
 pub mod export;
 pub mod figure;
