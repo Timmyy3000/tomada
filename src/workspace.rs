@@ -4127,12 +4127,22 @@ impl Workspace {
         // it there while this render stores the frames before it.
         let expected: Vec<bool> = keys.iter().zip(&passed).map(|(key, passed)| *passed || key.is_some_and(|key| self.cache.as_mut().is_some_and(|cache| cache.claim(&key)))).collect();
         if let Some(plan) = told.plan.as_mut() {
+            let mut before = HashMap::new();
             for (offset, stack) in stacks.iter().enumerate() {
                 // One like the frame before it is drawn once.
                 let again = offset > 0 && keys[offset].is_some() && keys[offset] == keys[offset - 1];
                 let shows = |i: usize| seats[offset][i].is_some() && scene.layers[i].covers(first + offset as i64);
                 let layers: Vec<usize> = (0..scene.layers.len()).filter(|i| shows(*i)).collect();
-                let scenes = layers.iter().filter(|i| matches!(&scene.layers[**i].laid, Laid::Scene(laid, _) if laid.moves())).count();
+                // What each 3D scene is there: only one that is not as in the frame before is drawn.
+                let mut now = HashMap::new();
+                for i in layers.iter().copied().filter(|i| matches!(scene.layers[*i].laid, Laid::Scene(..))) {
+                    let films: Vec<Option<i64>> = screens.iter().filter(|s| s.layer == i).map(|s| s.frames[offset]).collect();
+                    if let Some(solid) = scene.layers[i].solid(Some(first + offset as i64), &[], &BTreeMap::new(), None)? {
+                        now.insert(i, (sha256_hex(&solid.key), films));
+                    }
+                }
+                let scenes = now.iter().filter(|(i, it)| before.get(*i) != Some(*it)).count();
+                before = now;
                 plan.push(forecast::Due { drawn: !(expected[offset] || direct[offset] || again), like: (stack.iter().map(|(clip, _)| *clip).collect(), layers), scenes });
             }
             return Ok((stacks, false));

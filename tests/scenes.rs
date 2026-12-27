@@ -486,10 +486,14 @@ fn a_long_export_says_so_before_it_begins() {
         { "op": "set_keyframes", "layer": "a", "property": "scene", "param": "box.turn", "keys": [{ "at": 0, "value": [0, 0, 0] }, { "at": 296, "value": [0, 3000, 0] }] }
     ] })).unwrap();
     let began = std::time::Instant::now();
-    let e = call("render_range", json!({ "output": "whole.mkv", "minutes": 1 })).unwrap_err();
-    assert!(e.code == Code::InvalidRequest && e.message.contains("Nothing was drawn") && e.message.contains("Tell the person"), "{e}");
-    assert!(e.message.contains("on this computer, which draws without a graphics card") && e.message.contains("scale: 0.33"), "{e}");
-    assert!(began.elapsed().as_secs() < 60, "{:?} to find out", began.elapsed());
+    // With a graphics card it is no long export.
+    let software = call("render_png", json!({ "frame": 0, "output": "one.png" })).unwrap()["adapter"]["software"] == json!(true);
+    if software {
+        let e = call("render_range", json!({ "output": "whole.mkv", "minutes": 1 })).unwrap_err();
+        assert!(e.code == Code::InvalidRequest && e.message.contains("Nothing was drawn") && e.message.contains("Tell the person"), "{e}");
+        assert!(e.message.contains("on this computer, which draws without a graphics card") && e.message.contains("scale: 0.33"), "{e}");
+        assert!(began.elapsed().as_secs() < 60, "{:?} to find out", began.elapsed());
+    }
     assert!(std::fs::read_dir(&s.root).unwrap().all(|f| !f.unwrap().file_name().to_string_lossy().contains("whole.mkv")), "nothing is left behind");
 
     // What was drawn to find out is in no film: the same frames with an estimate, with the cache, and without one.

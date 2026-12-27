@@ -1060,6 +1060,11 @@ impl Renderer {
         out
     }
 
+    /// Seconds that a look at each 3D scene took that was drawn to find that out, since this was last asked.
+    pub(crate) fn tasted(&mut self) -> Vec<f64> {
+        self.solid.as_mut().map(|s| std::mem::take(&mut s.tasted)).unwrap_or_default()
+    }
+
     /// Give back the textures and buffers kept for the next frame.
     pub fn release(&mut self) {
         self.finished.clear();

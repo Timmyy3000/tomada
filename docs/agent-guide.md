@@ -542,8 +542,8 @@ edit_apply {"project":"film.toma","expected_revision":2,"label":"Heavier and lat
 4. **Measure instead of guessing:** `layer_inspect` with `frame` gives the box of the ink. `bounds` and `leaves` in an edit's reply say where layers rest and which edge they pass.
 5. **Look for warnings:** `timeline_inspect` lists gaps, captions too short to show and mattes out of step.
 6. **Sound:** `audio_measure`. See the topic `sound`.
-7. **Export** with `render_range` to `.mp4`, and check the length in the reply. That is the file for YouTube, for other sites and for watching; `quality` `high` is for an upload, `draft` for a small file to show around. `scale` 0.33 makes a smaller film, quicker where 3D scenes are slow: a draft, not the finished film.
-8. **A long export:** one that would clearly take over 10 minutes is refused, with about how long it takes. Tell the person, then give `minutes`, at once if they have already agreed. An `.mkv` is lossless and very large, many gigabytes for a few minutes: never the one to upload.
+7. **Export** with `render_range` to `.mp4`, and check the length in the reply. That is the file for YouTube, for other sites and for watching; `quality` `high` is for an upload, `draft` for a small file to show around. `scale` 0.33 makes a smaller film, quicker where 3D scenes are slow: a draft, not the finished film. An `.mkv` is lossless and very large, many gigabytes for a few minutes: never the one to upload.
+8. **A long export:** one that would clearly take over 10 minutes is refused, with about how long it takes. Tell the person, then give `minutes`, at once if they have already agreed.
 
 Here `film.toma` has a clip and a text layer `title`.
 

@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::solid::draw::{tasted, LOOKS};
+use crate::solid::draw::LOOKS;
 
 /// What an export asked for by a tool may take when nothing else was agreed.
 pub(super) const MINUTES: u32 = 10;
@@ -15,6 +15,8 @@ const FEW: (usize, usize) = (30, 900);
 /// Kinds of frames that are tried, and how long trying goes on.
 const KINDS: usize = 3;
 const PATIENCE: Duration = Duration::from_secs(10);
+/// Neighbouring frames that are drawn of each.
+const TRIED: usize = 3;
 /// The draft that is named as the other way.
 const DRAFT: f64 = 0.33;
 
@@ -24,30 +26,31 @@ pub(super) struct Due {
     pub drawn: bool,
     /// The clips and the layers it shows.
     pub like: (Vec<usize>, Vec<usize>),
-    /// The 3D scenes that are drawn anew for it.
+    /// The 3D scenes that are not as in the frame before. One that rests is not drawn again.
     pub scenes: usize,
 }
 
-/// A run of frames that show the same clips and layers.
-struct Kind {
-    count: usize,
+/// How much there is to draw.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct Work {
+    frames: usize,
     scenes: usize,
+}
+
+/// The frames that show the same clips and layers.
+struct Kind {
+    film: Work,
+    /// A draft takes nothing from the cache.
+    draft: Work,
     /// Its longest run: the first frame, and how many.
     run: (usize, usize),
 }
 
-/// Seconds that one frame of a kind takes.
+/// Seconds that a frame of a kind takes without its 3D scenes, and one look at one of those.
 struct Tried {
-    scenes: usize,
+    kind: usize,
     base: f64,
-    looks: f64,
-}
-
-impl Tried {
-    fn takes(&self, scenes: usize, scale: Option<f64>) -> f64 {
-        let look = if self.scenes == 0 { 0.0 } else { self.looks / self.scenes as f64 };
-        self.base + look * scenes as f64 * scale.map_or(LOOKS as f64, |s| Coarse::Draft(s).cost())
-    }
+    look: Option<f64>,
 }
 
 struct Forecast {
@@ -57,33 +60,42 @@ struct Forecast {
     software: bool,
 }
 
-/// The kinds of frames there are to draw, the costliest in all first.
-fn kinds(plan: &[Due]) -> Vec<Kind> {
-    let mut found: Vec<(&(Vec<usize>, Vec<usize>), Kind)> = Vec::new();
+/// The kinds of frames there are, the costliest in all first.
+fn kinds(plan: &[Due], cost: fn(&Kind) -> Work) -> Vec<Kind> {
+    let mut found: HashMap<&(Vec<usize>, Vec<usize>), Kind> = HashMap::new();
     let mut from = 0;
     while from < plan.len() {
-        let long = plan[from..].iter().take_while(|d| d.drawn == plan[from].drawn && d.like == plan[from].like).count();
-        if plan[from].drawn {
-            match found.iter_mut().find(|(like, _)| *like == &plan[from].like) {
-                Some((_, k)) => {
-                    k.count += long;
-                    k.run = if long > k.run.1 { (from, long) } else { k.run };
-                }
-                None => found.push((&plan[from].like, Kind { count: long, scenes: plan[from].scenes, run: (from, long) })),
+        // Neighbours from the cache belong to a run: to find out how long one takes they are drawn as well.
+        let run = plan[from..].iter().take_while(|d| d.like == plan[from].like).count();
+        let k = found.entry(&plan[from].like).or_insert(Kind { film: Work::default(), draft: Work::default(), run: (from, 0) });
+        for d in &plan[from..from + run] {
+            k.draft = Work { frames: k.draft.frames + 1, scenes: k.draft.scenes + d.scenes };
+            if d.drawn {
+                k.film = Work { frames: k.film.frames + 1, scenes: k.film.scenes + d.scenes };
             }
         }
-        from += long;
+        if run > k.run.1 {
+            k.run = (from, run);
+        }
+        from += run;
     }
-    let mut kinds: Vec<Kind> = found.into_iter().map(|(_, k)| k).collect();
+    let mut kinds: Vec<Kind> = found.into_values().collect();
     // A look counts for about as much as all the rest of a frame.
-    kinds.sort_by_key(|k| std::cmp::Reverse(k.count * (1 + LOOKS * k.scenes)));
+    kinds.sort_by_key(|k| (std::cmp::Reverse(cost(k).frames + LOOKS * cost(k).scenes), k.run.0));
     kinds
 }
 
-/// All of them, by those that were tried: one that was not takes what the most alike of them does.
-fn total(kinds: &[Kind], tried: &[Tried], scale: Option<f64>) -> f64 {
-    let alike = |i: usize, k: &Kind| tried.get(i).or_else(|| tried.iter().min_by_key(|t| t.scenes.abs_diff(k.scenes)));
-    kinds.iter().enumerate().filter_map(|(i, k)| Some(alike(i, k)?.takes(k.scenes, scale) * k.count as f64)).sum()
+/// Seconds for all of them. One that was not tried counts as the quickest that was: rather too little than too much.
+fn total(kinds: &[Kind], tried: &[Tried], cost: fn(&Kind) -> Work, looks: f64) -> f64 {
+    let least = tried.iter().map(|t| t.base).fold(f64::MAX, f64::min);
+    let seen: Vec<f64> = tried.iter().filter_map(|t| t.look).collect();
+    let mean = seen.iter().sum::<f64>() / seen.len().max(1) as f64;
+    let one = |(i, k): (usize, &Kind)| {
+        let own = tried.iter().find(|t| t.kind == i);
+        let work = cost(k);
+        work.frames as f64 * own.map_or(least, |t| t.base) + work.scenes as f64 * looks * own.and_then(|t| t.look).unwrap_or(mean)
+    };
+    kinds.iter().enumerate().map(one).sum()
 }
 
 /// As people say it.
@@ -139,13 +151,15 @@ impl Workspace {
 
     fn forecast(&mut self, conn: &Connection, state: &State, library: &Library, (first, end): (i64, i64), clean: bool, scale: Option<f64>) -> Option<Forecast> {
         let mut told = Told { plan: Some(Vec::new()), ..Default::default() };
-        let planned = self.frames_held(conn, state, library, first, end, clean || scale.is_some(), false, None, &mut told, |_, _| Ok(()));
+        let planned = self.frames_held(conn, state, library, first, end, clean, false, None, &mut told, |_, _| Ok(()));
         if let Some(cache) = self.cache.as_mut() {
             cache.release();
         }
         planned.ok()?;
         let plan = told.plan?;
-        let due = plan.iter().filter(|d| d.drawn).count();
+        let cost: fn(&Kind) -> Work = if scale.is_some() { |k| k.draft } else { |k| k.film };
+        let kinds = kinds(&plan, cost);
+        let due: usize = kinds.iter().map(|k| cost(k).frames).sum();
         if due <= FEW.0 {
             return None;
         }
@@ -153,36 +167,54 @@ impl Workspace {
         if !software && due <= FEW.1 {
             return None;
         }
-        let kinds = kinds(&plan);
         let begun = Instant::now();
         let mut tried = Vec::new();
-        for kind in kinds.iter().take(KINDS) {
+        // A run that is too short says nothing of how long a frame takes.
+        for (i, kind) in kinds.iter().enumerate().filter(|(_, k)| k.run.1 >= TRIED && cost(k).frames > 0).take(KINDS) {
             if !tried.is_empty() && begun.elapsed() > PATIENCE {
                 break;
             }
-            tried.push(self.tried(conn, state, library, first, kind)?);
+            tried.push(self.tried(conn, state, library, first, &plan, i, kind)?);
         }
-        Some(Forecast { seconds: total(&kinds, &tried, scale), draft: total(&kinds, &tried, Some(DRAFT)), software })
+        if tried.is_empty() {
+            return None;
+        }
+        let looks = |scale: Option<f64>| scale.map_or(LOOKS as f64, |s| Coarse::Draft(s).cost());
+        Some(Forecast { seconds: total(&kinds, &tried, cost, looks(scale)), draft: total(&kinds, &tried, |k| k.draft, looks(Some(DRAFT))), software })
     }
 
-    /// Two neighbours from the middle of its longest run. The time from one to the next leaves out what
-    /// only a first frame takes: starting decoders, and layers that stand still.
-    fn tried(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, kind: &Kind) -> Option<Tried> {
-        let count = kind.run.1.min(2);
-        let from = first + (kind.run.0 + (kind.run.1 - count) / 2) as i64;
-        tasted();
+    /// Three neighbours from the middle of its longest run. While one is on the card the next is prepared, so
+    /// a frame takes what lies between the first two being ready: all that the third needs, and the second's
+    /// rest. What only a first frame takes is left out: starting decoders, and layers that rest.
+    #[allow(clippy::too_many_arguments)]
+    fn tried(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, plan: &[Due], kind: usize, of: &Kind) -> Option<Tried> {
+        let from = of.run.0 + (of.run.1 - TRIED) / 2;
+        let begun = Instant::now();
+        let mut ready = Vec::new();
+        let mut long = false;
+        self.renderer().ok()?.tasted();
         self.coarse = Some(Coarse::Taste);
-        let mut times = vec![Instant::now()];
-        let drawn = self.frames(conn, state, library, from, from + count as i64, true, |_, _| {
-            times.push(Instant::now());
-            Ok(())
+        let at = first + from as i64;
+        let drawn = self.frames(conn, state, library, at, at + TRIED as i64, true, |_, _| {
+            ready.push(begun.elapsed().as_secs_f64());
+            long = begun.elapsed() > PATIENCE && ready.len() < TRIED;
+            if long { Err(Error::new(Code::Cancelled, "one frame is enough to know")) } else { Ok(()) }
         });
         self.coarse = None;
-        drawn.ok()?;
-        let looks = tasted();
-        let looks: f64 = looks[looks.len().saturating_sub(kind.scenes)..].iter().sum();
-        let took = times[times.len() - 1].duration_since(times[times.len() - 2]).as_secs_f64();
-        Some(Tried { scenes: kind.scenes, base: (took - looks * Coarse::Taste.cost()).max(0.0), looks })
+        if !long {
+            drawn.ok()?;
+        }
+        let looks = self.renderer().ok()?.tasted();
+        let look = (!looks.is_empty()).then(|| looks.iter().sum::<f64>() / looks.len() as f64);
+        // In the time that is taken lie the two looks at each scene that the last frame drew anew.
+        let anew = plan[from + TRIED - 1].scenes as f64 * Coarse::Taste.cost();
+        let took = match ready[..] {
+            [a, b, ..] => b - a,
+            // The next was drawn before the first was handed over.
+            [a] => a / 2.0,
+            [] => return None,
+        };
+        Some(Tried { kind, base: (took - anew * look.unwrap_or(0.0)).max(0.0), look })
     }
 }
 
@@ -196,21 +228,30 @@ mod tests {
 
     #[test]
     fn the_costly_frames_are_tried_and_the_others_reckoned() {
-        // 100 plain frames, 40 with a scene, 30 of them in one run, 60 that are in the cache, 5 with two scenes.
+        // 100 plain frames; a scene that turns for 10, rests for 60 that are in the cache and turns for 30; 5 with two scenes.
         let plan: Vec<Due> = (0..205).map(|i| match i {
             0..100 => due(true, &[], 0),
             100..110 => due(true, &[1], 1),
-            110..170 => due(false, &[1], 1),
+            110..170 => due(false, &[1], 0),
             170..200 => due(true, &[1], 1),
             _ => due(true, &[1, 2], 2),
         }).collect();
-        let kinds = kinds(&plan);
-        assert_eq!(kinds.iter().map(|k| (k.count, k.scenes, k.run)).collect::<Vec<_>>(), [(40, 1, (170, 30)), (5, 2, (200, 5)), (100, 0, (0, 100))]);
-        // Two were tried: a scene takes 32 looks of half a second.
-        let tried = [Tried { scenes: 1, base: 1.0, looks: 0.5 }, Tried { scenes: 2, base: 1.0, looks: 1.0 }];
-        assert_eq!(total(&kinds, &tried, None), 40.0 * 17.0 + 5.0 * 33.0 + 100.0 * 1.0);
-        let draft = total(&kinds, &tried, Some(0.5));
-        assert!(draft < 400.0 && draft > 145.0, "{draft}");
+        let film: fn(&Kind) -> Work = |k| k.film;
+        let kinds = kinds(&plan, film);
+        let work = |frames, scenes| Work { frames, scenes };
+        assert_eq!(kinds.iter().map(|k| (k.film, k.draft, k.run)).collect::<Vec<_>>(), [(work(40, 40), work(100, 40), (100, 100)), (work(5, 10), work(5, 10), (200, 5)), (work(100, 0), work(100, 0), (0, 100))]);
+        // Two were tried: the rest of a frame takes a second or two, a look half a second.
+        let tried = [Tried { kind: 0, base: 2.0, look: Some(0.5) }, Tried { kind: 2, base: 1.0, look: None }];
+        assert_eq!(total(&kinds, &tried, film, 32.0), 40.0 * 2.0 + 40.0 * 16.0 + 5.0 * 1.0 + 10.0 * 16.0 + 100.0 * 1.0);
+        // A draft draws those in the cache as well, with cheaper looks.
+        assert_eq!(total(&kinds, &tried, |k| k.draft, 2.0), 100.0 * 2.0 + 40.0 * 1.0 + 5.0 * 1.0 + 10.0 * 1.0 + 100.0 * 1.0);
+    }
+
+    #[test]
+    fn a_film_of_half_as_many_pictures_is_one_run() {
+        let plan: Vec<Due> = (0..60).map(|i| due(i % 2 == 0, &[1], 0)).collect();
+        let kinds = kinds(&plan, |k| k.film);
+        assert_eq!((kinds.len(), kinds[0].film.frames, kinds[0].draft.frames, kinds[0].run), (1, 30, 60, (0, 60)));
     }
 
     #[test]

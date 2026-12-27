@@ -74,7 +74,7 @@ pub enum Coarse {
     /// The part of the canvas' width and height it is drawn at, with fewer looks. It is laid on the
     /// canvas as large as ever.
     Draft(f64),
-    /// Two looks at full size, to find out how long one takes: see [`tasted`].
+    /// Two looks at full size, to find out how long one takes: see [`Gpu::tasted`].
     Taste,
 }
 
@@ -100,13 +100,6 @@ impl Coarse {
     }
 }
 
-/// Seconds of the second look of each scene drawn as a [`Coarse::Taste`].
-static TASTED: std::sync::Mutex<Vec<f64>> = std::sync::Mutex::new(Vec::new());
-
-/// The same since this was last asked, in the order in which they were drawn.
-pub fn tasted() -> Vec<f64> {
-    std::mem::take(&mut *TASTED.lock().unwrap_or_else(|e| e.into_inner()))
-}
 
 struct SoftBox {
     at: V3,
@@ -181,6 +174,8 @@ pub struct Gpu {
     bare: wgpu::BindGroup,
     /// Two triangles on the ground.
     ground: wgpu::Buffer,
+    /// Seconds of the second look of each scene drawn as a [`Coarse::Taste`], until they are asked for.
+    pub tasted: Vec<f64>,
 }
 
 /// Bytes from one look or thing to the next, and what the shader reads of each.
@@ -254,6 +249,7 @@ impl Gpu {
                 contents: bytemuck::cast_slice(&[[-1.0f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|p| [p[0], 0.0, p[1], 0.0, 1.0, 0.0, 0.0, 0.0])),
                 usage: wgpu::BufferUsages::VERTEX,
             }),
+            tasted: Vec::new(),
             shapes: Vec::new(),
             targets: None,
             pics: Vec::new(),
@@ -455,7 +451,7 @@ impl Gpu {
                 // What was given to the card before, and what a first look sets up, is not in the second's time.
                 let _ = device.poll(wgpu::Maintain::Wait);
                 if i + 1 == looks {
-                    TASTED.lock().unwrap_or_else(|e| e.into_inner()).push(begun.elapsed().as_secs_f64());
+                    self.tasted.push(begun.elapsed().as_secs_f64());
                 }
                 begun = std::time::Instant::now();
             }
