@@ -1,0 +1,28 @@
+name: The top bar in Safari's engine
+on:
+  push:
+    branches: [ci/top-bar-mac]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/desktop-packages
+      - run: node node_modules/playwright-core/cli.js install --with-deps webkit
+      - run: |
+          sed -i 's/import { chromium } from/import { webkit as chromium } from/; s/chromium.launch(.*);/chromium.launch();/' scripts/top-bar.mjs
+          node scripts/top-bar.mjs /tmp/bar
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: bar
+          path: /tmp/bar
+          retention-days: 7
