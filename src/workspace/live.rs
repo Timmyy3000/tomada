@@ -838,7 +838,8 @@ impl Workspace {
         if self.live_part >= 1.0 && quick(self, &whole) {
             return Ok(None);
         }
-        let shown = self.live_shown(film, frame, frame + 1, true, ReadAs::There)?;
+        // Worked out from those: to ask again would be to look at every file on disk again, at each step of a dragging hand.
+        let shown: Vec<(Source, i64, i64)> = whole.into_iter().map(|(of, source, at)| (self.at_size(&of, source, ReadAs::There), source, at)).collect();
         if quick(self, &shown) {
             self.passing = true;
             return self.live_frame(film, frame, view).map(Some);
