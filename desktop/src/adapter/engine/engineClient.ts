@@ -792,7 +792,8 @@ export class EngineClient implements TomadaClient {
     const left = was && { head: was.head, hash: was.hash };
     const project = await this.read(id, options);
     const [w, head] = [this.watches.get(id), this.open.get(id)?.head ?? 0];
-    this.brought.set(id, this.madeBy(w, left?.head ?? head, head));
+    const from = left?.head ?? head;
+    this.brought.set(id, this.madeBy(w, from, head) ?? (w?.live && head > from ? await this.toldBy(project, from, head) : undefined));
     if (w) w.seen = w.seen.filter((n) => n.revision > head);
     if (id !== this.shown) this.opened(id, left);
     return project;
@@ -1297,6 +1298,17 @@ export class EngineClient implements TomadaClient {
   }
 
   private readonly brought = new Map<Id, BroughtStep[] | undefined>();
+  /** The same from the project's history: one more read, only for steps that no notice of their own told of. */
+  private async toldBy({ id }: Project, from: number, to: number): Promise<BroughtStep[] | undefined> {
+    if (to - from > HISTORY_PAGE) return undefined;
+    // The film is shown either way: who changed it is only said beside it.
+    const page = await this.mcp.callTool<{ steps?: EngineStep[] }>("history_list", { project: id, limit: to - from, before: to + 1 }).catch(() => undefined);
+    const steps = (page?.steps ?? []).filter((s) => s.revision > from);
+    // All of them: from the one shown now back to the one shown before.
+    if (steps[0]?.revision !== to || !((steps.at(-1)!.parent ?? to) <= from) || !steps.every((s) => s.author)) return undefined;
+    return steps.filter((s) => s.author !== PERSON).map((s) => ({ revision: s.revision, author: s.author! }));
+  }
+
   /** Who made the steps after `from` up to `to`, from the notices of them. Known only when those leave no gap. */
   private madeBy(w: Watch | undefined, from: number, to: number): BroughtStep[] | undefined {
     if (!w?.live) return undefined;
@@ -1304,8 +1316,7 @@ export class EngineClient implements TomadaClient {
     let at = to;
     while (at > from) {
       const n = w.seen.find((s) => s.revision === at);
-      // Commits that came close together are one notice, which names only the newest's maker.
-      // ponytail: said as not known; history_list would tell, for one more read.
+      // Commits that came close together, or in one call as an undo of a whole request, are one notice, which names only the newest's maker: toldBy.
       if (!n || n.previous_revision !== at - 1 || (!n.own && !n.author)) return undefined;
       if (!n.own) steps.push({ revision: at, author: n.author! });
       at = n.previous_revision;
