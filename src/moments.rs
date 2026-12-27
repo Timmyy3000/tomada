@@ -732,14 +732,9 @@ pub(crate) fn timed(was: &State, state: &State, done: &[Op], op: &Op, heard: &dy
                 }
                 (None, Some(tie), Some(Some(d))) => *end_on = Some(Some(moved(state, tie, from.plus(d)?)?)),
                 (None, Some(_), Some(None)) => *end_on = Some(None),
-                // Its start alone: its end stays where it hangs. Until the edit is done that is where it
-                // was, so that a layer that lets go of it later in the edit is as long as that.
+                // Its start alone: its end stays where it hangs.
                 (None, Some(tie), None) if at.is_some() => {
-                    let was = old.layers.iter().find(|l| l.id() == id).and_then(Layer::staging);
-                    *duration = match was.and_then(|s| Some((s.start, s.duration?))) {
-                        Some((start, d)) => Some(key_time(start.plus(d)?.minus(from)?)?).filter(|d| d.is_positive()).map(Some),
-                        None => lasts(state, &tie, from)?.map(Some),
-                    };
+                    *duration = lasts(state, &tie, from)?.map(Some);
                     *end_on = Some(Some(tie));
                 }
                 _ => {}

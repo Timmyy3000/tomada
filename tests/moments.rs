@@ -864,13 +864,19 @@ fn a_layer_that_lets_go_of_its_end_stays_as_long_as_it_was_in_any_order() {
         // By hand it goes whole, and has the length it is given.
         ends(vec![voice("3/2"), e.clone(), set("start", json!(3))], Time::int(3), long);
         ends(vec![e.clone(), set("start", json!(1)), voice("3/2")], t(3, 2), long);
-        ends(vec![voice("4"), set("start", json!(4)), e.clone()], Time::int(4), long);
+        ends(vec![voice("4"), set("start", json!(4)), e.clone()], Time::int(4), t(32, 25));
         ends(vec![voice("3/2"), set("duration", json!(2)), e.clone()], later(t(1, 2)), Time::int(2));
         ends(vec![voice("3/2"), e.clone(), set("duration", json!(2))], later(t(1, 2)), Time::int(2));
         // Trimmed, it is as long as that made it.
         ends(vec![json!({ "op": "trim_group", "group": "g", "edge": "end", "to": 2 }), e.clone()], start, t(13, 25));
-        // A start by hand while the end still hangs leaves the end where it was.
-        ends(vec![voice("3/2"), set("start", json!(1)), e.clone()], Time::int(1), t(32, 25));
+        // A start by hand while the end still hangs leaves the end on the word, as in an edit of its own.
+        ends(vec![voice("3/2"), set("start", json!(1)), e.clone()], Time::int(1), t(89, 50));
+        ends(vec![set("start", json!(5)), set("start", json!(1)), e.clone()], Time::int(1), t(32, 25));
+        ends(vec![by.clone(), set("start", json!(1)), e.clone()], Time::int(1), t(32, 25));
+        ends(vec![voice("3/2"), set("start", json!({ "moment": "big" })), e.clone()], later(t(1, 2)), long);
+        ends(vec![voice("7/4"), set("start", json!({ "moment": "big", "offset": "1/5" })), e.clone()], later(t(19, 20)), t(3, 5));
+        ends(vec![voice("3/2"), set("duration", json!(2)), set("start", json!(1)), e.clone()], Time::int(1), t(149, 50));
+        ends(vec![voice("3/2"), set("end", json!({ "moment": "boom", "offset": 1 })), set("start", json!(1)), e.clone()], Time::int(1), t(139, 50));
         // Another of that name has nothing of it.
         let new = json!({ "op": "add_vector", "id": "hint", "path": "M0 0H4V4H0Z", "start": { "moment": "big" }, "duration": 1 });
         ends(vec![e.clone(), json!({ "op": "remove_layer", "id": "hint" }), new, voice("3/2")], later(t(1, 2)), Time::int(1));
