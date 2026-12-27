@@ -1460,6 +1460,22 @@ struct Screen {
     /// They are far enough from each other in the file that only those are asked for.
     apart: bool,
     reader: Option<FrameReader>,
+    /// In a range it is read on a thread of its own instead, while the card draws.
+    ahead: Option<Ahead<Arc<crate::solid::glb::Pic>>>,
+    /// In a preview it is read on one while the clips are: its decoder comes back with the picture.
+    beside: Option<std::thread::JoinHandle<(FrameReader, Result<image::Rgba>)>>,
+}
+
+/// Whether the video of `s` is on its 3D scene as in `frame` from the picture before.
+fn shows_already(scene: &Scene, s: &Screen, frame: i64) -> bool {
+    scene.shown.borrow().get(&s.layer).and_then(|of| of.get(&s.part)).is_some_and(|was| was.frame == frame && was.media == s.of.name())
+}
+
+/// A decoded frame of `of` as it is laid on a 3D scene.
+fn on_surface(of: &Source, made: image::Rgba) -> Arc<crate::solid::glb::Pic> {
+    use crate::solid::glb::{filled, small, straight, Pic};
+    let picture = Pic { width: made.width, height: made.height, data: Arc::try_unwrap(made.data).unwrap_or_else(|kept| kept.to_vec()) };
+    Arc::new(small(if of.clear.is_some() { filled(straight(picture)) } else { picture }, 2048))
 }
 
 /// One picture drawn over [`Under`] with a transform: a decoded frame of a
@@ -4679,6 +4695,9 @@ impl Workspace {
                 };
                 held.extend(copied);
             }
+            if preview && !direct[offset] {
+                self.begin_films(&scene, library, &mut screens, offset, remember)?;
+            }
             // A clip that has left the picture is done with.
             readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             matte_readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
@@ -5028,31 +5047,56 @@ impl Workspace {
                     false => Ok(None),
                 };
                 let frames = frames.iter().enumerate().map(shows).collect::<Result<Vec<_>>>()?;
-                if frames.iter().any(Option::is_some) {
-                    let of = film_source(&media.info, info, self.locate_in(&media.info, folders)?);
-                    out.push(Screen { layer: i, part: part.clone(), of, frames, apart: apart || video.speed >= Time::int(2), reader: None });
+                if let Some(shown) = frames.iter().flatten().next() {
+                    let mut of = film_source(&media.info, info, self.locate_in(&media.info, folders)?);
+                    if self.passing {
+                        of = self.at_size(&of, *shown, ReadAs::There);
+                    }
+                    out.push(Screen { layer: i, part: part.clone(), of, frames, apart: apart || video.speed >= Time::int(2), reader: None, ahead: None, beside: None });
                 }
             }
         }
         Ok(out)
     }
 
+    /// Begin to read what the videos on 3D scenes show in a preview, so that it is there when its clips are.
+    fn begin_films(&mut self, scene: &Scene, library: &Library, screens: &mut [Screen], offset: usize, remember: bool) -> Result<()> {
+        let mut begun = HashSet::new();
+        for s in screens {
+            let Some(frame) = s.frames[offset].filter(|frame| !shows_already(scene, s, *frame)) else { continue };
+            // On two surfaces the same one is read once: the second finds it in memory.
+            if remember && (self.sources.has(&s.of.name(), frame) || !begun.insert((s.of.name(), frame))) {
+                continue;
+            }
+            self.ask_matrices(library, [&s.of].into_iter())?;
+            let (of, mut reader) = (s.of.clone(), self.reader(&s.of, &library[&s.of.media], frame, frame, remember, None)?);
+            s.beside = Some(crate::memory::thread(move || {
+                let made = reader.frame(frame).map(|read| of.picture(read));
+                (reader, made)
+            })?);
+        }
+        Ok(())
+    }
+
     /// Read what the videos on 3D scenes show in the frame at `offset` of a range, and put it into `scene`.
     /// Each has a decoder that goes on through the range. With `remember` they are kept in memory, as the
     /// footage of any preview.
     fn show_films(&mut self, scene: &Scene, library: &Library, screens: &mut [Screen], offset: usize, expected: &[bool], remember: bool) -> Result<()> {
+        // With the clips below them, which read ahead as well.
+        let (share, job) = (screens.len() + 1, self.job.clone());
         for s in screens {
             let Some(frame) = s.frames[offset] else { continue };
-            let there = |shown: &HashMap<usize, BTreeMap<String, crate::solid::Shown>>| shown.get(&s.layer).and_then(|of| of.get(&s.part)).is_some_and(|was| was.frame == frame && was.media == s.of.name());
-            if there(&scene.shown.borrow()) {
+            if shows_already(scene, s, frame) {
                 continue;
             }
             let clock = timing::start();
             let named = s.of.name();
-            let made = match self.sources.get(&named, frame).filter(|_| remember) {
-                Some(made) => made,
+            let range = s.frames.len() > 1 && !remember;
+            let picture = match self.sources.get(&named, frame).filter(|_| remember) {
+                Some(made) => on_surface(&s.of, image::Rgba::clone(&made)),
                 None => {
-                    if !s.reader.as_ref().is_some_and(|r| r.reaches(frame)) {
+                    let made = s.beside.take().map(|read| read.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+                    if made.is_none() && !s.ahead.as_ref().is_some_and(|a| a.reaches(frame)) && !s.reader.as_ref().is_some_and(|r| r.reaches(frame)) {
                         // As far as it goes on in the file, without what is expected from the cache.
                         let mut wanted = vec![frame];
                         for (next, _) in s.frames[offset..].iter().zip(&expected[offset..]).filter(|(_, expected)| !**expected) {
@@ -5066,25 +5110,38 @@ impl Workspace {
                         if among {
                             wanted.truncate(APART);
                         }
-                        s.reader = None;
+                        (s.reader, s.ahead) = (None, None);
                         // A project from before it was kept, or a frame that was to come from the cache.
                         self.ask_matrices(library, [&s.of].into_iter())?;
                         let last = wanted[wanted.len() - 1];
-                        s.reader = Some(self.reader(&s.of, &library[&s.of.media], frame, last, remember, among.then_some(&wanted[..]))?);
+                        let reader = self.reader(&s.of, &library[&s.of.media], frame, last, remember, among.then_some(&wanted[..]))?;
+                        if range {
+                            let (of, waiting) = (s.of.clone(), frames_ahead(share, s.of.pixels() as usize, None, 0));
+                            s.ahead = Some(Ahead::new(reader, wanted, waiting, move |_, read| on_surface(&of, of.picture(read))));
+                        } else {
+                            s.reader = Some(reader);
+                        }
                     }
-                    let made = Arc::new(s.of.picture(s.reader.as_mut().expect("opened above").frame(frame)?));
-                    if remember {
-                        self.sources.put(&named, frame, &made);
+                    match &mut s.ahead {
+                        Some(ahead) => ahead.frame_unless(frame, &|| job.check())?,
+                        None => {
+                            let made = match made {
+                                Some((reader, made)) => {
+                                    s.reader = Some(reader);
+                                    made?
+                                }
+                                None => s.of.picture(s.reader.as_mut().expect("opened above").frame(frame)?),
+                            };
+                            if remember {
+                                self.sources.put(&named, frame, &Arc::new(made.clone()));
+                            }
+                            on_surface(&s.of, made)
+                        }
                     }
-                    made
                 }
             };
-            let mut picture = crate::solid::glb::Pic { width: made.width, height: made.height, data: made.data.to_vec() };
-            if s.of.clear.is_some() {
-                picture = crate::solid::glb::filled(crate::solid::glb::straight(picture));
-            }
             // Named with whether it was read with its transparency: imported again, a file may have some.
-            let shown = crate::solid::Shown { media: named, frame, picture: Arc::new(crate::solid::glb::small(picture, 2048)) };
+            let shown = crate::solid::Shown { media: named, frame, picture };
             scene.shown.borrow_mut().entry(s.layer).or_default().insert(s.part.clone(), shown);
             timing::add("decode: a video on a surface", clock);
         }

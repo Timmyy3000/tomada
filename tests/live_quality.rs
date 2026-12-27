@@ -145,6 +145,7 @@ fn a_smaller_picture_has_everything_in_its_place() {
     let small = json!({ "op": "set_transform", "clip": "v", "x": 150, "y": -80, "scale": 0.5, "rotation": 20 });
     let film = |more: &[&Value]| Value::Array(more.iter().map(|v| (*v).clone()).collect());
     let scene = json!({ "op": "set_scene", "layer": "d", "scene": { "camera": { "eye": [0.8, 1.6, 5], "at": [0, 0.5, 0], "fov": 30 }, "parts": { "box": { "shape": "box", "size": [1.4, 1, 1], "color": "#e04040" } } } });
+    let filmed = json!({ "op": "set_scene", "layer": "d", "scene": { "camera": { "eye": [0.4, 0.6, 3], "at": [0, 0, 0], "fov": 30 }, "parts": { "box": { "shape": "box", "size": [1.6, 0.9, 0.1], "glow": 1, "video": { "media": clip } } } } });
     let next = json!({ "op": "add_clip", "id": "n", "media": other, "stream": "video", "track": 0, "start": 1, "source_in": "1/2", "duration": 1 });
     let back_for_one = json!({ "op": "add_clip", "id": "v", "media": clip, "stream": "video", "track": 0, "start": 0, "source_in": 0, "duration": 1 });
     let photo = json!({ "op": "add_clip", "id": "p", "media": photo, "stream": "video", "track": 0, "start": 0, "source_in": 0, "duration": 2 });
@@ -162,6 +163,7 @@ fn a_smaller_picture_has_everything_in_its_place() {
         ("a shape", film(&[&back, &vector])),
         ("a group with an effect", film(&[&vector, &text, &json!({ "op": "set_layer", "layer": "s", "group": "g" }), &json!({ "op": "set_layer", "layer": "t", "group": "g" }), &json!({ "op": "add_effect", "group": "g", "effect": "glow", "id": "e", "params": { "radius": 80, "strength": 2 } })])),
         ("a 3D scene", film(&[&scene, &time("d")])),
+        ("a video on a 3D scene", film(&[&filmed, &time("d")])),
         ("a picture", film(&[&photo])),
         ("a picture that glows", film(&[&photo, &json!({ "op": "add_effect", "clip": "p", "effect": "glow", "id": "e", "params": { "radius": 60, "strength": 1 } })])),
         ("a blurred picture", film(&[&photo, &json!({ "op": "add_effect", "clip": "p", "effect": "blur", "id": "e", "radius": 40 })])),
@@ -227,6 +229,31 @@ fn a_rested_picture_is_whole_and_a_large_file_is_read_smaller() {
             assert!(rgb(&s.ws.live_frame(&film, k, (W, H)).unwrap()) == still, "frame {k} after playing at {part}");
         }
     }
+    // A video on a 3D scene alike: whole at rest and in the full size, and in a small picture as small as fills that.
+    s.edit(json!([
+        { "op": "remove_clip", "id": "w" },
+        { "op": "set_scene", "layer": "d", "scene": { "camera": { "eye": [0, 0, 3], "at": [0, 0, 0], "fov": 30 }, "parts": {
+            "box": { "shape": "box", "size": [1.6, 0.9, 0.1], "glow": 1, "video": { "media": clip } },
+            "again": { "shape": "box", "size": [0.8, 0.45, 0.1], "at": [0, 0.7, 0], "video": { "media": clip } },
+        } } },
+        { "op": "set_layer", "layer": "d", "start": 0, "duration": 2 },
+    ]));
+    // Each at frames that were not shown before: those are still in memory.
+    for (part, read, k) in [(1.0, 0, 12), (0.5, 1, 20), (0.25, 2, 40)] {
+        s.plays(k, part);
+        s.plays(k + 1, part);
+        let started = s.ws.frame_decoders_started();
+        s.plays(k + 2, part);
+        s.plays(k + 3, part);
+        assert_eq!(s.ws.frame_decoders_started(), started, "the same video on two surfaces takes no decoder for each frame, at {part}");
+        assert_eq!(s.ws.live_halved()[&clip], read, "at {part}");
+        let still = s.still(k + 4);
+        let (film, _) = s.asked((W, H), part);
+        s.ws.live_arrive(&film, k + 4).unwrap();
+        assert!(rgb(&s.ws.live_frame(&film, k + 4, (W, H)).unwrap()) == still, "a video on a 3D scene after playing at {part}");
+    }
+    s.call("edit_undo", json!({ "expected_revision": s.head }));
+    s.head += 1;
     // Asked for at another size as it plays: the decoders of before go on until the others are there.
     s.ws.live_limit(4 << 30);
     s.plays(10, 0.5);

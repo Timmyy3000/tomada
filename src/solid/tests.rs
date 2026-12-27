@@ -584,3 +584,17 @@ fn single_materials_of_a_model_are_named_and_changed() {
     assert!(of(json!({ "shape": "ball", "materials": { "a": {} } })).err().unwrap().message.contains("those of a model"));
     assert!(of(json!({ "model": "m", "materials": { "none": { "metal": 3 } } })).err().unwrap().message.contains("metal of material"));
 }
+
+#[test]
+fn a_smaller_picture_has_the_mean_of_every_four_pixels() {
+    for (width, height) in (1..=9u32).flat_map(|w| (1..=5u32).map(move |h| (w, h))) {
+        let data: Vec<u8> = (0..width * height * 4).map(|i| (i * 37 % 251) as u8).collect();
+        // Past its edge it goes on as it ends: a side of one pixel is that pixel twice.
+        let at = |x: u32, y: u32, c: u32| data[((y.min(height - 1) * width + x.min(width - 1)) * 4 + c) as usize] as u32;
+        let (w, h) = ((width / 2).max(1), (height / 2).max(1));
+        let mean = |x: u32, y: u32, c: u32| ((at(2 * x, 2 * y, c) + at(2 * x + 1, 2 * y, c) + at(2 * x, 2 * y + 1, c) + at(2 * x + 1, 2 * y + 1, c) + 2) / 4) as u8;
+        let right: Vec<u8> = (0..h).flat_map(|y| (0..w).flat_map(move |x| (0..4).map(move |c| (x, y, c)))).map(|(x, y, c)| mean(x, y, c)).collect();
+        let half = glb::Pic { width, height, data: data.clone() }.half();
+        assert!((half.width, half.height) == (w, h) && half.data == right, "{width} x {height}");
+    }
+}

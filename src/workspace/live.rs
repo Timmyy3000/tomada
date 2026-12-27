@@ -178,13 +178,16 @@ impl Workspace {
                 ends.insert((hash, until, last), i);
             }
         }
-        // The videos on 3D scenes: always sharp, as no copy of them is made.
+        // The videos on 3D scenes: no copy of them is made.
         for f in Self::films_of(state, library)? {
             let (Some(video), Some(until)) = (f.media.info.video.as_ref(), Time::int(f.end).over(tl.frame_rate).ok()) else { continue };
             let shows = Time::int(f.first).over(tl.frame_rate)?;
             let pixels = budget::weight(u64::from(video.width) * u64::from(video.height), video.clear == Some(true));
             let load = budget::load(video.frame_rate.as_f64() * f.video.speed.as_f64(), pixels, f.media.info.bytes as f64 * 8.0 / video.frames.max(1) as f64);
             let shown = f64::from(canvas.width) * f64::from(canvas.height) * smaller;
+            // One of them may fill the picture, and no more is known here. In the full size it is read as it is exported.
+            let small = if self.live_part >= 1.0 { 0 } else { halvings((video.width, video.height), shown) };
+            halved.entry(f.video.media.clone()).and_modify(|n| *n = small.min(*n)).or_insert(small);
             needs.push(Need { from: shows.minus(Time::int(AHEAD_SECONDS))?, shows, until, pixels, load, shown, fits_copy: None });
             of.push(Vec::new());
             reads.push((f.video.media.as_str(), 0, f.media.index.pts.len() as i64 - 1));
@@ -379,7 +382,7 @@ impl Workspace {
         }
         // Those on 3D scenes have no small copies, which is what `all` asks for.
         if !all {
-            shown.extend(self.live_films(film, first, end)?);
+            shown.extend(self.live_films(film, first, end, read)?);
             // What comes first is opened first.
             shown.sort_by_key(|(.., at)| *at);
         }
@@ -401,8 +404,8 @@ impl Workspace {
         Ok(out)
     }
 
-    /// Of those the ones in frames `first .. end`: their files, the source frame each comes in with, and when.
-    fn live_films(&mut self, film: &Film, first: i64, end: i64) -> Result<Vec<(Source, i64, i64)>> {
+    /// Of those the ones in frames `first .. end`: their files, the source frame each comes in with, and when. `read`: at what size.
+    fn live_films(&mut self, film: &Film, first: i64, end: i64, read: ReadAs) -> Result<Vec<(Source, i64, i64)>> {
         let mut folders = HashMap::new();
         let mut out = Vec::new();
         let films: Vec<OnSurface> = Self::films_of(&film.state, &film.library)?.into_iter().filter(|f| first.max(f.first) < end.min(f.end)).collect();
@@ -419,13 +422,13 @@ impl Workspace {
             let of = film_source(&f.media.info, video, file);
             let shows = |k: i64| f.video.frame(&f.media.index, Time::int(k).over(film.frame_rate)?.minus(f.began)?, video.end);
             let mut last = shows(at)?;
-            out.push((of.clone(), last, at));
+            out.push((self.at_size(&of, last, read), last, at));
             if f.video.end == crate::solid::End::Loop {
                 // Where it begins again it needs a decoder that stands there, beside the one that comes to its end.
                 for k in at + 1..end.min(f.end) {
                     let now = shows(k)?;
                     if now < last {
-                        out.push((of, now, k));
+                        out.push((self.at_size(&of, now, read), now, k));
                         break;
                     }
                     last = now;
@@ -830,7 +833,8 @@ impl Workspace {
             return Ok(None);
         }
         // A video on a 3D scene that has to be waited for makes this no quicker.
-        if !self.live_films(film, frame, frame + 1)?.iter().all(|(of, source, _)| self.warm.ready(of, *source) || self.sources.get(&of.name(), *source).is_some()) {
+        let read = if self.live_part < 1.0 { ReadAs::There } else { ReadAs::Whole };
+        if !self.live_films(film, frame, frame + 1, read)?.iter().all(|(of, source, _)| self.warm.ready(of, *source) || self.sources.get(&of.name(), *source).is_some()) {
             return Ok(None);
         }
         let quick = |ws: &Workspace, shown: &[(Source, i64, i64)]| shown.iter().all(|(of, source, _)| ws.warm.ready(of, *source) || ws.sources.has(&of.name(), *source));

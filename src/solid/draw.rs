@@ -337,6 +337,7 @@ impl Gpu {
         while self.shapes.iter().map(|s| s.bytes).sum::<u64>() > KEEP && self.shapes.first().is_some_and(|s| !needed(s)) {
             self.shapes.remove(0);
         }
+        let clock = crate::timing::add("gpu: give a 3D scene its shapes and pictures", clock);
         let index: HashMap<&str, usize> = self.shapes.iter().enumerate().map(|(i, s)| (s.key.as_str(), i)).collect();
         if self.targets.as_ref().is_none_or(|t| t.size != (w, h)) {
             self.targets = None;
