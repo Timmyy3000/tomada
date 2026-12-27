@@ -268,9 +268,9 @@ fn branches_from(conn: &Connection, all: &[Step]) -> Result<Vec<Branch>> {
     Ok(out)
 }
 
-/// For a Tomada that is too old, and for an agent that began before Tomada was updated: its engine is the old one
-/// until the agent is started again.
-const UPDATE: &str = "Update Tomada to open it. If it was just updated, start the agent again: until then it uses the old engine";
+/// For a Tomada that is too old, for an agent that began before Tomada was updated, whose engine is the old one until
+/// it is opened again, and for an agent whose engine is the copy that `npx tomada setup` made (npm/tomada/lib/copy.js).
+const UPDATE: &str = "Update Tomada, if that isn't done yet, then close the agent and open it again: it keeps the engine it began with. If `npx tomada setup` connected the agent, the person updates that engine with `npx tomada@latest setup`, in a terminal of their own outside this project's folder";
 
 /// The newest contract any engine that committed to this file spoke, when
 /// it is newer than this one's.

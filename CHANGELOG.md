@@ -4,7 +4,7 @@
 
 - Your agent can make 3D shots on a Mac with Apple silicon too, the same as on Windows and Linux. Blender runs shut in, unable to open your files or reach the internet; on a Mac the walls were tried on macOS 15 and 26.
 - The desktop app now decides whether a project folder is allowed by where the folder really is, so a link inside your workspace can't lead the engine or the agent to a folder outside it. Thanks to @Chukwuebuka-2003 (#2).
-- When you update Tomada while your agent is running, the agent keeps the old engine until you start it again. If it then can't open a project, it now says so, instead of only telling you to update.
+- When you update Tomada while your agent is running, the agent keeps the old engine until you close it and open it again. If it then can't open a project, it now says so, instead of only telling you to update. You'll see this from the next update on; for this one, close your agent and open it again yourself.
 - `shot_make` checks that FFmpeg is there before it asks to download Blender. Until now it found out after the whole shot was drawn.
 
 ## 0.9.3 (27 December 2026)

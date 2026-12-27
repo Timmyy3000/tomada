@@ -316,7 +316,7 @@ fn a_file_from_a_newer_engine_is_not_called_corrupt() {
     // The same in a file a newer engine has written: not damage, and the message says what to do.
     db.execute("UPDATE meta SET value = '9.4.0' WHERE key = 'written_by'", []).unwrap();
     for e in [ws.project_status(P, None).unwrap_err(), ws.history_list(P).unwrap_err(), ws.project_replay(P).unwrap_err(), ws.edit_undo(P, 5).unwrap_err(), ws.edit_redo(P, 5).unwrap_err()] {
-        assert!(e.code == Code::NewerFormat && e.message.contains("contract 9.4.0") && e.message.contains("Update Tomada") && e.message.contains("start the agent again"), "{:?}: {}", e.code, e.message);
+        assert!(e.code == Code::NewerFormat && e.message.contains("contract 9.4.0") && e.message.contains("Update Tomada") && e.message.contains("open it again"), "{:?}: {}", e.code, e.message);
     }
     // So is an operation it cannot read.
     db.execute("UPDATE revisions SET kind = 'redo' WHERE id = 5", []).unwrap();
