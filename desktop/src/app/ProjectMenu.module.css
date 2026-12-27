@@ -2,8 +2,8 @@
 /* Its name stands 62 px from the edge, as the panels' own do from theirs. */
 .root { position: relative; flex: 0 1 auto; min-width: 80px; margin: 0 2px 0 -8px; }
 .title { margin: 0; font: inherit; }
-.bar { display: flex; }
-.trigger { display: flex; align-items: center; gap: 6px; max-width: min(30vw, 420px); height: 32px; padding: 0 var(--space-8); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--color-text); font-size: var(--type-reading-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); }
+.bar { display: flex; min-width: 0; }
+.trigger { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: min(30vw, 420px); height: 32px; padding: 0 var(--space-8); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--color-text); font-size: var(--type-reading-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); }
 .trigger:hover:not([aria-expanded="true"]) { background: var(--color-hover); }
 .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chevron { flex: none; color: var(--color-text-dim); }

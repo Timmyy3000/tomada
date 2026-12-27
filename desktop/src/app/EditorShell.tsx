@@ -10,7 +10,7 @@ import { Splitter } from "../components/Splitter";
 import { WindowControls } from "../components/WindowControls";
 import { ariaKeys, HISTORY_KEYS, isHistoryModifier, keyLabel } from "../platform";
 import { useEditor, useEditorApi } from "../state/store";
-import { ActionStatus } from "./ActionStatus";
+import { ActionStatus, GivesWay, readable } from "./ActionStatus";
 import { HomeMark } from "./HomeMark";
 import { RAIL_MEDIA_ID, ToolRail } from "../features/media/ToolRail";
 import { Viewer } from "../features/viewer/Viewer";
@@ -236,17 +236,19 @@ export function EditorShell() {
             </IconButton>
           )}
           <span className={styles.save} data-kind={saveState.kind} role="status">
-            {saveState.kind === "saved" && (
-              <>
-                Saved
-              </>
+            {(saveState.kind === "saved" || saveState.kind === "saving") && (
+              <GivesWay whole>
+                <span>{saveState.kind === "saved" ? "Saved" : "Saving…"}</span>
+              </GivesWay>
             )}
-            {saveState.kind === "saving" && "Saving…"}
             {saveState.kind === "unsaved" && mode === "demo" && "Not saved to disk"}
             {saveState.kind === "unsaved" && mode !== "demo" && "Unsaved changes"}
             {saveState.kind === "failed" && (
               <>
-                <CircleAlert size={16} aria-hidden /> {saveState.message}
+                <CircleAlert size={16} aria-hidden />
+                <span className={styles.why} title={saveState.message} style={{ minWidth: readable(saveState.message) }}>
+                  {saveState.message}
+                </span>
               </>
             )}
           </span>

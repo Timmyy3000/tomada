@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Popover } from "../components/Popover";
 import type { ExportProgress } from "../adapter/client";
 import { keyLabel } from "../platform";
@@ -66,6 +66,7 @@ export function ActionStatus() {
         role="status"
         aria-live="polite"
         data-testid="action-status"
+        data-work={workCancel || toast.startedAt !== undefined || undefined}
         onPointerEnter={() => {
           setHeld(true);
           setLeaving(false);
@@ -80,10 +81,18 @@ export function ActionStatus() {
         }}
       >
         <span key={toast.id} className={styles.status} data-leaving={leaving || undefined}>
-          <span className={styles.text} title={toast.text} data-working={toast.startedAt !== undefined || undefined}>
-            {toast.text}
-          </span>
-          {toast.startedAt !== undefined && progress && <ProgressText progress={progress} then=" ·" />}
+          {toast.startedAt !== undefined ? (
+            <GivesWay first>
+              <span className={styles.text} title={toast.text} data-working>
+                {toast.text}
+              </span>
+            </GivesWay>
+          ) : (
+            <span className={styles.text} title={toast.text} style={{ minWidth: readable(toast.text) }}>
+              {toast.text}
+            </span>
+          )}
+          {toast.startedAt !== undefined && progress && <ProgressText progress={progress} then=" ·" gives />}
           {toast.startedAt !== undefined && <Elapsed since={toast.startedAt} />}
           {toast.cancellable && (
             <button type="button" className={styles.action} onClick={cancel} title={cancelTitle}>
@@ -124,7 +133,7 @@ export function ActionStatus() {
               </div>
             </Popover>
           )}
-          {workCancel && !toast.cancellable && progress && <ProgressText progress={progress} />}
+          {workCancel && !toast.cancellable && progress && <ProgressText progress={progress} gives />}
           {workCancel && !toast.cancellable && (
             <button type="button" className={styles.action} onClick={cancel} title={cancelTitle}>
               {copying ? "Cancel copy" : "Cancel export"}
@@ -136,6 +145,20 @@ export function ActionStatus() {
     </>
   );
 }
+
+/** One line of words that goes when the bar has no room for it: the `first` before any other, `whole` rather than cut. */
+export function GivesWay({ first, whole, children }: { first?: true; whole?: true; children: ReactNode }) {
+  return (
+    <span className={styles.gives} data-first={first}>
+      <span className={styles.line} data-whole={whole}>
+        {children}
+      </span>
+    </span>
+  );
+}
+
+/** Words over two lines get no narrower than this, which a short one doesn't fill. */
+export const readable = (text: string) => `min(84px, ${text.length * 0.8}ch)`;
 
 /** What runs in the background: a video export or an Editable project copy (20), of whichever project it's from. */
 export function useWork() {
@@ -170,12 +193,13 @@ export function WorkBar() {
 
 /**
  * "Drawing frames · 42%", hidden from screen readers like the time (the progressbar carries it).
- * When the top bar is short of room the stage gives way first (L17), so the status stays on one line.
+ * `gives`: in the top bar, where the stage goes when room is short (L17), so the status stays on one line.
  */
-export function ProgressText({ progress, then = "" }: { progress: ExportProgress; then?: string }) {
+export function ProgressText({ progress, then = "", gives }: { progress: ExportProgress; then?: string; gives?: true }) {
+  const stage = progress.stage && <span className={styles.stage}>{`${progress.stage[0]!.toUpperCase()}${progress.stage.slice(1)} · `}</span>;
   return (
     <span className={styles.progress} aria-hidden data-testid="export-progress">
-      {progress.stage && <span className={styles.stage}>{`${progress.stage[0]!.toUpperCase()}${progress.stage.slice(1)} · `}</span>}
+      {gives && stage ? <GivesWay>{stage}</GivesWay> : stage}
       <span className={styles.percent}>
         {progress.percent}%{then}
       </span>
