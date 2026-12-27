@@ -449,7 +449,7 @@ impl Gpu {
             queue.submit([encoder.finish()]);
             if taste {
                 // What was given to the card before, and what a first look sets up, is not in the second's time.
-                let _ = device.poll(wgpu::Maintain::Wait);
+                idle(device);
                 if i + 1 == looks {
                     self.tasted.push(begun.elapsed().as_secs_f64());
                 }
@@ -598,6 +598,15 @@ impl Frame {
             out.resize(out.len().next_multiple_of(LOOK as usize / 4), 0.0);
         }
         out
+    }
+}
+
+/// Until the card has done what it was given. It is asked and not waited for, as in `Renderer::finish`;
+/// one that has failed never is done, which whoever draws next finds out.
+fn idle(device: &wgpu::Device) {
+    let begun = std::time::Instant::now();
+    while !device.poll(wgpu::Maintain::Poll).is_queue_empty() && begun.elapsed().as_secs() < 60 {
+        std::thread::sleep(std::time::Duration::from_micros(200));
     }
 }
 
