@@ -2610,6 +2610,7 @@ impl Workspace {
         let conn = &read.tx;
         let (revision, state, state_hash) = read.replay(revision)?;
         let assets = store::assets(conn)?;
+        let graphs = crate::plot::graphs(&state, |hash, most| store::svg_head(conn, hash, most));
         Ok(ProjectStatus {
             contract: CONTRACT_VERSION.into(),
             revision,
@@ -2620,6 +2621,7 @@ impl Workspace {
             assets,
             branches: read.branches()?,
             notes: Vec::new(),
+            graphs,
             media: {
                 let mut media = store::media_infos(conn)?;
                 media.iter_mut().for_each(|m| self.place(conn, m));
