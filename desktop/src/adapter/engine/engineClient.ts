@@ -1112,7 +1112,7 @@ export class EngineClient implements TomadaClient {
   private ownStep(p: Open, revision: number): number {
     const rows = this.visits.get(p.id)?.rows;
     const line: number[] = [];
-    for (let at = p.head; at > 0; at = rows?.get(at)?.parent ?? 0) line.push(at);
+    for (let at: number | null | undefined = p.head; at != null; at = rows?.get(at)?.parent) line.push(at);
     return line.includes(revision) ? revision : (line.find((at) => rows?.get(at)?.restores === revision) ?? revision);
   }
 
