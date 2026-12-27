@@ -404,6 +404,35 @@ fn a_draft_is_the_same_film_smaller_and_changes_nothing_of_the_full_one() {
     assert!(off < 4 * large.len() as u64, "{} on average", off as f64 / large.len() as f64);
     assert_ne!(draft["frame_hashes"][0], draft["frame_hashes"][3], "it moves");
 
+    // A scene that is moved and made smaller as a layer, in a group, beside another and with an effect file, is where it is in the film.
+    s.edit(json!([
+        { "op": "set_scene", "layer": "a", "scene": { "ground": { "kind": "none" }, "parts": { "ball": null } } },
+        { "op": "set_keyframes", "layer": "a", "property": "position", "keys": [{ "at": 0, "value": { "x": 50, "y": -20 } }, { "at": 1, "value": { "x": 20, "y": 10 } }] },
+        { "op": "set_keyframes", "layer": "a", "property": "scale", "keys": [{ "at": 0, "value": 0.6 }] },
+        { "op": "add_effect", "layer": "a", "effect": "colour_adjust", "params": { "temperature": 0.1 } },
+        { "op": "set_scene", "layer": "b", "scene": { "camera": { "eye": [0, 0.5, 4], "at": [0, 0.5, 0] }, "parts": { "ball": { "shape": "ball", "size": [0.4, 0.4, 0.4], "color": "#2020e0", "at": [-0.9, 0, 0] } } } }
+    ]));
+    let boxed = |px: &[u8], k: usize, wanted: fn(&[u8]) -> bool| {
+        let frame = &px[k * 64 * 36 * 3..][..64 * 36 * 3];
+        let at: Vec<(usize, usize)> = frame.chunks_exact(3).enumerate().filter(|(_, p)| wanted(p)).map(|(i, _)| (i % 64, i / 64)).collect();
+        assert!(at.len() > 8, "it is there: {} pixels", at.len());
+        [at.iter().map(|p| p.0).min(), at.iter().map(|p| p.0).max(), at.iter().map(|p| p.1).min(), at.iter().map(|p| p.1).max()].map(Option::unwrap)
+    };
+    let film = range(&mut s, "moved.mkv", json!({}));
+    for (file, more) in [("moved-draft.mkv", json!({ "scale": 0.33 })), ("moved-draft.mp4", json!({ "scale": 0.33, "quality": "high" }))] {
+        range(&mut s, file, more);
+        let (large, small) = (pixels(&s, "moved.mkv", "64:36"), pixels(&s, file, "64:36"));
+        for k in [0, 3] {
+            let red: fn(&[u8]) -> bool = |p| p[0] > 110 && p[1] < 90 && p[2] < 90;
+            let blue: fn(&[u8]) -> bool = |p| p[2] > 110 && p[0] < 90 && p[1] < 90;
+            for wanted in [red, blue] {
+                let (a, b) = (boxed(&large, k, wanted), boxed(&small, k, wanted));
+                assert!(a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= 1), "{file}, frame {k}: {a:?} in the film, {b:?} in the draft");
+            }
+        }
+    }
+    let full = film;
+
     // The same engine draws the full film as before, also with the cache.
     assert_eq!(range(&mut s, "again.mkv", json!({}))["frame_hashes"], full["frame_hashes"]);
     assert_eq!(range(&mut s, "again.mkv", json!({ "scale": 1 }))["frame_hashes"], full["frame_hashes"]);

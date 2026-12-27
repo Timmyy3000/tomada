@@ -157,7 +157,7 @@ Slower x264 presets took up to five times the processor time. They made the smal
 
 `render_range` takes `scale` (contract 0.999.0), from 0.1 to 1. Below 1 the file is a draft, so many times as wide and high, to the nearest even number of pixels: `"scale": 0.33` makes 634 × 356 of 1920 × 1080. The answer has its `width` and `height` and says under `draft` that it is not the finished film.
 
-- **The same film:** each frame is put together at full size and then made smaller, so places, text, timing and sound are those of the finished film.
+- **The same film:** each frame is put together at full size and then made smaller, so places, text, timing and sound are those of the finished film. Fine text may be too small to read in a small draft.
 - **3D scenes are drawn coarser,** at the draft's size and as the mean of 8 looks, not 32. That is what makes it quick where they take the time, above all without a graphics card. A film without them gains little but a smaller file.
 - A draft neither reads nor fills the frame cache. Left out or 1, `scale` changes nothing.
 

@@ -341,7 +341,7 @@ impl Gpu {
                 things = of(moment);
             }
             let (held, thing) = (&things.0, &things.1);
-            let look = bind(&self.look_bgl, &uniform(&frame.look(moment, (i, looks), (w, h), parts)), LOOK_READ);
+            let look = bind(&self.look_bgl, &uniform(&frame.look(moment, (i, looks), full, parts)), LOOK_READ);
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("3D look") });
             let color = |view, load| Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } });
             let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
@@ -497,10 +497,11 @@ impl Frame {
     }
 
     /// The numbers of a look, and after them the same from below the table, for the mirror image.
+    /// Places are those on the whole canvas, `w` x `h`; the look is drawn at `parts` of that.
     fn look(&self, moment: &Moment, (i, n): (usize, usize), (w, h): (u32, u32), parts: [f64; 2]) -> Vec<f32> {
         let (px, py) = spread(i, n, 1);
         let (lx, ly) = on_disc(spread(i, n, 5));
-        let (view, eye) = self.seen(moment, (w, h), (lx * moment.blur, ly * moment.blur), (px * 2.0 - 1.0, py * 2.0 - 1.0));
+        let (view, eye) = self.seen(moment, (w, h), (lx * moment.blur, ly * moment.blur), ((px * 2.0 - 1.0) / parts[0], (py * 2.0 - 1.0) / parts[1]));
 
         let size = self.size;
         let studio = turned(1, moment.turn);

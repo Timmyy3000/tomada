@@ -3535,10 +3535,12 @@ impl Workspace {
             }
             None => None,
         };
-        let view = self.view;
+        // A viewer takes what is quick; a draft is a file to look at.
+        let (view, halving) = (self.view, self.coarse.is_some());
         let renderer = self.renderer()?;
         stall::stage("giving the frame to the graphics card");
         renderer.view = view;
+        renderer.halving = halving;
         if let Some(fault) = fault {
             renderer.fail_next(fault);
         }
@@ -6187,7 +6189,7 @@ impl Workspace {
             lossless: format == Format::Mkv,
             width,
             height,
-            draft: scale.map(|_| format!("a draft of {width}x{height}: the film is {}x{}, and its 3D scenes are drawn finer. For the finished film leave out scale", state.canvas.width, state.canvas.height)),
+            draft: scale.map(|_| format!("a draft of {width}x{height}: the film is {}x{}, and any 3D scenes in it are drawn finer. For the finished film leave out scale", state.canvas.width, state.canvas.height)),
             frame_rate: tl.frame_rate,
             first_frame,
             end_frame,
