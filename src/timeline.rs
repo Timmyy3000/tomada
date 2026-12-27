@@ -746,6 +746,6 @@ mod tests {
         }
         assert_eq!(total, sample_at_frame(&tl, 65).unwrap());
         assert_eq!(runs(10, [true, true, false, true].into_iter()), [[10, 12], [13, 14]]);
-        assert!(!warnings(&tl, &l, &[timing], &video_spans(&tl, &stacks(&tl, &l, CANVAS, 0, 65).unwrap(), 0).unwrap()).is_empty());
+        assert!(!warnings(&tl, &l, &[timing], &video_spans(&tl, &stacks(&tl, &l, CANVAS, 0, 65).unwrap(), 0).unwrap(), |_, _| Vec::new()).is_empty());
     }
 }

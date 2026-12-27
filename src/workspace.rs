@@ -3581,7 +3581,7 @@ impl Workspace {
             None => None,
         };
         // A viewer takes what is quick; a draft is a file to look at.
-        let (view, shrinking) = (self.view, matches!(self.coarse, Some(Coarse::Draft(_))));
+        let (view, shrinking) = (self.view, matches!(self.coarse, Some(Coarse::Draft(_) | Coarse::Sample(_))));
         let renderer = self.renderer()?;
         stall::stage("giving the frame to the graphics card");
         renderer.view = view;
