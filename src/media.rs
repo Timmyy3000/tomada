@@ -234,6 +234,16 @@ pub fn identity() -> Result<String> {
     Ok(crate::state::sha256_hex(&output(c, "ffmpeg -version")?))
 }
 
+/// Whether FFmpeg and FFprobe start. For work that needs them only at its end, before it begins.
+pub(crate) fn at_hand() -> Result<()> {
+    for (var, name) in [("TOMADA_FFMPEG", "ffmpeg"), ("TOMADA_FFPROBE", "ffprobe")] {
+        let mut c = Command::new(program(var, name));
+        c.arg("-version");
+        output(c, &format!("{name} -version"))?;
+    }
+    Ok(())
+}
+
 /// The decoder program as a file: where it is, how large and when it was last
 /// written. `None` when it cannot be found by name alone. Cheap, and enough to
 /// tell that the program has not been replaced since its identity was read.

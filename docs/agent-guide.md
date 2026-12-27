@@ -635,10 +635,10 @@ Say what a protection does and let the person decide. Never advise switching one
 **Mac: the picture stays black.** **Settings > General**: turn off **Live preview**, and tell us how it goes. Exports aren't affected.
 **Windows: the screen flickers or goes black while playing.** Update the graphics driver first. Then, in **Settings > General**: turn on **Play video without the graphics card** and restart Tomada; if only the preview misbehaves, turn off **Live preview**. With the first one on, HEVC files play only on the timeline and in exports.
 **"This Codex version isn't supported yet".** The app's chat checks each version; the message names those that work. Install one of them, or use Claude Code. Codex in a terminal isn't held to this.
-**`matte_make` or `transcribe` asks for a download.** About 140 MB for cutouts, 0.7 GB for speech, once. Ask, then repeat with the phrase from the refusal. If it was cut off, the same call goes on where it stopped.
+**`matte_make` or `transcribe` asks for a download.** About 140 MB for cutouts, 0.7 GB for speech, once. Ask, then repeat with the phrase from the refusal, also when it was cut off.
 **"cannot run ffmpeg".** With npm: the person runs `npx tomada setup` again, then restarts you. Otherwise install FFmpeg. The Windows app brings its own.
 **Never run `npx`, `bunx` or `npm` for Tomada in a project's folder:** it can hold programs that run instead. Ask the person to do it in their own terminal, elsewhere.
-**`newer_format`.** A newer Tomada saved this project. Update Tomada; the file is fine.
+**`newer_format`.** A newer Tomada saved it; the file is fine. Update Tomada; if that was just done, the person starts you again.
 **`effect_not_allowed`.** The project brings an effect from another computer: a small program that draws, with no access to files or the internet. The person allows it in the app if they trust where the project came from. Or set the effect's `bypass`.
 **`not_found` for media.** The file was moved or changed. Ask where it is and `media_import` it from there; same content, same clips.
 **`gpu_lost`, `gpu_memory`.** The graphics card stopped or was full. Call again; if it comes back, update the driver.
