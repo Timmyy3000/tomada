@@ -3,7 +3,7 @@ import { groupsOf, whatIs } from "../../../domain/layers";
 import { workOf } from "../../../domain/agentWork";
 import type { Sequence } from "../../../domain/types";
 import { changesTo, filledReason, groupChange, type LayerAct } from "../../../domain/layerEdits";
-import { momentSays } from "../../../domain/moments";
+import { carried, momentSays } from "../../../domain/moments";
 import { layerOps, type RawLayer } from "../layerOps";
 import { layerGroupsOf, layersOf, momentsOf, toEngineOps } from "../mapping";
 
@@ -147,6 +147,29 @@ const ctxOf = (raws: object[], groups: Parameters<typeof layerGroupsOf>[0], more
 const plan = () => ({ taken: new Set<string>(), local: new Map(), pictureFor: new Map(), rows: new Map() });
 const voice = (group?: string) => ({ id: "voice", trackId: "A1", start: 0, duration: 270, sourceIn: 0, ...(group ? { group } : {}) }) as unknown as Sequence["clips"][number];
 const said = [{ id: "boom", at: 60, follows: "the word “go”", clip: "voice" }];
+it("keeps an end that hangs on a moment there, also when all of the layer is moved", () => {
+  const raw = { id: "t", kind: "text", text: "Hi", x: 0, y: 0, start: "1", duration: "3", end_on: { moment: "boom", offset: "-1/2" } };
+  const l = one(raw);
+  expect(l).toMatchObject({ start: 30, end: 120, endsOn: { moment: "boom", by: -15 } });
+  expect(l.startsOn).toBeUndefined();
+  const ops = (patch: object, of: object = raw) => layerOps({ id: "t", patch }, of as never, FPS);
+  // With the start alone the engine would only draw it out.
+  expect(ops({ shift: 30 })).toEqual([{ op: "set_layer", layer: "t", start: "2", duration: "3" }]);
+  expect(ops({ shift: 30 }, { ...raw, end_on: undefined })).toEqual([{ op: "set_layer", layer: "t", start: "2" }]);
+  expect(ops({ end: 90 })).toEqual([{ op: "set_layer", layer: "t", duration: "2" }]);
+  expect(ops({ start: 60 })).toEqual([{ op: "set_layer", layer: "t", start: "2", duration: "2" }]);
+});
+
+it("takes along with a moment only the edge that hangs on it", () => {
+  const at = (more: object) => ({ ...one({ id: "t", kind: "text", text: "Hi", x: 0, y: 0, start: "1", duration: "3" }), ...more });
+  const to = (more: object, moved: number, by: number) => { const l = carried(at(more), ["boom"], moved, by); return [l.start, l.end]; };
+  const [start, end, other] = [{ startsOn: { moment: "boom", by: 0 } }, { endsOn: { moment: "boom", by: 0 } }, { endsOn: { moment: "else", by: 0 } }];
+  expect([to({}, 60, 30), to(start, 60, 30), to(end, 150, 30), to({ ...start, ...other }, 60, 30)]).toEqual([[30, 120], [60, 150], [30, 150], [60, 120]]);
+  // Before its start it keeps its length, and comes back from there to where it hangs.
+  expect(to(end, 20, -100)).toEqual([30, 120]);
+  expect(to(end, 75, 55)).toEqual([30, 75]);
+});
+
 it("calls a drawing a character only where something in it is jointed, posed or changes its shape", () => {
   const of = (figure: object) => one({ id: "wave-curve", kind: "vector", x: 0, y: 0, start: "1", duration: "3", figure }).what;
   const keys = [{ at: "0", value: 0 }, { at: "1", value: 1 }];

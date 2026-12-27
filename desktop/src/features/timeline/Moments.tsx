@@ -76,14 +76,18 @@ export const MomentList = memo(function MomentList({ moments, fps }: { moments: 
 /** Each once: several layers of one bar can hang on a moment alike. */
 const once = (of: readonly Hangs[]): Hangs[] => [...new Map(of.map((t) => [`${t.moment}:${t.at}`, t])).values()];
 
-/** What of these layers hangs on a moment: a line where one starts on it, and its keys. */
+/** What of these layers hangs on a moment: a line where one starts or ends on it, and its keys. */
 export function Ties({ of, start, by, ppf }: { of: readonly Layer[]; start: Frames; by: Frames; ppf: number }) {
   const lost = useLost();
   const begins = once(of.flatMap((l) => (l.startsOn ? [{ at: l.start, moment: l.startsOn.moment }] : [])));
+  const ends = once(of.flatMap((l) => (l.endsOn ? [{ at: l.end, moment: l.endsOn.moment }] : [])));
   return (
     <>
       {begins.map((t) => (
         <span key={`${t.moment}:${t.at}`} className={css.start} style={{ left: timeToX(t.at - start, ppf) }} data-tie={t.moment} data-lost={lost(t.moment) || undefined} aria-hidden />
+      ))}
+      {ends.map((t) => (
+        <span key={`end:${t.moment}:${t.at}`} className={`${css.start} ${css.end}`} style={{ left: timeToX(t.at - start, ppf) }} data-tie={t.moment} data-tie-end data-lost={lost(t.moment) || undefined} aria-hidden />
       ))}
       <TiedKeys of={of.flatMap((l) => l.tied ?? [])} start={start - by} ppf={ppf} />
     </>

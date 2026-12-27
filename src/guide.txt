@@ -116,12 +116,12 @@ The hold is a clip of its own: `next`, `next-hold`, `next-after`.
 - A longer photo with `set_speed`: use `trim_clip`, a picture has no end.
 
 === moments | Moments | keep titles, shakes and level dips on a word, also after a new take
-A moment is a name for a time. Keys and the start of a layer hang on it, and follow when it moves.
+A moment is a name for a time. Keys and the start or end of a layer hang on it, and follow when it moves.
 
 **When to use it:** whenever something has to land on a word, a cut or a place in a shot, and the film may still change. For a word, `transcribe` the file first.
 
 1. Name it with `set_moment`: `word` (with `clip`, and `nth` from 0 if it is said more than once), or `clip` and `source` for a place in its file, or `clip` and `edge`, or only `at`.
-2. Write `{"moment":"boom","offset":"-1/5"}` where a key's `at` or a layer's `start` goes. For a gesture of many keys give `on` once in `set_keyframes`; each `at` then counts from the moment.
+2. Write `{"moment":"boom","offset":"-1/5"}` where a key's `at` or a layer's `start` goes. As a layer's `end`, in place of `duration`, it takes the layer away on the word. For a gesture of many keys give `on` once in `set_keyframes`; each `at` then counts from the moment.
 
 Here `film.toma` is at revision 1. The sound of `talk` says "explosion" once.
 

@@ -1149,6 +1149,29 @@ it("moves a moment that follows nothing by hand, with what starts on it, and non
   expect(edit).toHaveBeenCalledTimes(2);
 });
 
+it("takes only the end along with a moment that a layer ends on, and says so", async () => {
+  const { store } = await setup(null, [{ id: "price", kind: "text", text: "Today", x: 0, y: 0, start: "1", duration: "2", end_on: { moment: "boom", offset: "1/2" } }]);
+  await act(async () => store.setState((s) => ({ snapping: false, project: { ...s.project!, sequence: { ...s.project!.sequence, moments: [{ id: "boom", at: 75 }] } } })));
+  const bar = () => screen.getByRole("button", { name: /^Today, text/ });
+  const box = () => [parseFloat(bar().style.left), parseFloat(bar().style.width)] as const;
+  expect(bar()).toHaveAccessibleName(/tied to boom/);
+  expect(bar().querySelectorAll("[data-tie-end]")).toHaveLength(1);
+  const was = box();
+  fireEvent.pointerDown(document.querySelector('[data-moment="boom"]')!, { button: 0, clientX: 300 });
+  fireEvent.pointerMove(window, { clientX: 400 });
+  expect(box()[0]).toBe(was[0]);
+  expect(box()[1]).toBeGreaterThan(was[1] + 50);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(box()).toEqual(was);
+  fireEvent.keyDown(bar(), { key: "Enter" });
+  if (!screen.queryByText("Ends on")) fireEvent.click(screen.getByRole("button", { name: /^Time/ }));
+  expect(screen.getByText("Ends on").parentElement).toHaveTextContent(/boom, 0\.50? s after$/);
+  // Before its start it can't end there.
+  await act(async () => store.setState((s) => ({ project: { ...s.project!, sequence: { ...s.project!.sequence, moments: [{ id: "boom", at: 10 }] } } })));
+  expect(screen.getByText("Ends on").parentElement).toHaveTextContent(/boom, 0\.50? s after, now before its start$/);
+  expect(screen.queryByText("Starts on")).toBeNull();
+});
+
 it("says which clip a label sticks to, and selects it", async () => {
   const label = { id: "label", kind: "text", text: "Here", x: 0, y: 0, start: "1", duration: "2" };
   const { store, agent } = await setup(null, [label]);

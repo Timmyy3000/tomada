@@ -105,6 +105,51 @@ describe.skipIf(!BIN)("moments in the engine (TOMADA_MCP)", { timeout: 60_000 },
     expect(seq.moments).toBeUndefined();
     expect(layer().startsOn).toBeUndefined();
     expect(layer().start).toBe(7 * fps);
+
+    // Another ends on a moment, half a second before it.
+    await change([
+      { op: "set_moment", id: "word", at: "12" },
+      { op: "add_text", id: "hint", text: "Wait", font, size_px: 60, color: "#ffffff", x: 0, y: 0, start: "9", end: { moment: "word", offset: "-1/2" } },
+    ]);
+    const hint = () => seq.layers!.find((l) => l.id === "hint")!;
+    const by = async (act: LayerAct, whole?: string) => void (seq = (await client.applyEdit(id, { type: "layers", ids: ["hint"], ...(whole ? { group: whole } : {}), act })).sequence);
+    const mark = async (at: number) => void (seq = (await client.applyEdit(id, { type: "moveMoments", ids: ["word"], at })).sequence);
+    expect(hint()).toMatchObject({ start: 9 * fps, end: 11.5 * fps, endsOn: { moment: "word", by: -fps / 2 } });
+    // The moment takes the end along, and the start stays.
+    await mark(13 * fps);
+    expect(hint()).toMatchObject({ start: 9 * fps, end: 12.5 * fps });
+    // Moved whole it stays as long as it was, and its end hangs there.
+    await by({ do: "shift", by: fps });
+    expect(hint()).toMatchObject({ start: 10 * fps, end: 13.5 * fps, endsOn: { moment: "word", by: fps / 2 } });
+    // Trimmed at its start the end stays, and at its end it hangs at the new distance.
+    await by({ do: "trim", edge: "start", by: fps });
+    expect(hint()).toMatchObject({ start: 11 * fps, end: 13.5 * fps, endsOn: { moment: "word", by: fps / 2 } });
+    await by({ do: "trim", edge: "end", by: -fps / 2 });
+    expect(hint()).toMatchObject({ start: 11 * fps, end: 13 * fps, endsOn: { moment: "word", by: 0 } });
+    // With a moment before its start it stays as long as it was, and comes back.
+    await mark(10 * fps);
+    expect(hint()).toMatchObject({ start: 11 * fps, end: 13 * fps });
+    await mark(14 * fps);
+    expect(hint()).toMatchObject({ start: 11 * fps, end: 14 * fps });
+
+    // In a group that moves without the moment, all of it moves too.
+    await change([
+      { op: "add_text", id: "stays", text: "There", font, size_px: 60, color: "#ffffff", x: 0, y: 0, duration: "1", start: { moment: "word" } },
+      { op: "set_layer", layer: "hint", group: "Card" },
+    ]);
+    await by({ do: "shift", by: fps }, "Card");
+    expect(seq.moments).toEqual([{ id: "word", at: 14 * fps }]);
+    expect(hint()).toMatchObject({ start: 12 * fps, end: 15 * fps, endsOn: { moment: "word", by: fps } });
+    // Alone on it, the moment goes along, and the distance is the same.
+    await change([{ op: "remove_layer", id: "stays" }]);
+    await by({ do: "shift", by: -fps }, "Card");
+    expect(seq.moments).toEqual([{ id: "word", at: 13 * fps }]);
+    expect(hint()).toMatchObject({ start: 11 * fps, end: 14 * fps, endsOn: { moment: "word", by: fps } });
+    // Taken off it, it is as long as before, and stays when the moment goes.
+    await change([{ op: "set_layer", layer: "hint", end_on: null }]);
+    expect(hint().endsOn).toBeUndefined();
+    await mark(20 * fps);
+    expect(hint()).toMatchObject({ start: 11 * fps, end: 14 * fps });
     mcp.close();
   });
 });

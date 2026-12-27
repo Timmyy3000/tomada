@@ -56,6 +56,8 @@ export interface Layer {
   follows?: Id;
   /** The moment its start hangs on, and how long after it. */
   startsOn?: { moment: Id; by: Frames };
+  /** The same for its end. Its length goes by `end`: where the moment lies before its start, it keeps the one it had. */
+  endsOn?: { moment: Id; by: Frames };
   /** Its keys that hang on a moment, at frames of the film. */
   tied?: Hangs[];
   /** What a text layer says. */

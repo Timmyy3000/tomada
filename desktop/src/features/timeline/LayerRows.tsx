@@ -6,7 +6,7 @@ import { carriedReason, changesTo, patched, shiftBy, trimBy, type LayerAct } fro
 import { groupsOf, layersTarget, rowsOf, stateOf, type Layer, type LayerBar, type LayerRow } from "../../domain/layers";
 import { arrivalsOf, movedWord, wordsIn } from "../../domain/arrivals";
 import { formatCompact } from "../../domain/time";
-import type { Hangs } from "../../domain/moments";
+import { carried, type Hangs } from "../../domain/moments";
 import type { Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { BarLit } from "./AgentMarks";
@@ -112,6 +112,8 @@ interface Drag {
   layers: Map<Id, Layer>;
   /** How far all of it moves; 0 while it is trimmed. */
   by: Frames;
+  /** Those of `layers` of which only the end goes along, with a moment. */
+  edge?: ReadonlySet<Id>;
   guide: Frames | null;
   /** What it says, by the pointer. */
   readout: { x: number; y: number; says: string; detail?: string };
@@ -121,7 +123,7 @@ interface Drag {
 function held(bar: LayerBar, drag: Pick<Drag, "layers" | "by"> | null): LayerBar {
   if (!drag || !bar.layers.some((l) => drag.layers.has(l.id))) return bar;
   const now = bar.layers.map((l) => drag.layers.get(l.id) ?? l);
-  return { ...bar, layers: now, start: Math.min(...now.map((l) => l.start)), end: Math.max(...now.map((l) => l.end)), ...(bar.colors ? { colors: bar.colors.map((c) => ({ ...c, at: c.at + drag.by })) } : {}) };
+  return { ...bar, layers: now, start: Math.min(...now.map((l) => l.start)), end: Math.max(...now.map((l) => l.end)), ...(bar.colors ? { colors: bar.colors.map((c) => ({ ...c, at: c.at + (now[0]!.start === bar.layers[0]!.start ? 0 : drag.by) })) } : {}) };
 }
 
 type Grip = "move" | "start" | "end";
@@ -129,7 +131,7 @@ type Grip = "move" | "start" | "end";
 const sameIds = (bar: LayerBar, ids: readonly Id[]) => ids.length === bar.layers.length && bar.layers.every((l) => ids.includes(l.id));
 
 /** Text and graphics layers as rows of bars: groups that open, in drawing order, looking like title clips. */
-export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, ppf, width, headerWidth, fps, view, by }: { of: PlacedRows; top: number; ppf: number; width: number; headerWidth: number; fps: number; view: Viewport; /** In the hand: the part, or the moments that layers start on, and how far it is. */ by?: { path: string; by: Frames } | { on: readonly Id[]; by: Frames } | null }) {
+export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, ppf, width, headerWidth, fps, view, by }: { of: PlacedRows; top: number; ppf: number; width: number; headerWidth: number; fps: number; view: Viewport; /** In the hand: the part, or the moments that layers start on, and how far it is. */ by?: { path: string; by: Frames } | { on: readonly Id[]; at: Frames; by: Frames } | null }) {
   const api = useEditorApi();
   const root = useRef<HTMLDivElement>(null);
   const selected = useEditor((s) => s.selectedLayerIds);
@@ -146,10 +148,13 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
   const groupKeys = useMemo(() => new Map((stored ?? []).flatMap((g) => (g.keyframes?.length ? [[g.path, [...new Set(g.keyframes.flatMap((t) => t.keys.map((k) => k.at)))]] as const] : []))), [stored]);
   const [drag, setDrag] = useState<Drag | null>(null);
   /** What is in the hand: a bar of these, or the part they are in. */
-  const inHand = useMemo(() => {
+  const inHand = useMemo((): Pick<Drag, "layers" | "by" | "edge"> | null => {
     if (drag || !by) return drag;
-    const mine = rows.flatMap((r) => r.layers).filter((l) => ("path" in by ? l.part === by.path : !!l.startsOn && by.on.includes(l.startsOn.moment)));
-    return { layers: new Map(mine.map((l) => [l.id, { ...l, start: l.start + by.by, end: l.end + by.by }])), by: by.by };
+    const all = rows.flatMap((r) => r.layers);
+    if ("path" in by) return { layers: new Map(all.filter((l) => l.part === by.path).map((l) => [l.id, { ...l, start: l.start + by.by, end: l.end + by.by }])), by: by.by };
+    const now = all.map((l) => [l, carried(l, by.on, by.at, by.by)] as const).filter(([l, to]) => l !== to);
+    // Where only an end goes along, nothing in the bar moves.
+    return { layers: new Map(now.map(([l, to]) => [l.id, to])), by: by.by, edge: new Set(now.filter(([l, to]) => l.start === to.start).map(([l]) => l.id)) };
   }, [drag, by, rows]);
   /** Let go: it stays where it is until the project says so too, and says nothing any more. */
   const [letGo, setLet] = useState(false);
@@ -269,7 +274,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
                   bar={bar}
                   keys={bar.group === undefined ? undefined : groupKeys.get(bar.group)}
                   tied={bar.group === undefined ? undefined : stored?.find((g) => g.path === bar.group)?.tied}
-                  by={inHand && bar.layers.every((l) => inHand.layers.has(l.id)) ? inHand.by : 0}
+                  by={inHand && bar.layers.every((l) => inHand.layers.has(l.id) && !inHand.edge?.has(l.id)) ? inHand.by : 0}
                   part={bar.layers[0]!.part}
                   opened={openedPart}
                   ppf={ppf}

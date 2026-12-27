@@ -236,7 +236,7 @@ function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; s
     return { kind: "scene", what: "3D scene", ...shared, inside: JSON.stringify([l.scene, l.effects, lanes]), ...(parts.length ? { parts } : {}), ...(shows.length ? { shows } : {}) };
   }
   // One this version doesn't know yet is there too, under its own name.
-  const { id: _i, start: _s, duration: _d, start_on: _o, keyframes: _k, hidden: _h, locked: _l, group: _g, blend: _b, below_track: _t, ...rest } = l as Record<string, unknown>;
+  const { id: _i, start: _s, duration: _d, start_on: _o, end_on: _n, keyframes: _k, hidden: _h, locked: _l, group: _g, blend: _b, below_track: _t, ...rest } = l as Record<string, unknown>;
   return { kind: "other", what: spoken(kind), ...shared, inside: JSON.stringify([rest, lanes]) };
 }
 interface RawScene {
@@ -262,6 +262,8 @@ export function mediaInLayers(layers: unknown): Id[] {
 
 type RawKeys = Parameters<typeof tiedKeys>[0];
 
+const hangsOn = (tie: EngineTie, fps: Rational) => ({ moment: tie.moment, by: Math.round(toNumber(parseTime(tie.offset ?? 0)) * toNumber(fps)) });
+
 /** What each layer is of a graph, by what the engine lists: never by its name, which anyone can give. */
 function graphParts(graphs: readonly EngineGraph[] | undefined): Map<string, { part: NonNullable<Layer["graph"]>; at?: { x: number; y: number } }> {
   const out: ReturnType<typeof graphParts> = new Map();
@@ -276,7 +278,7 @@ function graphParts(graphs: readonly EngineGraph[] | undefined): Map<string, { p
 export function layersOf(layers: unknown, fps: Rational, end: number, groups: readonly LayerGroup[] = [], graphs?: readonly EngineGraph[]): Layer[] {
   const parts = graphParts(graphs);
   if (!Array.isArray(layers)) return [];
-  type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[]; number?: EngineNumber | null; word_times?: Time[]; start_on?: EngineTie; follow?: { clip?: string } | null } & Parameters<typeof madeOf>[0];
+  type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[]; number?: EngineNumber | null; word_times?: Time[]; start_on?: EngineTie; end_on?: EngineTie | null; follow?: { clip?: string } | null } & Parameters<typeof madeOf>[0];
   const read = (layers as Raw[]).map((whole): Layer => {
     // From a newer engine: what isn't of a shape known here is left out.
     const l: Raw = { ...whole, ...(whole.effects ? { effects: whole.effects.filter((e) => e && typeof e === "object") } : {}), ...(whole.keyframes || whole.figure ? { keyframes: lanesOf(whole).filter((k) => typeof k?.property === "string" && Array.isArray(k.keys)) } : {}) };
@@ -329,7 +331,8 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
       ...(part ? { graph: part.part } : {}),
       ...(part?.at ? { graphFrom: { x: part.at.x - (l.x ?? 0), y: part.at.y - (l.y ?? 0) } } : {}),
       ...(typeof l.follow?.clip === "string" ? { follows: l.follow.clip } : {}),
-      ...(l.start_on ? { startsOn: { moment: l.start_on.moment, by: Math.round(toNumber(parseTime(l.start_on.offset ?? 0)) * toNumber(fps)) } } : {}),
+      ...(l.start_on ? { startsOn: hangsOn(l.start_on, fps) } : {}),
+      ...(l.end_on ? { endsOn: hangsOn(l.end_on, fps) } : {}),
       ...tiedKeys(l.keyframes as RawKeys, (t) => frameAt(add(start, parseTime(t)), fps)),
     };
   });
@@ -1443,8 +1446,8 @@ function rehung(ctx: EditContext, group: string, by: number, moved?: ReadonlyMap
   const raw = rawLayers(ctx);
   const layers = (ctx.seq.layers ?? []).filter((l) => within(l.group, group) && momentsOn(l).some((m) => !along(m))).flatMap((l) => {
     const own = raw.get(l.id);
-    // Its start has moved with the group already: said again only where that sets the distance.
-    return layerOps({ id: l.id, patch: { shift: by } }, own, ctx.fps, along).filter((op) => op.op !== "set_layer" || (own?.start_on && !along(own.start_on.moment)));
+    // Its times have moved with the group already: said again only where that sets the distance.
+    return layerOps({ id: l.id, patch: { shift: by } }, own, ctx.fps, along).filter((op) => op.op !== "set_layer" || [own?.start_on, own?.end_on].some((tie) => tie && !along(tie.moment)));
   });
   const step = frameTime(by, ctx.fps);
   const later = (t: Time) => formatTime(add(parseTime(t), step));

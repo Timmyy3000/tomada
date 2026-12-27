@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.79.0";
+pub const CONTRACT_VERSION: &str = "0.80.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -1550,6 +1550,10 @@ pub enum Op {
         /// How long it stays. `null`: to the end of the timeline.
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         duration: Option<Option<Time>>,
+        /// The moment its end hangs on, which then says `duration`. `null`:
+        /// none, and the layer stays as long as it is. Written as `end`.
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        end_on: Option<Option<Tie>>,
         /// `null`: the middle of the layer.
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         anchor: Option<Option<Anchor>>,
@@ -2595,6 +2599,9 @@ pub enum Op {
         start_on: Option<Tie>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration: Option<Time>,
+        /// The moment its end hangs on, which then says `duration`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_on: Option<Tie>,
         /// The video track the layer is drawn below. See [`Staging::below_track`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         below_track: Option<u32>,
@@ -2713,6 +2720,9 @@ pub enum Op {
         start_on: Option<Tie>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration: Option<Time>,
+        /// The moment its end hangs on, which then says `duration`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_on: Option<Tie>,
         /// The video track the layer is drawn below. See [`Staging::below_track`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         below_track: Option<u32>,
