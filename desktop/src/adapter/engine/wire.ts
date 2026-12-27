@@ -74,6 +74,8 @@ export interface EngineTie {
 export interface EngineGraph {
   group?: string;
   y?: string;
+  /** Where its axes lie now, in canvas pixels; absent when it has no one place. */
+  frame?: { x: number; y: number };
   axes?: string;
   curves?: string[];
   points?: string[];

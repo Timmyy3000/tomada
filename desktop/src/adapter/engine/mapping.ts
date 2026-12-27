@@ -263,11 +263,11 @@ export function mediaInLayers(layers: unknown): Id[] {
 type RawKeys = Parameters<typeof tiedKeys>[0];
 
 /** What each layer is of a graph, by what the engine lists: never by its name, which anyone can give. */
-function graphParts(graphs: readonly EngineGraph[] | undefined): Map<string, NonNullable<Layer["graph"]>> {
-  const out = new Map<string, NonNullable<Layer["graph"]>>();
+function graphParts(graphs: readonly EngineGraph[] | undefined): Map<string, { part: NonNullable<Layer["graph"]>; at?: { x: number; y: number } }> {
+  const out: ReturnType<typeof graphParts> = new Map();
   for (const g of Array.isArray(graphs) ? (graphs as readonly EngineGraph[]) : []) {
     const all = { axes: g?.axes === undefined ? [] : [g.axes], curve: g?.curves, point: g?.points, value: g?.values, formula: g?.formulas, number: g?.numbers };
-    for (const [part, ids] of Object.entries(all)) for (const id of Array.isArray(ids) ? ids : []) out.set(id, part as NonNullable<Layer["graph"]>);
+    for (const [part, ids] of Object.entries(all)) for (const id of Array.isArray(ids) ? ids : []) out.set(id, { part: part as NonNullable<Layer["graph"]>, ...(part === "curve" && Number.isFinite(g.frame?.x) && Number.isFinite(g.frame?.y) ? { at: g.frame! } : {}) });
   }
   return out;
 }
@@ -287,6 +287,7 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
     // One key is a fixed value, not an animation; but the layer's own opacity isn't used while there is any.
     const lane = (property: string) => l.keyframes?.find((k) => laneKey(k) === property)?.keys ?? [];
     const made = madeOf(l);
+    const part = parts.get(l.id);
     // It has no opacity but in keys: a single one is the value.
     const own = made.kind === "text" || made.kind === "vector";
     const seen = own ? l.opacity : lane("opacity").length === 1 ? (lane("opacity")[0]!.value as number) : 1;
@@ -325,7 +326,8 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
       ...(Object.keys(keys).length ? { keys } : {}),
       ...(moves.length ? { moves } : {}),
       ...(animation.length ? { animation } : {}),
-      ...(parts.has(l.id) ? { graph: parts.get(l.id)! } : {}),
+      ...(part ? { graph: part.part } : {}),
+      ...(part?.at ? { graphFrom: { x: part.at.x - (l.x ?? 0), y: part.at.y - (l.y ?? 0) } } : {}),
       ...(typeof l.follow?.clip === "string" ? { follows: l.follow.clip } : {}),
       ...(l.start_on ? { startsOn: { moment: l.start_on.moment, by: Math.round(toNumber(parseTime(l.start_on.offset ?? 0)) * toNumber(fps)) } } : {}),
       ...tiedKeys(l.keyframes as RawKeys, (t) => frameAt(add(start, parseTime(t)), fps)),

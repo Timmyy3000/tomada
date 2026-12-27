@@ -42,6 +42,8 @@ export interface Layer {
   parts?: ScenePart[];
   /** What it is of a graph from a formula, as the engine says (docs/plots.md there). */
   graph?: "axes" | "curve" | "point" | "value" | "formula" | "number";
+  /** A curve's: from its own x and y to where the graph lies, which is drawn inside it. Absent when the graph has no one place. */
+  graphFrom?: { x: number; y: number };
   /** The files of Media it shows, as a video on a part of a scene. */
   shows?: Id[];
   /** What the app has no controls for, as it is stored: only to see that it changed. */
@@ -118,8 +120,16 @@ export const BLENDS: { value: Blend; label: string }[] = [
 export const whatIs = (l: Pick<Layer, "kind" | "what">): string => l.what ?? (l.kind === "text" ? "Text" : l.kind === "scene" ? "3D scene" : "Graphic");
 /** What all of these are, or undefined when they differ. */
 export const whatAll = (layers: readonly Layer[]): string | undefined => (layers.length && layers.every((l) => whatIs(l) === whatIs(layers[0]!)) ? whatIs(layers[0]!) : undefined);
-/** Whether these are a graph from a formula, as the engine says: its curve is among them. */
-export const isGraph = (layers: readonly Layer[]): boolean => layers.some((l) => l.graph === "curve");
+/** Whether these are a graph from a formula, as the engine says: its curve with more of its group, and nothing from elsewhere. */
+export const isGraph = (layers: readonly Layer[]): boolean => {
+  const group = layers.length > 1 ? layers.find((l) => l.graph === "curve")?.group : undefined;
+  return group !== undefined && layers.every((l) => within(l.group, group));
+};
+/** Where a graph lies, or undefined when it has no one place. */
+export function graphPlace(layers: readonly Layer[]): { x: number; y: number } | undefined {
+  const [at, ...more] = layers.filter((l) => l.graph === "curve").map((l) => l.graphFrom && { x: l.x + l.graphFrom.x, y: l.y + l.graphFrom.y });
+  return at && more.every((o) => o && Math.abs(o.x - at.x) < 0.01 && Math.abs(o.y - at.y) < 0.01) ? at : undefined;
+}
 /** Whether it fills the picture, with no place or size of its own to change. */
 export const fills = (l: Pick<Layer, "kind">): boolean => l.kind === "scene" || l.kind === "other";
 
@@ -370,7 +380,7 @@ function workOut(layers: readonly Layer[], fps: number): LayerBar[] {
   const stored = (path: string, of: Layer[]): LayerBar => {
     const deeper = groupBy(of.filter((l) => l.group !== path), (l) => l.group!.split("/", path.split("/").length + 1).join("/"));
     const own = of.filter((l) => l.group === path);
-    if (isGraph(own)) {
+    if (own.some((l) => l.graph === "curve")) {
       // Its numbers are one line that opens, and what is drawn goes by what it is: the group's name says the rest.
       const numbers = own.filter((l) => l.graph === "number");
       const drawn = own.filter((l) => l.graph && l.graph !== "number" && !l.words?.trim());

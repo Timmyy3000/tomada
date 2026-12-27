@@ -13,7 +13,7 @@ import type { Began } from "../../components/useDraft";
 import { carriedReason, filledReason, keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
 import { arrivalsOf, spread, wordsIn } from "../../domain/arrivals";
 import { MOST, readNumber, written, type Count, type Separator } from "../../domain/count";
-import { barsFor, BLENDS, isGraph, groupsOf, type Blend, type Layer, type LayerBar } from "../../domain/layers";
+import { barsFor, BLENDS, graphPlace, groupsOf, isGraph, type Blend, type Layer, type LayerBar } from "../../domain/layers";
 import { lostSays, momentsOn } from "../../domain/moments";
 import type { Frames, Id, Project, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
@@ -203,7 +203,8 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
 
   const groupRow = <GroupRow seq={seq} group={last.part === undefined ? undefined : last.group} member={{ name, layerIds: ids, group: bar.group }} disabled={!!blocked} />;
 
-  const positionRow = (
+  // A graph whose parts were moved apart has no place to tell.
+  const positionRow = (!isGraph(bar.layers) || graphPlace(bar.layers)) && (
     <PropertyRow label="Position" title={noMove ?? undefined} keys={<KeysMark bar={bar} property="position" label="Position" />}>
       {(["x", "y"] as const).map((axis) => (
         <Fragment key={axis}>

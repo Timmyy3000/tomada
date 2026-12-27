@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { groupsOf, isGraph } from "../../../domain/layers";
+import { changesTo, placeOf } from "../../../domain/layerEdits";
+import { graphPlace, groupsOf, isGraph } from "../../../domain/layers";
 import { layersOf } from "../mapping";
 import type { EngineGraph } from "../wire";
 
@@ -41,4 +42,28 @@ it("looks right with several curves, without its numbers, and with something of 
   expect(names(...without("wave-x0", "wave-x1"))).toContain("1.0");
   // Without its curve it is none any more.
   expect(isGraph(barOf(wave.filter((l) => l.id !== "wave-curve"), []).layers)).toBe(false);
+});
+
+it("lies where the engine says, and goes from there to what is typed", () => {
+  const frame = { x: 268.8, y: 259.2, width: 1344, height: 626.4 };
+  const bar = barOf(wave, [{ ...listed, frame }]);
+  expect(placeOf(bar)).toEqual({ x: 268.8, y: 259.2 });
+  const to = changesTo(bar, { do: "place", x: 300 });
+  expect(to).toHaveLength(8);
+  expect(to.find((c) => c.id === "wave-formula")!.patch.x).toBeCloseTo(500 + 31.2, 6);
+  // Moved, with its place still drawn inside the curve.
+  const moved = wave.map((l) => ({ ...l, x: l.x + 40 }));
+  expect(placeOf(barOf(moved, [{ ...listed, frame: { ...frame, x: 308.8 } }])).x).toBeCloseTo(308.8, 6);
+  // Without one place of its own there is none to tell.
+  expect(graphPlace(barOf(wave, [listed]).layers)).toBeUndefined();
+  expect(graphPlace(barOf(wave, [{ ...listed, frame: { x: null, y: 1 } } as never]).layers)).toBeUndefined();
+});
+
+it("is a graph as a whole, and not its curve alone or a group around it", () => {
+  const bar = barOf(wave, [listed]);
+  expect(bar.items!.map((b) => isGraph(b.layers))).not.toContain(true);
+  const card = [...wave.map((l) => ({ ...l, group: "Card/wave" })), { ...text("title", "Waves"), group: "Card" }];
+  const around = groupsOf(layersOf(card, FPS, 900, [{ path: "Card" }, { path: "Card/wave" }], [{ ...listed, group: "Card/wave" }]), 30)[0]!;
+  expect([around.label, isGraph(around.layers)]).toEqual(["Card", false]);
+  expect(around.items!.map((b) => [b.label, isGraph(b.layers)])).toEqual(expect.arrayContaining([["wave", true], ["Waves", false]]));
 });

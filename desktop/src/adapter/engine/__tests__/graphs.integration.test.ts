@@ -1,5 +1,5 @@
-import type { LayerAct } from "../../../domain/layerEdits";
-import { groupsOf } from "../../../domain/layers";
+import { placeOf, type LayerAct } from "../../../domain/layerEdits";
+import { graphPlace, groupsOf, isGraph } from "../../../domain/layers";
 import { EngineClient } from "../engineClient";
 import { McpClient } from "../mcp";
 import { env, nodeModule, spawnEngine, type NodeTransport } from "./nodeTransport";
@@ -46,6 +46,13 @@ describe.skipIf(!BIN)("graphs in the engine (TOMADA_MCP)", { timeout: 60_000 }, 
     expect(groupsOf(seq.layers!, fps)).toHaveLength(1);
     expect(bar()).toMatchObject({ group: "wave", start: 2 * fps, end: 12 * fps });
     const count = bar().layers.length;
+    // The engine says that it is one, what each layer is of it, and where it lies.
+    expect(isGraph(bar().layers)).toBe(true);
+    const parts = () => bar().items!.map((b) => b.label);
+    expect(parts()).toEqual(expect.arrayContaining(["Axes", "Curve", "Point", "Numbers", "y = sin(x)"]));
+    expect(bar().layers.every((l) => l.graph)).toBe(true);
+    const first = graphPlace(bar().layers)!;
+    expect(first.x).toBeGreaterThan(0);
 
     await edit({ do: "shift", by: 3 * fps });
     await edit({ do: "trim", edge: "end", by: -2 * fps });
@@ -54,6 +61,7 @@ describe.skipIf(!BIN)("graphs in the engine (TOMADA_MCP)", { timeout: 60_000 }, 
     const [x, was] = [part("formula").x, part("formula").words];
     await edit({ do: "move", dx: 100, dy: 0 });
     expect(part("formula").x).toBeCloseTo(x + 100, 3);
+    expect(placeOf(bar())).toEqual({ x: expect.closeTo(first.x + 100, 3), y: expect.closeTo(first.y, 3) });
 
     await plot({ y: "sin(2*x)" });
     expect(part("formula").words).not.toBe(was);
@@ -61,10 +69,29 @@ describe.skipIf(!BIN)("graphs in the engine (TOMADA_MCP)", { timeout: 60_000 }, 
     // The curve is drawn anew where the graph is now: the place is in the drawing, and shows in the words.
     expect(part("formula").x).toBeCloseTo(x + 100, 3);
     expect(bar().layers.length).toBeGreaterThanOrEqual(count - 6);
+    expect(placeOf(bar()).x).toBeCloseTo(first.x + 100, 3);
+    // Typed in Properties, it goes just there.
+    await edit({ do: "place", x: 500, y: 80 });
+    expect(placeOf(bar())).toEqual({ x: expect.closeTo(500, 3), y: expect.closeTo(80, 3) });
+    seq = (await client.undo(id))!.sequence;
+    expect(placeOf(bar()).x).toBeCloseTo(first.x + 100, 3);
 
     seq = (await client.undo(id))!.sequence;
     expect(part("formula").words).toBe(was);
     await expect(plot({ y: "sin(" })).rejects.toThrow(/formula/);
+
+    // Its numbers deleted, it is still one; its curve moved away alone, it has no one place.
+    const numbers = bar().items!.find((b) => b.label === "Numbers")!.layers.map((l) => l.id);
+    seq = (await client.applyEdit(id, { type: "removeLayers", ids: numbers })).sequence;
+    expect([isGraph(bar().layers), parts().includes("Numbers")]).toEqual([true, false]);
+    seq = (await client.applyEdit(id, { type: "layers", ids: ["wave-curve"], act: { do: "move", dx: 50, dy: 0 } })).sequence;
+    expect([isGraph(bar().layers), graphPlace(bar().layers)]).toEqual([true, undefined]);
+    // A person's own group with the same names in it is no graph.
+    const { head_revision } = await mcp.callTool<{ head_revision: number }>("project_status", { project: id });
+    await mcp.callTool("edit_apply", { project: id, expected_revision: head_revision, batch_id: "own", ops: ["mine-axes", "mine-curve", "mine-x0"].map((name) => ({ op: "add_vector", id: name, path: "M0 0H90V90H0Z", fill: "#ffffff", group: "mine" })) });
+    seq = (await client.openProject(id)).sequence;
+    const mine = groupsOf(seq.layers!, fps).find((b) => b.group === "mine")!;
+    expect([mine.layers.length, isGraph(mine.layers), mine.layers.some((l) => l.graph)]).toEqual([3, false, false]);
     mcp.close();
   });
 });
