@@ -3186,8 +3186,8 @@ pub enum Request {
         /// From 0.1 to 1. Below 1 a draft, so many times as wide and high, with coarser 3D scenes.
         #[serde(default)]
         scale: Option<f64>,
-        /// The most it should take. Default 10. One that clearly would take longer is refused before
-        /// anything is drawn, with about how long that is. 0: whatever it takes, without an estimate.
+        /// The most it should take, checked against an estimate before anything is drawn. Default 10. One that
+        /// clearly would take longer is refused, with about how long that is. One that is running is not stopped. 0: whatever it takes, without an estimate.
         #[serde(default)]
         minutes: Option<u32>,
     },

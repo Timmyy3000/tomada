@@ -136,6 +136,12 @@ fn spoken(seconds: f64) -> String {
     }
 }
 
+/// Said of an export that took clearly longer than it was given: an estimate let it begin.
+pub(super) fn overrun(seconds: f64, minutes: u32) -> Option<String> {
+    let given = minutes as f64 * 60.0;
+    (seconds > given * 1.2).then(|| format!("this export took {}, longer than the {minutes} minutes it was given: that is checked against an estimate before it begins, and it was too low", spoken(seconds)))
+}
+
 /// Minutes to ask for: with room, so that the next estimate, a little different, is not refused.
 fn room(seconds: f64) -> u64 {
     ((seconds / 60.0 * 1.25 / 10.0).ceil() as u64).max(1) * 10
@@ -329,6 +335,7 @@ mod tests {
         // What a draft saves nothing on, and a draft itself, are offered none.
         assert!(!verdict(&f(60.0, 55.0, true), 10, None).unwrap().1.contains("scale"));
         assert!(!verdict(&f(60.0, 20.0, true), 10, Some(0.5)).unwrap().1.contains("scale"));
+        assert!(overrun(700.0, 10).is_none() && overrun(1920.0, 15).unwrap().contains("took 32 min, longer than the 15 minutes"));
         // Asked again with what it says, it is not refused, also when the next estimate is a third higher.
         for minutes in [16.0, 61.0, 160.0, 900.0] {
             assert!(verdict(&f(minutes * 1.33, 1.0, true), room(minutes * 60.0) as u32, None).is_none_or(|(refused, _)| !refused));
