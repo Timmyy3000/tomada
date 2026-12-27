@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Say "undo that", and your agent can take back everything it did for a request at once, not only its last edit. Redo brings all of it back. If you edited in between, nothing is undone until you choose. An undo that leaves a gap in the picture says where.
+- Say "undo that", and your agent can take back everything it did for a request at once, not only its last edit. Redo brings all of it back. If you edited in between or last, nothing is undone until you choose. An undo that leaves a gap in the picture says where.
 - Your agent can tell us when something in Tomada fails, confuses it or is missing. And Tomada counts how often it is used, without any identifier. Reports are cleaned of names and paths, but are free text. There is a notice before anything is sent, and a switch for each. See [feedback and usage counts](docs/telemetry.md).
 - Put 3D things into your film: ask your agent for a turning product, a word with depth or a cup on a table, or give it a `.glb` model. It lies between your footage and titles, and changes with a sentence. See [3D scenes](docs/scenes.md).
 - Watch the film while you talk with your agent: ask it to open the film for you, and Tomada shows it in the small window over your chat, without the editor. It follows every edit.
