@@ -81,14 +81,14 @@ While a project is watched, the server sends one line per event:
 ```json
 {"jsonrpc":"2.0","method":"notifications/tomada/revision","params":{"project":"film.toma","branch":"main","revision":13,"state_hash":"...","previous_revision":12,"can_undo":true,"can_redo":false,"undo_label":"Tighten the intro","author":"an agent","own":false}}
 {"jsonrpc":"2.0","method":"notifications/tomada/media","params":{"project":"film.toma","added":[{"hash":"...","name":"take2.mp4"}],"removed":[]}}
-{"jsonrpc":"2.0","method":"notifications/tomada/branches","params":{"project":"film.toma","name":"short-cut","title":"The short one","tip":14,"origin":12,"author":"an agent","own":false}}
+{"jsonrpc":"2.0","method":"notifications/tomada/branches","params":{"project":"film.toma","name":"short-cut","title":"The short one","tip":14,"origin":12,"author":"an agent","own":false,"changed":{"kind":"edit","at":"...","author":"an agent","label":"Shorter intro"},"created":{"at":"...","author":"an agent"}}}
 {"jsonrpc":"2.0","method":"notifications/tomada/watch_ended","params":{"project":"film.toma","reason":"..."}}
 ```
 
 - **`revision`** is sent when the tip of the watched branch moves: an edit, an undo or a redo, by any process. A commit made through this server is reported too, with `own: true`, so a client has one path for "the timeline changed" and skips a revision it has already applied. `author` is the name the committing MCP client gave in `initialize`, when the file records one; `history_list` shows it per revision. It is kept beside the history and is no part of the state or its hash.
 - Commits that land between two looks at the file arrive as one notification. `previous_revision` is the tip this watch last reported. When it is not the revision the client last applied, the client asks for the diff from the one it did apply.
 - **`media`** is sent when a file is linked or relinked. An import makes no revision, so it has its own notification; `added` holds whole media records.
-- **`branches`** is sent only when the watch was started with `branches: true`, from contract 0.999.0. There is one for each branch that was made, moved or given another title since the last look, the watched one too, after its `revision`. `author` is who made the tip, or the branch when it is new; it is left out when only the title changed. `title` is left out when there is none. To have the whole list without a gap, start the watch first and then read `project_status` with `detail: "full"`.
+- **`branches`** is sent only when the watch was started with `branches: true`, from contract 0.999.0. There is one for each branch that was made, moved or given another title since the last look, the watched one too, after its `revision`. `author` is who made the tip, or the branch when it is new; it is left out when only the title changed. `title` is left out when there is none. `changed` and `created` are those of the [list of branches](reference.md#titles-of-versions), so a client knows at once who made a new branch. To have the whole list without a gap, start the watch first and then read `project_status` with `detail: "full"`.
 - **`watch_ended`** is sent once if the file can no longer be read, and the watch is gone.
 - Watching one project again moves its watch to the branch named. A watch follows one branch of one project; `branches: true` adds where the others are.
 

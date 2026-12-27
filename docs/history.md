@@ -79,7 +79,7 @@ It is one new edit. Nothing that came after that revision is lost, undo takes th
 
 In the paged list such a step has `restores`, the revision it took, and `branch`, where that was the tip. To go back to it after other edits, call `edit_undo` with `to` the step's own `revision`: `restores` is not in the history of `main`.
 
-Stored is what differs, and it must lead to the state hash which that tip committed, whenever the history is replayed. **A project with such a step answers `newer_format` in an engine older than contract 0.999.0.** One made from a branch that `main` has behind it is stored as going back to a step, which engines from 0.45.0 read.
+Stored is what differs, and it must lead to the state hash which that tip committed, whenever the history is replayed. **A project with such a step answers `newer_format` in an engine older than contract 0.999.0, and undoing the step doesn't change that, as it stays in the history.** One made from a branch that `main` has behind it is stored as going back to a step, which engines from 0.45.0 read.
 
 ## Undoing a whole request
 

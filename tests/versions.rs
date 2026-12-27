@@ -202,7 +202,10 @@ fn a_watch_tells_of_every_branch_when_asked() {
             if let WatchEvent::Branch(_) = &e {
                 let sent = tomada::mcp::notification(&e);
                 assert_eq!(sent["method"], "notifications/tomada/branches");
-                out.push(sent["params"].clone());
+                let mut sent = sent["params"].clone();
+                assert!(sent["changed"]["at"].is_string(), "{sent}");
+                sent.as_object_mut().unwrap().retain(|k, _| k != "changed" && k != "created");
+                out.push(sent);
             }
         }
         out
@@ -462,7 +465,7 @@ fn a_step_that_does_not_lead_to_the_version_it_names_is_refused() {
     let ops: String = sql(&s).query_row("SELECT ops FROM revisions WHERE id = ?1", [step], |r| r.get(0)).unwrap();
     let named = |of: i64| ops.replacen(&format!("\"revision\":{tip}"), &format!("\"revision\":{of}"), 1);
     assert!(named(0) != ops);
-    for bad in [named(0), named(head), named(step), named(step + 1), named(-1), named(i64::MAX), ops.replace("\"branch\":\"alt\",", "")] {
+    for bad in [named(0), named(head), named(step), named(step + 1), named(-1), named(i64::MAX), ops.replace("\"branch\":\"alt\",", ""), ops.replace("\"branch\":\"alt\"", "\"branch\":\"do this\""), ops.replace("\"branch\":\"alt\"", "\"branch\":\"main\"")] {
         assert!(bad != ops);
         sql(&s).execute("UPDATE revisions SET ops = ?1 WHERE id = ?2", rusqlite::params![bad, step]).unwrap();
         tomada::store::forget();
@@ -471,6 +474,17 @@ fn a_step_that_does_not_lead_to_the_version_it_names_is_refused() {
     }
     sql(&s).execute("UPDATE revisions SET ops = ?1 WHERE id = ?2", rusqlite::params![ops, step]).unwrap();
     s.call("project_replay", json!({})).unwrap();
+    // The version it names holds another state than it was taken from.
+    let hash: String = sql(&s).query_row("SELECT state_hash FROM revisions WHERE id = ?1", [tip], |r| r.get(0)).unwrap();
+    sql(&s).execute("UPDATE revisions SET state_hash = ?1 WHERE id = ?2", rusqlite::params!["0".repeat(64), tip]).unwrap();
+    tomada::store::forget();
+    assert_eq!(s.call("project_status", json!({})).unwrap_err().code, Code::Corrupt);
+    // Two that each say they are what the other is.
+    sql(&s).execute("UPDATE revisions SET state_hash = ?1, ops = ?2 WHERE id = ?3", rusqlite::params![hash, named(step), tip]).unwrap();
+    tomada::store::forget();
+    for (tool, args) in [("project_status", json!({ "branch": "alt" })), ("project_replay", json!({}))] {
+        assert_eq!(s.call(tool, args).unwrap_err().code, Code::Corrupt, "{tool}");
+    }
 }
 
 #[test]
@@ -479,17 +493,23 @@ fn a_watch_tells_of_titles() {
     let mut agent = s.other();
     agent.set_author(Some("an agent"));
     s.call("project_watch", json!({ "branches": true })).unwrap();
-    let told = |s: &Studio| -> Value {
+    let told = |s: &mut Studio| -> Value {
         let events = s.ws.poll_watches();
         assert_eq!(events.len(), 1, "{events:?}");
-        tomada::mcp::notification(&events[0])["params"].clone()
+        let mut told = tomada::mcp::notification(&events[0])["params"].clone();
+        // The last step, and who made the branch and when: what the list says.
+        let listed = row(s, "new");
+        let told = told.as_object_mut().unwrap();
+        assert_eq!((told.remove("changed").unwrap(), told.remove("created").unwrap()), (listed["changed"].clone(), listed["created"].clone()));
+        assert_eq!(listed["created"]["author"], "an agent");
+        json!(told)
     };
     call(&mut agent, "branch_create", json!({ "name": "new", "revision": 1, "title": "A new one" })).unwrap();
-    assert_eq!(told(&s), json!({ "project": P, "name": "new", "title": "A new one", "tip": 1, "origin": 1, "author": "an agent", "own": false }));
+    assert_eq!(told(&mut s), json!({ "project": P, "name": "new", "title": "A new one", "tip": 1, "origin": 1, "author": "an agent", "own": false }));
     s.call("branch_title", json!({ "name": "new", "title": "Mine" })).unwrap();
-    assert_eq!(told(&s), json!({ "project": P, "name": "new", "title": "Mine", "tip": 1, "origin": 1, "own": true }));
+    assert_eq!(told(&mut s), json!({ "project": P, "name": "new", "title": "Mine", "tip": 1, "origin": 1, "own": true }));
     call(&mut agent, "branch_title", json!({ "name": "new" })).unwrap();
-    assert_eq!(told(&s), json!({ "project": P, "name": "new", "tip": 1, "origin": 1, "own": false }));
+    assert_eq!(told(&mut s), json!({ "project": P, "name": "new", "tip": 1, "origin": 1, "own": false }));
 }
 
 /// An agent that names no branch hears that the person looks at another.

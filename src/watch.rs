@@ -395,6 +395,7 @@ fn look(w: &mut Watch, own: &[(PathBuf, i64)], made: &mut Vec<(PathBuf, String)>
             // One that only got another title says nothing of who did that.
             let before = was.get(name);
             let moved = before.is_some_and(|b| b.0 != *tip);
+            let created = store::branch_note(&w.conn, name).1;
             events.push(WatchEvent::Branch(BranchNotice {
                 project: w.project.clone(),
                 name: name.clone(),
@@ -402,11 +403,13 @@ fn look(w: &mut Watch, own: &[(PathBuf, i64)], made: &mut Vec<(PathBuf, String)>
                 tip: *tip,
                 origin: *origin,
                 author: match before {
-                    None => store::branch_note(&w.conn, name).1.and_then(|c| c.author),
+                    None => created.as_ref().and_then(|c| c.author.clone()),
                     Some(_) if moved => store::author(&w.conn, *tip),
                     Some(_) => None,
                 },
                 own: if moved { own.iter().any(|(p, r)| *p == w.path && r == tip) } else { made.iter().any(|(p, n)| *p == w.path && n == name) },
+                changed: store::changed(&w.conn, *tip),
+                created,
             }));
         }
         *was = now;

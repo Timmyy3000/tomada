@@ -5690,6 +5690,11 @@ pub struct BranchNotice {
     pub author: Option<String>,
     /// True when this workspace did it.
     pub own: bool,
+    /// As in [`Branch`]: the newest step, and when and by whom the branch was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<Changed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<Created>,
 }
 
 /// Media was linked to a watched project, or relinked from a new place.
