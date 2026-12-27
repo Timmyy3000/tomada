@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Your agent can make 3D shots on a Mac with Apple silicon too, the same as on Windows and Linux. Blender runs shut in, unable to open your files or reach the internet; on a Mac the newest versions this was tried on are macOS 14, 15 and 26.
+- Your agent can make 3D shots on a Mac with Apple silicon too, the same as on Windows and Linux. Blender runs shut in, unable to open your files or reach the internet; on a Mac the walls were tried on macOS 15 and 26.
 - Your agent is told to make a change you ask for in the film you are looking at, everywhere it shows, and to check the pauses around it.
 
 ## 0.9.3 (27 December 2026)
