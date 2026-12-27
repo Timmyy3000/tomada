@@ -1088,7 +1088,8 @@ export class EngineClient implements TomadaClient {
    * One new step that makes everything as it was at `revision`; what came after it stays in the history, and one undo
    * takes the step back. Null when it is all like that already.
    */
-  private async restore(projectId: Id, p: Open, revision: number, batch: string): Promise<EditResult | null> {
+  private async restore(projectId: Id, p: Open, asked: number, batch: string): Promise<EditResult | null> {
+    const revision = this.ownStep(p, asked);
     let r: Pick<EngineUndo, "revision" | "state_hash">;
     try {
       r = await this.mcp.callTool<Pick<EngineUndo, "revision" | "state_hash">>("edit_undo", { project: p.rel, ...onBranch(p.id), expected_revision: p.head, to: revision, batch_id: batch });
@@ -1105,6 +1106,14 @@ export class EngineClient implements TomadaClient {
     const fps = p.seq.fps;
     await this.refresh(projectId, p);
     return { ...(await this.result(p, fps)), wentBack: { to: stepName(revision, rows.get(revision)), tookOut } };
+  }
+
+  /** A step of this version's own history that left the film as `revision` did: that is another version's where this one was made like it. */
+  private ownStep(p: Open, revision: number): number {
+    const rows = this.visits.get(p.id)?.rows;
+    const line: number[] = [];
+    for (let at = p.head; at > 0; at = rows?.get(at)?.parent ?? 0) line.push(at);
+    return line.includes(revision) ? revision : (line.find((at) => rows?.get(at)?.restores === revision) ?? revision);
   }
 
   goTo(projectId: Id, revision: number): Promise<EditResult | null> {
@@ -1755,7 +1764,7 @@ export class EngineClient implements TomadaClient {
       const p = await this.require(projectId);
       const r = await this.mcp.callTool<Pick<EngineUndo, "revision" | "state_hash"> & { restored_revision: number }>("branch_to_main", { project: p.rel, name, expected_revision: p.head });
       if (r.revision === p.head) return null;
-      this.note(projectId, { revision: r.revision, parent: p.head, kind: "edit", label: null, restores: r.restored_revision, state_hash: r.state_hash });
+      this.note(projectId, { revision: r.revision, parent: p.head, kind: "edit", label: `Use “${titleOf(name, this.versions(projectId).find((v) => v.name === name)?.title)}” as the main version`, restores: r.restored_revision, state_hash: r.state_hash });
       const fps = p.seq.fps;
       await this.refresh(projectId, p);
       return this.result(p, fps);

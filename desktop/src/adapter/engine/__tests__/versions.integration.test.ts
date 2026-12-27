@@ -76,6 +76,15 @@ describe.skipIf(!BIN)("versions of a film (TOMADA_MCP)", { timeout: 60_000 }, ()
     expect(await s().undo()).toBe(true);
     expect(words(s().project!)).toEqual(["Both", "Only main"]);
     expect(words(await client.openProject(later))).toEqual(["Later"]);
+    // In History it is a step like any other, also to go back to after others.
+    await s().openVersion("main");
+    client.showing(film);
+    expect(await s().redo()).toBe(true);
+    const made = (await client.historyPage(film)).rows.find((r) => r.like !== undefined)!;
+    expect(made.like).toBe("Für später");
+    expect(await s().edit({ type: "removeLayers", ids: [s().project!.sequence.layers![0]!.id] }, "Deleted the title")).toBe(true);
+    expect(await s().goTo(made.id, "it")).toBe(true);
+    expect(words(s().project!)).toEqual(["Later"]);
 
     expect(await s().renameVersion("fur-spater", "Kürzer")).toBeNull();
     expect(s().versions.map((v) => v.title)).toEqual(["Main version", "Kürzer"]);
