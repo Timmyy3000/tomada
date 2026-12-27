@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Say "undo that", and your agent can take back everything it did for a request at once, not only its last edit. Redo brings all of it back. If you edited in between, nothing is undone until you choose. An undo that leaves a gap in the picture says where.
+- See a [graph from a formula](docs/plots.md) on the timeline for what it is: its curve, point and axes by name, and the numbers along the axes on one line that opens. **Position** says where the graph is.
 
 ## 0.9.1 (26 December 2026)
 
