@@ -288,6 +288,29 @@ fn it_stays_on_the_word_when_its_clip_is_moved_cut_and_slowed() {
 }
 
 #[test]
+fn a_key_that_was_there_is_free_again_once_its_moment_is_undone() {
+    let mut f = Film::explosion("key-undo");
+    // One where the word is, that hangs on nothing, and another beside it: in a clip and in a layer.
+    f.edit(json!([{ "op": "set_keyframes", "clip": "shot", "property": "opacity", "keys": [{ "at": "57/25", "value": 1 }, { "at": 3, "value": 0 }] }]));
+    for (of, id, property) in [("clip", "shot", "opacity"), ("layer", "title", "opacity")] {
+        let hash = f.hash();
+        f.edit(json!([{ "op": "set_keyframe", of: id, "property": property, "at": { "moment": "boom" }, "value": 0.5 }]));
+        let tied = f.hash();
+        f.replays();
+        f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
+        assert_eq!(f.hash(), hash, "{id}");
+        f.head = f.ws.edit_redo(P, f.head).unwrap().revision;
+        assert_eq!(f.hash(), tied, "{id}");
+        f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
+        assert_eq!(f.hash(), hash, "{id}");
+        f.replays();
+    }
+    // So it stays where it is when the word goes.
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 2 }]));
+    assert_eq!(f.keys("shot", Animated::Opacity), [t(WORD.0, WORD.1), Time::int(3)]);
+}
+
+#[test]
 fn moved_by_hand_it_hangs_at_another_distance_and_without_the_moment_it_stays() {
     let mut f = Film::explosion("hand");
     f.edit(json!([{ "op": "set_layer", "layer": "title", "start": "5/2" }, { "op": "move_keyframe", "clip": "music", "property": "gain", "from": "139/50", "to": "14/5" }]));

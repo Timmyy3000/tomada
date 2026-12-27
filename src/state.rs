@@ -2700,6 +2700,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 }
             };
             let keys = &mut c.keyframes[l].keys;
+            let all = keys.clone();
             keys.retain(|k| k.at != *at);
             keys.push(new.clone());
             keys.sort_by(|a, b| a.at.cmp(&b.at));
@@ -2708,6 +2709,8 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             valid_effects(c)?;
             let whole = |k: Keyframe| Op::SetKeyframe { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1.clone(), param: lane.2, at: k.at, value: Some(k.value), ease: Some(k.ease), on: k.on };
             let inverse = match existing {
+                // set_keyframe without a moment leaves a key on the one it has.
+                Some(k) if k.on.is_none() && new.on.is_some() => Op::SetKeyframes { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1.clone(), param: lane.2, keys: all, part: None, repeat: None },
                 Some(k) => whole(k),
                 None => Op::RemoveKeyframe { clip: Some(clip.clone()), layer: None, property: lane.0, effect: lane.1.clone(), param: lane.2, at: *at },
             };

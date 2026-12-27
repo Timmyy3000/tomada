@@ -8,6 +8,7 @@
 - See a [graph from a formula](docs/plots.md) on the timeline for what it is: its curve, point and axes by name, and the numbers along the axes on one line that opens. **Position** says where the graph is.
 - Your agent's undo leaves an edit you made yourself alone, unless you say so.
 - Hear before a long export how long it takes: your agent is told when one would clearly take over 10 minutes, and asks you first. See [long exports](docs/reference.md#a-long-export).
+- Undo takes a key off a moment again when it had none before. Until now the key stayed on it and went along when the moment moved.
 - Let a title leave on a word: ask your agent, and its end stays on that word when you cut or replace the take. See [moments](docs/moments.md).
 
 ## 0.9.2 (27 December 2026)
