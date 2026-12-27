@@ -1052,7 +1052,7 @@ fn apply_whole(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, chec
         let was = std::mem::replace(state, crate::history::patched(state, patch)?);
         let back = crate::history::between(state, &was).ok_or_else(|| invalid("restore_state changes nothing"))?;
         // The store names the revision before it when it keeps this.
-        return Ok((op.clone(), Op::RestoreState { revision: rev, patch: Box::new(back) }));
+        return Ok((op.clone(), Op::RestoreState { revision: rev, branch: None, patch: Box::new(back) }));
     }
     let before = state.timeline.as_ref().map(|t| t.transitions.clone()).unwrap_or_default();
     let (stored, inverse) = apply_one(state, op, rev, index_in_batch, check)?;

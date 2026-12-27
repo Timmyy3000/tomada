@@ -54,7 +54,7 @@ In the reply, `result.structuredContent` is the typed result (a reply with a pic
 
 From contract 0.28.0, `project_status` defaults to a summary. It returns `contract`, `revision`, `state_hash`, `name`, `canvas` and `timeline` (rates, master gain, target duration and clip count, or null). The current project supplies `head_revision`, `main.can_undo`, `main.can_redo`, `embedded_bytes` and counts of branches, media and assets. The layer count is for the requested revision.
 
-From contract 0.999.0, `project_status` takes `branch` in every `detail`. `revision` and `head_revision` are then the tip of that branch, and `branch` in the reply holds its record: `name`, `tip`, `origin`, `state_hash`, `can_undo`, `can_redo` and their labels. `main` stays in the summary as it was. Without `branch` the reply is the one it always was.
+From contract 0.999.0, `project_status` takes `branch` in every `detail`. `revision` and `head_revision` are then the tip of that branch, and `branch` in the reply holds its record: `name`, `title`, `tip`, `origin`, `state_hash`, `can_undo`, `can_redo` and their labels. `main` stays in the summary as it was. Without `branch` the reply is the one it always was.
 
 For a complete read, including the `state` object, pass `"detail":"full"` in the arguments. Engines from 0.24.0 accept this option. The Rust SDK method `Workspace::project_status` always returns the complete project status.
 
@@ -81,14 +81,14 @@ While a project is watched, the server sends one line per event:
 ```json
 {"jsonrpc":"2.0","method":"notifications/tomada/revision","params":{"project":"film.toma","branch":"main","revision":13,"state_hash":"...","previous_revision":12,"can_undo":true,"can_redo":false,"undo_label":"Tighten the intro","author":"an agent","own":false}}
 {"jsonrpc":"2.0","method":"notifications/tomada/media","params":{"project":"film.toma","added":[{"hash":"...","name":"take2.mp4"}],"removed":[]}}
-{"jsonrpc":"2.0","method":"notifications/tomada/branches","params":{"project":"film.toma","name":"short-cut","tip":14,"origin":12,"author":"an agent","own":false}}
+{"jsonrpc":"2.0","method":"notifications/tomada/branches","params":{"project":"film.toma","name":"short-cut","title":"The short one","tip":14,"origin":12,"author":"an agent","own":false}}
 {"jsonrpc":"2.0","method":"notifications/tomada/watch_ended","params":{"project":"film.toma","reason":"..."}}
 ```
 
 - **`revision`** is sent when the tip of the watched branch moves: an edit, an undo or a redo, by any process. A commit made through this server is reported too, with `own: true`, so a client has one path for "the timeline changed" and skips a revision it has already applied. `author` is the name the committing MCP client gave in `initialize`, when the file records one; `history_list` shows it per revision. It is kept beside the history and is no part of the state or its hash.
 - Commits that land between two looks at the file arrive as one notification. `previous_revision` is the tip this watch last reported. When it is not the revision the client last applied, the client asks for the diff from the one it did apply.
 - **`media`** is sent when a file is linked or relinked. An import makes no revision, so it has its own notification; `added` holds whole media records.
-- **`branches`** is sent only when the watch was started with `branches: true`, from contract 0.999.0. There is one for each branch that was made or moved since the last look, the watched one too, after its `revision`. `author` is who made the tip, and is left out for a branch that was only made. To have the whole list without a gap, start the watch first and then read `project_status` with `detail: "full"`.
+- **`branches`** is sent only when the watch was started with `branches: true`, from contract 0.999.0. There is one for each branch that was made, moved or given another title since the last look, the watched one too, after its `revision`. `author` is who made the tip, or the branch when it is new; it is left out when only the title changed. `title` is left out when there is none. To have the whole list without a gap, start the watch first and then read `project_status` with `detail: "full"`.
 - **`watch_ended`** is sent once if the file can no longer be read, and the watch is gone.
 - Watching one project again moves its watch to the branch named. A watch follows one branch of one project; `branches: true` adds where the others are.
 
@@ -126,7 +126,8 @@ What the server does with them:
 
 - The folder of each project in a live record counts as a workspace root for as long as the record lists it (a project at the top of a disk is the exception: the whole disk is never a root). This is read on every call, so a project the app has just opened is reachable at once and one it has closed is not.
 - Each of `files`, which may be left out, can be read for as long as a live record lists it: see [Single files](#single-files).
-- `app_session` returns the roots, the single files and, for each running app, its open projects: `path`, `project` (what to pass to every other tool), `branch`, `shown_revision` (what the app wrote) and `revision` (the tip of that branch in the file now, which is what the next edit must expect). The server's instructions tell an agent to call it first when the user gives no path.
+- `app_session` returns the roots, the single files and, for each running app, its open projects: `path`, `project` (what to pass to every other tool), `branch`, `shown_revision` (what the app wrote) and `revision` (the tip of that branch in the file now, which is what the next edit must expect), and `title` when that branch has one. The server's instructions tell an agent to call it first when the user gives no path.
+- A call that reads or edits the film without `branch` or `revision` means `main`. When the app shows another version of that project and not `main`, the reply has a line in `notes` that says which, and an error has it at the end of its message.
 - `--no-app` turns all of this off: the server reads neither record, and `app_session` reports only its roots.
 
 Anything running as the user can write these records, so they can widen what a server reaches to any folder that user can name. A server that must stay inside the folders it was given is started with `--no-app`. The rules for outputs are the same in every root: no output replaces a project or a source file it links.
