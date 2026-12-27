@@ -7,7 +7,9 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 app=/Applications/Tomada.app log=~/Library/Logs/dev.tomada.desktop/tomada.log films=~/Documents/Tomada/trial
 n=0 bad=0
 # The same hands as the trial of a first install.
-source <(sed -n '/^limited()/,/^quit()/p; /^place()/,/^}/p' "$repo/desktop/scripts/mac-try.sh")
+# (Into a file first: the bash of a Mac reads nothing from `source <(..)`.)
+sed -n '/^limited()/,/^quit()/p; /^place()/,/^}/p' "$repo/desktop/scripts/mac-try.sh" > "$RUNNER_TEMP/hands.sh"; . "$RUNNER_TEMP/hands.sh"
+for f in limited osascript cliclick shot keys check running ax begin quit place drag; do [ "$(type -t $f)" = function ] || { echo "FAIL no $f, so nothing is tried"; exit 1; }; done
 finder() { limited 40 "$RUNNER_TEMP/ax" Finder "$@"; }
 gate() { limited 25 "$RUNNER_TEMP/ax" CoreServicesUIAgent "$@"; }
 mark() { printf '%s;%x;Safari;%s' "$1" "$(date +%s)" "$(uuidgen)"; }
@@ -15,7 +17,7 @@ hash() { shasum -a 256 "$1" | cut -c1-16; }
 # What is in the bundle now, by its app and its engine.
 which_one() { local h; h="$(hash "$app/Contents/MacOS/tomada-desktop")"; [ "$h" = "$OLD_APP" ] && echo old || { [ "$h" = "$NEW_APP" ] && echo new || echo "neither ($h)"; }; }
 download() { # <dmg>: as a browser leaves it, opened by a double-click
-  for v in /Volumes/Tomada*; do [ -d "$v" ] && hdiutil detach -quiet "$v"; done
+  for v in /Volumes/Tomada*; do [ -d "$v" ] && hdiutil detach -quiet -force "$v"; done
   rm -f ~/Downloads/Tomada.dmg; cp "$1" ~/Downloads/Tomada.dmg; xattr -w com.apple.quarantine "$(mark 0083)" ~/Downloads/Tomada.dmg
   open ~/Downloads/Tomada.dmg; sleep 8
 }
@@ -36,7 +38,7 @@ check "the two versions differ" "[ $OLD_APP != $NEW_APP ] && [ $OLD_ENGINE != $N
 echo "== 1. the public version, with a project and settings"
 download "$old"; drag 0; [ -d "$app" ] || drag 30
 [ -d "$app" ] || { echo "the drag didn't work, so Finder copies it"; osascript -e 'tell application "Finder" to duplicate item "Tomada.app" of disk "Tomada" to folder "Applications" of startup disk'; }
-check "the old one is in Applications" "[ \"\$(which_one)\" = old ]"
+check "the old one is in Applications" "[ \"\$(which_one)\" = old ]"; [ "$(which_one)" = old ] || { shot nothing-installed; exit 1; }
 xattr -dr com.apple.quarantine "$app"
 limited 120 python3 "$repo/desktop/scripts/mac-film.py" "$app" "$films"
 begin "$app"; ax press Skip; sleep 1; ax press OK; sleep 1; quit
@@ -46,7 +48,7 @@ keys 'key code 53'; sleep 1; keys 'keystroke "a" using command down'; sleep 1; k
 quit; python3 "$repo/trial/agent.py" save "$app/Contents/MacOS" "$shots/before.json" "$films"
 
 echo "== 2. an agent's own engine, started from the old app, stays all the time"
-cmds="$RUNNER_TEMP/cmds" replies="$RUNNER_TEMP/replies"; : > "$cmds"
+cmds="$RUNNER_TEMP/cmds" replies="$RUNNER_TEMP/replies"; : > "$cmds"; : > "$replies"
 (cd "$films" && tail -n +1 -f "$cmds" | TOMADA_FFMPEG="$app/Contents/MacOS/ffmpeg" TOMADA_FFPROBE="$app/Contents/MacOS/ffprobe" "$app/Contents/MacOS/tomada-mcp" --no-app --root . > "$replies" 2> "$shots/old-engine-errors.txt") &
 k=0
 say() { # <method> <params>: one call to that old engine, and its answer

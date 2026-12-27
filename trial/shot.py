@@ -23,6 +23,8 @@ class Engine:
     def __init__(self, folder):
         # What an agent gives: its own small environment, and no variables of ours.
         env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TMPDIR", "CI") if k in os.environ} | {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+        # As the app and `npx tomada setup` name them to it.
+        env |= {"TOMADA_FFMPEG": str(PROGRAMS / "ffmpeg"), "TOMADA_FFPROBE": str(PROGRAMS / "ffprobe")}
         self.p = subprocess.Popen([PROGRAMS / "tomada-mcp", "--no-app", "--root", "."], cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(OUT / "engine-errors.txt", "ab"))
         self.k = 0
 
