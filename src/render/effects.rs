@@ -203,8 +203,8 @@ struct OwnGroup {
 }
 
 /// A plate's picture, steps and mask, and the rest of it: width, height, x, y,
-/// scale, rotation, opacity and blur, whether it is clear, mixed and halved, and its transition.
-type OwnPlate = (Rgba, Vec<Step>, Option<Image>, [f64; 8], [bool; 3], Option<(Step, Side)>, Vec<crate::shutter::Move>);
+/// scale, rotation, opacity, blur and how small it is held, whether it is clear, mixed and halved, and its transition.
+type OwnPlate = (Rgba, Vec<Step>, Option<Image>, [f64; 9], [bool; 3], Option<(Step, Side)>, Vec<crate::shutter::Move>);
 
 /// Which of the two pictures of a transition a plate is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,7 +240,7 @@ impl Frame {
                         p.image.clone(),
                         p.steps.to_vec(),
                         p.mask.cloned(),
-                        [p.width, p.height, p.x, p.y, p.scale, p.rotation, p.opacity, p.blur],
+                        [p.width, p.height, p.x, p.y, p.scale, p.rotation, p.opacity, p.blur, p.held],
                         [p.clear, p.mixed, p.halved],
                         p.join.map(|(step, side)| (step.clone(), side)),
                         p.moves.to_vec(),
@@ -269,7 +269,7 @@ impl Frame {
         let plates: Vec<Plate> = self
             .plates
             .iter()
-            .map(|(image, steps, mask, [width, height, x, y, scale, rotation, opacity, blur], [clear, mixed, halved], join, moves)| Plate {
+            .map(|(image, steps, mask, [width, height, x, y, scale, rotation, opacity, blur, held], [clear, mixed, halved], join, moves)| Plate {
                 moves,
                 clear: *clear,
                 mixed: *mixed,
@@ -283,6 +283,7 @@ impl Frame {
                 rotation: *rotation,
                 opacity: *opacity,
                 blur: *blur,
+                held: *held,
                 steps,
                 mask: mask.as_ref(),
                 join: join.as_ref().map(|(step, side)| (step, *side)),
@@ -803,7 +804,11 @@ impl Renderer {
         let (inner, outer) = plate.steps.split_at(first.unwrap_or(plate.steps.len()));
         // A picture too large for the card is held smaller, and blurred less by as much.
         let held_at = (width as f64 / plate.width.max(1.0)).min(height as f64 / plate.height.max(1.0)).min(1.0);
-        let place = Place::whole(width, height);
+        // On a smaller canvas an effect goes on counting in the picture's own pixels.
+        let place = match plate.held < 1.0 {
+            true => Place { size: (plate.width, plate.height), there: [width as f64 / plate.width, 0.0, 0.0, height as f64 / plate.height, 0.0, 0.0], ..Place::whole(width, height) },
+            false => Place::whole(width, height),
+        };
         let reaches = |steps: &[Step]| -> Vec<Option<i64>> { steps.iter().map(|s| reach(s, held_at, &place)).collect() };
         let (inner_reaches, outer_reaches) = (reaches(inner), reaches(outer));
         let needed = |reaches: &[Option<i64>], from: Area, whole: Area| {

@@ -8,6 +8,7 @@ import { createEditorStore, StoreContext } from "../../state/store";
 import type { LiveTransport } from "../engine";
 import { MadeUpEngine } from "../madeUp";
 import { setMirror } from "../mirror";
+import { reloadPreviewQuality } from "../quality";
 import { reloadLivePreview, setLivePreview } from "../setting";
 
 const gl = new Proxy({}, { get: (_, p: string) => (p === "getProgramParameter" ? () => true : /^[A-Z_0-9]+$/.test(p) ? 1 : () => ({})) });
@@ -21,6 +22,8 @@ beforeEach(() => {
 afterEach(() => {
   localStorage.removeItem("tomada.livePreview");
   reloadLivePreview();
+  localStorage.removeItem("tomada.previewQuality");
+  reloadPreviewQuality();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -205,4 +208,26 @@ it("hands each live picture to a mirror as it is drawn, and a mirror that comes 
   expect(take).toHaveBeenCalledTimes(2);
   // One engine for both.
   expect(v.start).toHaveBeenCalledTimes(1);
+});
+
+it("plays at the quality that is picked beside the controls, and keeps the choice", async () => {
+  const v = await shown();
+  v.draw(v.lines.at(-1)!.frame);
+  await vi.waitFor(() => expect(v.live()).toBe("covers"));
+  act(() => v.store.setState({ playing: true }));
+  await vi.waitFor(() => expect(v.lines.at(-1)!.do).toBe("play"));
+  expect(v.lines.at(-1)).not.toHaveProperty("quality");
+  fireEvent.click(screen.getByRole("button", { name: "Preview quality: Auto" }));
+  expect(screen.getAllByRole("menuitemradio").map((i) => i.textContent)).toEqual(["Auto", "Full", "Half", "Quarter"]);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Half" }));
+  await vi.waitFor(() => expect(v.lines.at(-1)).toMatchObject({ do: "play", quality: 0.5, width: 640, height: 360 }));
+  // The picture on screen stays until the next is there, and the film goes on.
+  expect(v.live()).toBe("covers");
+  expect(v.store.getState().playing).toBe(true);
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(localStorage.getItem("tomada.previewQuality")).toBe("half");
+  expect(screen.getByRole("button", { name: "Preview quality: Half" })).toBeInTheDocument();
+  // There is nothing to pick where the live preview draws nothing.
+  act(() => setLivePreview(false));
+  expect(screen.queryByRole("button", { name: /Preview quality/ })).toBeNull();
 });

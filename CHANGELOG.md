@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Choose how sharp the preview is while a film plays or you scrub: **Auto**, **Full**, **Half** or **Quarter**, beside the sound under the picture. Auto starts at full and goes lower only where the film is too much for your computer. A paused picture is always sharp, and exports stay as they are.
+- A 4K film plays more smoothly in the preview, at full quality too.
 - Your agent can make 3D shots on a Mac with Apple silicon too, the same as on Windows and Linux. Blender runs shut in, unable to open your files or reach the internet; on a Mac the walls were tried on macOS 15 and 26.
 - The desktop app now decides whether a project folder is allowed by where the folder really is, so a link inside your workspace can't lead the engine or the agent to a folder outside it. Thanks to @Chukwuebuka-2003 (#2).
 

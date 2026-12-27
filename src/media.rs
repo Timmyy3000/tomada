@@ -92,6 +92,16 @@ fn short_of_memory(status: &ExitStatus, words: &str) -> bool {
     status.code().is_some_and(|code| codes.contains(&code)) || says.iter().any(|s| words.contains(s))
 }
 
+/// [`to_rgb`], made smaller on the way: what is not handed over is neither converted nor copied. Each pixel is made of
+/// all it covers, with the same colours.
+fn to_rgb_of(matrix: Option<&str>, clear: bool, to: Option<(u32, u32)>) -> String {
+    let full = to_rgb(matrix, clear);
+    match to {
+        Some((w, h)) => full.replacen("scale=", &format!("scale={w}:{h}:"), 1).replacen("flags=accurate_rnd+full_chroma_int+bitexact", "flags=bilinear", 1),
+        None => full,
+    }
+}
+
 /// Colour conversion to RGB8 is part of the rendering profile.
 /// `clear`: with the transparency, as RGBA8.
 fn to_rgb(matrix: Option<&str>, clear: bool) -> String {
@@ -1007,6 +1017,19 @@ pub struct Wanted {
     /// The codec of a video whose transparency is wanted; its frames are then
     /// RGBA8 with straight alpha. `None`: RGB8, as of any other.
     pub clear: Option<String>,
+    /// The size it is handed over at, when not its own.
+    pub to: Option<(u32, u32)>,
+}
+
+impl Wanted {
+    fn given(&self) -> (u32, u32) {
+        self.to.unwrap_or((self.width, self.height))
+    }
+
+    fn bytes(&self) -> usize {
+        let (width, height) = self.given();
+        width as usize * height as usize * bytes_of(self.clear.is_some())
+    }
 }
 
 /// Files one FFmpeg reads for [`frames_at_once`], and how many of them run
@@ -1033,8 +1056,8 @@ fn side_by_side() -> usize {
 pub fn frames_at_once(wanted: &[Wanted], live: bool) -> Result<(Vec<Vec<u8>>, u64)> {
     // Frames of one width are stacked into one picture, exactly as they are. Those with transparency by themselves.
     let mut widths: std::collections::BTreeMap<(u32, bool), Vec<usize>> = Default::default();
-    wanted.iter().enumerate().for_each(|(i, w)| widths.entry((w.width, w.clear.is_some())).or_default().push(i));
-    let size = |i: usize| wanted[i].width as usize * wanted[i].height as usize * bytes_of(wanted[i].clear.is_some());
+    wanted.iter().enumerate().for_each(|(i, w)| widths.entry((w.given().0, w.clear.is_some())).or_default().push(i));
+    let size = |i: usize| wanted[i].bytes();
     let mut batches: Vec<Vec<usize>> = Vec::new();
     for of in widths.values() {
         let (mut batch, mut bytes) = (Vec::new(), 0);
@@ -1078,7 +1101,7 @@ pub fn frames_at_once(wanted: &[Wanted], live: bool) -> Result<(Vec<Vec<u8>>, u6
     // Each on its own, but side by side: all of a few are started before the first is waited for.
     for some in failed.chunks(if live { SIDE_BY_SIDE / 2 } else { SIDE_BY_SIDE }) {
         let open = |w: &Wanted| match live {
-            true => FrameReader::open_live(&w.file, w.width, w.height, w.frame, w.frame, w.seek.clone(), w.matrix.as_deref(), &w.media, 1, w.clear.as_deref()),
+            true => FrameReader::open_live(&w.file, w.width, w.height, w.frame, w.frame, w.seek.clone(), w.matrix.as_deref(), &w.media, 1, w.clear.as_deref(), w.to),
             false => FrameReader::open(&w.file, w.width, w.height, w.frame, w.frame, w.seek.as_ref(), w.matrix.as_deref(), w.clear.as_deref()),
         };
         let mut readers = some.iter().map(|i| open(&wanted[*i])).collect::<Result<Vec<_>>>()?;
@@ -1100,7 +1123,7 @@ fn stacked(wanted: &[&Wanted]) -> Option<Vec<u8>> {
         keep_clear(&mut c, w.clear.as_deref());
         let pick = pick(&mut c, &w.file, w.frame, w.frame, w.seek.as_ref());
         // At one time, so that the stack has them all in its first picture.
-        graph += &format!("[{i}:v:0]{pick},{},setpts=0[v{i}];", to_rgb(read_as(w.height, w.matrix.as_deref()), w.clear.is_some()));
+        graph += &format!("[{i}:v:0]{pick},{},setpts=0[v{i}];", to_rgb_of(read_as(w.height, w.matrix.as_deref()), w.clear.is_some(), w.to));
         names += &format!("[v{i}]");
     }
     let stack = if wanted.len() > 1 { format!("vstack=inputs={}", wanted.len()) } else { "null".into() };
@@ -1108,7 +1131,7 @@ fn stacked(wanted: &[&Wanted]) -> Option<Vec<u8>> {
     c.args(["-map", "[out]", "-fps_mode", "passthrough", "-frames:v", "1", "-f", "rawvideo", "-"]);
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = spawn(c).ok()?.wait_with_output().ok()?;
-    let whole: usize = wanted.iter().map(|w| w.width as usize * w.height as usize * bytes_of(w.clear.is_some())).sum();
+    let whole: usize = wanted.iter().map(|w| w.bytes()).sum();
     if out.status.success() && out.stdout.len() == whole {
         return Some(out.stdout);
     }
@@ -1195,6 +1218,8 @@ struct Run {
     matrix: Option<&'static str>,
     /// For a live preview, which keeps what each takes small; otherwise FFmpeg's own choice.
     threads: Option<u32>,
+    /// The size its pictures are handed over at, when not their own.
+    to: Option<(u32, u32)>,
     /// The codec of a video whose transparency is wanted; its frames are then
     /// RGBA8 with straight alpha. `None`: RGB8, as of any other.
     clear: Option<String>,
@@ -1215,7 +1240,7 @@ impl Run {
         // until another arrives, which is the end of the file.
         let count = self.among.as_ref().map_or((self.last - self.first + 1).max(1), |a| a.len() as i64).to_string();
         let crop = self.part.map(|(x, y, w, h)| format!("crop={w}:{h}:{x}:{y}:exact=1,")).unwrap_or_default();
-        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{crop}{}", to_rgb(self.matrix, self.clear.is_some())), "-fps_mode", "passthrough", "-frames:v", &count]);
+        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{crop}{}", to_rgb_of(self.matrix, self.clear.is_some(), self.to)), "-fps_mode", "passthrough", "-frames:v", &count]);
         if let Some(threads) = self.threads {
             // Finished pictures are the largest there are. FFmpeg would keep eight of them waiting for the
             // pipe, and pass them on with a thread for every core, each with a picture or two of its own.
@@ -1332,18 +1357,18 @@ impl FrameReader {
     /// `clear` is the codec of a video whose transparency is wanted.
     #[allow(clippy::too_many_arguments)]
     pub fn open(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>, clear: Option<&str>) -> Result<FrameReader> {
-        let run = Run { file: file.to_path_buf(), part: None, first, last, among: None, matrix: read_as(height, matrix), threads: None, clear: clear.map(String::from) };
+        let run = Run { file: file.to_path_buf(), part: None, first, last, among: None, matrix: read_as(height, matrix), threads: None, to: None, clear: clear.map(String::from) };
         FrameReader::start(run, (width, height), seek)
     }
 
     /// [`FrameReader::open`] for the frames `wanted` alone, in rising order,
     /// the first and the last of them included. The ones between are decoded
     /// and go no further, which is most of what a frame costs.
-    pub fn open_among(file: &Path, width: u32, height: u32, wanted: &[i64], index: &Index, matrix: Option<&str>, clear: Option<&str>, threads: Option<u32>) -> Result<FrameReader> {
+    pub fn open_among(file: &Path, width: u32, height: u32, wanted: &[i64], index: &Index, matrix: Option<&str>, clear: Option<&str>, threads: Option<u32>, to: Option<(u32, u32)>) -> Result<FrameReader> {
         let (Some(first), Some(last)) = (wanted.first(), wanted.last()) else { return Err(err("no source frame was asked for")) };
         let among = wanted.iter().map(|f| Some((*f, *index.pts.get(*f as usize)?))).collect::<Option<Vec<_>>>().ok_or_else(|| err(format!("source frame {last} is not in the file")))?;
-        let run = Run { file: file.to_path_buf(), part: None, first: *first, last: *last, among: Some(among), matrix: read_as(height, matrix), threads, clear: clear.map(String::from) };
-        FrameReader::start(run, (width, height), index.seek(*first, *last).as_ref())
+        let run = Run { file: file.to_path_buf(), part: None, first: *first, last: *last, among: Some(among), matrix: read_as(height, matrix), threads, to, clear: clear.map(String::from) };
+        FrameReader::start(run, to.unwrap_or((width, height)), index.seek(*first, *last).as_ref())
     }
 
     /// [`FrameReader::open`] for a live preview, on which nobody waits: the
@@ -1354,12 +1379,13 @@ impl FrameReader {
     /// failed, and further back if the place never came. It does not read the
     /// file from its start, which can take many seconds. `media` is the hash of
     /// what the file holds, and `threads` how many it may use: more
-    /// read faster and take more memory ([`budget::decoder`]).
+    /// read faster and take more memory ([`budget::decoder`]). With `to` its pictures are made that size.
     #[allow(clippy::too_many_arguments)]
-    pub fn open_live(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<Seek>, matrix: Option<&str>, media: &str, threads: u32, clear: Option<&str>) -> Result<FrameReader> {
-        let run = Run { file: file.to_path_buf(), part: None, first, last, among: None, matrix: read_as(height, matrix), threads: Some(threads), clear: clear.map(String::from) };
+    pub fn open_live(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<Seek>, matrix: Option<&str>, media: &str, threads: u32, clear: Option<&str>, to: Option<(u32, u32)>) -> Result<FrameReader> {
+        let run = Run { file: file.to_path_buf(), part: None, first, last, among: None, matrix: read_as(height, matrix), threads: Some(threads), to, clear: clear.map(String::from) };
         let (child, ended, note) = (Slot::default(), Arc::<AtomicBool>::default(), crate::stall::Decoder::new(media, file));
         let coming = start_aside(run.command(seek.as_ref()), child.clone(), ended.clone(), note.clone());
+        let (width, height) = to.unwrap_or((width, height));
         Ok(FrameReader { child, ended, stdout: None, coming: Some(coming), early: None, at: first - 1, frame: vec![0; width as usize * height as usize * bytes_of(clear.is_some())], run, sought: false, aside: Some(Aside { seek, again: 0, note }) })
     }
 
@@ -1368,7 +1394,7 @@ impl FrameReader {
     /// colours are those of the whole picture from four pixels inside the cut;
     /// in a picture with an odd side they may lie up to a pixel beside them.
     pub fn open_part(file: &Path, part: (u32, u32, u32, u32), lines: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>) -> Result<FrameReader> {
-        let run = Run { file: file.to_path_buf(), part: Some(part), first, last, among: None, matrix: read_as(lines, matrix), threads: None, clear: None };
+        let run = Run { file: file.to_path_buf(), part: Some(part), first, last, among: None, matrix: read_as(lines, matrix), threads: None, to: None, clear: None };
         FrameReader::start(run, (part.2, part.3), seek)
     }
 
@@ -2093,12 +2119,12 @@ mod probe_tests {
             }).unwrap_or_else(|e| panic!("{wanted:?}: {e}"));
             assert_eq!(n, 3, "{wanted:?}");
             // A reader for these alone gives them, passing one by, and no other.
-            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None, None, None).unwrap();
+            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None, None, None, None).unwrap();
             for f in [wanted[0], wanted[2]] {
                 assert!(some.reaches(f) && some.frame(f).unwrap() == &of[f as usize][..], "{wanted:?}: {f}");
             }
             assert!(!some.reaches(wanted[1]) && some.frame(wanted[2] + 1).is_err());
-            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None, None, None).unwrap();
+            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None, None, None, None).unwrap();
             assert!(!some.reaches(wanted[0] + 1) && some.frame(wanted[0] + 1).is_err(), "{wanted:?}: one between them");
         }
         // However many there are, FFmpeg takes them.
@@ -2130,7 +2156,7 @@ mod probe_tests {
         let want = FrameReader::open(&file, 160, 90, 0, 119, None, None, None).unwrap().frame(40).unwrap().to_vec();
         // Sent to the key frame at 60, from where the 40th never comes.
         let late = Seek { at: index.seek(60, 119).unwrap().at, ..index.seek(40, 119).unwrap() };
-        let mut reader = FrameReader::open_live(&file, 160, 90, 40, 119, Some(late), None, "hash", 4, None).unwrap();
+        let mut reader = FrameReader::open_live(&file, 160, 90, 40, 119, Some(late), None, "hash", 4, None, None).unwrap();
         assert!(reader.frame(40).unwrap() == want);
         assert_eq!(reader.aside.as_ref().unwrap().again, 1);
         let _ = std::fs::remove_dir_all(&dir);

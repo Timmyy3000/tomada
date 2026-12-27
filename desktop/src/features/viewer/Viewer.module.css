@@ -188,14 +188,14 @@
 .cantHear span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Time, the transport between it and the rest, sound and size. */
-.strip { display: flex; align-items: center; gap: var(--space-4); height: 48px; flex: none; }
-.transport { display: flex; align-items: center; gap: var(--space-4); margin: 0 auto; }
+.strip { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: var(--space-4); height: 48px; flex: none; }
+/* In the middle under the picture, whatever stands beside it: what is at the sides gives way first, further down. */
+.transport { display: flex; align-items: center; gap: var(--space-4); }
 .play { color: var(--color-viewer-label); }
+/* Words among icons: as quiet as they are. */
+.quality { gap: 3px; font-weight: var(--weight-regular); }
+.quality > .gauge { display: none; }
 .end { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-4); }
-/* As wide as with the zoom and the small window, which come later: the transport stays where it is then. */
-@container viewer (min-width: 400px) {
-  .end { min-width: 140px; }
-}
 .time { display: inline-flex; gap: var(--space-8); font-size: var(--type-ui-size); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .total { color: var(--color-viewer-dim); font-weight: var(--weight-regular); }
 
@@ -205,9 +205,18 @@
 .root:hover .scrub, .scrub[data-marks], .root[data-expanded] .scrub, :global(html[data-input="keyboard"]) .root:focus-within .scrub { opacity: 1; }
 .root[data-expanded] .scrub { margin: 13px 0 15px; }
 .scrubTrack { position: relative; width: 100%; height: 16px; cursor: pointer; touch-action: none; border-radius: 2px; }
-/* At the narrowest viewer (LIMITS.viewer.minWidth) the length gives way. */
-@container viewer (max-width: 360px) {
-  .total { display: none; }
+/* In a narrow viewer the length gives way, and what Auto uses; then the words of the quality. */
+@container viewer (max-width: 620px) {
+  .total, .uses { display: none; }
+}
+@container viewer (max-width: 480px) {
+  .quality { width: var(--size-target-compact); padding: 0; }
+  .quality > * { display: none; }
+  .quality > .gauge { display: block; }
+}
+/* The narrowest (LIMITS.viewer.minWidth): a picture so small is drawn quickly at any quality. */
+@container viewer (max-width: 420px) {
+  .quality { display: none; }
 }
 .rail, .played { position: absolute; top: 6.5px; left: 0; height: 3px; border-radius: 2px; }
 .rail { right: 0; background: var(--color-well-raised); }

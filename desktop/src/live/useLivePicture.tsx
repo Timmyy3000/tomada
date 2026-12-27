@@ -6,6 +6,7 @@ import { sequenceDuration } from "../domain/edits";
 import { useEditor, useEditorApi } from "../state/store";
 import { LiveEngine } from "./engine";
 import { onMirror } from "./mirror";
+import { setUsedQuality, usePreviewQuality } from "./quality";
 import { useLivePreviewOn } from "./setting";
 import styles from "./live.module.css";
 
@@ -34,6 +35,7 @@ export function useLivePicture(project: Project, frame: Frames, playing: boolean
   const client = useEditor((s) => s.client);
   const wantsLive = useLivePreviewOn();
   const start = !!client.liveEngine && wantsLive;
+  const quality = usePreviewQuality();
   const canvas = useRef<HTMLCanvasElement>(null);
   const live = useRef<LiveEngine | null>(null);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
@@ -44,6 +46,7 @@ export function useLivePicture(project: Project, frame: Frames, playing: boolean
     if (!start || !el) return;
     let said = "";
     const engine = new LiveEngine(el, () => client.liveEngine!(project.id), () => {
+      setUsedQuality(engine.draws);
       // While playing, the playhead renders each frame already: only what changes for the viewer.
       const now = `${engine.covers} ${engine.blank} ${api.getState().playing ? "" : `${engine.shown?.frame} ${engine.shown?.revision}`}`;
       if (now !== said) redraw();
@@ -66,6 +69,9 @@ export function useLivePicture(project: Project, frame: Frames, playing: boolean
       live.current = null;
     };
   }, [api, client, start, project.id]);
+
+  // After the engine is there, and before it is shown a place.
+  useEffect(() => live.current?.prefer(quality), [quality, start, project.id, client, api]);
 
   useEffect(() => {
     const el = canvas.current?.parentElement;

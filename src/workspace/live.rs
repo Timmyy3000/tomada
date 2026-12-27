@@ -14,6 +14,23 @@ const COPIED_SOON: i64 = 10;
 /// sooner: a file with one key frame is read from its start for it, which takes half as long as all of its copies.
 const NOTHING_YET: i64 = 1;
 
+/// Pixels of a picture that is read whole, and of a canvas that is drawn whole, while the film plays in the viewer's full size.
+pub(super) const FULL_HD: u64 = 1920 * 1088;
+
+/// Into so many parts a clip is divided to find when a group shows it largest.
+const BETWEEN: i64 = 16;
+
+/// At what size a source is read.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ReadAs {
+    /// As it is in its file: for the picture of a place that is rested at.
+    Whole,
+    /// As small as it is shown while the film plays, or at least not much larger.
+    Small,
+    /// Whatever there is: a decoder that is open, or the picture itself in memory. A small one where there is neither.
+    There,
+}
+
 /// Pieces of footage a film shows, by media and first source frame, with the first and last of its frames that show them,
 /// and whether a clip does that plays from small copies: it goes backwards, or too many play at once.
 pub(super) type Plan = HashMap<(String, i64), (i64, i64, bool)>;
@@ -55,9 +72,29 @@ impl Workspace {
         self.live_limit(budget::limit(budget::memory()));
     }
 
-    /// How large the preview is shown, in pixels: a clip shown small there loses nothing by a small copy.
-    pub fn live_view(&mut self, view: (u32, u32)) {
-        self.live_view = Some(view);
+    /// How large the preview is shown, in pixels, and at what part of that it is drawn while it plays and while
+    /// somebody scrubs: 1 is all of it. Gives the size of those pictures. A clip shown small there loses nothing by a small copy.
+    pub fn live_view(&mut self, view: (u32, u32), part: f64) -> (u32, u32) {
+        let small = |side: u32| if part < 1.0 { (((f64::from(side) * part / 2.0).round() as u32) * 2).max(2).min(side) } else { side };
+        let small = (small(view.0), small(view.1));
+        (self.live_view, self.live_part) = (Some(small), part);
+        small
+    }
+
+    /// `of` as it is read for `frame`.
+    pub(super) fn at_size(&self, of: &Source, frame: i64, read: ReadAs) -> Source {
+        let whole = Source { halved: 0, ..of.clone() };
+        if read == ReadAs::Whole {
+            return whole;
+        }
+        let small = Source { halved: self.halved.get(&of.media).copied().filter(|_| of.clear.is_none()).unwrap_or(0), ..of.clone() };
+        if read == ReadAs::Small || of.clear.is_some() {
+            return small;
+        }
+        let held = |halved: &u32| self.sources.has(&Source { halved: *halved, ..of.clone() }.name(), frame);
+        let there = self.warm.size_there(&small, frame).filter(|n| *n == small.halved || !held(&small.halved));
+        let there = there.or_else(|| std::iter::once(small.halved).chain(0..=MOST_HALVED).find(held));
+        Source { halved: there.unwrap_or(small.halved), ..small }
     }
 
     /// The most bytes the live preview holds: its decoders, frames, small copies and ring together.
@@ -72,15 +109,17 @@ impl Workspace {
     }
 
     /// How many threads each decoder of the film gets, by the clips that play while it is open: from two
-    /// seconds before its own shows until that ends. And who has none, but plays from small copies.
+    /// seconds before its own shows until that ends. Who has none, but plays from small copies. And how small each file is read.
     #[allow(clippy::type_complexity)]
-    fn live_plan(&self, state: &State, library: &Library) -> Result<(Vec<(String, i64, i64, u32)>, HashSet<(String, bool)>)> {
+    fn live_plan(&self, state: &State, library: &Library) -> Result<(Vec<(String, i64, i64, u32)>, HashSet<(String, bool)>, HashMap<String, u32>)> {
         let tl = timeline::of(state)?;
         let hidden = |c: &Clip| tl.video_tracks.iter().any(|t| t.track == c.track && t.hidden);
         let mut reads: Vec<(&str, i64, i64)> = Vec::new();
         let (canvas, view) = (state.canvas, self.live_view);
         let smaller = view.map_or(1.0, |(w, h)| (f64::from(w) * f64::from(h) / (f64::from(canvas.width) * f64::from(canvas.height))).min(1.0));
         let mut needs: Vec<Need> = Vec::new();
+        // By file and not by clip: a frame that two clips show is read once.
+        let mut halved: HashMap<String, u32> = HashMap::new();
         // The clips each of them is for, or their mattes.
         let mut of: Vec<Vec<(String, bool)>> = Vec::new();
         // Which of them ends where: a clip that goes on in the same file there is read by the same decoder.
@@ -106,6 +145,11 @@ impl Workspace {
                 let rate = video.frame_rate.as_f64() * if c.holds() { 0.0 } else { c.speeds()?.1.as_f64().abs() };
                 let load = budget::load(rate, pixels, media.info.bytes as f64 * 8.0 / video.frames.max(1) as f64);
                 let shown = Self::shown_at_most(tl, nth, library, state.canvas)? * smaller;
+                // What is worked out of a clip's own pixels, as along the edge of a cutout, needs them all.
+                // And in the full size only a file larger than that is read smaller: any other plays exactly as it is exported.
+                let whole = self.live_part >= 1.0 && u64::from(video.width) * u64::from(video.height) <= FULL_HD;
+                let small = if whole || clear || c.backwards() || c.mask.as_ref().is_some_and(|m| m.matte.is_some()) { 0 } else { halvings((video.width, video.height), shown) };
+                halved.entry(hash.clone()).and_modify(|n| *n = small.min(*n)).or_insert(small);
                 let copy = crate::small::size(video.width, video.height);
                 // One that goes backwards plays from copies anyway, and a copy has no transparency.
                 let fits_copy = (!clear && !c.backwards()).then_some(shown <= f64::from(copy.0) * f64::from(copy.1));
@@ -144,7 +188,13 @@ impl Workspace {
             reads.push((f.video.media.as_str(), 0, f.media.index.pts.len() as i64 - 1));
         }
         // Without a preview that is watched there is no limit to keep to.
-        let copied = if self.warm.live { allot::copied(&needs, self.warm.most, budget::cores()) } else { vec![false; needs.len()] };
+        let mut copied = if self.warm.live { allot::copied(&needs, self.warm.most, budget::cores()) } else { vec![false; needs.len()] };
+        // In a picture so small that a copy loses nothing in it, one that is there spares all the decoding.
+        if self.live_part < 1.0 {
+            for ((copied, need), (media, first, last)) in copied.iter_mut().zip(&needs).zip(&reads) {
+                *copied |= need.fits_copy == Some(true) && self.small.whole(media, *first, *last);
+            }
+        }
         let mut copy = copied.iter();
         needs.retain(|_| !copy.next().expect("one for each"));
         let mut threads = allot::threads(&needs, self.warm.most).into_iter();
@@ -155,7 +205,7 @@ impl Workspace {
                 false => plan.push((media.to_string(), first, last, threads.next().expect("one for each"))),
             }
         }
-        Ok((plan, small))
+        Ok((plan, small, if self.warm.live { halved } else { HashMap::new() }))
     }
 
     /// These play from small copies from now on: what is copied first goes by that.
@@ -165,7 +215,8 @@ impl Workspace {
         }
     }
 
-    /// The pixels of the canvas a clip takes when it is largest: at its ends and at the keys of its size.
+    /// The pixels of the canvas a clip takes when it is largest: at its ends, at the keys of its size and, where
+    /// groups may move it, at places between.
     fn shown_at_most(tl: &Timeline, clip: usize, library: &Library, canvas: Canvas) -> Result<f64> {
         let c = &tl.clips[clip];
         let first = timeline::frame_at_or_after(tl, c.start)?;
@@ -173,7 +224,8 @@ impl Workspace {
         let mut most = 0.0f64;
         let keys = c.keyframes.iter().filter(|l| l.property == Animated::Scale).flat_map(|l| &l.keys);
         let keys = keys.map(|key| timeline::frame_at_or_after(tl, c.start.plus(key.at)?)).collect::<Result<Vec<_>>>()?;
-        for k in [first, last].into_iter().chain(keys.into_iter().filter(|k| (first..=last).contains(k))) {
+        let between = (1..BETWEEN).filter(|_| !tl.around.is_empty()).map(|n| first + (last - first) * n / BETWEEN);
+        for k in [first, last].into_iter().chain(between).chain(keys.into_iter().filter(|k| (first..=last).contains(k))) {
             let placed = timeline::placed_at_frame(tl, clip, library, canvas, k)?;
             most = most.max(placed.width * placed.height * placed.transform.scale.powi(2));
         }
@@ -245,7 +297,8 @@ impl Workspace {
             let some = timeline::of(&state)?.clips.iter().any(|c| c.still);
             self.warm.most = decoders - if some { pictures as u64 } else { 0 };
         }
-        let (plan, small) = self.live_plan(&state, &library)?;
+        let (plan, small, halved) = self.live_plan(&state, &library)?;
+        self.halved = halved;
         self.warm.plan = plan;
         self.plays_small(small);
         // Paused, those that play from copies are read too, and there are many.
@@ -255,18 +308,23 @@ impl Workspace {
     }
 
     /// One frame as RGBA, `view` pixels large: what [`Workspace::render_frame_pixels`] draws, made smaller on the card.
+    /// While the film plays, footage is read no larger than it is shown, and with a part of the viewer's size asked for
+    /// ([`Workspace::live_view`]) the whole frame is drawn at that size.
     pub fn live_frame(&mut self, film: &Film, frame: i64, view: (u32, u32)) -> Result<Arc<Vec<u8>>> {
         if !(0..film.frames).contains(&frame) {
             return Err(Error::new(Code::InvalidRequest, format!("frame {frame} is outside the timeline, which has frames 0 .. {}", film.frames)));
         }
         let mut out = None;
         let soft = self.soft.is_some();
+        self.passing |= self.warm.playing;
         self.view = Some(view);
+        // Seen for a moment: with as few looks at a 3D scene as a draft has.
+        self.coarse = (self.passing && self.live_part < 1.0).then_some(Coarse::Draft(1.0));
         let done = self.frames(&film.conn, &film.state, &film.library, frame, frame + 1, false, |_, pixels| {
             out = Some(pixels.clone());
             Ok(())
         });
-        self.view = None;
+        (self.view, self.coarse, self.passing) = (None, None, false);
         // Painted masks take their room from the small copies.
         if self.warm.live {
             self.small.limit(self.live_shares.2 - self.painted.bytes());
@@ -281,8 +339,8 @@ impl Workspace {
     /// with the source frame it shows first there, and the frame of the film that
     /// does: the soonest first. Without `all`, only those a decoder reads on through, which
     /// is none that goes backwards, and none that plays from small copies. Paused, one of those
-    /// keeps the decoder it has in the picture: it is stepped through.
-    fn live_shown(&mut self, film: &Film, first: i64, end: i64, all: bool) -> Result<Vec<(Source, i64, i64)>> {
+    /// keeps the decoder it has in the picture: it is stepped through. `read`: at what size.
+    fn live_shown(&mut self, film: &Film, first: i64, end: i64, all: bool, read: ReadAs) -> Result<Vec<(Source, i64, i64)>> {
         let tl = timeline::of(&film.state)?;
         let (mut seen, mut folders, mut shown) = (HashSet::new(), HashMap::new(), Vec::new());
         if first >= end {
@@ -306,7 +364,8 @@ impl Workspace {
                 }
                 let Ok(file) = self.locate_in(&media.info, &mut folders) else { continue };
                 let clear = clear_of(c, video).filter(|_| own);
-                shown.push((Source { media: hash.clone(), file, width: video.width, height: video.height, clear }, frame, at));
+                let of = Source { media: hash.clone(), file, width: video.width, height: video.height, clear, halved: 0 };
+                shown.push((if own { self.at_size(&of, frame, read) } else { of }, frame, at));
             }
         }
         // Those on 3D scenes have no small copies, which is what `all` asks for.
@@ -377,8 +436,9 @@ impl Workspace {
     pub fn live_arrive(&mut self, film: &Film, frame: i64) -> Result<()> {
         self.warm.arriving = self.warm.playing;
         if self.warm.len().0 > 0 && (0..film.frames).contains(&frame) {
-            let now = self.live_shown(film, frame, (frame + 1).min(film.frames), false)?;
-            let soon = self.live_shown(film, frame + 1, Self::live_until(film, frame)?, false)?;
+            let read = if self.warm.playing { ReadAs::There } else { ReadAs::Whole };
+            let now = self.live_shown(film, frame, (frame + 1).min(film.frames), false, read)?;
+            let soon = self.live_shown(film, frame + 1, Self::live_until(film, frame)?, false, ReadAs::Small)?;
             let now = self.live_wants(&now, frame);
             let soon = self.live_wants(&soon, frame + 1);
             self.warm.only(&now, &soon);
@@ -397,7 +457,7 @@ impl Workspace {
     /// no room for all that are missing, when reading on is quicker, and as long as
     /// [`Workspace::live_asks`] whether it is.
     pub fn live_leap(&mut self, film: &Film, frame: i64) -> Result<bool> {
-        let shown = self.live_shown(film, frame, frame + 1, false)?;
+        let shown = self.live_shown(film, frame, frame + 1, false, ReadAs::Small)?;
         let mut missing: Vec<(&Source, i64)> = Vec::new();
         for (of, source, _) in &shown {
             // The same frame twice is read once.
@@ -448,6 +508,22 @@ impl Workspace {
         Ok(true)
     }
 
+    /// The preview was just asked for at another size: decoders that give the clips in the picture at the one
+    /// before go on until some of the new size, opened for `place`, are there. False when all are right. Also where there
+    /// is no room for both, as with a file of 4K: those of before are let go of then, and the next frame opens its own.
+    pub fn live_resize(&mut self, film: &Film, frame: i64, place: i64) -> Result<bool> {
+        let shown = self.live_shown(film, frame, frame + 1, false, ReadAs::Small)?;
+        let other: Vec<(&Source, i64)> = shown.iter().filter(|(of, source, _)| self.warm.size_there(of, *source).is_some_and(|n| n != of.halved)).map(|(of, source, _)| (of, *source)).collect();
+        if other.is_empty() || place >= film.frames {
+            return Ok(false);
+        }
+        if !self.warm.room_for(&other) {
+            other.iter().for_each(|(of, _)| self.warm.drop_other_sizes(of));
+            return Ok(false);
+        }
+        self.live_leap(film, place)
+    }
+
     /// Whether the key frame that a leap goes by is being asked for.
     pub fn live_asks(&self) -> bool {
         !self.asked_keys.is_empty()
@@ -479,7 +555,7 @@ impl Workspace {
 
     /// The most frames a decoder has yet to read for `frame`. None: one has to be opened for it.
     pub fn live_away(&mut self, film: &Film, frame: i64) -> Option<i64> {
-        let shown = self.live_shown(film, frame, frame + 1, false).ok()?;
+        let shown = self.live_shown(film, frame, frame + 1, false, ReadAs::There).ok()?;
         let wants: Vec<Want> = shown.iter().map(|(of, source, _)| Want { of, frame: *source, within: PLAY_REACH }).collect();
         self.warm.furthest(&wants)
     }
@@ -497,7 +573,7 @@ impl Workspace {
 
     /// Let go of the decoders [`Workspace::live_leap`] opened for `frame` that have no picture yet: those behind go on.
     pub fn live_stay(&mut self, film: &Film, frame: i64) {
-        if let Ok(shown) = self.live_shown(film, frame, frame + 1, false) {
+        if let Ok(shown) = self.live_shown(film, frame, frame + 1, false, ReadAs::Small) {
             let wants: Vec<Want> = shown.iter().map(|(of, source, _)| Want { of, frame: *source, within: READY }).collect();
             self.warm.unstarted(&wants);
         }
@@ -505,7 +581,7 @@ impl Workspace {
 
     /// Whether the decoders [`Workspace::live_leap`] opened for `frame` have their first picture ready.
     pub fn live_there(&mut self, film: &Film, frame: i64) -> bool {
-        let Ok(shown) = self.live_shown(film, frame, frame + 1, false) else { return true };
+        let Ok(shown) = self.live_shown(film, frame, frame + 1, false, ReadAs::Small) else { return true };
         let wants: Vec<Want> = shown.iter().map(|(of, source, _)| Want { of, frame: *source, within: READY }).collect();
         self.warm.there(&wants)
     }
@@ -513,7 +589,7 @@ impl Workspace {
     /// Whether no decoder that `frame` is read from has yet to give its first picture. One that is not
     /// open counts as ready: nothing comes of waiting for it.
     pub fn live_ready(&mut self, film: &Film, frame: i64) -> bool {
-        let Ok(shown) = self.live_shown(film, frame, frame + 1, false) else { return true };
+        let Ok(shown) = self.live_shown(film, frame, frame + 1, false, ReadAs::There) else { return true };
         // As far on as the frame itself looks for one, not only right where it was opened.
         self.warm.there(&self.live_wants(&shown, frame))
     }
@@ -522,7 +598,9 @@ impl Workspace {
     /// playing on does not wait for them. Stops when `stop` says so. A clip
     /// that cannot be opened is left for the frame that needs it to report.
     pub fn live_ahead(&mut self, film: &Film, frame: i64, stop: impl Fn() -> bool) -> Result<()> {
-        let soon = self.live_shown(film, frame + 1, Self::live_until(film, frame)?, false)?;
+        // Paused, what playing on from here will read; as it plays, what it reads now goes on.
+        let read = if self.warm.playing { ReadAs::There } else { ReadAs::Small };
+        let soon = self.live_shown(film, frame + 1, Self::live_until(film, frame)?, false, read)?;
         let wants = self.live_wants(&soon, frame + 1);
         self.warm.only(&[], &wants);
         let have = self.warm.have(&wants);
@@ -603,7 +681,7 @@ impl Workspace {
         for (_, (hash, first)) in next {
             let Some(media) = film.library.get(&hash) else { continue };
             let (Some(video), Ok(file)) = (media.info.video.as_ref(), self.locate_in(&media.info, &mut folders)) else { continue };
-            let of = Source { media: hash, file, width: video.width, height: video.height, clear: None };
+            let of = Source { media: hash, file, width: video.width, height: video.height, clear: None, halved: 0 };
             let last = (first + PIECE).min(media.index.pts.len() as i64) - 1;
             if last < first || self.ask_matrices(&film.library, [&of].into_iter()).is_err() {
                 continue;
@@ -696,7 +774,8 @@ impl Workspace {
 
     /// [`Workspace::live_frame`] at once, from small copies: the same frame with
     /// softer footage. None when a copy is missing, and when the sharp one is as
-    /// quick: its footage is in memory, or a decoder has it next.
+    /// quick: its footage is in memory, or a decoder has it next. With a part of the viewer's size asked for it is
+    /// drawn at that, which is quicker, and from the decoders of a film that was just playing where they have it next.
     pub fn live_soft(&mut self, film: &Film, frame: i64, view: (u32, u32)) -> Result<Option<Arc<Vec<u8>>>> {
         if !(0..film.frames).contains(&frame) {
             return Ok(None);
@@ -705,19 +784,32 @@ impl Workspace {
         if !self.live_films(film, frame, frame + 1)?.iter().all(|(of, source, _)| self.warm.ready(of, *source) || self.sources.get(&of.name(), *source).is_some()) {
             return Ok(None);
         }
-        let shown = self.live_shown(film, frame, frame + 1, true)?;
-        if shown.iter().all(|(of, source, _)| self.warm.ready(of, *source) || self.sources.get(&of.name(), *source).is_some()) {
+        let quick = |ws: &Workspace, shown: &[(Source, i64, i64)]| shown.iter().all(|(of, source, _)| ws.warm.ready(of, *source) || ws.sources.has(&of.name(), *source));
+        let whole = self.live_shown(film, frame, frame + 1, true, ReadAs::Whole)?;
+        if self.live_part >= 1.0 && quick(self, &whole) {
             return Ok(None);
+        }
+        let shown = self.live_shown(film, frame, frame + 1, true, ReadAs::There)?;
+        if quick(self, &shown) {
+            self.passing = true;
+            return self.live_frame(film, frame, view).map(Some);
         }
         let mut soft = HashMap::new();
         for (of, source, _) in shown {
-            let Some(picture) = self.small.get(&of.name(), source) else { return Ok(None) };
+            let Some(picture) = self.small.get(&of.copies(), source) else { return Ok(None) };
             soft.insert((of.name(), source), Arc::new(picture));
         }
         self.soft = Some(soft);
+        self.passing = true;
         let drawn = self.live_frame(film, frame, view);
         self.soft = None;
         drawn.map(Some)
+    }
+
+    /// How often each side of a file is halved as it is read while the film plays, by its hash. For tests.
+    #[doc(hidden)]
+    pub fn live_halved(&self) -> &HashMap<String, u32> {
+        &self.halved
     }
 
     /// Small copies made, and the bytes they take. For tests.
@@ -765,5 +857,27 @@ impl Workspace {
     #[doc(hidden)]
     pub fn live_held(&self) -> (usize, usize) {
         (self.warm.len().0, self.sources.held().0)
+    }
+}
+
+/// How often each side of a picture can be halved as it is read and still have all the pixels it is shown with, or
+/// nearly: sizes on the screen are rounded.
+fn halvings((width, height): (u32, u32), shown: f64) -> u32 {
+    let enough = |n: &u32| f64::from(width) * f64::from(height) / f64::from(1u32 << (2 * n)) >= 0.96 * shown && (width.min(height) >> n) >= 16;
+    (1..=MOST_HALVED).take_while(enough).last().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn footage_is_read_no_smaller_than_it_is_shown() {
+        let (hd, uhd) = ((1920, 1080), (3840, 2160));
+        let shown = |w: u32, h: u32| f64::from(w * h);
+        assert_eq!([halvings(hd, shown(1920, 1080)), halvings(hd, shown(1600, 900)), halvings(hd, shown(800, 450)), halvings(hd, shown(400, 226))], [0, 0, 1, 2]);
+        assert_eq!([halvings(uhd, shown(1920, 1080)), halvings(uhd, shown(960, 540)), halvings(uhd, shown(480, 270)), halvings(uhd, shown(100, 60))], [1, 2, 3, 3]);
+        // Enlarged on the canvas it needs more than it has; and a tiny one stays as it is.
+        assert_eq!([halvings(hd, 9.0e6), halvings((40, 24), 1.0)], [0, 0]);
     }
 }

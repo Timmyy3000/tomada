@@ -24,6 +24,7 @@ pub const LOOKS: usize = 32;
 const DRAFT_LOOKS: usize = 8;
 
 /// One shape at one moment.
+#[derive(Clone)]
 pub struct Thing {
     pub shape: Arc<Shape>,
     pub place: M4,
@@ -41,6 +42,7 @@ pub struct Thing {
 }
 
 /// The scene at one moment.
+#[derive(Clone)]
 pub struct Moment {
     pub eye: V3,
     pub at: V3,
@@ -55,6 +57,7 @@ pub struct Moment {
 }
 
 /// All that decides one picture of a scene.
+#[derive(Clone)]
 pub struct Frame {
     /// One, or one for each look while the shutter is open.
     pub moments: Vec<Moment>,

@@ -6,6 +6,7 @@
 import { note } from "../adapter/host/note";
 import { layout, SharedFrames, StreamFrames, type LiveFrame, type LiveSource } from "./frames";
 import { mirror } from "./mirror";
+import { Pace, PART, type Drawn, type Quality } from "./quality";
 import { LiveView } from "./view";
 
 /** The live engine's process. */
@@ -97,6 +98,11 @@ export class LiveEngine {
   wake: () => void = () => {};
   /** The project whose picture `shown` is. */
   private of: string | null = null;
+  private quality: Quality = "full";
+  /** What Auto goes by: how the film keeps up while it plays. */
+  private pace = new Pace();
+  /** The frame the clock was at when that was last looked at. */
+  private paced: number | null = null;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -145,6 +151,20 @@ export class LiveEngine {
     return a.frame !== w.frame || !this.shown || this.shown.request !== a.id || this.shown.part !== 1;
   }
 
+  /** What a picture is drawn at that is seen for a moment: as the film plays, or under a hand that scrubs. */
+  get draws(): Drawn {
+    return this.quality === "auto" ? this.pace.quality : this.quality;
+  }
+
+  /** From the next picture on. The one on screen stays until that is there, and the sound goes on. */
+  prefer(quality: Quality) {
+    if (quality === this.quality) return;
+    this.quality = quality;
+    this.pace = new Pace();
+    this.go();
+    this.changed();
+  }
+
   /** Show this place, or nothing (null): something the engine doesn't have, or a viewer nobody sees. */
   show(place: LivePlace | null) {
     if (this.closed) return;
@@ -159,6 +179,8 @@ export class LiveEngine {
     }
     // An edit, or another project, may well draw what the last one could not.
     if (was?.revision !== place.revision || was.project !== place.project) this.failures = 0;
+    // What was too much for the last film need not be for this one.
+    if (was && was.project !== place.project) this.pace = new Pace();
     if (this.of !== null && this.of !== place.project) this.drop();
     this.go();
     this.changed();
@@ -216,9 +238,24 @@ export class LiveEngine {
       this.asked.failed = "now";
       this.fail(this.asked.why);
     }
+    this.keepPace(frame, !!f);
     this.watch(frame);
     // What a scrub left waiting.
     if (!w.playing) this.go();
+  }
+
+  /** Auto: whether the clock's frames come in time. By those it has shown them for, as a screen may be slower than the film. */
+  private keepPace(frame: number, picture: boolean) {
+    if (this.quality !== "auto" || !this.asked?.play || this.asked.failed || !this.shown || this.shown.request !== this.asked.id) return void (this.paced = null);
+    // The first picture of a request: it begins here.
+    if (this.paced === null) this.pace.begins(this.now());
+    else if (frame !== this.paced && this.pace.saw(this.now(), picture)) {
+      note(`live preview: drawn at ${this.pace.quality}`);
+      this.wanted = { ...this.wanted!, frame };
+      this.go();
+      this.changed();
+    }
+    this.paced = frame;
   }
 
   /** Step aside for a picture that is overdue: a first one, or while playing the next the clock has reached. */
@@ -271,7 +308,8 @@ export class LiveEngine {
     if (this.opened?.key !== film) return void this.open(film, w.project, most);
     // Without a canvas to draw on nothing is asked for: its return asks.
     if (!this.opened.ready || !this.source || !this.view?.works) return;
-    const key = `${w.revision} ${asked.width}x${asked.height}`;
+    const quality = PART[this.draws];
+    const key = `${w.revision} ${asked.width}x${asked.height} ${quality}`;
     const last = this.asked;
     if (last && last.key === key && last.play === w.playing) {
       if (w.playing ? w.frame >= last.frame && w.frame <= last.frame + w.fps : w.frame === last.frame) return;
@@ -281,7 +319,7 @@ export class LiveEngine {
     this.asked = { id, key, play: w.playing, frame: w.frame, since: this.now(), answered: false };
     this.source.ask(id, w.frame);
     this.wake();
-    this.send({ do: w.playing ? "play" : "show", id, frame: w.frame, revision: w.revision, ...asked });
+    this.send({ do: w.playing ? "play" : "show", id, frame: w.frame, revision: w.revision, ...asked, ...(quality < 1 && { quality }) });
   }
 
   private async begin() {
