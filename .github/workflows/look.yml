@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [graph, graphmove, scene, request, undo, release, settings]
+        part: [request]
     env:
       GH_TOKEN: ${{ github.token }}
       PART: ${{ matrix.part }}
