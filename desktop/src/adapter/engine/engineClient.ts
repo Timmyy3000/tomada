@@ -1038,7 +1038,10 @@ export class EngineClient implements TomadaClient {
     return this.stepsAt(p);
   }
 
-  /** The whole history from the engine. What the edits did is only passed on: it can be megabytes. */
+  /**
+   * The whole history from the engine. What the edits did is only passed on: it can be megabytes. Every version's steps, so
+   * no `branch`: that would give pages of one line, without the operations. Which are in this version its parents say.
+   */
   private async learn(p: Open, mcp: McpClient = this.mcp): Promise<Map<number, EngineOp[]>> {
     const { revisions } = await mcp.callTool<{ revisions: (Row & { ops?: EngineOp[] })[] }>("history_list", { project: p.rel });
     const { rows } = this.visits.get(p.id)!;
@@ -1679,7 +1682,8 @@ export class EngineClient implements TomadaClient {
       this.branchMoved(this.open.get(id)?.rel ?? fileOf(id), params as BranchNotice);
       return;
     } else if (method === "notifications/tomada/watch_ended") {
-      this.endWatch(id);
+      // It is the file that can't be read any more, whichever version was watched.
+      for (const w of [...this.watches.keys()]) if (fileOf(w) === fileOf(id)) this.endWatch(w);
       return;
     } else return;
     w.changed();

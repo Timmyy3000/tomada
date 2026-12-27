@@ -221,3 +221,12 @@ it("leaves the version open that the person looks at when an agent asks for the 
   expect(says).toContain("in its version “Short” (branch short)");
   expect(s().project!.id).toBe(SHORT);
 });
+
+it("opens the version that was asked for last, however fast the choices come", async () => {
+  const { s } = await opened();
+  await s().newVersion("Short");
+  await s().newVersion("Long");
+  await s().openVersion("main");
+  expect(await Promise.all([s().openVersion("short"), s().openVersion("long")])).toEqual([true, true]);
+  expect(s().project!.id).toBe(versionId(FILM, "long"));
+});

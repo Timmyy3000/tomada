@@ -1433,7 +1433,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           get().notify(unsaved);
           return false;
         }
-        return here(false, async () => {
+        return serial(async () => {
+          // Another of them opened meanwhile by the person: the one they asked for last. The chat's own only where it was asked for.
+          const now = get().project;
+          if (!now || (auto ? now.id !== from.id : fileOf(now.id) !== fileOf(from.id))) return false;
+          if (now.id === to) return true;
           try {
             await enterProject(await client.openProject(to, { quick: true }));
             void get().lookAgain();

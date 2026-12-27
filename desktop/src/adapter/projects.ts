@@ -214,7 +214,7 @@ class Projects {
   }
 
   private pictureKey(id: Id): string {
-    return keyOf(isElsewhere(id) ? id : joinNative(this.workspace, id));
+    return keyOf(isElsewhere(id) ? fileOf(id) : joinNative(this.workspace, fileOf(id)));
   }
 
   /** Home's picture of a project: `url` is the engine's picture of `frame`, where the playhead stands. */
