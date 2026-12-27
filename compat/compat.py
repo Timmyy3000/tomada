@@ -125,6 +125,14 @@ def asked(e, f):
         raise RuntimeError("the request was not undone as a whole")
 
 
+def from_file(e, f):
+    """Two edits that a script wrote."""
+    json.dump([LABEL, dict(LABEL, id="two", y=250)], open(WORK + "/ops.json", "w"))
+    e.call("edit_apply", f, expected_revision=e.call("project_status", f)["head_revision"], ops_file="ops.json")
+    if len(e.call("project_status", f, detail="full")["state"]["layers"]) != 2:
+        raise RuntimeError("the two edits of the file are not in the film")
+
+
 # name: what is done to a film that has the clip `one`. What is expected of the older Tomada: False, it refuses.
 CASES = {
     "nothing new": (True, lambda e, f: e.edit(f, LABEL)),
@@ -156,6 +164,8 @@ CASES = {
     "a graph": (True, lambda e, f: e.edit(f, {"op": "set_plot", "group": "wave", "y": "sin(x)", "x": [0, "2*pi"], "start": 1, "draw": 3})),
     "a graph with another formula": (True, lambda e, f: (e.edit(f, {"op": "set_plot", "group": "wave", "y": "sin(x)", "start": 1}), e.edit(f, {"op": "set_plot", "group": "wave", "y": "sqrt(x)"}))),
     "a whole request undone": (True, asked),
+    "a layer that ends on a moment": (False, lambda e, f: (e.edit(f, {"op": "set_moment", "id": "boom", "at": 3}), e.edit(f, {k: v for k, v in dict(LABEL, end={"moment": "boom"}).items() if k != "duration"}))),
+    "edits from a file": (True, from_file),
 }
 new, old = Engine(NEW, "new"), Engine(OLD, "old")
 print("NEW contract", new.contract, "- OLD contract", old.contract)
