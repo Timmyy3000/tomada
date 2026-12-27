@@ -217,7 +217,7 @@ impl Workspace {
             cache.release();
         }
         planned.ok()?;
-        let plan = told.plan?;
+        let (plan, [film, small]) = (told.plan?, told.long);
         let cost: fn(&Kind) -> Work = if scale.is_some() { |k| k.draft } else { |k| k.film };
         let kinds = kinds(&plan, cost);
         let due: usize = kinds.iter().map(|k| cost(k).frames).sum();
@@ -236,7 +236,7 @@ impl Workspace {
                 if !tried.is_empty() && begun.elapsed() > PATIENCE {
                     break;
                 }
-                tried.push(ws.tried(conn, state, library, first, &plan, (i, kind), 2, way)?);
+                tried.push(ws.tried(conn, state, library, first, &plan, (i, kind), 2, way, if matches!(way, Coarse::Sample(_)) { &small } else { &film })?);
             }
             if timing::on() {
                 for t in &tried {
@@ -258,7 +258,7 @@ impl Workspace {
         // One place may have an effect at its height. Before it is refused for that, another is looked at.
         let costliest = tried[0].kind;
         if kinds[costliest].run.1 >= 4 * TRIED {
-            let other = self.tried(conn, state, library, first, &plan, (costliest, &kinds[costliest]), 4, way)?;
+            let other = self.tried(conn, state, library, first, &plan, (costliest, &kinds[costliest]), 4, way, if scale.is_some() { &small } else { &film })?;
             tried[0].base = tried[0].base.min(other.base);
             tried[0].look = [tried[0].look, other.look].into_iter().flatten().reduce(f64::min);
         }
@@ -266,24 +266,26 @@ impl Workspace {
     }
 
     /// Three neighbours from its longest run: from the middle with `part` 2, a quarter into it with 4.
+    /// `long`: the files whose colours the card makes in the export, and so here.
     #[allow(clippy::too_many_arguments)]
-    fn tried(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, plan: &[Due], (kind, of): (usize, &Kind), part: usize, way: Coarse) -> Option<Tried> {
+    fn tried(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, plan: &[Due], (kind, of): (usize, &Kind), part: usize, way: Coarse, long: &HashSet<String>) -> Option<Tried> {
         let from = of.run.0 + (of.run.1 - TRIED) / part;
         self.renderer().ok()?.tasted();
         self.coarse = Some(way);
         // Made smaller as a draft is, which takes its time as well.
         let part = |side: u32, s: f64| ((side as f64 * s).round() as u32).max(2);
         self.view = if let Coarse::Sample(s) = way { Some((part(state.canvas.width, s), part(state.canvas.height, s))) } else { None };
+        self.long = Some(long.clone());
         let (begun, at) = (Instant::now(), first + from as i64);
-        let (mut ready, mut long) = (Vec::new(), false);
+        let (mut ready, mut slow) = (Vec::new(), false);
         let drawn = self.frames(conn, state, library, at, at + TRIED as i64, true, |_, _| {
             ready.push(begun.elapsed().as_secs_f64());
             // So slow that what a beginning takes hardly counts.
-            long = ready.len() == 1 && begun.elapsed() > 2 * PATIENCE;
-            if long { Err(Error::new(Code::Cancelled, "one frame is enough to know")) } else { Ok(()) }
+            slow = ready.len() == 1 && begun.elapsed() > 2 * PATIENCE;
+            if slow { Err(Error::new(Code::Cancelled, "one frame is enough to know")) } else { Ok(()) }
         });
-        (self.view, self.coarse) = (None, None);
-        if !long {
+        (self.view, self.coarse, self.long) = (None, None, None);
+        if !slow {
             drawn.ok()?;
         }
         let looks = self.renderer().ok()?.tasted();

@@ -995,7 +995,7 @@ impl Workspace {
             self.show_films(&scene, &library, &mut screens, 0, &[false], true)?;
             // What shows of white behind it is what it lets through.
             let on_black = self.composite(&scene, None, &[], &[Some(0)], Some(frame), &Default::default())?;
-            let on_white = self.composite(&scene, Some(&white), &[], &[Some(0)], Some(frame), &Default::default())?;
+            let on_white = self.composite(&scene, Some((&white).into()), &[], &[Some(0)], Some(frame), &Default::default())?;
             let data = on_black.chunks_exact(3).zip(on_white.chunks_exact(3)).flat_map(|(b, w)| {
                 let through = (0..3).map(|c| w[c].saturating_sub(b[c]) as u32).sum::<u32>() / 3;
                 let a = 255 - through.min(255);
