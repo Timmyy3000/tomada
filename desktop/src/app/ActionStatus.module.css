@@ -1,13 +1,20 @@
-/* Decision 0037: one transient action status, right after History in the top bar. */
+/*
+ * Decision 0037: one transient action status, right after History in the top bar.
+ * Where the bar is short of room, its words give way before the film's names do. A percent, a time and a button never
+ * give way: the slot is at least as wide as they are, or they would lie over what follows (scripts/top-bar.mjs).
+ */
 .slot {
   display: inline-flex;
   align-items: center;
   flex: 0 1 auto;
-  min-width: 0;
+  min-width: min-content;
   max-width: min(520px, 40vw);
   margin-left: var(--space-12);
 }
 .slot:empty { margin: 0; }
+/* Each weight is so much more than the next one's that the next keeps every pixel until this one is gone: the sentence,
+   "Saved" (EditorShell.module.css), the names. */
+.slot:has([data-first]) { flex-shrink: 10000000000; }
 
 .status {
   display: inline-flex;
@@ -35,19 +42,26 @@
   color: var(--color-text);
 }
 
-/* Work in progress (an export) stays on one line and whole; only its stage gives way, cut with an ellipsis (L17).
-   Flex shrink is weighted, so a text that may shrink at all loses a subpixel and its last letters with it. */
-.text[data-working] {
-  display: block;
-  flex: none;
-  white-space: nowrap;
-}
+/* Work in progress (an export) stays on one line: its sentence gives way first, then its stage (L17), and that before
+   the words of another status. */
+.gives[data-first] { flex-shrink: 10000000000; }
 .progress { display: contents; }
-.stage { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); }
+.stage { color: var(--color-text-muted); }
+/*
+ * Words that give way: as wide as they are where there is room, then cut with an ellipsis, and gone before only a letter
+ * or two is left. The grid is what lets the slot be narrower than the words; in the line, what has less than 64 px goes
+ * to a second one, which isn't shown.
+ */
+.gives { display: grid; grid-template-columns: minmax(0, max-content); flex: 0 100000 auto; min-width: 0; }
+.line { display: flex; flex-wrap: wrap; height: 16px; overflow: hidden; }
+.line::before { content: ""; width: 0; height: 16px; }
+.line > * { display: block; flex: 1 1 64px; min-width: 0; max-width: max-content; overflow: hidden; line-height: 16px; white-space: nowrap; text-overflow: ellipsis; }
+.line[data-whole] > * { flex: none; }
 .percent { flex: none; color: var(--color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .action {
   flex: none;
+  white-space: nowrap;
   height: 28px;
   padding: 0 var(--space-8);
   border: 0;
