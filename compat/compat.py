@@ -206,6 +206,17 @@ for n, (opens, make) in enumerate(CASES.values()):
         clean = "newer_format" in why and "newer_format" in wont if not got else not drawn or "effect_not_allowed" in drawn
         ok = bool(got) == opens and clean and same and not written
         bad += not ok
+        if got and opens:
+            # The older one edits what the newer one saved, and the newer one goes on from there.
+            e = Engine(OLD, "read")
+            made, refused = e.ask("edit_apply", f, expected_revision=head, ops=[dict(LABEL, id="by-the-older", y=300, start=0, duration=2)])
+            e.close()
+            e = Engine(NEW, "make")
+            there = json.dumps(e.ask("project_status", f, detail="full")[0] or "")
+            e.close()
+            edited = bool(made) and "by-the-older" in there
+            bad += not edited
+            print("good " if edited else "WRONG", what, "- the older one edits it, and the newer one sees the edit", refused[:200])
         print("good " if ok else "WRONG", what, "- the older one", "opens it" if got else "refuses it", "- the file", "is as it was" if same else "HAS CHANGED", "-", (why or drawn)[:190].replace("\n", " "), look, "| an edit:" if not got else "", wont[:150].replace("\n", " "))
 new.close(), old.close()
 print(bad, "failed")
