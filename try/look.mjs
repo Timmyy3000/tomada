@@ -145,6 +145,68 @@ if (part === "request") {
     const G = await key("Control+Shift+z"); check("and Redo brings it back", G[0] === B[0], String(G));
   });
 }
+if (part === "versions") {
+  const film = async (branch) => { const [x] = await outside(["project_status", { project: P, detail: "full", ...(branch ? { branch } : {}) }]); return { head: x.head_revision, texts: (x.state.layers ?? []).filter((l) => l.text).map((l) => l.text), xs: Object.fromEntries((x.state.layers ?? []).map((l) => [l.id, l.x])), clips: x.state.timeline.clips.length, end: Math.max(...x.state.timeline.clips.map((c) => { const f = (v) => { const [a, b = 1] = String(v).split("/"); return +a / +b; }; return f(c.start) + f(c.duration); })), branches: x.branches }; };
+  const panel = p.locator("aside[aria-label='Right panels']"), button = () => p.getByRole("button", { name: /^Version: / }), status = () => p.locator('[data-testid="action-status"]').first(), says = async () => (await status().count()) ? words(status()) : "";
+  const to = async (name) => { await button().click(); await p.getByRole("menuitemradio", { name }).first().click(); await p.waitForFunction((n) => document.querySelector('button[aria-label^="Version:"]')?.getAttribute("aria-label")?.startsWith("Version: " + n), name.source.replace(/^\^/, "")); await sleep(1800); };
+  const key = async (k) => { await p.evaluate(() => document.activeElement?.blur()); await p.keyboard.press(k); await sleep(2500); };
+  const ask = async (t, end) => { await p.getByRole("tab", { name: "Chat" }).first().click(); await p.getByRole("textbox", { name: "Request" }).click(); await p.keyboard.insertText(t); await sleep(400); await p.keyboard.press("Enter"); if (end) { for (let i = 0; i < 400 && !(await words(panel)).includes(end); i++) await sleep(300); await sleep(2500); } };
+  const gone = async (n) => { await p.getByRole("button", { name: new RegExp(`^${n}, V1`) }).first().click(); await p.keyboard.press("Delete"); await sleep(2500); };
+  const V = "red-title", S = JSON.stringify;
+  await step("the chat makes one", async () => {
+    check("one version to begin with", (await button().getAttribute("aria-label")) === "Version: Main version");
+    await p.keyboard.press("Control+Comma"); await sleep(1200); await p.getByRole("dialog").getByRole("button", { name: "Chat", exact: true }).click(); await sleep(3500); await btn("Connect Claude Code").click(); await sleep(4000); await p.keyboard.press("Escape"); await sleep(5000);
+    await ask("Make a new version with a red title.", "The new version is there."); await shot("chat-made"); console.log("PAGE status", await says());
+    check("it opened by itself", (await button().getAttribute("aria-label")).startsWith("Version: Red title"), await button().getAttribute("aria-label")); check("the chat goes on in it", /The new version is there/.test(await words(panel)));
+    const [a, b] = [await film(), await film(V)]; check("the title is in it and not in main", S(a.texts) === "[]" && S(b.texts) === '["Red"]', S([a.texts, b.texts])); check("and on the timeline", (await p.locator('[data-layer-bar][data-name="Red"]').count()) === 1); await drawn("the new version"); await shot("picture");
+    await button().click(); await sleep(500); await shot("menu"); console.log("PAGE menu", await words(p.getByRole("menu", { name: "Versions" }))); await p.keyboard.press("Escape");
+  });
+  await step("an edit in each", async () => {
+    const was = await film(); await gone("Sunset.mp4"); const b = await film(V); check("Sunset is gone here alone", b.clips < was.clips && (await film()).clips === was.clips, S([was.clips, b.clips]));
+    await to(/^Main version/); check("main has it still", (await p.getByRole("button", { name: /^Sunset\.mp4, V1/ }).count()) === 1); await gone("Beach.mp4"); const m = await film(); check("Beach is gone in main alone", m.clips < was.clips && (await film(V)).clips === b.clips);
+    await key("Control+z"); check("Undo in main brings back Beach, not Sunset", (await film()).clips === was.clips && (await film(V)).clips === b.clips); await key("Control+z"); check("and goes no further than the opening", (await film()).clips === was.clips); console.log("PAGE status", await says());
+    await to(/^Red title/); await key("Control+z"); check("Undo there brings back Sunset", (await film(V)).clips === was.clips); await key("Control+Shift+z"); check("Redo takes it out again", (await film(V)).clips === b.clips); check("main is as it was", (await film()).clips === was.clips);
+    await key("Control+h"); const tree = p.getByRole("tree", { name: "Steps, the newest first" }); await tree.waitFor(); await sleep(1500); const said = await words(tree); console.log("PAGE history", said.slice(0, 400)); check("History has this version's steps alone", /Sunset/.test(said) && !/Beach/.test(said)); await key("Control+h");
+  });
+  await step("a value not saved yet", async () => {
+    await p.locator('[data-layer-bar][data-name="Red"]').first().click(); await p.getByRole("tab", { name: "Properties" }).first().click(); await sleep(1000); const x = panel.getByRole("textbox", { name: "Position X in pixels", exact: true }); await x.click(); await x.fill("700");
+    await to(/^Main version/); const b = await film(V); check("it is saved in the version it was typed in", b.xs.red === 700, S(b.xs)); check("and main has nothing of it", S((await film()).texts) === "[]"); await to(/^Red title/);
+  });
+  await step("the small window", async () => {
+    await p.getByRole("button", { name: /small window|floating/i }).first().click(); await sleep(3500); const small = b.contexts()[0].pages().find((x) => /preview\.html/.test(x.url())); check("the small window is there", !!small);
+    const take = async (n) => { fs.writeFileSync(`C:/out/versions-small-${n}.png`, await small.screenshot()); }; await drawn("the version"); await take("version"); await to(/^Main version/); await drawn("main"); await sleep(1500); await take("main"); check("and still there after the switch", !small.isClosed()); await to(/^Red title/); await p.getByRole("button", { name: /small window|floating/i }).first().click(); await sleep(1500);
+  });
+  await step("switching during an export", async () => {
+    const V0 = await film(V); await btn("Export").first().click(); await sleep(1500); await shot("export"); const d = p.getByRole("dialog").last(); console.log("PAGE export", (await words(d)).slice(0, 200)); const name = await d.getByRole("textbox").first().inputValue(); check("it is named after the version", /Red title/.test(name), name);
+    await d.getByRole("button", { name: /^Export/ }).last().click(); await sleep(2500); await p.keyboard.press("Escape"); await sleep(600); await to(/^Main version/); await shot("export-elsewhere"); console.log("PAGE status", await says());
+    const dir = `${T}\\exports`; let f; for (let i = 0; i < 600 && !(f = fs.existsSync(dir) && fs.readdirSync(dir).find((x) => /Red title.*\.mp4$/.test(x))); i++) await sleep(1000); check("the file is there", !!f, String(f)); await sleep(2500); console.log("PAGE status", await says()); await shot("exported");
+    const probe = await new Promise((ok) => { const e = spawn(`${APP}\\ffprobe.exe`, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", `${dir}\\${f}`]); let o = ""; e.stdout.on("data", (x) => (o += x)); e.on("close", () => ok(+o)); }); check("it is the version it was begun in", Math.abs(probe - V0.end) < 0.2, `${probe} s of ${V0.end}`); check("main is on screen", (await button().getAttribute("aria-label")).startsWith("Version: Main version"));
+  });
+  await step("switching while the chat works", async () => {
+    await to(/^Red title/); await ask("Add three more titles."); for (let i = 0; i < 200 && !(await film(V)).texts.includes("One"); i++) await sleep(500);
+    const m = await film(); await to(/^Main version/); await p.getByRole("tab", { name: "Chat" }).first().click(); for (let i = 0; i < 200 && !(await film(V)).texts.includes("Two"); i++) await sleep(500); await sleep(800); await shot("chat-elsewhere"); console.log("PAGE status", await says());
+    for (let i = 0; i < 400 && !(await words(panel)).includes("All three are in."); i++) await sleep(300); await sleep(1500); const [a, b] = [await film(), await film(V)]; check("all of it went where it was asked for", ["Red", "One", "Two", "Three"].every((w) => b.texts.includes(w)), S(b.texts)); check("and nothing into main", a.head === m.head && S(a.texts) === "[]"); check("the chat is the same", /All three are in/.test(await words(panel)));
+    await button().click(); await sleep(400); await shot("menu-changed"); console.log("PAGE menu", await words(p.getByRole("menu", { name: "Versions" }))); await p.keyboard.press("Escape"); await to(/^Red title/); check("they show once it is opened", (await p.locator('[data-layer-bar][data-name="Three"]').count()) === 1);
+  });
+  await step("an agent outside in main", async () => {
+    const m = await film(); await outside(["edit_apply", { project: P, expected_revision: m.head, label: "Outside", ops: [{ op: "add_text", id: "out", text: "Outside", font: "DM Sans 700", size_px: 90, x: 640, y: 360, start: 1, duration: 2 }] }]); await sleep(2000); console.log("PAGE status", await says()); await shot("outside"); check("it is said, and not shown here", /is changing the main version/.test(await says()) && (await p.locator('[data-layer-bar][data-name="Outside"]').count()) === 0);
+    await p.getByRole("button", { name: "Open it" }).click(); await sleep(2500); check("Open it opens main", (await button().getAttribute("aria-label")).startsWith("Version: Main version") && (await p.locator('[data-layer-bar][data-name="Outside"]').count()) === 1);
+  });
+  await step("made and named by hand", async () => {
+    await button().click(); await p.getByRole("menuitem", { name: "New version from this one" }).click(); await sleep(400); await p.getByRole("textbox", { name: "Name of the new version" }).fill("Für später"); await p.keyboard.press("Enter"); await sleep(3000); check("it is made and open", (await button().getAttribute("aria-label")).startsWith("Version: Für später"));
+    await button().click(); await p.getByRole("menuitem", { name: "Rename Für später" }).click({ force: true }); await sleep(400); await p.getByRole("textbox", { name: "Name of the version" }).fill("Kürzer"); await p.keyboard.press("Enter"); await sleep(1500); await shot("renamed"); await p.keyboard.press("Escape"); check("and has its new name", (await film()).branches.some((x) => x.title === "Kürzer"), S((await film()).branches.map((x) => [x.name, x.title])));
+  });
+  await step("used as main", async () => {
+    await to(/^Red title/); const [m, b] = [await film(), await film(V)]; await button().click(); await p.getByRole("menuitem", { name: "Use as the main version" }).click(); await sleep(600); await shot("use-main"); await p.getByRole("alertdialog").getByRole("button", { name: "Use as the main version" }).click(); await sleep(4000); await shot("used"); console.log("PAGE status", await says());
+    const now = await film(); check("main is like it", S(now.texts) === S(b.texts) && now.clips === b.clips); check("the other one stays", S((await film(V)).texts) === S(b.texts)); check("main is open", (await button().getAttribute("aria-label")).startsWith("Version: Main version"));
+    await key("Control+h"); await sleep(1500); console.log("PAGE history", (await words(p.getByRole("tree", { name: "Steps, the newest first" }))).slice(0, 300)); await key("Control+h"); await key("Control+z"); const back = await film(); check("one Undo brings the old main back", S(back.texts) === S(m.texts) && back.clips === m.clips, S(back.texts));
+  });
+  await step("left and opened again", async () => {
+    const again = async () => { await p.getByRole("button", { name: /^Back to projects/ }).first().click(); await sleep(2500); await p.getByText("By the sea").first().click(); const c = p.getByRole("button", { name: "Continue", exact: true }); if (await c.count()) await c.click().catch(() => {}); await button().waitFor(); await sleep(2500); };
+    await to(/^Red title/); await again(); check("it opens where it was left", (await button().getAttribute("aria-label")).startsWith("Version: Red title"));
+    await p.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith("tomada.version.")) localStorage.setItem(k, "nowhere"); }); const home = p.getByRole("button", { name: /^Back to projects/ }).first(); await home.click(); await sleep(1500); await p.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith("tomada.version.")) localStorage.setItem(k, "nowhere"); }); await p.getByText("By the sea").first().click(); await button().waitFor(); await sleep(1500); await shot("gone"); console.log("PAGE status", await says()); check("one that is gone gives way to main, and it is said", (await button().getAttribute("aria-label")).startsWith("Version: Main version") && /didn’t open/.test(await says()));
+  });
+}
 if (part === "undo") {
   const hash = async () => { const [s] = await outside(["project_status", { project: P }]); return `${s.state_hash.slice(0, 12)}`; }, rev = async () => (await outside(["project_status", { project: P }]))[0].head_revision;
   const panel = p.locator("aside[aria-label='Right panels']"), undo = async (k = "Control+z") => { await p.evaluate(() => document.activeElement?.blur()); await p.keyboard.press(k); await sleep(2500); return hash(); };

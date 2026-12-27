@@ -1,18 +1,18 @@
-name: 0.9.3, tried
+name: Versions, tried
 on:
   push:
-    branches: [ci/look-093]
+    branches: [ci/look-versions]
 permissions:
   contents: read
   actions: read
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        part: [ends, graphmove, request, undo, scene, release]
+        part: [versions]
     env:
       GH_TOKEN: ${{ github.token }}
       PART: ${{ matrix.part }}
@@ -30,10 +30,9 @@ jobs:
           New-Item -ItemType Directory -Force C:\in | Out-Null; Push-Location C:\in
           npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1 | Out-Null
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f | Out-Null
-          gh release download v0.9.3 -R ${{ github.repository }} -p '*setup.exe' -D C:\in
+          gh run download RUN -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
           $f = Get-ChildItem C:\in -Recurse -Filter *setup.exe | Select-Object -First 1
           $h = (Get-FileHash $f.FullName).Hash.ToLower(); "installer $($f.Name) $h"
-          if ($h -ne 'a07392af3427bd765998d50dec61a52898bf59a749187f6f4533d1790ad79be5') { throw 'another installer' }
           # Nothing of a trial may be counted.
           Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n0.0.0.0 usage.tomada.video`n:: usage.tomada.video"; ipconfig /flushdns | Out-Null
           if ((Resolve-DnsName usage.tomada.video -ea 0 | ? { $_.IPAddress -and $_.IPAddress -notin '0.0.0.0', '::' })) { throw 'usage.tomada.video can still be reached' }
@@ -44,7 +43,7 @@ jobs:
           (New-Object -ComObject Shell.Application).MinimizeAll(); Set-DisplayResolution -Width 1920 -Height 1080 -Force; Start-Sleep 2
           $T = "$env:USERPROFILE\Documents\Tomada"; New-Item -ItemType Directory -Force "$T\media" | Out-Null
           Copy-Item try\film\*.mp*, try\film\*.wav "$T\media"; Copy-Item try\film\*.otf $T; Copy-Item 'try\film\By the sea.toma' $T
-          if ($env:PART -in 'shot', 'undo', 'request') {
+          if ($env:PART -in 'shot', 'undo', 'request', 'versions') {
             irm https://claude.ai/install.ps1 | iex
             New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude" | Out-Null
             [IO.File]::WriteAllText("$env:USERPROFILE\.claude\settings.json", '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8766","ANTHROPIC_API_KEY":"sk-ant-made-up","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}}')
