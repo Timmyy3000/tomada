@@ -101,7 +101,7 @@ echo "== 6. the first start of the new one"
 gate press Done; sleep 4; keys 'key code 53'; pkill CoreServicesUIAgent; sleep 1
 check "macOS doesn't start it before it is allowed again" "! pgrep -f tomada-desktop"
 # A machine can't type the password that Open Anyway asks for. So the mark is set as it is after a yes.
-xattr -r -w com.apple.quarantine "$(mark 00c3)" "$app"
+xattr -r -w com.apple.quarantine "$(mark 01c3)" "$app"   # Finder left 0183: a person put it here, so it runs from here
 begin "$app"; shot new-allowed; gate dump 2> /dev/null | head -5
 if ! pgrep -f tomada-desktop > /dev/null; then echo "NOTE the mark of a yes isn't enough here, so it is taken off"; pkill CoreServicesUIAgent; xattr -dr com.apple.quarantine "$app"; begin "$app"; shot new-unmarked; fi
 check "it opens" "pgrep -f tomada-desktop"
@@ -110,8 +110,9 @@ check "it isn't a first start: no question what to do first" "! grep -q 'What wo
 check "the notice about counts isn't said again" "! grep -q 'counts how it' '$shots/ax-new-home.txt'"
 check "the film is among the recent ones" "grep -q 'First film' '$shots/ax-new-home.txt'"
 quit; begin "$films/First film.toma"; shot new-film
-echo "what runs:"; running
-check "the app's engines are the new one" "[ \"\$(hash \"$app/Contents/MacOS/tomada-mcp\")\" = $NEW_ENGINE ] && [ \$(pgrep -f 'MacOS/tomada-mcp' | grep -vc \"^$agent\$\") -ge 1 ]"
+echo "what runs:"; ps -axo pid,ppid,lstart,command | grep "Contents/MacOS/" | grep -v grep | cut -c1-230
+check "the app runs from Applications, not from a hidden copy" "running | grep -q tomada-desktop && ! ps -axo command | grep -v grep | grep -q AppTranslocation"
+check "the app's engines are the new one" "[ \"\$(hash \"$app/Contents/MacOS/tomada-mcp\")\" = $NEW_ENGINE ] && [ \$(pgrep -f \"$app/Contents/MacOS/tomada-mcp --root\" | wc -l) -ge 1 ]"
 keys 'keystroke "," using command down'; sleep 2; ax press General; sleep 1; shot new-settings; ax dump > "$shots/ax-new-settings.txt"
 # A light window: its middle is bright.
 bright() { "$app/Contents/MacOS/ffmpeg" -v error -i "$1" -vf "crop=iw/3:ih/3,scale=1:1,format=gray" -f rawvideo - | od -An -tu1 | awk '{exit !($1>150)}'; }
