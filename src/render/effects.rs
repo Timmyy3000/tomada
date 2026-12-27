@@ -890,8 +890,7 @@ impl Renderer {
             readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
                 let _ = tx.send(r);
             });
-            let _ = self.device.poll(wgpu::Maintain::Wait);
-            self.sound()?;
+            self.finish()?;
             rx.recv().map_err(|e| err(e.to_string()))?.map_err(|e| err(format!("map readback: {e}")))?;
             let data = readback.slice(..).get_mapped_range();
             let pixels = data
@@ -939,8 +938,7 @@ impl Renderer {
                 self.sound()?;
                 let start = Instant::now();
                 self.queue.submit([commands]);
-                let _ = self.device.poll(wgpu::Maintain::Wait);
-                self.sound()?;
+                self.finish()?;
                 Ok(start.elapsed().as_secs_f64() * 1000.0 / times as f64)
             };
             // The first draw also uploads the picture and wakes the card.
@@ -1078,8 +1076,8 @@ impl Renderer {
         let mut enc = self.device.create_command_encoder(&Default::default());
         draw(&mut enc, &runs);
         self.queue.submit([enc.finish()]);
-        // Done before anything is timed that reads it.
-        let _ = self.device.poll(wgpu::Maintain::Wait);
+        // Done before anything is timed that reads it. What went wrong is told by what comes next.
+        let _ = self.finish();
         soft
     }
 }

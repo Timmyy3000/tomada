@@ -24,6 +24,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -700,6 +701,9 @@ fn err(msg: impl Into<String>) -> Error {
     Error::new(Code::Render, msg)
 }
 
+/// A wait for a card that took so long may have been given up by wgpu, which does not say so. See [`Renderer::finish`].
+const BELIEVED: Duration = Duration::from_secs(55);
+
 fn whole(texture: &wgpu::Texture) -> wgpu::TexelCopyTextureInfo<'_> {
     wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All }
 }
@@ -1012,13 +1016,41 @@ impl Renderer {
         out
     }
 
+    /// Wait until the card has done all it was given. An error when that failed, or cannot be known.
+    pub(super) fn finish(&self) -> Result<()> {
+        self.wait(wgpu::Maintain::Wait, || self.device.poll(wgpu::Maintain::Poll).is_queue_empty().then_some(()))
+    }
+
+    /// Wait for the card with `once`, or on a processor that draws in its place until `done` gives something.
+    ///
+    /// wgpu waits a minute at the most, and then says that all is done, also when it is not: what is read
+    /// back then is whatever lay there, without a word of error. A processor can need longer for a large
+    /// frame. It is asked whether it is done instead, as often as it takes. A card is over long before that;
+    /// one that was not is not believed.
+    fn wait<T>(&self, once: wgpu::Maintain, done: impl Fn() -> Option<T>) -> Result<T> {
+        let began = Instant::now();
+        loop {
+            if !self.adapter.software {
+                let _ = self.device.poll(once.clone());
+                if began.elapsed() >= BELIEVED {
+                    return Err(err("the graphics card was not done with a frame after a minute. Nothing of it was kept; try again, with fewer or smaller things in the frame"));
+                }
+            }
+            let there = done();
+            self.sound()?;
+            if let Some(there) = there {
+                return Ok(there);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Wait until the card has drawn all it was given, and fail if that failed.
     /// What is given to it next then answers for its own faults and time only.
     pub fn settle(&mut self) -> Result<()> {
         let faults = self.faults.clone();
         let out = faults.watch(|| {
-            let _ = self.device.poll(wgpu::Maintain::Wait);
-            self.sound()
+            self.finish()
         });
         self.flying = 0;
         if out.is_err() {
@@ -2149,9 +2181,15 @@ impl Renderer {
     fn read(&mut self, flight: Flight) -> Result<Vec<u8>> {
         let clock = crate::timing::start();
         let Flight { width: w, height: h, row, rgba, readback, submitted, mapped, used, marks, files, .. } = flight;
-        let _ = self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(submitted));
-        self.sound()?;
-        mapped.recv().map_err(|e| err(e.to_string()))?.map_err(|e| err(format!("map readback: {e}")))?;
+        // For this frame alone: the next one may be on its way.
+        let there = self.wait(wgpu::Maintain::WaitForSubmissionIndex(submitted), || {
+            let _ = self.device.poll(wgpu::Maintain::Poll);
+            match mapped.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                there => Some(there),
+            }
+        })?;
+        there.map_err(|e| err(e.to_string()))?.map_err(|e| err(format!("map readback: {e}")))?;
         let clock = crate::timing::add("gpu: wait for the frame", clock);
         let mut rgb = vec![0u8; (w * h * if rgba { 4 } else { 3 }) as usize];
         if rgba {
@@ -2184,6 +2222,27 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// wgpu gives up a wait after a minute and says that all is done. See [`Renderer::finish`].
+    #[test]
+    fn nothing_waits_for_the_card_but_what_really_waits() {
+        let mut open = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut found = Vec::new();
+        while let Some(dir) = open.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    open.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let waits = std::fs::read_to_string(&path).unwrap().matches(concat!("Maintain::", "Wait")).count();
+                    found.extend((waits > 0).then(|| (path.file_name().unwrap().to_string_lossy().into_owned(), waits)));
+                }
+            }
+        }
+        found.sort();
+        // What `finish` and `read` give to `wait`, and two that take times when TOMADA_TIMING asks for them.
+        assert_eq!(found, [("draw.rs".to_string(), 1), ("render.rs".to_string(), 3)], "wait with Renderer::finish");
+    }
 
     #[test]
     fn a_fault_is_told_by_its_words() {
