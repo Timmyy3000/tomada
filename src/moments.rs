@@ -632,15 +632,54 @@ fn backwards(state: &State, id: &str, from: Time, tie: &Tie) -> Result<Error> {
     Ok(invalid(format!("layer {id:?} begins at {from} s and would end at {} s, where the moment {:?} puts its end: an end comes after the start. Move the start too, give end another offset, or take the end off the moment with end_on null", when(state, tie)?, tie.moment)))
 }
 
-/// Whether the end of a layer hung where it does before this edit already, from the same start.
-fn hung_before(before: &State, now: &State, id: &str, s: &crate::staging::Staging, tie: &Tie) -> bool {
+/// Whether the end of a layer hung on this before the edit already, from the same start, and it is as long as something.
+fn hung_before(before: &State, id: &str, s: &crate::staging::Staging, tie: &Tie) -> bool {
     let old = before.layers.iter().find(|b| b.id() == id).and_then(Layer::staging);
-    old.is_some_and(|o| o.end_on.as_ref() == Some(tie) && o.start == s.start && when(before, tie).ok() == when(now, tie).ok())
+    s.duration.is_some() && old.is_some_and(|o| o.end_on.as_ref() == Some(tie) && o.start == s.start)
 }
 
 /// The key of a lane whose keys count from `from`.
 fn key(state: &State, tie: &Tie, from: Time) -> Result<Time> {
     key_time(when(state, tie)?.minus(from)?)
+}
+
+/// The state as it would be were nothing more to come in the batch.
+fn by_now(was: &State, state: &State, done: &[Op], heard: &dyn Heard) -> Result<State> {
+    let moments = now(was, state, done, heard)?.into_iter().map(|m| m.0).collect();
+    let mut there = State { moments, ..state.clone() };
+    hang(&mut there, was, &mut Vec::new())?;
+    Ok(there)
+}
+
+/// How long a layer is once its end comes off its moment, if that is another length than it has in
+/// `old`: the end stays where it is there, as a start, a key or a sound does. `from`: where it will
+/// begin. One that has no end yet, as it was added in this edit, gets the one it was to have.
+fn length_off(old: &State, by_now: &State, id: &str, from: Time) -> Result<Option<Time>> {
+    let Some((s, tie)) = old.layers.iter().find(|l| l.id() == id).and_then(Layer::staging).and_then(|s| Some((s, s.end_on.as_ref()?))) else { return Ok(None) };
+    match s.duration {
+        // Where the start has gone past it, the layer stays as long as it is.
+        Some(d) => Ok(Some(key_time(s.start.plus(d)?.minus(from)?)?).filter(|new| new.is_positive() && *new != d)),
+        None => lasts(by_now, tie, from)?.map_or_else(|| Err(backwards(by_now, id, from, tie)?), |d| Ok(Some(d))),
+    }
+}
+
+/// What is to be done before a moment goes in the middle of a batch: the lengths of the layers that end on it.
+pub(crate) fn let_go(was: &State, state: &State, done: &[Op], moment: &str, heard: &dyn Heard) -> Result<Vec<Op>> {
+    let this = |t: &Option<Tie>| t.as_ref().is_some_and(|t| t.moment == moment);
+    let ending: Vec<(&str, &crate::staging::Staging)> = state.layers.iter().filter_map(|l| Some((l.id(), l.staging()?))).filter(|(_, s)| this(&s.end_on)).collect();
+    if ending.is_empty() {
+        return Ok(Vec::new());
+    }
+    let there = by_now(was, state, done, heard)?;
+    let mut out = Vec::new();
+    for (id, s) in ending {
+        // Its start is let go of too where it hangs on the same.
+        let from = there.layers.iter().find(|l| l.id() == id).and_then(Layer::staging).filter(|_| !this(&s.start_on)).map_or(s.start, |s| s.start);
+        if let Some(d) = length_off(state, &there, id, from)? {
+            out.push(Op::SetLayer { layer: id.into(), start: None, start_on: None, duration: Some(Some(d)), end_on: Some(None), anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: None });
+        }
+    }
+    Ok(out)
 }
 
 /// The op with the times its ties say, and with a tie for a time that was
@@ -654,7 +693,7 @@ pub(crate) fn timed(was: &State, state: &State, done: &[Op], op: &Op, heard: &dy
         Op::SetLayer { start, start_on, duration, end_on, .. } => start.is_some() || start_on.is_some() || duration.is_some() || end_on.is_some(),
         Op::AddText { start_on, end_on, .. } | Op::AddVector { start_on, end_on, .. } => start_on.is_some() || end_on.is_some(),
         Op::SetSound { start_on, .. } => start_on.is_some(),
-        Op::SetKeyframe { on, .. } => on.is_some() || !state.moments.is_empty(),
+        Op::SetKeyframe { on, layer, .. } => on.is_some() || state.layers.iter().any(|l| layer.as_deref() == Some(l.id()) && l.staging().is_some_and(|s| s.end_on.is_some())),
         Op::SetKeyframes { keys, .. } => keys.iter().any(|k| k.on.is_some()),
         Op::SetGroup { keyframes, .. } | Op::AddEffect { keyframes, .. } => keyframes.iter().any(keys),
         Op::MoveKeyframe { .. } => !state.moments.is_empty(),
@@ -669,10 +708,7 @@ pub(crate) fn timed(was: &State, state: &State, done: &[Op], op: &Op, heard: &dy
     let state = if state.moments.is_empty() || done.is_empty() {
         state
     } else {
-        let moments = now(was, state, done, heard)?.into_iter().map(|m| m.0).collect();
-        let mut there = State { moments, ..state.clone() };
-        hang(&mut there, was, &mut Vec::new())?;
-        known = there;
+        known = by_now(was, state, done, heard)?;
         &known
     };
     let lane = |clip: &Option<String>, of: &Option<String>, property: Animated, effect: &Option<String>, param: Option<EffectParam>| {
@@ -725,11 +761,17 @@ pub(crate) fn timed(was: &State, state: &State, done: &[Op], op: &Op, heard: &dy
                         *duration = Some(Some(d));
                     }
                 }
-                // As long as it is by now: what came before in the batch may have moved its end.
-                (Some(None), Some(tie), None) => match had.and_then(|s| s.duration) {
-                    Some(d) => *duration = Some(Some(d)),
-                    None => return Err(backwards(state, id, from, &tie)?),
-                },
+                (Some(None), Some(_), None) => {
+                    let was = old.layers.iter().find(|l| l.id() == id).and_then(Layer::staging);
+                    // Moved by hand in the same step it goes whole; let go of as well, its start stays.
+                    let from = match (&*on, *at) {
+                        (Some(None), None) => was.map_or(from, |s| s.start),
+                        _ => from,
+                    };
+                    if at.is_none() || was.is_some_and(|s| s.duration.is_none()) {
+                        *duration = length_off(old, state, id, from)?.map(Some);
+                    }
+                }
                 (None, Some(tie), Some(Some(d))) => *end_on = Some(Some(moved(state, tie, from.plus(d)?)?)),
                 (None, Some(_), Some(None)) => *end_on = Some(None),
                 // Its start alone: its end stays where it hangs.
@@ -933,7 +975,7 @@ pub(crate) fn follow(before: &State, after: &State, done: &[Op], heard: &dyn Hea
             _ => false,
         };
         // One made again, as those of a graph are, is not asked for anew.
-        if lasts(&there, tie, s.start)?.is_none() && done.iter().any(asked) && !hung_before(before, &there, l.id(), s, tie) {
+        if lasts(&there, tie, s.start)?.is_none() && done.iter().any(asked) && !hung_before(before, l.id(), s, tie) {
             return Err(backwards(&there, l.id(), s.start, tie)?);
         }
     }
@@ -1037,7 +1079,7 @@ fn hang(state: &mut State, before: &State, notes: &mut Vec<String>) -> Result<()
                 Some(d) => s.duration = Some(d),
                 // It stays as long as it did, and is told of once.
                 None => {
-                    if let (Some(d), false) = (s.duration, hung_before(before, &moments, &id, s, tie)) {
+                    if let (Some(d), false) = (s.duration, hung_before(before, &id, s, tie) && when(before, tie).ok() == when(&moments, tie).ok()) {
                         notes.push(format!("layer {id:?} hangs with its end on moment {:?}, which would end it at {} s, not after its start at {} s: it stays {d} s long, as it was. Give it another end or start", tie.moment, when(&moments, tie)?, s.start));
                     }
                 }

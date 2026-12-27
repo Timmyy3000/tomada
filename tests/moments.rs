@@ -798,20 +798,70 @@ fn an_end_in_a_batch_is_where_the_batch_has_put_it() {
     f.refused(json!([{ "op": "move_clip", "id": "voice", "start": 1 }, { "op": "set_keyframe", "layer": "hint", "property": "opacity", "at": "3/2", "value": 0 }]), "is not on layer");
     f.edit(json!([{ "op": "set_keyframe", "layer": "hint", "property": "opacity", "at": 1, "value": 0 }]));
     f.refused(json!([{ "op": "move_keyframe", "layer": "hint", "property": "opacity", "from": 1, "to": 3 }]), "is not on layer");
-    // Taken off, or left without its moment, it ends where that is by then.
-    let from = json!([{ "op": "set_moment", "id": "from", "at": "1/2" }, { "op": "set_layer", "layer": "hint", "start": { "moment": "from" } }]);
-    f.edit(from);
+    // Taken off, or left without its moment, it ends where it did, though the start has moved.
+    f.edit(json!([{ "op": "set_moment", "id": "from", "at": "1/2" }, { "op": "set_layer", "layer": "hint", "start": { "moment": "from" } }]));
     for off in [json!({ "op": "set_layer", "layer": "hint", "end_on": null }), json!({ "op": "remove_moment", "id": "boom" })] {
         f.edit(json!([{ "op": "set_moment", "id": "from", "at": "3/2" }, { "op": "move_clip", "id": "voice", "start": 3 }, off]));
-        assert_eq!(f.span("hint"), (t(3, 2), t(107, 25)));
+        assert_eq!(f.span("hint"), (t(3, 2), t(82, 25)));
         f.replays();
         f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
         assert_eq!(f.span("hint"), (t(1, 2), t(82, 25)));
     }
-    // One that never could end there does not end up without an end.
-    let late = json!({ "op": "add_vector", "id": "late", "path": "M0 0H4V4H0Z", "start": 5, "end": { "moment": "boom" } });
-    f.refused(json!([late, { "op": "remove_moment", "id": "boom" }]), "an end comes after the start");
-    f.refused(json!([late, { "op": "set_layer", "layer": "late", "end_on": null }]), "an end comes after the start");
+    // Let go of at both ends it stays whole.
+    f.edit(json!([{ "op": "set_moment", "id": "from", "at": "3/2" }, { "op": "set_layer", "layer": "hint", "start_on": null, "end_on": null }]));
+    assert_eq!(f.span("hint"), (t(1, 2), t(82, 25)));
+}
+
+/// A line that starts later than it is to end.
+fn late() -> Value {
+    json!({ "op": "add_vector", "id": "late", "path": "M0 0H4V4H0Z", "start": 5, "end": { "moment": "boom" } })
+}
+
+#[test]
+fn a_layer_that_never_could_end_does_not_stay_to_the_end_of_the_film() {
+    let mut f = leaves("end-never");
+    f.refused(json!([late(), { "op": "remove_moment", "id": "boom" }]), "an end comes after the start");
+    f.refused(json!([late(), { "op": "set_layer", "layer": "late", "end_on": null }]), "an end comes after the start");
+    // Given a start before it, it ends there.
+    f.edit(json!([late(), { "op": "set_layer", "layer": "late", "start": 1, "end_on": null }]));
+    assert_eq!(f.span("late"), (Time::int(1), t(WORD.0, WORD.1)));
+    // Asked for by hand again it is refused, also in the place of one that had come there by itself.
+    f.edit(json!([{ "op": "set_layer", "layer": "hint", "start": 2 }]));
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 0 }]));
+    let was = f.span("hint");
+    f.refused(json!([{ "op": "remove_layer", "id": "hint" }, { "op": "add_vector", "id": "hint", "path": "M0 0H4V4H0Z", "start": 2, "end": { "moment": "boom" } }]), "an end comes after the start");
+    // One with a length keeps it.
+    f.edit(json!([{ "op": "move_clip", "id": "voice", "start": "1/10" }, { "op": "remove_moment", "id": "boom" }]));
+    assert_eq!(f.span("hint"), was);
+    f.replays();
+}
+
+#[test]
+fn a_moment_that_goes_in_a_batch_judges_nothing_of_the_others() {
+    let mut f = leaves("other");
+    let slower = f.take("slower.wav", SLOWER, true);
+    f.edit(json!([{ "op": "set_moment", "id": "other", "at": 6 }, { "op": "set_layer", "layer": "title", "locked": true }]));
+    let gone = json!({ "op": "remove_moment", "id": "other" });
+    let voice = |at: i64| json!({ "op": "move_clip", "id": "voice", "start": at });
+    let back = |f: &mut Film| f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
+    // A lock that opens and an end that is right only once the batch is done.
+    f.edit(json!([{ "op": "set_layer", "layer": "hint", "start": 4 }, gone, voice(3), { "op": "set_layer", "layer": "title", "locked": false }]));
+    assert_eq!((f.span("hint"), f.layer("title").0), ((Time::int(4), t(107, 25)), t(107, 25)));
+    back(&mut f);
+    f.edit(json!([{ "op": "set_layer", "layer": "title", "locked": false }]));
+    // The word is found in the take that comes after.
+    let new = json!({ "op": "add_clip", "id": "take", "media": slower, "stream": "audio", "track": 0, "start": 1, "duration": "19/5" });
+    f.edit(json!([{ "op": "remove_clip", "id": "voice" }, gone, new]));
+    f.lands(t(LATER.0, LATER.1));
+    back(&mut f);
+    // And a clip that is gone is told.
+    let notes = f.edit(json!([{ "op": "remove_clip", "id": "voice" }, gone]));
+    assert!(notes.iter().any(|n| n.contains("\"boom\" is lost")), "{notes:?}");
+    back(&mut f);
+    // A key is still named by where it was.
+    f.edit(json!([voice(2), gone, { "op": "set_keyframe", "clip": "shot", "property": "position", "at": "57/25", "value": { "x": 9, "y": 0 } }]));
+    assert_eq!(f.keys("shot", Animated::Position), [t(82, 25), t(83, 25), t(84, 25), t(85, 25)]);
+    f.replays();
 }
 
 #[test]
@@ -823,8 +873,13 @@ fn an_end_of_a_graph_that_came_before_its_start_lets_the_graph_be_changed() {
     assert_eq!(was.1, t(WORD.0, WORD.1));
     f.edit(json!([{ "op": "set_plot", "group": "g", "color": "#00ff00" }]));
     assert_eq!(f.span("g-formula"), was);
+    // Also where the graph is changed in the edit that moves the word.
+    for ops in [json!([{ "op": "move_clip", "id": "voice", "start": 0 }]), json!([{ "op": "move_clip", "id": "voice", "start": 0 }, { "op": "set_plot", "group": "g", "color": "#0000ff" }]), json!([{ "op": "set_plot", "group": "g", "color": "#0000ff" }, { "op": "move_clip", "id": "voice", "start": 0 }])] {
+        f.edit(ops);
+        assert_eq!(f.span("g-formula"), was, "as long as it was");
+        f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
+    }
     f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 0 }]));
-    assert_eq!(f.span("g-formula"), was, "as long as it was");
     f.edit(json!([{ "op": "set_plot", "group": "g", "color": "#ff0000" }]));
     assert_eq!(f.span("g-formula"), was, "and still");
     f.edit(json!([{ "op": "move_clip", "id": "voice", "start": 2 }]));
@@ -850,30 +905,23 @@ fn an_end_is_the_same_redone_restored_and_on_a_branch() {
 }
 
 #[test]
-fn a_moment_moved_and_removed_in_one_edit_leaves_all_of_it_where_it_went() {
+fn a_moment_moved_and_removed_in_one_edit_leaves_all_of_it_where_it_was() {
     let mut f = Film::explosion("move-remove");
     f.edit(json!([{ "op": "set_sound", "id": "hit", "sound": "impact", "track": 2, "start": { "moment": "boom" } }]));
     let sound = |f: &mut Film| {
         let c = f.state().timeline.unwrap().clips.into_iter().find(|c| c.id == "hit").unwrap();
         (c.start, c.sound.unwrap().start_on.is_some())
     };
-    assert_eq!(sound(&mut f), (t(WORD.0, WORD.1), true));
     let both = json!([{ "op": "move_clip", "id": "voice", "start": 2 }, { "op": "remove_moment", "id": "boom" }]);
-    let hash = f.hash();
+    let (hash, there) = (f.hash(), (f.layer("title"), f.keys("shot", Animated::Position), f.keys("music", Animated::Gain)));
     f.edit(both.clone());
-    assert_eq!(sound(&mut f), (t(82, 25), false));
-    assert_eq!(f.layer("title"), (t(82, 25), vec![t(82, 25), t(87, 25)]));
-    assert_eq!(f.keys("shot", Animated::Position)[0], t(82, 25));
-    assert_eq!(f.keys("music", Animated::Gain)[1], t(82, 25));
+    assert_eq!(sound(&mut f), (t(WORD.0, WORD.1), false));
+    assert_eq!((f.layer("title"), f.keys("shot", Animated::Position), f.keys("music", Animated::Gain)), there);
     f.replays();
     f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
     assert_eq!((f.hash(), sound(&mut f)), (hash, (t(WORD.0, WORD.1), true)));
-
-    // A locked layer refuses it, as it does the move alone.
+    // A locked layer does not let go of it, moved or not.
     f.edit(json!([{ "op": "set_layer", "layer": "title", "locked": true }]));
     f.refused(both, "locked");
-    f.refused(json!([{ "op": "move_clip", "id": "voice", "start": 2 }]), "locked");
-    assert_eq!(f.layer("title").0, t(WORD.0, WORD.1));
-    // Nor does it let go of a moment that stays where it is.
     f.refused(json!([{ "op": "remove_moment", "id": "boom" }]), "locked");
 }
