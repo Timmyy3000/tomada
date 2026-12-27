@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A frame that takes longer than a minute to draw, on a computer without a graphics card, is waited for to its end. Such a frame could come out unfinished, in a film too, and nothing said so.
+
 ## 0.9.1 (26 December 2026)
 
 Ask your agent for sounds, such as an impact or a whoosh, for a voice through a phone, or for your film on a 3D screen. Drag moments on the timeline, and see in the chat how far a long step is.
