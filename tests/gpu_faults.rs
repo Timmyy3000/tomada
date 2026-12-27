@@ -179,7 +179,7 @@ fn the_server_answers_with_the_error_and_stays_up() {
             }
         };
         ask(1, "initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "gpu", "version": "0" } }));
-        let export = json!({ "name": "render_range", "arguments": { "project": P, "output": "o.mkv", "clean": true, "overwrite": true } });
+        let export = json!({ "name": "render_range", "arguments": { "project": P, "output": "o.mkv", "clean": true, "overwrite": true, "minutes": 0 } });
         let failed = ask(2, "tools/call", export.clone());
         assert_eq!((&failed["isError"], failed["structuredContent"]["error"]["code"].as_str()), (&json!(code.is_some()), code), "{fault}: {failed}");
         assert_eq!(root.0.join("o.mkv").exists(), code.is_none());

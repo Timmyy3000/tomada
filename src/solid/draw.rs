@@ -65,10 +65,41 @@ pub struct Frame {
     pub lay: Affine,
     /// The same bytes for the same picture.
     pub key: Vec<u8>,
-    /// In a draft: the part of the canvas' width and height it is drawn at, with fewer looks. It is laid
-    /// on the canvas as large as ever.
-    pub coarse: Option<f64>,
+    /// Not as the finished film has it.
+    pub coarse: Option<Coarse>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Coarse {
+    /// The part of the canvas' width and height it is drawn at, with fewer looks. It is laid on the
+    /// canvas as large as ever.
+    Draft(f64),
+    /// Two looks at full size, to find out how long one takes: see [`Gpu::tasted`].
+    Taste,
+}
+
+impl Coarse {
+    /// Layers are kept by their key: what this adds to it keeps them apart from the film's.
+    pub fn mark(self) -> [u8; 9] {
+        let (kind, part) = match self {
+            Coarse::Draft(part) => (1, part),
+            Coarse::Taste => (2, 1.0),
+        };
+        let mut mark = [kind; 9];
+        mark[1..].copy_from_slice(&part.to_le_bytes());
+        mark
+    }
+
+    /// How many looks of the finished film's one of these takes, for all of a frame's.
+    pub fn cost(self) -> f64 {
+        match self {
+            // The shadows cost the same at any size. Measured on two software renderers.
+            Coarse::Draft(part) => DRAFT_LOOKS as f64 * (0.05 + 0.95 * part * part),
+            Coarse::Taste => 2.0,
+        }
+    }
+}
+
 
 struct SoftBox {
     at: V3,
@@ -143,6 +174,8 @@ pub struct Gpu {
     bare: wgpu::BindGroup,
     /// Two triangles on the ground.
     ground: wgpu::Buffer,
+    /// Seconds of the second look of each scene drawn as a [`Coarse::Taste`], until they are asked for.
+    pub tasted: Vec<f64>,
 }
 
 /// Bytes from one look or thing to the next, and what the shader reads of each.
@@ -216,6 +249,7 @@ impl Gpu {
                 contents: bytemuck::cast_slice(&[[-1.0f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|p| [p[0], 0.0, p[1], 0.0, 1.0, 0.0, 0.0, 0.0])),
                 usage: wgpu::BufferUsages::VERTEX,
             }),
+            tasted: Vec::new(),
             shapes: Vec::new(),
             targets: None,
             pics: Vec::new(),
@@ -277,7 +311,8 @@ impl Gpu {
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, full: (u32, u32)) -> wgpu::Texture {
         let (looks, (w, h)) = match frame.coarse {
             None => (LOOKS, full),
-            Some(part) => (DRAFT_LOOKS, (((full.0 as f64 * part).round() as u32).max(1), ((full.1 as f64 * part).round() as u32).max(1))),
+            Some(Coarse::Taste) => (2, full),
+            Some(Coarse::Draft(part)) => (DRAFT_LOOKS, (((full.0 as f64 * part).round() as u32).max(1), ((full.1 as f64 * part).round() as u32).max(1))),
         };
         let parts = [w as f64 / full.0 as f64, h as f64 / full.1 as f64];
         let clock = crate::timing::start();
@@ -333,6 +368,8 @@ impl Gpu {
             (held, thing)
         };
         let mut things = of(&frame.moments[0]);
+        let taste = frame.coarse == Some(Coarse::Taste);
+        let mut begun = std::time::Instant::now();
         for i in 0..looks {
             // With fewer looks than moments, those in the middle of each few.
             let each = frame.moments.len() / looks;
@@ -410,6 +447,14 @@ impl Gpu {
                 });
             }
             queue.submit([encoder.finish()]);
+            if taste {
+                // What was given to the card before, and what a first look sets up, is not in the second's time.
+                idle(device);
+                if i + 1 == looks {
+                    self.tasted.push(begun.elapsed().as_secs_f64());
+                }
+                begun = std::time::Instant::now();
+            }
         }
         if clock.is_some() {
             // Only when timing: otherwise nothing waits for the card here.
@@ -553,6 +598,15 @@ impl Frame {
             out.resize(out.len().next_multiple_of(LOOK as usize / 4), 0.0);
         }
         out
+    }
+}
+
+/// Until the card has done what it was given. It is asked and not waited for, as in `Renderer::finish`;
+/// one that has failed never is done, which whoever draws next finds out.
+fn idle(device: &wgpu::Device) {
+    let begun = std::time::Instant::now();
+    while !device.poll(wgpu::Maintain::Poll).is_queue_empty() && begun.elapsed().as_secs() < 60 {
+        std::thread::sleep(std::time::Duration::from_micros(200));
     }
 }
 

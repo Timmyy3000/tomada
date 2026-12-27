@@ -7,6 +7,7 @@
 - One slow frame no longer ruins a long export. On a computer without a graphics card, an effect such as `grade` over a 3D scene could be switched off for the rest of the render, and every frame after it failed.
 - See a [graph from a formula](docs/plots.md) on the timeline for what it is: its curve, point and axes by name, and the numbers along the axes on one line that opens. **Position** says where the graph is.
 - Your agent's undo leaves an edit you made yourself alone, unless you say so.
+- Hear before a long export how long it takes: your agent is told when one would clearly take over 10 minutes, and asks you first. See [long exports](docs/reference.md#a-long-export).
 
 ## 0.9.2 (27 December 2026)
 

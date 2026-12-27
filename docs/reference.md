@@ -153,6 +153,15 @@ Measured on made-up films of 1920 × 1080 at 30 frames a second, against the pic
 
 Slower x264 presets took up to five times the processor time. They made the small files, titles and text, a little smaller and the large ones no better for their size, so `high` doesn't use one. An `.mkv` has no `quality`: it is lossless, and very large.
 
+### A long export
+
+An export asked for by an agent is held up before it begins when it would clearly take longer than `minutes` (contract 0.79.0), which is 10 when left out. The answer is `invalid_request` and says about how long it takes on this computer, which `minutes` to give when the person agrees, and how long a [draft](#a-smaller-quicker-draft) would take where that is much quicker. Nothing is drawn or written.
+
+- **The estimate** comes from the export's own frames: those in the cache cost nothing, and of up to three kinds of the others, or one in up to 300 frames, three neighbours are drawn, and of the costliest three more elsewhere before the export is refused. Of a 3D scene it draws two looks and reckons the rest. That takes some seconds, and longer where a single frame does.
+- **It is a guess,** so it is lenient: an export is refused only at more than 1.5 times `minutes`. Between the two it is made, and `warnings` says what was expected.
+- **Not estimated:** up to 30 frames to draw, or 900 with a graphics card, and an export for which an estimate fails. Those just begin. Sound, encoding and footage that is passed on as it is are not in the estimate.
+- **`minutes` 0** exports however long it takes, without an estimate. The app does so: the person started it and sees how far it is.
+
 ### A smaller, quicker draft
 
 `render_range` takes `scale` (contract 0.78.0), from 0.1 to 1. Below 1 the file is a draft, so many times as wide and high, to the nearest even number of pixels: `"scale": 0.33` makes 634 × 356 of 1920 × 1080. The answer has its `width` and `height` and says under `draft` that it is not the finished film.

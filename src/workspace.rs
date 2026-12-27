@@ -28,6 +28,7 @@ use crate::watch::Watches;
 use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer, Scope, Side};
 use crate::shutter::Move;
 use crate::small::Small;
+use crate::solid::draw::Coarse;
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
@@ -37,6 +38,7 @@ use crate::{cutout, groups, locks, mask, order, audio, export, image, media, lim
 mod brief;
 mod effects;
 mod following;
+mod forecast;
 mod landed;
 mod live;
 mod parts;
@@ -625,6 +627,9 @@ pub struct MixOptions {
     pub quality: Option<Quality>,
     /// Of a file with picture: below 1 a draft, so many times as wide and high.
     pub scale: Option<f64>,
+    /// The most a file with picture should take: one that clearly would take longer is refused, with
+    /// about how long that is. Left out or 0, nothing is estimated.
+    pub minutes: Option<u32>,
 }
 
 /// What [`Workspace::sound_begin`] found.
@@ -1172,7 +1177,7 @@ pub struct Workspace {
     /// Set while a frame of a live preview is drawn: how large it is to come back.
     view: Option<(u32, u32)>,
     /// While a draft is drawn, the part of the canvas its 3D scenes are drawn at.
-    coarse: Option<f64>,
+    coarse: Option<Coarse>,
     /// Small copies of footage, for the first look at a new place of a live preview.
     small: Small,
     /// Which of them the film needs and at which of its frames: by project and revision.
@@ -1260,6 +1265,8 @@ struct Pass {
 struct Told {
     how: Vec<How>,
     keys: Vec<Option<Key>>,
+    /// Asked for with an empty one: nothing is drawn, and this says what would be.
+    plan: Option<Vec<forecast::Due>>,
 }
 
 /// What lies under the layers of one frame.
@@ -1532,7 +1539,7 @@ struct Scene {
     /// The frames that the videos on its 3D scenes show in the frame being drawn, by layer and part.
     shown: RefCell<HashMap<usize, BTreeMap<String, crate::solid::Shown>>>,
     /// In a draft: see [`crate::solid::draw::Frame::coarse`].
-    coarse: Option<f64>,
+    coarse: Option<Coarse>,
     /// The groups that can be one picture, and the group each layer is in.
     wholes: whole::Wholes,
     paths: Vec<Option<String>>,
@@ -1732,7 +1739,7 @@ impl Drawn {
     }
 
     /// The 3D scene it is, as it is drawn at an output frame, or at rest. `None`: it is none, or does not show.
-    fn solid(&self, frame: Option<i64>, lifted: &[String], shown: &BTreeMap<String, crate::solid::Shown>, coarse: Option<f64>) -> Result<Option<Arc<crate::solid::draw::Frame>>> {
+    fn solid(&self, frame: Option<i64>, lifted: &[String], shown: &BTreeMap<String, crate::solid::Shown>, coarse: Option<Coarse>) -> Result<Option<Arc<crate::solid::draw::Frame>>> {
         let Laid::Scene(laid, _) = &self.laid else { return Ok(None) };
         let (t, pose, open) = match (frame, &self.poser) {
             (Some(k), _) if !self.covers(k) => return Ok(None),
@@ -1743,14 +1750,24 @@ impl Drawn {
             return Ok(None);
         }
         laid.frame(t, open, pose.map_or(svg::IDENTITY, |p| p.map()), shown).map(|mut f| {
-            if let Some(part) = coarse {
+            if let Some(how) = coarse {
                 f.coarse = coarse;
-                // Layers are kept by this: a draft's is never taken for the film's.
-                f.key.extend(b"draft");
-                f.key.extend(part.to_le_bytes());
+                f.key.extend(how.mark());
             }
             Some(Arc::new(f))
         })
+    }
+
+    /// The same bytes in two frames that show its 3D scene alike, but for its videos. `None`: it is none, or
+    /// does not show. Quick, as it is asked of every frame of a film.
+    fn posed_key(&self, frame: i64) -> Result<Option<Vec<u8>>> {
+        let Laid::Scene(laid, _) = &self.laid else { return Ok(None) };
+        let Some(poser) = self.poser.as_ref().filter(|p| laid.moves() || p.keyed()) else { return Ok(Some(Vec::new())) };
+        let pose = self.pose_in(frame, &[])?;
+        if pose.is_some_and(|p| p.flat()) {
+            return Ok(None);
+        }
+        Ok(Some(laid.frame(poser.seconds(frame)?, None, pose.map_or(svg::IDENTITY, |p| p.map()), &BTreeMap::new())?.key))
     }
 
     /// Where it is while the shutter is open: see [`Poser::smear`].
@@ -3558,7 +3575,7 @@ impl Workspace {
             None => None,
         };
         // A viewer takes what is quick; a draft is a file to look at.
-        let (view, shrinking) = (self.view, self.coarse.is_some());
+        let (view, shrinking) = (self.view, matches!(self.coarse, Some(Coarse::Draft(_))));
         let renderer = self.renderer()?;
         stall::stage("giving the frame to the graphics card");
         renderer.view = view;
@@ -4136,6 +4153,30 @@ impl Workspace {
         // A frame expected from the cache needs no decoding. Claiming it keeps
         // it there while this render stores the frames before it.
         let expected: Vec<bool> = keys.iter().zip(&passed).map(|(key, passed)| *passed || key.is_some_and(|key| self.cache.as_mut().is_some_and(|cache| cache.claim(&key)))).collect();
+        if let Some(plan) = told.plan.as_mut() {
+            let mut before = HashMap::new();
+            for (offset, stack) in stacks.iter().enumerate() {
+                if offset % 256 == 0 {
+                    self.job.check()?;
+                }
+                // One like the frame before it is drawn once.
+                let again = offset > 0 && keys[offset].is_some() && keys[offset] == keys[offset - 1];
+                let shows = |i: usize| seats[offset][i].is_some() && scene.layers[i].covers(first + offset as i64);
+                let layers: Vec<usize> = (0..scene.layers.len()).filter(|i| shows(*i)).collect();
+                // What each 3D scene is there: only one that is not as in the frame before is drawn.
+                let mut now = HashMap::new();
+                for i in layers.iter().copied().filter(|i| matches!(scene.layers[*i].laid, Laid::Scene(..))) {
+                    let films: Vec<Option<i64>> = screens.iter().filter(|s| s.layer == i).map(|s| s.frames[offset]).collect();
+                    if let Some(key) = scene.layers[i].posed_key(first + offset as i64)? {
+                        now.insert(i, (key, films));
+                    }
+                }
+                let scenes = now.iter().filter(|(i, it)| before.get(*i) != Some(*it)).count();
+                before = now;
+                plan.push(forecast::Due { drawn: !(expected[offset] || direct[offset] || again), like: (stack.iter().map(|(clip, _)| *clip).collect(), layers), scenes });
+            }
+            return Ok((stacks, false));
+        }
         // About to decode with keys made from a noted decoder: ask the decoder itself, and if it
         // is not the one noted, make the keys again with the one that will draw the frames.
         let decodes = stacks.iter().zip(&expected).zip(&filmed).any(|((stack, expected), filmed)| (!stack.is_empty() || *filmed) && !expected);
@@ -6153,6 +6194,11 @@ impl Workspace {
         }
         let (first_sample, end_sample) = (timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?);
         Self::programme(&state, options)?;
+        // Before anything is begun, and before anybody waits.
+        let long = match options.minutes.filter(|m| *m > 0) {
+            Some(minutes) => self.agreed(minutes, &conn, &state, &library, (first_frame, end_frame), clean, scale)?,
+            None => None,
+        };
         let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(&conn, project)?)?;
         // A render with picture decodes its sound each time; only render_audio and audio_measure keep decoded sound.
         self.job.stage(0.0, 0.05);
@@ -6181,7 +6227,7 @@ impl Workspace {
         })?;
         self.job.stage(0.05, 0.97);
         // A draft is made smaller on the card, as for a viewer, and neither reads nor fills the cache.
-        (self.view, self.coarse) = (scale.map(|_| (width, height)), scale);
+        (self.view, self.coarse) = (scale.map(|_| (width, height)), scale.map(Coarse::Draft));
         let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean || scale.is_some(), |_, pixels| {
             let rgb = match scale {
                 None => pixels.clone(),
@@ -6235,7 +6281,7 @@ impl Workspace {
             file_sha256,
             normalization,
             silent_tracks,
-            warnings: timeline::warnings(tl, &library, &clips, &video).into_iter().chain(self.turns_spent()).chain(encoded).collect(),
+            warnings: timeline::warnings(tl, &library, &clips, &video).into_iter().chain(self.turns_spent()).chain(encoded).chain(long).collect(),
             video,
             audio,
             adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },
@@ -7301,9 +7347,9 @@ impl Workspace {
             Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
             Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
             Request::TimelineInspect { project, revision, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
-            Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, scale } => {
+            Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, scale, minutes } => {
                 let revision = self.pinned(&project, revision, branch.as_deref())?;
-                out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, scale, ..MixOptions::default() })?)
+                out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, scale, minutes: Some(minutes.unwrap_or(forecast::MINUTES)), ..MixOptions::default() })?)
             }
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, start, end } => out(self.render_verify(&project, revision, start, end)?),
@@ -7348,7 +7394,7 @@ impl Workspace {
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
             Request::RenderAudio { project, output, revision, branch, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
                 let revision = self.pinned(&project, revision, branch.as_deref())?;
-                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, quality: None, scale: None })?)
+                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, quality: None, scale: None, minutes: None })?)
             }
             Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean } => {
                 out(self.render_pcm_window(&project, revision, start_sample, n_samples, tracks.as_deref(), master_gain_db, clean)?)
