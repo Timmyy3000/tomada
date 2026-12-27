@@ -1236,6 +1236,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
     let mut held = crate::locks::Held::default();
     let heard = Listened(&tx, Default::default());
     let mut links = crate::links::Links::new(ops);
+    let mut loose = crate::moments::Loose::default();
     // The clips that came along with the one that was named.
     let mut along = Vec::new();
     for (k, op) in ops.iter().enumerate() {
@@ -1272,17 +1273,8 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
         if matches!(op, Op::FollowMoments { .. }) {
             return Err(refused(Error::new(Code::InvalidOp, "follow_moments is what the engine stores; times that hang on a moment follow by themselves")));
         }
-        // An end that loses its moment stays where it is, also where this edit has moved the start.
-        if let (Op::RemoveMoment { id }, false) = (op, stored.is_empty()) {
-            for op in crate::moments::let_go(&base.state, &state, &stored, id, &heard).map_err(refused)? {
-                let (s, inv) = state::apply_new(&mut state, &op, revision, i, &Check(&tx), &mut held).map_err(refused)?;
-                stored.push(s);
-                came_of.push(i);
-                inverse.push(inv);
-            }
-        }
         let hung;
-        let op = match crate::moments::set(&state, op, &heard).and_then(|set| if set.is_some() { Ok(set) } else { crate::moments::timed(&base.state, &state, &stored, op, &heard) }).map_err(refused)? {
+        let op = match crate::moments::set(&state, op, &heard).and_then(|set| if set.is_some() { Ok(set) } else { crate::moments::timed(&base.state, &state, &stored, &loose, op, &heard) }).map_err(refused)? {
             Some(made) => {
                 hung = made;
                 &hung
@@ -1323,6 +1315,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
             let op = &step.op;
             let before = matches!(op, Op::TrimClip { .. } | Op::SetCaptions { .. }).then(|| state.clone());
             let transitions = transitions_of(&state);
+            loose.see(&base.state, &state, &stored, op, &heard).map_err(refused)?;
             let (s, inv) = match state::apply_new(&mut state, op, revision, i, &Check(&tx), &mut held) {
                 Ok(done) => done,
                 // Asks for what is so already: left out. A refused op may have begun
@@ -1355,7 +1348,11 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
             inverse.push(inv);
         }
         if let Some((before, op)) = part {
-            for op in crate::moments::along(&base.state, &before, &state, &stored, &op, &heard).map_err(refused)? {
+            let along = crate::moments::along(&base.state, &before, &state, &stored, &op, &heard).map_err(refused)?;
+            if matches!(op, Op::MoveGroup { .. }) {
+                loose.grouped(&before, &state, &along).map_err(refused)?;
+            }
+            for op in along {
                 let (s, inv) = state::apply_new(&mut state, &op, revision, i, &Check(&tx), &mut held).map_err(refused)?;
                 stored.push(s);
                 came_of.push(i);
@@ -1373,6 +1370,15 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
     // A clip put in whole can name a moment in a film that has none.
     if !stored.is_empty() && (!state.moments.is_empty() || !base.state.moments.is_empty() || !crate::moments::ties(&state).is_empty()) {
         let refused = |e: Error| Error::new(e.code, format!("what hangs on a moment would go along with it, and {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message));
+        let (ends, said) = loose.settle(&base.state, &state, &stored, &heard).map_err(refused)?;
+        told |= !said.is_empty();
+        notes.extend(said);
+        for op in ends {
+            let (s, inv) = state::apply_new(&mut state, &op, revision, ops.len(), &Check(&tx), &mut held).map_err(refused)?;
+            stored.push(s);
+            came_of.push(ops.len() - 1);
+            inverse.push(inv);
+        }
         let (op, said) = crate::moments::follow(&base.state, &state, &stored, &heard).map_err(refused)?;
         told |= !said.is_empty();
         notes.extend(said);

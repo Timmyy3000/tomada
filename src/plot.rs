@@ -919,8 +919,11 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&st
                 kept.insert("group".into(), json!(other));
             }
             // As long as this one is, where its end hangs on a moment that came before its start.
+            // With another start it ends where it did.
             if let (true, Some(d)) = (kept.contains_key("end_on"), s.duration) {
-                kept.insert("duration".into(), json!(d));
+                let from = asked.start.and_then(|_| serde_json::from_value::<Time>(all[0]["start"].clone()).ok()).unwrap_or(s.start);
+                let stays = s.start.plus(d)?.minus(from)?;
+                kept.insert("duration".into(), json!(if stays.is_positive() { stays } else { d }));
             }
             if !kept.is_empty() {
                 let mut op = json!({ "op": "set_layer", "layer": id });
