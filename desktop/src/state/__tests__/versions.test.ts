@@ -118,6 +118,29 @@ it("makes main like another version in one step, which one Undo takes back", asy
   expect(clips(SHORT)).toEqual(short);
 });
 
+it("gives the line at the top a version's new name at once", async () => {
+  const { client, s } = await opened();
+  await s().newVersion("Short");
+  expect(s().toast?.text).toBe("This is “Short”. The version you had stays as it is.");
+  expect(await s().renameVersion("short", "Costs $& more")).toBeNull();
+  expect(s().toast?.text).toBe("This is “Costs $& more”. The version you had stays as it is.");
+  // Another version's new name is nothing to this line, nor is this one's to a line about something else.
+  await client.createVersion(FILM, "Long");
+  await s().renameVersion("long", "Longer");
+  expect(s().toast?.text).toMatch(/^This is “Costs/);
+  s().notify("Deleted “Costs $& more”");
+  await s().renameVersion("short", "Short");
+  expect(s().toast?.text).toBe("Deleted “Costs $& more”");
+
+  await s().useAsMain();
+  await s().renameVersion("short", "Shorter");
+  expect(s().toast?.text).toMatch(/^The main version is (now )?like “Shorter”/);
+
+  await client.createVersion(FILM, "From Codex", { author: "codex", at: 1 });
+  await s().renameVersion("from-codex", "Theirs");
+  expect(s().toast).toMatchObject({ text: "Codex made a new version, “Theirs”.", version: "from-codex" });
+});
+
 it("says what others do in another version, once, and offers to open it", async () => {
   const { client, s } = await opened();
   await client.createVersion(FILM, "From Codex", { author: "codex", at: 1 });

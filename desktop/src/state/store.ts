@@ -180,6 +180,8 @@ export interface Toast {
   offer?: "redo" | "bringBack";
   /** Offer to open this version of the film (the engine's name for it), while `projectId` is open. */
   version?: string;
+  /** The version the text names, where it doesn't offer to open it: when that gets another name, so does the text. */
+  names?: string;
   /** The project the status's Undo, or its offer, acts on: it is there only while that project is open. */
   projectId?: Id;
   /** More text behind a Details disclosure: the engine's own words for a refusal, or where an export went. */
@@ -1104,18 +1106,26 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     };
 
     let stopNews = () => {};
+    /** The film's versions as they are now. A line at the top that names one of them takes its new name. */
+    const showVersions = (id: Id) =>
+      set((s) => {
+        const versions = client.versions?.(id) ?? [];
+        const named = s.toast?.names ?? s.toast?.version;
+        const [was, now] = [s.versions, versions].map((all) => all.find((v) => v.name === named)?.title);
+        return { versions, ...(s.toast && was && now && was !== now ? { toast: { ...s.toast, text: s.toast.text.replace(`\u201c${was}\u201d`, () => `\u201c${now}\u201d`) } } : {}) };
+      });
     /** The versions there are, and what happens to them from here on. */
     const followVersions = (id: Id) => {
       stopNews();
       stopNews = client.watchVersions?.(id, (news) => get().project?.id === id && heardOf(news)) ?? (() => {});
-      set({ versions: client.versions?.(id) ?? [] });
+      showVersions(id);
     };
     /** Who changed main last while another version was open, and when: said once, not at each of their edits. */
     let told = { name: "", who: "", at: 0 };
     const heardOf = (news: VersionNews) => {
       const p = get().project;
       if (!p) return;
-      set({ versions: client.versions?.(p.id) ?? [] });
+      showVersions(p.id);
       const { version, what } = news;
       const here = versionOf(p.id);
       if (news.own || version.name === here || what === "renamed") return;
@@ -1461,8 +1471,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         try {
           const id = await here(null, () => client.createVersion!(p.id, title));
           if (!id) return "Another project is open now.";
-          set({ versions: client.versions?.(p.id) ?? [] });
-          if (await get().openVersion(versionOf(id))) set({ toast: { id: ++toastId, text: `This is “${title}”. The version you had stays as it is.`, undoable: false } });
+          showVersions(p.id);
+          if (await get().openVersion(versionOf(id))) set({ toast: { id: ++toastId, text: `This is “${title}”. The version you had stays as it is.`, undoable: false, names: versionOf(id) } });
           return null;
         } catch (e) {
           return plainError(e).text;
@@ -1473,7 +1483,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (!p || !client.renameVersion) return "This Tomada’s engine can’t rename versions.";
         try {
           await client.renameVersion(versionId(p.id, name), title);
-          if (get().project && fileOf(get().project!.id) === fileOf(p.id)) set({ versions: client.versions?.(p.id) ?? [] });
+          if (get().project && fileOf(get().project!.id) === fileOf(p.id)) showVersions(p.id);
           return null;
         } catch (e) {
           return plainError(e).text;
@@ -1497,8 +1507,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             return false;
           }
           if (!sameSession(mine, main.id)) return false;
-          if (!r) set({ toast: { id: ++toastId, text: `The main version is like “${title}” already.`, undoable: false } });
-          else applyResult(r, { saveState: { kind: "saved", at: Date.now() }, toast: { id: ++toastId, text: `The main version is now like “${title}”`, undoable: true, projectId: main.id } });
+          if (!r) set({ toast: { id: ++toastId, text: `The main version is like “${title}” already.`, undoable: false, names: name } });
+          else applyResult(r, { saveState: { kind: "saved", at: Date.now() }, toast: { id: ++toastId, text: `The main version is now like “${title}”`, undoable: true, projectId: main.id, names: name } });
           return true;
         });
       },
@@ -2137,12 +2147,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             const p = get().project;
             const at = p && fileOf(p.id) === fileOf(projectId) ? p : null;
             if (!at) return;
-            set({ versions: client.versions?.(at.id) ?? [] });
+            showVersions(at.id);
             const title = titleOf(e.name, get().versions.find((v) => v.name === e.name)?.title);
             const offer = () => set((s) => ({ newsIn: { ...s.newsIn, [e.name]: "new" }, toast: { id: ++toastId, text: `The chat made a new version, “${title}”.`, undoable: false, keep: true, version: e.name, projectId: get().project!.id } }));
             // They asked for it here, and are still where they asked. Gone elsewhere since, it waits for them.
             if (at.id !== projectId || !shownId()) return offer();
-            return void get().openVersion(e.name, true).then((opened) => (opened ? set({ toast: { id: ++toastId, text: `This is the new version, “${title}”. The one you had stays as it is.`, undoable: false, keep: true } }) : offer()));
+            return void get().openVersion(e.name, true).then((opened) => (opened ? set({ toast: { id: ++toastId, text: `This is the new version, “${title}”. The one you had stays as it is.`, undoable: false, keep: true, names: e.name } }) : offer()));
           }
           apply(e);
           if (e.type !== "turn.done") return;

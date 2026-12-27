@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When you rename a version of a film, the line at the top of the window that names it takes the new name at once.
 - Choose how sharp the preview is while a film plays or you scrub: **Auto**, **Full**, **Half** or **Quarter**, beside the sound under the picture. Auto starts at full and goes lower only where the film is too much for your computer. A paused picture is always sharp, and exports stay as they are.
 - A 4K film plays more smoothly in the preview, at full quality too.
 - A 3D scene with a video on a surface, such as a screen on a table, exports faster and plays more smoothly, above all at **Half** and **Quarter**.
