@@ -623,6 +623,8 @@ pub struct MixOptions {
     pub clean: bool,
     /// Of an `.mp4` from [`Workspace::render_range_as`]. Left out: `standard`.
     pub quality: Option<Quality>,
+    /// Of a file with picture: below 1 a draft, so many times as wide and high.
+    pub scale: Option<f64>,
 }
 
 /// What [`Workspace::sound_begin`] found.
@@ -1169,6 +1171,8 @@ pub struct Workspace {
     matrices: HashMap<String, String>,
     /// Set while a frame of a live preview is drawn: how large it is to come back.
     view: Option<(u32, u32)>,
+    /// While a draft is drawn, the part of the canvas its 3D scenes are drawn at.
+    coarse: Option<f64>,
     /// Small copies of footage, for the first look at a new place of a live preview.
     small: Small,
     /// Which of them the film needs and at which of its frames: by project and revision.
@@ -1416,7 +1420,7 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         }
         if let Laid::Scene(laid, _) = &layer.laid {
             if laid.moves() {
-                if let Some(solid) = layer.solid(Some(frame), &plan.lifted, &BTreeMap::new())? {
+                if let Some(solid) = layer.solid(Some(frame), &plan.lifted, &BTreeMap::new(), scene.coarse)? {
                     field(&mut h, "scene at that time", &solid.key);
                 }
             }
@@ -1527,6 +1531,8 @@ struct Scene {
     masks: HashMap<usize, mask::Laid>,
     /// The frames that the videos on its 3D scenes show in the frame being drawn, by layer and part.
     shown: RefCell<HashMap<usize, BTreeMap<String, crate::solid::Shown>>>,
+    /// In a draft: see [`crate::solid::draw::Frame::coarse`].
+    coarse: Option<f64>,
     /// The groups that can be one picture, and the group each layer is in.
     wholes: whole::Wholes,
     paths: Vec<Option<String>>,
@@ -1726,7 +1732,7 @@ impl Drawn {
     }
 
     /// The 3D scene it is, as it is drawn at an output frame, or at rest. `None`: it is none, or does not show.
-    fn solid(&self, frame: Option<i64>, lifted: &[String], shown: &BTreeMap<String, crate::solid::Shown>) -> Result<Option<Arc<crate::solid::draw::Frame>>> {
+    fn solid(&self, frame: Option<i64>, lifted: &[String], shown: &BTreeMap<String, crate::solid::Shown>, coarse: Option<f64>) -> Result<Option<Arc<crate::solid::draw::Frame>>> {
         let Laid::Scene(laid, _) = &self.laid else { return Ok(None) };
         let (t, pose, open) = match (frame, &self.poser) {
             (Some(k), _) if !self.covers(k) => return Ok(None),
@@ -1736,7 +1742,15 @@ impl Drawn {
         if pose.is_some_and(|p| p.flat()) {
             return Ok(None);
         }
-        laid.frame(t, open, pose.map_or(svg::IDENTITY, |p| p.map()), shown).map(|f| Some(Arc::new(f)))
+        laid.frame(t, open, pose.map_or(svg::IDENTITY, |p| p.map()), shown).map(|mut f| {
+            if let Some(part) = coarse {
+                f.coarse = coarse;
+                // Layers are kept by this: a draft's is never taken for the film's.
+                f.key.extend(b"draft");
+                f.key.extend(part.to_le_bytes());
+            }
+            Some(Arc::new(f))
+        })
     }
 
     /// Where it is while the shutter is open: see [`Poser::smear`].
@@ -2067,7 +2081,7 @@ impl Scene {
     fn solids(&self, frame: Option<i64>, lifted: &[String]) -> Result<Vec<Option<Arc<crate::solid::draw::Frame>>>> {
         let shown = self.shown.borrow();
         let none = BTreeMap::new();
-        self.layers.iter().enumerate().map(|(i, l)| l.solid(frame, lifted, shown.get(&i).unwrap_or(&none))).collect()
+        self.layers.iter().enumerate().map(|(i, l)| l.solid(frame, lifted, shown.get(&i).unwrap_or(&none), self.coarse)).collect()
     }
 
     /// Per layer, where it is while the shutter is open at `frame`.
@@ -2359,7 +2373,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3543,10 +3557,12 @@ impl Workspace {
             }
             None => None,
         };
-        let view = self.view;
+        // A viewer takes what is quick; a draft is a file to look at.
+        let (view, shrinking) = (self.view, self.coarse.is_some());
         let renderer = self.renderer()?;
         stall::stage("giving the frame to the graphics card");
         renderer.view = view;
+        renderer.shrinking = shrinking;
         if let Some(fault) = fault {
             renderer.fail_next(fault);
         }
@@ -3696,7 +3712,7 @@ impl Workspace {
             layers.push(drawn.clone());
             self.laid.insert(key, drawn);
         }
-        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), files: Default::default(), masks: HashMap::new(), shown: Default::default(), wholes: whole::Wholes::of(state)?, paths: state.layers.iter().map(|l| groups::of(l).map(str::to_string)).collect(), rate })
+        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), files: Default::default(), masks: HashMap::new(), shown: Default::default(), coarse: self.coarse, wholes: whole::Wholes::of(state)?, paths: state.layers.iter().map(|l| groups::of(l).map(str::to_string)).collect(), rate })
     }
 
     /// The cues that show on output frames `first .. end`, laid out, unless
@@ -6115,6 +6131,10 @@ impl Workspace {
         if options.tracks.is_some() {
             return Err(Error::new(Code::InvalidRequest, "a render with picture has every heard track; mute the others with set_track"));
         }
+        if options.scale.is_some_and(|s| !(0.1..=1.0).contains(&s)) {
+            return Err(Error::new(Code::InvalidRequest, "scale is from 0.1 to 1: below 1 the file is a smaller draft, such as 0.33 for a third of the width and height"));
+        }
+        let scale = options.scale.filter(|s| *s < 1.0);
         Self::loudness_asked(options)?;
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
@@ -6125,7 +6145,9 @@ impl Workspace {
         if end_frame - first_frame > MAX_RANGE_FRAMES {
             return Err(Error::new(Code::InvalidRequest, format!("a render is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
         }
-        let Canvas { width, height } = state.canvas;
+        // Even in both directions, as every format takes it.
+        let part = |side: u32| scale.map_or(side, |s| ((side as f64 * s / 2.0).round() as u32 * 2).max(2));
+        let (width, height) = (part(state.canvas.width), part(state.canvas.height));
         if format != Format::Mkv && (width % 2 == 1 || height % 2 == 1) {
             return Err(Error::new(Code::InvalidRequest, "an .mp4 needs even canvas dimensions; render to .mkv instead"));
         }
@@ -6158,9 +6180,16 @@ impl Workspace {
             Ok((encoder, all, each))
         })?;
         self.job.stage(0.05, 0.97);
-        let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean, |_, rgb| {
-            hand.send(rgb.clone()).map_err(|_| Error::new(Code::Render, "the encoder stopped taking frames"))
+        // A draft is made smaller on the card, as for a viewer, and neither reads nor fills the cache.
+        (self.view, self.coarse) = (scale.map(|_| (width, height)), scale);
+        let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean || scale.is_some(), |_, pixels| {
+            let rgb = match scale {
+                None => pixels.clone(),
+                Some(_) => Arc::new(pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect()),
+            };
+            hand.send(rgb).map_err(|_| Error::new(Code::Render, "the encoder stopped taking frames"))
         });
+        (self.view, self.coarse) = (None, None);
         // The thread ends once it has taken every frame. A render that failed or was cancelled ends here, and its encoder with it.
         drop(hand);
         let handed = handing.join().unwrap_or_else(|_| Err(Error::new(Code::Render, "handing frames to the encoder failed")));
@@ -6193,6 +6222,7 @@ impl Workspace {
             lossless: format == Format::Mkv,
             width,
             height,
+            draft: scale.map(|_| format!("a draft of {width}x{height}: the film is {}x{}, and any 3D scenes in it are drawn finer. For the finished film leave out scale", state.canvas.width, state.canvas.height)),
             frame_rate: tl.frame_rate,
             first_frame,
             end_frame,
@@ -6209,7 +6239,7 @@ impl Workspace {
             video,
             audio,
             adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },
-            reuse: reuse_of(self.mode(clean), first_frame, &how),
+            reuse: reuse_of(self.mode(clean || scale.is_some()), first_frame, &how),
         })
     }
 
@@ -7271,9 +7301,9 @@ impl Workspace {
             Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
             Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
             Request::TimelineInspect { project, revision, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
-            Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality } => {
+            Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, scale } => {
                 let revision = self.pinned(&project, revision, branch.as_deref())?;
-                out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, ..MixOptions::default() })?)
+                out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, scale, ..MixOptions::default() })?)
             }
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, start, end } => out(self.render_verify(&project, revision, start, end)?),
@@ -7318,7 +7348,7 @@ impl Workspace {
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
             Request::RenderAudio { project, output, revision, branch, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
                 let revision = self.pinned(&project, revision, branch.as_deref())?;
-                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, quality: None })?)
+                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, quality: None, scale: None })?)
             }
             Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean } => {
                 out(self.render_pcm_window(&project, revision, start_sample, n_samples, tracks.as_deref(), master_gain_db, clean)?)

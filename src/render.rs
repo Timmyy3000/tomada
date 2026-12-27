@@ -649,8 +649,11 @@ pub struct Renderer {
     keep_bytes: u64,
     /// One for each frame that was in flight at once.
     pools: Vec<Pool>,
-    /// Hand frames over this large, as RGBA: for a live preview.
+    /// Hand frames over this large, as RGBA: for a live preview or a draft.
     pub(crate) view: Option<(u32, u32)>,
+    /// Each of its pixels is the mean of all it covers, so that thin lines stay whole: for a draft.
+    pub(crate) shrinking: bool,
+    shrink: Option<wgpu::RenderPipeline>,
     faults: Faults,
     injected: Option<GpuFault>,
     /// The next wait is to be as one that took too long: a test's fault.
@@ -970,7 +973,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { deep: None, solid: None, asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, late: Cell::new(false), flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), clock: Default::default(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), blend_pipes: Default::default(), compiled: Default::default(), masks })
+        Ok(Renderer { deep: None, solid: None, asked: Asked::default(), pools: Vec::new(), view: None, shrinking: false, shrink: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, late: Cell::new(false), flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), clock: Default::default(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), blend_pipes: Default::default(), compiled: Default::default(), masks })
     }
 
     /// For tiles painted with gradients, onto the picture or a `float` layer.
@@ -1019,6 +1022,21 @@ impl Renderer {
         self.land(flight)
     }
 
+    fn area_pipe(&self) -> wgpu::RenderPipeline {
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shrink"), bind_group_layouts: &[&self.tex_layout], push_constant_ranges: &[] });
+        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shrink"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState { module: &self.shader, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState { module: &self.shader, entry_point: Some("fs_area"), compilation_options: Default::default(), targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())] }),
+            multiview: None,
+            cache: None,
+        })
+    }
+
     /// Give a frame to the card and return while it is drawn; [`Renderer::land`]
     /// waits for its pixels. The next frame can be launched before this one lands.
     pub fn launch(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Flight> {
@@ -1029,6 +1047,9 @@ impl Renderer {
             self.compile(effects::files(steps_of(plates, groups, scopes)))?;
             if self.deep.is_none() && (!scopes.is_empty() || groups.iter().any(|g| g.solid.is_some()) || groups.iter().flat_map(|g| &g.paints).any(|p| !p.folds.is_empty())) {
                 self.deep = Some(deep::Pipes::new(&self.device, &self.tex_layout, &self.masks));
+            }
+            if self.shrinking && self.shrink.is_none() {
+                self.shrink = Some(self.area_pipe());
             }
             self.draw(width, height, background, plates, groups, scopes)
         });
@@ -2175,7 +2196,7 @@ impl Renderer {
                 let laid = bind("view", &self.tex_layout, &buffer("view", bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM), Some(&out_view));
                 let view = small.create_view(&Default::default());
                 let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("view"), color_attachments: &[attach(&view, wgpu::LoadOp::Clear(wgpu::Color::BLACK))], ..Default::default() });
-                p.set_pipeline(&self.plate_pipe);
+                p.set_pipeline(self.shrink.as_ref().filter(|_| self.shrinking).unwrap_or(&self.plate_pipe));
                 p.set_bind_group(0, &laid, &[]);
                 p.draw(0..3, 0..1);
                 drop(p);

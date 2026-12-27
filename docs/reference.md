@@ -153,6 +153,21 @@ Measured on made-up films of 1920 × 1080 at 30 frames a second, against the pic
 
 Slower x264 presets took up to five times the processor time. They made the small files, titles and text, a little smaller and the large ones no better for their size, so `high` doesn't use one. An `.mkv` has no `quality`: it is lossless, and very large.
 
+### A smaller, quicker draft
+
+`render_range` takes `scale` (contract 0.78.0), from 0.1 to 1. Below 1 the file is a draft, so many times as wide and high, to the nearest even number of pixels: `"scale": 0.33` makes 634 × 356 of 1920 × 1080. The answer has its `width` and `height` and says under `draft` that it is not the finished film.
+
+- **The same film:** each frame is put together at full size and then made smaller, so places, text, timing and sound are those of the finished film. Fine text may be too small to read in a small draft.
+- **3D scenes are drawn coarser,** at the draft's size and as the mean of 8 looks, not 32. That is what makes it quick where they take the time, above all without a graphics card. A film without them gains little but a smaller file.
+- A draft neither reads nor fills the frame cache. Left out or 1, `scale` changes nothing.
+
+Without a graphics card, a frame of 1080p with a scene on a table took, on four processor cores:
+
+| | full size | `scale` 0.5 | `scale` 0.33 |
+| --- | --- | --- | --- |
+| Windows | 24.3 s | 2.3 s | 1.2 s |
+| Linux | 3.2 s | 0.4 s | 0.3 s |
+
 ## Limits
 
 - The SDK is the Rust crate, used in-process. There is no client SDK in another language and no long-running shared server; SQLite's write lock keeps concurrent writers consistent.
