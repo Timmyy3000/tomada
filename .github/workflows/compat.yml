@@ -40,3 +40,26 @@ jobs:
             C:/out/*.png
             C:/out/*.txt
           retention-days: 5
+  draft:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [new, first]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The time named for a draft, and the time it takes
+        shell: pwsh
+        # `first` is the first 0.9.3, whose times were too low: it may fail.
+        continue-on-error: ${{ matrix.which == 'first' }}
+        run: |
+          $run = if ("${{ matrix.which }}" -eq "first") { "52063416587" } else { Get-Content compat/run.txt -TotalCount 1 }
+          gh run download $run -R $env:R -n tomada-windows-installer -D new
+          7z x -y -bso0 -bsp0 -oC:\new (Get-Item new\*setup.exe).FullName
+          python compat/draft.py C:\new C:\work
