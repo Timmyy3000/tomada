@@ -266,7 +266,7 @@
         "project": {"type": "string"},
         "start": {"type": ["string", "integer"], "description": "Seconds; to go on, the next_start value of the last reply"} } } },
   { "name": "branch_create",
-    "description": "Start a named version at a saved revision; pass the name as branch to edit_apply.",
+    "description": "Start a named version at a saved revision; pass the name as branch to edit_apply. Only for a variant the person asks for: the film they see stays as it is, and nothing merges it back.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project", "name", "revision"],
       "properties": {
         "name": {"type": "string", "description": "1-64 of a-z A-Z 0-9 - _"},

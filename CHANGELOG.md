@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Your agent is told to make a change you ask for in the film you are looking at, everywhere it shows, and to check the pauses around it.
+
 ## 0.9.3 (27 December 2026)
 
 Let a title leave on a word, and it stays on that word when you cut. See a long film as a quick draft first, and hear how long an export takes before it begins. And one slow frame no longer ruins a long export.

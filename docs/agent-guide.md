@@ -152,7 +152,7 @@ The hold is a clip of its own: `next`, `next-hold`, `next-after`.
 
 A moment is a name for a time. Keys and the start or end of a layer hang on it, and follow when it moves.
 
-**When to use it:** whenever something has to land on a word, a cut or a place in a shot, and the film may still change. For a word, `transcribe` the file first.
+**When to use it:** while you build the film, for all that waits for a word, a cut or a place in a shot: a reveal, its sound, the title after it. Then a later line or a longer pause takes it along. For a word, `transcribe` the file first; with no speech model, take `clip` and `source`, the word's time in the voice file.
 
 1. Name it with `set_moment`: `word` (with `clip`, and `nth` from 0 if it is said more than once), or `clip` and `source` for a place in its file, or `clip` and `edge`, or only `at`.
 2. Write `{"moment":"boom","offset":"-1/5"}` where a key's `at` or a layer's `start` goes. As a layer's `end`, in place of `duration`, it takes the layer away on the word. For a gesture of many keys give `on` once in `set_keyframes`; each `at` then counts from the moment.
@@ -176,7 +176,8 @@ edit_apply {"project":"film.toma","expected_revision":1,"label":"All on the word
 **Check:** the notes say where each moment went. If one is lost, they say why, and everything stays where it was: name the word again with `set_moment`, or `transcribe` the new file and make the next edit. `project_status` with `detail` `start` lists the moments.
 
 **Usual mistakes**
-- Typing the word's time into keys: they stay behind when the cut changes.
+- "Show it later", done by moving the line earlier: the pause before the line is gone. Move what is shown and all after it, the spoken lines too.
+- Half of it tied. What was typed stays behind: the end of a layer, the keys of its group, what makes room before the word. Tie them too, with an `offset`.
 - A new take that nobody listened to: its words are not known yet.
 - A recorded sound that should hit on the word: the start of a clip can't hang on a moment yet. Move the clip yourself. One made with `set_sound` can.
 
@@ -542,8 +543,10 @@ edit_apply {"project":"film.toma","expected_revision":2,"label":"Heavier and lat
 4. **Measure instead of guessing:** `layer_inspect` with `frame` gives the box of the ink. `bounds` and `leaves` in an edit's reply say where layers rest and which edge they pass.
 5. **Look for warnings:** `timeline_inspect` lists gaps, captions too short to show and mattes out of step.
 6. **Sound:** `audio_measure`. See the topic `sound`.
-7. **Export** with `render_range` to `.mp4`, and check the length in the reply. That is the file for YouTube, for other sites and for watching; `quality` `high` is for an upload, `draft` for a small file to show around. `scale` 0.33 makes a smaller film, quicker where 3D scenes are slow: a draft, not the finished film. An `.mkv` is lossless and very large, many gigabytes for a few minutes: never the one to upload.
-8. **A long export:** one that would clearly take over 10 minutes is refused, with about how long it takes. Tell the person, then give `minutes`, at once if they have already agreed.
+7. **A changed colour, name or look:** find every place that shows it, in layers, clips, 3D scenes and effects, with `project_status` `detail` `full`. See a frame of each, or say which you left.
+8. **A changed time:** compare the pauses before and after it with those of the revision before. Only what was asked may differ, and no line may be spoken before its picture.
+9. **Export** with `render_range` to `.mp4`, and check the length in the reply. That is the file for YouTube, for other sites and for watching; `quality` `high` is for an upload, `draft` for a small file to show around. `scale` 0.33 makes a smaller film, quicker where 3D scenes are slow: a draft, not the finished film. An `.mkv` is lossless and very large: never the one to upload.
+10. **A long export:** one that would clearly take over 10 minutes is refused, with about how long it takes. Tell the person, then give `minutes`, at once if they have already agreed.
 
 Here `film.toma` has a clip and a text layer `title`.
 
@@ -558,7 +561,6 @@ timeline_inspect {"project":"film.toma"}
 - Can each title be read, and is it long enough on screen?
 - Does something cover a face, or touch the edge?
 - Is a frame black that shouldn't be, above all the last one?
-- Do colours and sizes match from shot to shot?
 
 **What you can't tell from this**
 - **Rhythm:** a sheet gives a shot of 4 frames as much room as one of 90. Compare the lengths in `timeline_inspect`.
@@ -599,7 +601,7 @@ Every `edit_apply` is one step. Nothing is lost by an undo: it's a new step of i
 - **Read `notes` in the reply.** They name edits that may belong with the one undone, and where the film has no picture now. Never call an undo done over a new gap: tell the person, or fix it.
 - **Nothing was undone:** somebody else edited in between, or last. The error has the calls to choose from; ask the person which.
 - **Further back:** `history_list` with a `limit`, then `edit_undo` with `to` the revision you want. It makes everything as it was there, as one step that can be undone too.
-- **Try something without touching the film:** `branch_create`, then pass the name as `branch` to `edit_apply` and `render_range`. `render_compare` compares two revisions.
+- **A variant beside the film, when the person asks for one:** `branch_create`, then pass the name as `branch` to `edit_apply` and `render_range`. `render_compare` compares two revisions.
 - **One thing back and the rest kept:** no undo. Make an edit that sets that thing as it was.
 
 Give each `edit_apply` a `label` in the person's words. It's what they read in History.
@@ -618,6 +620,7 @@ The last call is refused with `nothing_to_redo`: going back to a step is an edit
 **Tell the person what changed.** `did` in `history_list` names each operation and the fields it changed, such as `update_text title (color, y)`. Say it from there, not from the label or from memory.
 
 **Usual mistakes**
+- A change they asked for, such as a longer pause or a new take, made on a branch: the film they see stays as it was, and nothing merges a branch. Make it in the film; it can be undone.
 - Undoing a step of the person's. Look at `author` and `did` first, and ask when it isn't yours.
 - Counting: an undo is a step too, so revision 4 can be an undo of 3. Go by what `history_list` says, not by subtracting.
 - Locks don't hold back an undo. What's locked goes back too.
