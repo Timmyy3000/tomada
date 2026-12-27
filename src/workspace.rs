@@ -2210,6 +2210,7 @@ fn fault_from_environment() -> Option<(u32, GpuFault)> {
         "lost" => GpuFault::Lost,
         "refused" => GpuFault::Refused,
         "late" => GpuFault::LostLate,
+        "slow" => GpuFault::Late,
         _ => return None,
     };
     Some((frames.parse().ok()?, fault))
@@ -3514,6 +3515,7 @@ impl Workspace {
     /// which gives back the memory it held; the next use starts a new one.
     fn launched(&mut self, width: u32, height: u32, background: Option<&image::Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Drawing> {
         let fault = match &mut self.gpu_fault {
+            Some((0, GpuFault::NeverDone)) => Some(GpuFault::NeverDone),
             Some((0, _)) => self.gpu_fault.take().map(|(_, fault)| fault),
             Some((frames, _)) => {
                 *frames -= 1;
@@ -3855,9 +3857,20 @@ impl Workspace {
         };
         let mut told = Told::default();
         let mut pass = self.frames_held(conn, state, library, first, end, clean, false, these, &mut told, &mut in_turn);
-        if end - first > 1 && next.get() < end && pass.as_ref().is_err_and(|e| e.code == Code::GpuMemory) {
-            // Two frames at once did not fit on the card. One at a time may: go on from the first not handed over.
-            eprintln!("[tomada] going on from frame {} with one frame on the card at a time", next.get());
+        let (mut one, mut again) = (false, None);
+        while next.get() < end {
+            let Err(e) = &pass else { break };
+            if end - first > 1 && !one && e.code == Code::GpuMemory {
+                // Two frames at once did not fit on the card. One at a time may: go on from the first not handed over.
+                eprintln!("[tomada] going on from frame {} with one frame on the card at a time", next.get());
+                one = true;
+            } else if again != Some(next.get()) && e.message.starts_with(crate::render::NOT_DONE) {
+                // The computer may have slept while it waited for the card. Each frame gets one more try.
+                eprintln!("[tomada] drawing frame {} once more: the wait for it was too long", next.get());
+                again = Some(next.get());
+            } else {
+                break;
+            }
             let done = (next.get() - first) as usize;
             told.how.truncate(done);
             told.keys.truncate(done);
@@ -3865,7 +3878,7 @@ impl Workspace {
                 cache.settle();
                 cache.release();
             }
-            pass = self.frames_held(conn, state, library, next.get(), end, clean, true, these, &mut told, &mut in_turn);
+            pass = self.frames_held(conn, state, library, next.get(), end, clean, one, these, &mut told, &mut in_turn);
             if pass.is_ok() {
                 pass = timeline::stacks(timeline::of(state)?, library, state.canvas, first, end).map(|stacks| (stacks, true));
             }

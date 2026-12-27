@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- A frame that takes longer than a minute to draw, on a computer without a graphics card, is waited for to its end. Such a frame could come out unfinished, in a film too, and nothing said so.
+- A frame that takes longer than a minute to draw, on a computer without a graphics card, is always waited for to its end.
+- One slow frame no longer ruins a long export. On a computer without a graphics card, an effect such as `grade` over a 3D scene could be switched off for the rest of the render, and every frame after it failed.
 
 ## 0.9.1 (26 December 2026)
 
