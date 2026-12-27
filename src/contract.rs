@@ -3018,6 +3018,10 @@ pub enum Request {
         /// With `to`: a retry key, kept with the step, as in `EditApply`.
         #[serde(default)]
         batch_id: Option<String>,
+        /// Take back this edit and all since, as one: the first of several
+        /// that were made for one request.
+        #[serde(default)]
+        from: Option<i64>,
     },
     EditRedo {
         project: String,
@@ -3700,13 +3704,29 @@ pub struct LandedLayer {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Undo {
     pub revision: i64,
+    /// The edit that was taken back; of several, the newest.
     pub undone_revision: i64,
+    /// All of them, the newest first, when there were several.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undone: Vec<Named>,
     pub state_hash: String,
     /// The label of the edit that was taken back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// What taking it back added, removed and changed.
     pub changes: Changes,
+    /// Whose edit it was, when it was somebody else's; edits made just before
+    /// it that may belong with it; and where there is no video any more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// An edit by its number and its label.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// A project made as it was at an earlier revision, by a new one.
@@ -3720,7 +3740,8 @@ pub struct Restored {
     pub changes: Option<Changes>,
     /// True when this `batch_id` was already committed and nothing new was written.
     pub retried: bool,
-    /// Says so when there was nothing to change: `revision` is then the one there was.
+    /// Says so when there was nothing to change: `revision` is then the one
+    /// there was. And names where there is no video any more.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
 }
@@ -3796,6 +3817,10 @@ pub struct HistoryStep {
     pub did: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
+    /// The same for all edits an agent made for one request, where its calls
+    /// say which: Codex's do, and those of the app's own agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
     /// When it was made, in UTC as RFC 3339. Absent for one made before
     /// contract 0.45.0: the file does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3825,8 +3850,11 @@ pub struct HistoryPage {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Redo {
     pub revision: i64,
-    /// The edit that was made again.
+    /// The edit that was made again; of several, the last.
     pub redone_revision: i64,
+    /// All of them in order, when several had been taken back as one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redone: Vec<Named>,
     pub state_hash: String,
     /// The label of that edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
