@@ -140,7 +140,7 @@ An export stores its frames until they fill the cache, and then no more: the fir
 
 ## Who makes the colours
 
-A decoder gives a video's frames as a plane of brightness and two of colour, mostly at half the size. FFmpeg's scaler makes RGB8 of them in whole numbers. In an export the graphics card can do that instead: the planes go to the card as they are, for most video half as many bytes, and a shader does the scaler's sums. The result is the same to the last bit, so a frame has the same key and the same bytes whoever made its colours, and either finds what the other left in the cache.
+A decoder gives a video's frames as a plane of brightness and two of colour, mostly at half the size. FFmpeg's scaler makes RGB8 of them in whole numbers. In an export the graphics card can do that instead: the planes go to the card as they are, for most video half as many bytes, and a shader does the scaler's sums. They are the same sums, so a frame has the same key whoever made its colours, and either finds what the other left in the cache. The tests compare every pixel, on a processor that draws in a card's place.
 
 The card does it when all of this holds; otherwise FFmpeg does, as it does for previews and sheets:
 
