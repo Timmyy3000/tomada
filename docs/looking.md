@@ -8,7 +8,7 @@ An agent that checks its work spends most of its time and context on turns and o
 {"name":"project_status","arguments":{"project":"film.toma","detail":"start"}}
 ```
 
-One short reply with what is in the project and what there is to use: the summary (revision, canvas, frame rate, duration), `clips` in the order they play, `layers` in paint order with their words and times, `media` and `assets` by name with the hash that edits take, `bundled_fonts`, and `effects` by name with when to use each. Forty of each are listed at most, and `more` counts the rest; `detail: "full"` has every setting.
+One short reply with what is in the project and what there is to use: the summary (revision, canvas, frame rate, duration), `clips` in the order they play, `layers` in paint order with their words and times and, for a 3D scene, the names of its `parts`, `media` and `assets` by name with the hash that edits take, `bundled_fonts`, and `effects` by name with when to use each. Forty of each are listed at most, and `more` counts the rest; of a scene's parts there are 20 entries, where `ring0 … ring8 (9)` is one, and `more_parts` counts the rest; `detail: "full"` has every setting.
 
 ## One frame
 

@@ -107,3 +107,24 @@ fn a_large_project_stays_short() {
     // At an earlier revision it is what was there then.
     assert_eq!(call(&mut ws, "project_status", json!({ "detail": "start", "revision": 0 }))["layers"], json!([]));
 }
+
+/// What a 3D scene is made of is named where it is listed: whoever is to change the wall finds the wall.
+#[test]
+fn a_scene_names_its_parts() {
+    let (_root, mut ws) = new("scene");
+    ws.project_create_timeline(P, 64, 36, Time::int(30), None).unwrap();
+    let mut parts = serde_json::Map::new();
+    for name in (0..12).map(|i| format!("ring{i}")).chain(["wall".into(), "cell".into()]) {
+        parts.insert(name, json!({ "shape": "ball" }));
+    }
+    let ops: Vec<Op> = serde_json::from_value(json!([
+        { "op": "set_scene", "layer": "vessel", "scene": { "parts": parts } },
+        { "op": "add_vector", "id": "flat", "path": "M0 0H9V9H0Z" }
+    ]))
+    .unwrap();
+    ws.edit_apply(P, 0, &ops, None, None).unwrap();
+    let said = call(&mut ws, "project_status", json!({ "detail": "start" }));
+    let layer = |id: &str| said["layers"].as_array().unwrap().iter().find(|l| l["id"] == id).unwrap().clone();
+    assert_eq!((&layer("vessel")["parts"], layer("vessel").get("more_parts")), (&json!(["cell", "wall", "ring0 … ring11 (12)"]), None));
+    assert_eq!(layer("flat").get("parts"), None);
+}

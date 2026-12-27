@@ -25,6 +25,37 @@ fn short(text: &str) -> String {
     format!("{} …", cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head).trim_end_matches([',', ':', '.']))
 }
 
+/// Most entries that say what a 3D scene is made of.
+const PARTS: usize = 20;
+/// Most characters of a part's name, which is all that one may have.
+const NAME: usize = 40;
+
+/// The parts of a 3D scene by name, and how many more there are. Those called by a word come
+/// first; three and more that only a number tells apart are one entry, `r0 … r8 (9)`. A project
+/// can come from anybody: of a name that no edit would have taken only the shape is told.
+fn parts<'a>(names: impl Iterator<Item = &'a String>) -> (Vec<String>, usize) {
+    let told = |name: &str| {
+        let safe: String = name.chars().take(NAME).map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '?' }).collect();
+        if name.chars().nth(NAME).is_some() { format!("{safe}…") } else { safe }
+    };
+    let mut rows: std::collections::BTreeMap<(bool, &str), Vec<&str>> = Default::default();
+    for name in names {
+        let word = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        rows.entry((word.len() < name.len(), word)).or_default().push(name);
+    }
+    let mut entries: Vec<(String, usize)> = Vec::new();
+    for ((numbered, _), mut row) in rows {
+        // 2 before 10.
+        row.sort_by_key(|n| (n.len(), *n));
+        match row[..] {
+            [first, .., last] if numbered && row.len() > 2 => entries.push((format!("{} … {} ({})", told(first), told(last), row.len()), row.len())),
+            _ => entries.extend(row.iter().map(|n| (told(n), 1))),
+        }
+    }
+    let more = entries.iter().skip(PARTS).map(|e| e.1).sum();
+    (entries.into_iter().take(PARTS).map(|e| e.0).collect(), more)
+}
+
 /// A hidden layer or a turned-off thing says so; what is as usual is not said.
 fn tidy(mut v: Value) -> Value {
     if let Some(o) = v.as_object_mut() {
@@ -70,7 +101,9 @@ impl Workspace {
             };
             let svg = if let Layer::Vector(v) = l { assets.iter().find(|a| a.hash == v.svg).map(|a| a.name.clone()) } else { None };
             let time = l.time();
+            let (parts, more_parts) = if let Layer::Scene(s) = l { parts(s.scene.parts.keys()) } else { Default::default() };
             tidy(json!({
+                "parts": (!parts.is_empty()).then_some(parts), "more_parts": (more_parts > 0).then_some(more_parts),
                 "id": l.id(), "kind": l.kind(), "text": text.map(|t| t.chars().take(WORDS).collect::<String>()), "svg": svg,
                 "start": time.map(|t| t.0), "duration": time.map(|t| t.1), "group": groups::of(l), "hidden": order::hidden(state, l),
             }))
@@ -114,5 +147,41 @@ impl Workspace {
         out["effects"] = usable.map(|e| tidy(json!({ "name": e.name, "use_when": e.use_when.as_deref().map(short), "transition": e.kind == Some(crate::effects::file::Kind::Transition), "file": e.path }))).collect();
         out["hint"] = json!("Edit with expected_revision = head_revision. assets has the hashes edits take; add_text takes a font by name, bundled ones too. detail=full has every setting, effect_list every effect's params.");
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn told(names: &[&str]) -> (Vec<String>, usize) {
+        let mut names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        names.sort();
+        parts(names.iter())
+    }
+
+    #[test]
+    fn a_word_is_seen_behind_rows_of_numbers() {
+        // Of a real film: `wall` was the last of 28.
+        let mut names: Vec<String> = [("c", 11), ("k", 4), ("r", 9), ("s", 2)].iter().flat_map(|(w, n)| (0..*n).map(move |i| format!("{w}{i}"))).collect();
+        names.push("wall".into());
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(told(&names), (["wall", "c0 … c10 (11)", "k0 … k3 (4)", "r0 … r8 (9)", "s0", "s1"].map(String::from).to_vec(), 0));
+        assert_eq!(told(&["7", "8", "9", "cup-2"]).0, ["7 … 9 (3)", "cup-2"]);
+    }
+
+    #[test]
+    fn many_are_counted() {
+        let names: Vec<String> = (0..30u8).map(|i| format!("part-{}", (b'a' + i % 26) as char).repeat(1 + i as usize / 26)).chain((0..5).map(|i| format!("z{i}"))).collect();
+        let (shown, more) = told(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!((shown.len(), more), (20, 15), "a row counts as all that are in it");
+    }
+
+    #[test]
+    fn a_name_that_no_edit_takes_is_not_passed_on() {
+        let long = "x".repeat(500);
+        let (shown, _) = told(&["a\n\u{1b}[31mb", "\u{202e}wall", "say \"yes\": é", &long]);
+        assert_eq!(shown.len(), 4);
+        assert!(shown.iter().all(|n| n.chars().count() <= NAME + 1 && n.chars().all(|c| c.is_ascii_alphanumeric() || "-_?…".contains(c))), "{shown:?}");
     }
 }
