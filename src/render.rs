@@ -40,7 +40,7 @@ mod deep;
 mod effects;
 mod window;
 use window::Area;
-pub use effects::{apart, files, Frame, Limit, Looks, Raw, Side};
+pub use effects::{apart, files, Ended, Frame, Looks, Raw, Side};
 
 const SEG_FLOATS: usize = 10;
 const TILE_FLOATS: usize = 12;
@@ -475,6 +475,10 @@ pub enum GpuFault {
     Refused,
     /// Report a lost card once the frame is given to it, before it is fetched.
     LostLate,
+    /// Wait for it as long as for a card that is not believed any more.
+    Late,
+    /// The same for every frame from then on.
+    NeverDone,
 }
 
 /// The textures and buffers of the last frame, for the next to draw into.
@@ -556,7 +560,7 @@ impl Asked {
 /// Put a test's fault into the frame being drawn, once its textures are made.
 fn inject(fault: Option<GpuFault>, device: &wgpu::Device, faults: &Faults) {
     match fault {
-        None | Some(GpuFault::LostLate) => {}
+        None | Some(GpuFault::LostLate | GpuFault::Late | GpuFault::NeverDone) => {}
         Some(GpuFault::Memory) => {
             let words = "Validation Error\n\nCaused by:\n  In Device::create_texture, label = 'out'\n    Not enough memory left.\n";
             faults.note(Fault::of(words), words);
@@ -652,6 +656,8 @@ pub struct Renderer {
     shrink: Option<wgpu::RenderPipeline>,
     faults: Faults,
     injected: Option<GpuFault>,
+    /// The next wait is to be as one that took too long: a test's fault.
+    late: Cell<bool>,
     /// Frames given to the card and not fetched since.
     flying: u32,
     device: wgpu::Device,
@@ -662,6 +668,8 @@ pub struct Renderer {
     told: Option<effects::Told>,
     /// Hashes of the effect files that ran out of turns in the last frame.
     spent: Vec<String>,
+    /// What each effect file takes, for the thread that waits.
+    clock: Arc<effects::Clock>,
     uniform_layout: wgpu::BindGroupLayout,
     bg_pipe: wgpu::RenderPipeline,
     plate_pipe: wgpu::RenderPipeline,
@@ -706,6 +714,26 @@ fn err(msg: impl Into<String>) -> Error {
 
 /// A wait for a card that took so long may have been given up by wgpu, which does not say so. See [`Renderer::finish`].
 const BELIEVED: Duration = Duration::from_secs(55);
+
+/// How such an error begins. The computer may only have been asleep, so the frame is drawn once more.
+pub const NOT_DONE: &str = "the graphics card was not done with a frame after a minute";
+
+/// Time since some moment, without what the computer slept. On Windows [`Instant`] counts sleep,
+/// on Linux and a Mac it does not.
+#[cfg(windows)]
+pub(crate) fn awake() -> Duration {
+    let mut ticks = 0u64;
+    // SAFETY: it writes one number, to a place that is there. It cannot fail with one.
+    unsafe { windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime(&mut ticks) };
+    // Each is 100 ns.
+    Duration::from_micros(ticks / 10)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn awake() -> Duration {
+    static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    BEGAN.get_or_init(Instant::now).elapsed()
+}
 
 fn whole(texture: &wgpu::Texture) -> wgpu::TexelCopyTextureInfo<'_> {
     wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All }
@@ -945,7 +973,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { deep: None, solid: None, asked: Asked::default(), pools: Vec::new(), view: None, shrinking: false, shrink: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), blend_pipes: Default::default(), compiled: Default::default(), masks })
+        Ok(Renderer { deep: None, solid: None, asked: Asked::default(), pools: Vec::new(), view: None, shrinking: false, shrink: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, late: Cell::new(false), flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), clock: Default::default(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), blend_pipes: Default::default(), compiled: Default::default(), masks })
     }
 
     /// For tiles painted with gradients, onto the picture or a `float` layer.
@@ -1053,9 +1081,10 @@ impl Renderer {
         loop {
             if !self.adapter.software {
                 let _ = self.device.poll(once.clone());
-                if began.elapsed() >= BELIEVED {
-                    return Err(err("the graphics card was not done with a frame after a minute. Nothing of it was kept; try again, with fewer or smaller things in the frame"));
-                }
+            }
+            // Time asleep counts here, for a driver's own wait may count it too.
+            if self.late.take() || !self.adapter.software && began.elapsed() >= BELIEVED {
+                return Err(err(format!("{NOT_DONE}. Nothing of it was kept; try again, with fewer or smaller things in the frame")));
             }
             let there = done();
             self.sound()?;
@@ -1142,12 +1171,16 @@ impl Renderer {
 
     fn draw(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Flight> {
         self.spent.clear();
+        effects::held_up("others");
         // Which effect files are drawn, in the places where each can say that it ran out of turns.
         let files = effects::apart_from_each_other(effects::files(steps_of(plates, groups, scopes)));
         let told = self.told.as_ref().filter(|_| !files.is_empty());
         let (w, h) = (width, height);
         let clock = crate::timing::start();
         let injected = self.injected.take();
+        if matches!(injected, Some(GpuFault::Late | GpuFault::NeverDone)) {
+            self.late.set(true);
+        }
         let mut drawer = self.solid.take();
         let (device, queue) = (&self.device, &self.queue);
         use wgpu::TextureFormat as F;
@@ -1852,6 +1885,9 @@ impl Renderer {
         inject(injected, device, &self.faults);
         self.sound()?;
         let clock = crate::timing::add("gpu: make textures and upload", clock);
+        if let Some(told) = told {
+            told.start(queue);
+        }
         let mut enc = device.create_command_encoder(&Default::default());
         let marks = Marks::new(device);
         let mark = |enc: &mut wgpu::CommandEncoder, name| marks.iter().for_each(|m| m.at(enc, name));
@@ -1866,7 +1902,7 @@ impl Renderer {
             }
         }
         mark(&mut enc, "card: frame and blur clips");
-        effects::draw(&mut enc, &runs);
+        self.run(&mut enc, &runs)?;
         mark(&mut enc, "card: effect files");
         for p in &mask_passes {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(p.label), color_attachments: &[attach(&p.target, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))], ..Default::default() });
@@ -1964,7 +2000,7 @@ impl Renderer {
                 p.set_bind_group(0, &plate_binds[i], &[]);
                 p.draw(0..3, 0..1);
             }
-            effects::draw(&mut enc, &joined.run);
+            self.run(&mut enc, &joined.run)?;
         }
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         // The scopes that begin at a place in the order, the outer ones first, and where they all end or begin.
@@ -1998,7 +2034,7 @@ impl Renderer {
             while let Some(whole) = open.last().map(|i| &wholes[*i]).filter(|s| s.to == at) {
                 // It is all there: its effects, and down with it on what it lies on.
                 open.pop();
-                effects::draw(&mut enc, &whole.steps);
+                self.run(&mut enc, &whole.steps)?;
                 let (onto, pipe) = match open.last() {
                     Some(outer) => (&wholes[*outer].canvas, if whole.smears { smear_pipe(true) } else { self.deep.as_ref().map_or(&self.fade_pipe, |d| &d.fade) }),
                     None => (&out_view, if whole.smears { smear_pipe(false) } else { &self.fade_pipe }),
@@ -2122,8 +2158,8 @@ impl Renderer {
                 mark(&mut enc, "card: lay text and shapes");
             }
             if let Some(m) = making {
-                effects::draw(&mut enc, &m.blur);
-                effects::draw(&mut enc, &m.steps);
+                self.run(&mut enc, &m.blur)?;
+                self.run(&mut enc, &m.steps)?;
             }
             let (Some(alone), Some(plan)) = (alone, plan) else { continue };
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("paste"), color_attachments: &[attach(onto, wgpu::LoadOp::Load)], ..Default::default() });
@@ -2176,7 +2212,7 @@ impl Renderer {
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         if let Some(told) = told {
-            told.collect(queue, &mut enc);
+            told.collect(&mut enc);
         }
         mark(&mut enc, "card: copy for reading back");
         if let Some(marks) = &marks {

@@ -15,7 +15,7 @@ use crate::effects::file::{Input, Kind, Param};
 use crate::effects::look::{self, Look, Place};
 use crate::effects::{self, strip, File};
 use crate::image::{self, Rgba};
-use crate::render::{self, Frame, Group, Limit, Paint, Raw, Renderer};
+use crate::render::{self, Frame, Group, Paint, Raw, Renderer};
 use crate::timeline::{self, Library, Stack};
 use crate::sounds::{self, Sound};
 use crate::{stall, store, text};
@@ -42,8 +42,8 @@ pub(super) struct Held {
     allowed: HashSet<String>,
     /// Where the list is kept, when not in the per-user Tomada folder.
     home: Option<PathBuf>,
-    /// Files that were being drawn when the card stopped or took too long,
-    /// and what happened.
+    /// Files that took too long, or were being drawn when the card stopped,
+    /// and what happened. None of Tomada's own for being slow.
     stopped: HashMap<String, String>,
     /// Files with a loop that ran out of turns in the render at hand, by hash,
     /// with their names.
@@ -394,10 +394,16 @@ impl Workspace {
 
     /// After a failure on the graphics card: let the renderer go, and stop
     /// drawing the effect files that were on it if they may be the cause.
-    pub(super) fn let_go(&mut self, mut e: Error, files: &[Arc<File>]) -> Error {
+    pub(super) fn let_go(&mut self, e: Error, files: &[Arc<File>]) -> Error {
+        self.let_go_of(e, files, None)
+    }
+
+    /// [`Workspace::let_go`], where the one of `files` that was at work is known by its hash.
+    fn let_go_of(&mut self, mut e: Error, files: &[Arc<File>], blamed: Option<&str>) -> Error {
         let failed = self.renderer.take();
         // wgpu may panic while it waits for a device that is gone.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(failed)));
+        let files: Vec<&Arc<File>> = files.iter().filter(|f| blamed.is_none_or(|b| f.hash == b)).collect();
         if !files.is_empty() && matches!(e.code, Code::EffectFailed | Code::GpuLost) {
             let names: Vec<&str> = files.iter().map(|f| f.manifest.name.as_str()).collect();
             let why = if e.code == Code::GpuLost {
@@ -418,15 +424,14 @@ impl Workspace {
     fn with_effects<T: Send + 'static>(
         &mut self,
         files: &[Arc<File>],
-        limit: Limit,
         work: impl FnOnce(&mut Renderer) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         self.renderer()?;
         let renderer = self.renderer.take().expect("started above");
-        let (renderer, done) = render::apart(renderer, limit, work);
-        self.effects.abandoned |= renderer.is_none();
-        self.renderer = renderer;
-        done.map_err(|e| self.let_go(e, files))
+        let ended = render::apart(renderer, work);
+        self.effects.abandoned |= ended.renderer.is_none();
+        self.renderer = ended.renderer;
+        ended.done.map_err(|e| self.let_go_of(e, files, ended.blamed.as_deref()))
     }
 
     pub(super) fn compiled(&mut self, files: &[Arc<File>]) -> Result<()> {
@@ -435,14 +440,14 @@ impl Workspace {
         }
         stall::stage("compiling effect files");
         let all = files.to_vec();
-        self.with_effects(files, Limit::Compile, move |r| r.compile_effects(all))
+        self.with_effects(files, move |r| r.compile_effects(all))
     }
 
     /// Draw a frame that has effect files in it.
     pub(super) fn drawn_apart(&mut self, frame: Frame, files: Vec<Arc<File>>) -> Result<Vec<u8>> {
         self.compiled(&files)?;
         stall::stage("waiting for the graphics card to draw effect files");
-        let (rgb, spent) = self.with_effects(&files, Limit::Frame, move |r| Ok((frame.draw(r)?, r.spent().to_vec())))?;
+        let (rgb, spent) = self.with_effects(&files, move |r| Ok((frame.draw(r)?, r.spent().to_vec())))?;
         for file in files.iter().filter(|f| spent.contains(&f.hash)) {
             self.effects.spent.insert(file.hash.clone(), file.manifest.name.clone());
         }
@@ -460,7 +465,7 @@ impl Workspace {
     /// An effect file's own values over a picture.
     fn look_raw(&mut self, picture: &Arc<Rgba>, second: Option<&Arc<Rgba>>, look: Look, place: Place) -> Result<Raw> {
         let (files, picture, second) = ([look.file.clone()], picture.clone(), second.cloned());
-        self.with_effects(&files, Limit::Frame, move |r| r.look_raw(&picture, second.as_deref(), &look, &place))
+        self.with_effects(&files, move |r| r.look_raw(&picture, second.as_deref(), &look, &place))
     }
 
     /// Check an effect file, compile it and store it in the project under
@@ -846,7 +851,7 @@ impl Workspace {
         }
         job.progress(0.95, "measuring the effect");
         let timed = look(&shots[0]);
-        let ms = self.with_effects(std::slice::from_ref(&file), Limit::Frame, move |r| {
+        let ms = self.with_effects(std::slice::from_ref(&file), move |r| {
             let second = (timed.file.manifest.kind == Kind::Transition).then(|| strip::second_picture(1920, 1080));
             r.time_look(&strip::test_picture(1920, 1080), second.as_ref(), &timed)
         })?;
