@@ -276,14 +276,14 @@
         "revision": {"type": "integer"},
         "title": {"type": "string", "description": "What the person calls it, in their words"} } } },
   { "name": "branch_title",
-    "description": "Give a branch, main too, the title the person reads; without title it loses it. The name stays.",
+    "description": "Give a branch, main too, the title people read: tell them that, not name. Without title: none.",
     "inputSchema": { "type": "object", "required": ["project", "name"],
       "properties": {
         "name": {"type": "string"},
         "project": {"type": "string"},
         "title": {"type": "string", "description": "1-60 characters"} } } },
   { "name": "branch_to_main",
-    "description": "Make main as the tip of branch name is, as one edit that edit_undo takes back. What was changed on main since is not in it: only when the person chooses that version.",
+    "description": "Make main as the tip of branch name is, as one edit that edit_undo takes back. Only if the person picks it. Main's later changes go: name them, add none back unasked.",
     "inputSchema": { "type": "object", "required": ["project", "name", "expected_revision"],
       "properties": {
         "batch_id": {"type": "string"},
