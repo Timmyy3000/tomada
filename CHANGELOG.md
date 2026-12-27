@@ -5,6 +5,8 @@
 - Your agent can make 3D shots on a Mac with Apple silicon too, the same as on Windows and Linux. Blender runs shut in, unable to open your files or reach the internet; on a Mac the walls were tried on macOS 15 and 26.
 - The desktop app now decides whether a project folder is allowed by where the folder really is, so a link inside your workspace can't lead the engine or the agent to a folder outside it. Thanks to @Chukwuebuka-2003 (#2).
 - Your agent can look at another version of your film the way it looks at the film itself: see frames, measure the sound, read the timeline and export it.
+- Give a version of your film a name in your own words, and make it the main version when you like it better. One undo takes that back.
+- Your agent is told which version you have open in the app, so a change you ask for goes into the one you see.
 
 ## 0.9.3 (27 December 2026)
 

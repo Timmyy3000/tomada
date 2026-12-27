@@ -2580,12 +2580,12 @@ impl Workspace {
             _ => path.clone(),
         };
         let branch = open.branch.clone().unwrap_or_else(|| "main".into());
-        let tip = self.open(&path).and_then(|conn| store::tip(&conn, &branch));
-        let (revision, note) = match tip {
-            Ok(revision) => (Some(revision), None),
-            Err(e) => (None, Some(e.message)),
+        let tip = self.open(&path).and_then(|conn| Ok((store::tip(&conn, &branch)?, store::branch_note(&conn, &branch).0)));
+        let (revision, title, note) = match tip {
+            Ok((revision, title)) => (Some(revision), title, None),
+            Err(e) => (None, None, Some(e.message)),
         };
-        OpenProject { path, project, branch: open.branch, shown_revision: open.revision, revision, note }
+        OpenProject { path, project, branch: open.branch, title, shown_revision: open.revision, revision, note }
     }
 
     fn open(&self, project: &str) -> Result<Connection> {
@@ -3555,12 +3555,33 @@ impl Workspace {
 
     /// Start a named version at any saved revision. Existing branches are untouched.
     pub fn branch_create(&mut self, project: &str, name: &str, revision: i64) -> Result<Branch> {
+        self.branch_create_titled(project, name, revision, None)
+    }
+
+    /// [`Workspace::branch_create`] with the title a person reads.
+    pub fn branch_create_titled(&mut self, project: &str, name: &str, revision: i64, title: Option<&str>) -> Result<Branch> {
+        let author = self.author.clone();
+        self.naming(project, name, |conn| store::branch_create(conn, name, revision, title, author.as_deref()))
+    }
+
+    /// Give a branch another title, or none. See [`store::branch_title`].
+    pub fn branch_title(&mut self, project: &str, name: &str, title: Option<&str>) -> Result<Branch> {
+        self.naming(project, name, |conn| store::branch_title(conn, name, title))
+    }
+
+    /// Make `main` as another branch is, as one new edit. See [`store::branch_to_main`].
+    pub fn branch_to_main(&mut self, project: &str, name: &str, expected_revision: i64, batch_id: Option<&str>) -> Result<Restored> {
+        let (author, request) = self.by();
+        self.committing(project, |conn| store::branch_to_main(conn, name, expected_revision, batch_id, store::By { author: author.as_deref(), request: request.as_deref() }), |r| r.revision)
+    }
+
+    fn naming(&mut self, project: &str, name: &str, write: impl FnOnce(&mut Connection) -> Result<Branch>) -> Result<Branch> {
         let path = self.root.existing(project, "toma")?;
         let mut conn = store::open(&path)?;
         // As in `committing`: marked before any watch can see it.
         let watches = self.watches.clone();
         let mut list = watches.lock();
-        let branch = store::branch_create(&mut conn, name, revision)?;
+        let branch = write(&mut conn)?;
         if list.made(&path, name) {
             drop(list);
             watches.wake();
@@ -7339,8 +7360,70 @@ impl Workspace {
         Ok(seen)
     }
 
+    /// Which other version of the film the person has before them, in words,
+    /// when a call that reads or edits the film named none and so meant `main`.
+    /// Nothing when an app shows `main`, or none that is followed has it open.
+    fn elsewhere(&self, request: &Request) -> Option<String> {
+        let project = match request {
+            Request::ProjectStatus { project, revision: None, branch: None, .. }
+            | Request::RenderPng { project, revision: None, branch: None, .. }
+            | Request::RenderSheet { project, revision: None, branch: None, .. }
+            | Request::LayerInspect { project, revision: None, branch: None, .. }
+            | Request::TimelineInspect { project, revision: None, branch: None, .. }
+            | Request::RenderRange { project, revision: None, branch: None, .. }
+            | Request::RenderVerify { project, revision: None, branch: None, .. }
+            | Request::TimelineExport { project, revision: None, branch: None, .. }
+            | Request::CaptionsExport { project, revision: None, branch: None, .. }
+            | Request::RenderAudio { project, revision: None, branch: None, .. }
+            | Request::AudioMeasure { project, revision: None, branch: None, .. }
+            | Request::MatteMake { project, media: None, revision: None, branch: None, .. }
+            | Request::Transcribe { project, media: None, revision: None, branch: None, .. }
+            | Request::EffectTest { project, branch: None, clip: Some(_), .. }
+            | Request::EffectTest { project, branch: None, layer: Some(_), .. }
+            | Request::EditApply { project, branch: None, .. }
+            | Request::EditUndo { project, branch: None, .. }
+            | Request::EditRedo { project, branch: None, .. }
+            | Request::HistoryList { project, branch: None, .. }
+            | Request::CaptionsMake { project, branch: None, .. }
+            | Request::SpeechTighten { project, branch: None, .. } => project,
+            _ => return None,
+        };
+        let home = self.root.app()?;
+        let file = std::fs::canonicalize(self.root.existing(project, "toma").ok()?).ok()?;
+        let open = crate::session::sessions(home).into_iter().flat_map(|app| app.projects);
+        let mut shown: Vec<String> = open.filter(|o| std::fs::canonicalize(&o.path).is_ok_and(|p| p == file)).map(|o| o.branch.unwrap_or_else(|| store::MAIN.into())).collect();
+        if shown.iter().any(|b| b == store::MAIN) {
+            return None;
+        }
+        let name = shown.pop().filter(|name| store::is_branch_name(name))?;
+        let conn = store::open(&file).ok()?;
+        store::tip(&conn, &name).ok()?;
+        let called = store::branch_note(&conn, &name).0.map(|t| format!("titled {t:?}, ")).unwrap_or_default();
+        Some(format!("this was main, and the person has another version of the film open in the Tomada app: {called}branch {name:?}. If they mean what they see, give branch {name:?}"))
+    }
+
     /// Run any contract request. This is the single entry point the MCP service uses.
     pub fn execute(&mut self, request: Request) -> Result<serde_json::Value> {
+        let elsewhere = self.elsewhere(&request);
+        let answer = self.answer(request);
+        let Some(note) = elsewhere else { return answer };
+        match answer {
+            Ok(mut reply) => {
+                if let Some(o) = reply.as_object_mut() {
+                    if let Some(notes) = o.entry("notes").or_insert_with(|| serde_json::json!([])).as_array_mut() {
+                        notes.push(note.into());
+                    }
+                }
+                Ok(reply)
+            }
+            Err(mut e) => {
+                e.message = format!("{}. Note: {note}", e.message.trim_end_matches('.'));
+                Err(e)
+            }
+        }
+    }
+
+    fn answer(&mut self, request: Request) -> Result<serde_json::Value> {
         fn out<T: serde::Serialize>(v: T) -> Result<serde_json::Value> {
             Ok(serde_json::to_value(v).expect("results serialise"))
         }
@@ -7385,7 +7468,9 @@ impl Workspace {
                 out(self.speech_tighten_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &TightenOrder { clip, start, end, pause, fillers, words, keep, list })?)
             }
             Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
-            Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
+            Request::BranchCreate { project, name, revision, title } => out(self.branch_create_titled(&project, &name, revision, title.as_deref())?),
+            Request::BranchTitle { project, name, title } => out(self.branch_title(&project, &name, title.as_deref())?),
+            Request::BranchToMain { project, name, expected_revision, batch_id } => out(self.branch_to_main(&project, &name, expected_revision, batch_id.as_deref())?),
             Request::EditApply { project, expected_revision, ops, ops_file, batch_id, label, branch } => {
                 let ops = match ops_file {
                     Some(_) if !ops.is_empty() => return Err(Error::new(Code::InvalidRequest, "give ops or ops_file, not both")),

@@ -58,17 +58,17 @@ struct Watch {
     tip: i64,
     /// Hash to the stored media record, as text.
     media: BTreeMap<String, String>,
-    /// Every branch with its tip and origin, for a watch that tells of them.
+    /// Every branch with its tip, origin and title, for a watch that tells of them.
     branches: Option<Branches>,
 }
 
-type Branches = BTreeMap<String, (i64, i64)>;
+type Branches = BTreeMap<String, (i64, i64, Option<String>)>;
 
 #[derive(Default)]
 pub(crate) struct List {
     watches: Vec<Watch>,
     own: Vec<(PathBuf, i64)>,
-    /// Branches made here, until a watch has told of them.
+    /// Branches made or given a title here, until a watch has told of them.
     made: Vec<(PathBuf, String)>,
 }
 
@@ -85,7 +85,7 @@ impl List {
         true
     }
 
-    /// Mark a branch of the file at `path` as made here. True as for [`List::own`].
+    /// Mark a branch of the file at `path` as made or given a title here. True as for [`List::own`].
     pub(crate) fn made(&mut self, path: &Path, branch: &str) -> bool {
         if !self.watches.iter().any(|w| w.path == path) {
             return false;
@@ -174,7 +174,10 @@ fn media_of(conn: &Connection) -> Result<BTreeMap<String, String>> {
 }
 
 fn branches_of(conn: &Connection) -> Result<Branches> {
-    Ok(store::branch_tips(conn)?.into_iter().map(|(name, tip, origin)| (name, (tip, origin))).collect())
+    Ok(store::branch_tips(conn)?.into_iter().map(|(name, tip, origin)| {
+        let title = store::branch_note(conn, &name).0;
+        (name, (tip, origin, title))
+    }).collect())
 }
 
 fn branch_of(conn: &Connection, name: &str) -> Result<Branch> {
@@ -388,14 +391,21 @@ fn look(w: &mut Watch, own: &[(PathBuf, i64)], made: &mut Vec<(PathBuf, String)>
         }));
     }
     if let (Some(now), Some(was)) = (branches, &mut w.branches) {
-        for (name, (tip, origin)) in now.iter().filter(|(name, at)| was.get(*name) != Some(*at)) {
-            let moved = was.contains_key(name);
+        for (name, (tip, origin, title)) in now.iter().filter(|(name, at)| was.get(*name) != Some(*at)) {
+            // One that only got another title says nothing of who did that.
+            let before = was.get(name);
+            let moved = before.is_some_and(|b| b.0 != *tip);
             events.push(WatchEvent::Branch(BranchNotice {
                 project: w.project.clone(),
                 name: name.clone(),
+                title: title.clone(),
                 tip: *tip,
                 origin: *origin,
-                author: if moved { store::author(&w.conn, *tip) } else { None },
+                author: match before {
+                    None => store::branch_note(&w.conn, name).1.and_then(|c| c.author),
+                    Some(_) if moved => store::author(&w.conn, *tip),
+                    Some(_) => None,
+                },
                 own: if moved { own.iter().any(|(p, r)| *p == w.path && r == tip) } else { made.iter().any(|(p, n)| *p == w.path && n == name) },
             }));
         }
