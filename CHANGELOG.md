@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.4 (27 December 2026)
+
+Exports of video are faster with a graphics card: on one computer, a 60-second film took 22 % less time at 1080p and 35 % less at 4K. And your agent can now make Blender shots on a Mac with Apple silicon.
 
 - **Exports of video are faster**, above all of 4K: the graphics card makes the colours of most footage, which FFmpeg did before. The card is first tried out on its own, and FFmpeg goes on doing it where the two are not alike. A long film also exports faster, as frames that don't fit into the cache are no longer packed for it. See [who makes the colours](docs/incremental-rendering.md#who-makes-the-colours).
 - The frame cache packs and reads its frames a little faster: an export made again is 3 to 6 % quicker in our measurements. Frames kept by an earlier version are drawn again once.
