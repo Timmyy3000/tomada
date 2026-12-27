@@ -316,6 +316,15 @@ pub(crate) fn branch_note(conn: &Connection, name: &str) -> (Option<String>, Opt
     read().unwrap_or_default()
 }
 
+/// What the newest step of a branch was, whose tip it is.
+pub(crate) fn changed(conn: &Connection, tip: i64) -> Option<Changed> {
+    // An undo is spoken of as the edit it took back.
+    let row = "SELECT kind, CASE kind WHEN 'undo' THEN (SELECT label FROM revisions WHERE id = r.undoes) ELSE label END FROM revisions r WHERE id = ?1";
+    let (kind, label): (String, Option<String>) = conn.query_row(row, [tip], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+    let at = noted(conn, tip, tip).remove(&tip).and_then(|n| n.0).and_then(crate::history::moment);
+    Some(Changed { kind: kind_named(tip, &kind, conn).ok()?, at, author: author(conn, tip), label })
+}
+
 const BRANCH_NOTES: &str = "CREATE TABLE IF NOT EXISTS branch_notes (name TEXT PRIMARY KEY, title TEXT, at INTEGER, author TEXT)";
 
 /// Give a branch another title, or none. It is no edit: the history, every
@@ -343,11 +352,7 @@ fn branches_from(conn: &Connection, all: &[Step]) -> Result<Vec<Branch>> {
         let (undo, redo) = (to_undo(all, tip), to_redo(all, tip));
         let label = |id: Option<i64>| id.and_then(|id| all[id as usize].label.clone());
         let (title, created) = branch_note(conn, &name);
-        let step = &all[tip as usize];
-        // An undo is spoken of as the edit it took back.
-        let of = if step.kind == RevisionKind::Undo { step.answers.unwrap_or(tip) } else { tip };
-        let at = noted(conn, tip, tip).remove(&tip).and_then(|n| n.0).and_then(crate::history::moment);
-        let changed = Some(Changed { kind: step.kind, at, author: author(conn, tip), label: label(Some(of)) });
+        let changed = changed(conn, tip);
         out.push(Branch { name, title, changed, created, tip, origin, state_hash, can_undo: undo.is_some(), can_redo: redo.is_some(), undo_label: label(undo), redo_label: label(redo.map(|(_, edit)| edit)) });
     }
     Ok(out)
