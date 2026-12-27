@@ -12,8 +12,9 @@ pub(super) const MINUTES: u32 = 10;
 const LENIENT: f64 = 1.5;
 /// With so few frames to draw nobody waits long: without a graphics card, and with one.
 const FEW: (usize, usize) = (30, 900);
-/// Kinds of frames that are tried, and how long trying goes on.
+/// Kinds of frames that are tried, only the costliest of a range up to so short, and how long trying goes on.
 const KINDS: usize = 3;
+const SHORT: usize = 300;
 const PATIENCE: Duration = Duration::from_secs(10);
 /// Neighbouring frames that are drawn of each.
 const TRIED: usize = 3;
@@ -88,7 +89,8 @@ fn kinds(plan: &[Due], cost: fn(&Kind) -> Work) -> Vec<Kind> {
 /// Seconds for all of them. One that was not tried counts as the quickest that was: rather too little than too much.
 /// `beside`: a card draws the looks while the next frame is prepared, so the longer of the two counts.
 fn total(kinds: &[Kind], tried: &[Tried], cost: fn(&Kind) -> Work, looks: f64, beside: bool) -> f64 {
-    let least = tried.iter().map(|t| t.base).fold(f64::MAX, f64::min);
+    // Where only the costliest was tried, nothing is known of the others.
+    let least = if tried.len() > 1 { tried.iter().map(|t| t.base).fold(f64::MAX, f64::min) } else { 0.0 };
     let quick = tried.iter().filter_map(|t| t.look).reduce(f64::min).unwrap_or(0.0);
     let one = |(i, k): (usize, &Kind)| {
         let own = tried.iter().find(|t| t.kind == i);
@@ -195,7 +197,7 @@ impl Workspace {
         let begun = Instant::now();
         let mut tried = Vec::new();
         // A run that is too short says nothing of how long a frame takes.
-        for (i, kind) in kinds.iter().enumerate().filter(|(_, k)| k.run.1 >= TRIED && cost(k).frames > 0).take(KINDS) {
+        for (i, kind) in kinds.iter().enumerate().filter(|(_, k)| k.run.1 >= TRIED && cost(k).frames > 0).take(if due <= SHORT { 1 } else { KINDS }) {
             if !tried.is_empty() && begun.elapsed() > PATIENCE {
                 break;
             }
@@ -265,6 +267,8 @@ mod tests {
         // Two were tried: the rest of a frame takes a second or two, a look half a second.
         let tried = [Tried { kind: 0, base: 2.0, look: Some(0.5) }, Tried { kind: 2, base: 1.0, look: None }];
         assert_eq!(total(&kinds, &tried, film, 32.0, false), 40.0 * 2.0 + 40.0 * 16.0 + 5.0 * 1.0 + 10.0 * 16.0 + 100.0 * 1.0);
+        // With one tried the others are not taken for as costly.
+        assert_eq!(total(&kinds, &tried[..1], film, 32.0, false), 40.0 * 2.0 + 40.0 * 16.0 + 10.0 * 16.0);
         // A draft draws those in the cache as well, with cheaper looks.
         assert_eq!(total(&kinds, &tried, |k| k.draft, 2.0, false), 100.0 * 2.0 + 40.0 * 1.0 + 5.0 * 1.0 + 10.0 * 1.0 + 100.0 * 1.0);
     }

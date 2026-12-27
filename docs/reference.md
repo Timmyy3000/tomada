@@ -157,7 +157,7 @@ Slower x264 presets took up to five times the processor time. They made the smal
 
 An export asked for by an agent is held up before it begins when it would clearly take longer than `minutes` (contract 0.999.0), which is 10 when left out. The answer is `invalid_request` and says about how long it takes on this computer, which `minutes` to give when the person agrees, and how long a [draft](#a-smaller-quicker-draft) would take where that is much quicker. Nothing is drawn or written.
 
-- **The estimate** comes from the export's own frames: those in the cache cost nothing, and of up to three kinds of the others three neighbours are drawn, and of the costliest three more elsewhere before the export is refused. Of a 3D scene it draws two looks and reckons the rest. That takes some seconds, and longer where a single frame does.
+- **The estimate** comes from the export's own frames: those in the cache cost nothing, and of up to three kinds of the others, or one in up to 300 frames, three neighbours are drawn, and of the costliest three more elsewhere before the export is refused. Of a 3D scene it draws two looks and reckons the rest. That takes some seconds, and longer where a single frame does.
 - **It is a guess,** so it is lenient: an export is refused only at more than 1.5 times `minutes`. Between the two it is made, and `warnings` says what was expected.
 - **Not estimated:** up to 30 frames to draw, or 900 with a graphics card, and an export for which an estimate fails. Those just begin. Sound, encoding and footage that is passed on as it is are not in the estimate.
 - **`minutes` 0** exports however long it takes, without an estimate. The app does so: the person started it and sees how far it is.
