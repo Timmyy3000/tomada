@@ -1,0 +1,39 @@
+name: npx tomada app on a Mac
+on:
+  push:
+    branches: [ci/mac-npm-app]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: npmapp
+  cancel-in-progress: true
+jobs:
+  app:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+      npm_config_registry: http://127.0.0.1:4873/
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: |
+          V=$(jq -r .version desktop/src-tauri/tauri.conf.json); echo "TOMADA=tomada@$V" >> "$GITHUB_ENV"
+          . trial/runs.txt
+          gh run download $ENGINE -R "$R" -n npm-engine-darwin-arm64 -D engine; gh run download $APP -R "$R" -n tomada-mac -D served; gh run download $BEFORE -R "$R" -n tomada-mac -D before
+          ls -l engine served before; chmod +x engine/tomada-mcp
+          node npm/build.mjs --out packages --app-from http://127.0.0.1:8123 --app "darwin-arm64=$(ls served/*.dmg)" --engine darwin-arm64=engine/tomada-mcp
+          cat packages/tomada/release.json; mkdir tgz; for d in packages/*/; do npm pack "./$d" --pack-destination tgz; done
+          (cd served && nohup python3 -m http.server 8123 --bind 127.0.0.1 > /dev/null 2>&1 &)
+          bash npm/test/registry.sh tgz
+      - timeout-minutes: 15
+        run: bash trial/app.sh "$PWD/$(ls served/*.dmg)" "$PWD/$(ls before/*.dmg)" "$RUNNER_TEMP/shots"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: npmapp
+          path: ${{ runner.temp }}/shots
+          retention-days: 7
