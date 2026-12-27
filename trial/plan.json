@@ -1,8 +1,8 @@
 {
-  "old": "v0.9.2",
-  "old_sha256": "34993d26ea34fcda47912b590f7dcf13e44e7b37d6a92a81854d851afd02bec8",
-  "version": "0.9.3",
-  "run": "",
-  "public": true,
-  "says": "Let a title leave on a word, and it stays on that word when you cut. See a long film as a quick draft first, and hear how long an export takes before it begins. And one slow frame no longer ruins a long export."
+  "old": "v0.9.3",
+  "old_sha256": "a07392af3427bd765998d50dec61a52898bf59a749187f6f4533d1790ad79be5",
+  "version": "0.9.4",
+  "run": "52130513944",
+  "public": false,
+  "says": "Exports of video are faster with a graphics card: on one computer, a 60-second film took 22 % less time at 1080p and 35 % less at 4K. And your agent can now make Blender shots on a Mac with Apple silicon."
 }
