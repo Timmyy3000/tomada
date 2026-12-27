@@ -2,7 +2,7 @@
   "old": "v0.9.1",
   "old_sha256": "d0202a59335d9cf98129f15cc7516ff342a5cde24fa914a89ab4c6f8e1ce3fed",
   "version": "0.9.2",
-  "run": "52039481187",
-  "public": false,
+  "run": "",
+  "public": true,
   "says": "Ask your agent for a graph of a formula, and the curve draws itself. Say \"undo that\", and it can take back everything it did for your last request. And change the videos and colours of a 3D scene yourself."
 }
