@@ -142,7 +142,7 @@ pub fn open(path: &Path) -> Result<Connection> {
             conn.execute_batch(&format!("BEGIN IMMEDIATE; {FORMAT_2} COMMIT;")).map_err(db)?;
             Ok(conn)
         }
-        (Ok(APPLICATION_ID), Ok(v)) if v > FORMAT => Err(Error::new(Code::NewerFormat, format!("this project was saved by a newer Tomada (project format {v}; this engine reads up to {FORMAT}). Update Tomada to open it"))),
+        (Ok(APPLICATION_ID), Ok(v)) if v > FORMAT => Err(Error::new(Code::NewerFormat, format!("this project was saved by a newer Tomada (project format {v}; this engine reads up to {FORMAT}). {UPDATE}"))),
         (Ok(APPLICATION_ID), Ok(v)) => Err(corrupt(format!("project format {v} is not supported by this build (expects {FORMAT})"))),
         _ => Err(corrupt("not a .toma project file")),
     }
@@ -268,6 +268,10 @@ fn branches_from(conn: &Connection, all: &[Step]) -> Result<Vec<Branch>> {
     Ok(out)
 }
 
+/// For a Tomada that is too old, for an agent that began before Tomada was updated, whose engine is the old one until
+/// it is opened again, and for an agent whose engine is the copy that `npx tomada setup` made (npm/tomada/lib/copy.js).
+const UPDATE: &str = "Update Tomada, if that isn't done yet, then close the agent and open it again: it keeps the engine it began with. If `npx tomada setup` connected the agent, the person updates that engine with `npx tomada@latest setup`, in a terminal of their own outside this project's folder";
+
 /// The newest contract any engine that committed to this file spoke, when
 /// it is newer than this one's.
 fn written_by_newer(conn: &Connection) -> Option<String> {
@@ -288,7 +292,7 @@ fn version(contract: &str) -> Option<(u64, u64, u64)> {
 /// the file is damaged.
 fn newer(conn: &Connection, what: String) -> Error {
     match written_by_newer(conn) {
-        Some(by) => Error::new(Code::NewerFormat, format!("this project was saved by a newer Tomada (contract {by}; this engine speaks {CONTRACT_VERSION}): {what}. Update Tomada to open it")),
+        Some(by) => Error::new(Code::NewerFormat, format!("this project was saved by a newer Tomada (contract {by}; this engine speaks {CONTRACT_VERSION}): {what}. {UPDATE}")),
         None => corrupt(what),
     }
 }

@@ -515,9 +515,21 @@ fn watched(mut c: Command, what: &str, go_on: &dyn Fn() -> Result<()>) -> Result
 /// covers its version, its libraries and how it was built. Decoded frames
 /// kept for later are only reused by the same decoder.
 pub fn identity() -> Result<String> {
-    let mut c = Command::new(program("TOMADA_FFMPEG", "ffmpeg"));
+    Ok(crate::state::sha256_hex(&version_of("TOMADA_FFMPEG", "ffmpeg")?))
+}
+
+/// All that `-version` prints. An error when the program doesn't start.
+fn version_of(var: &str, name: &str) -> Result<Vec<u8>> {
+    let mut c = Command::new(program(var, name));
     c.arg("-version");
-    Ok(crate::state::sha256_hex(&output(c, "ffmpeg -version")?))
+    output(c, &format!("{name} -version"))
+}
+
+/// Whether FFmpeg and FFprobe start. For work that needs them only at its end, before it begins.
+pub(crate) fn at_hand() -> Result<()> {
+    version_of("TOMADA_FFMPEG", "ffmpeg")?;
+    version_of("TOMADA_FFPROBE", "ffprobe")?;
+    Ok(())
 }
 
 /// The decoder program as a file: where it is, how large and when it was last

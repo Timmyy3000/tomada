@@ -88,6 +88,44 @@ fn what_cannot_be_is_refused_before_anything_runs() {
     assert!(!root.0.join("shots").exists());
 }
 
+/// The film is made at the very end, so without FFmpeg nobody is asked to download Blender, and nothing is drawn.
+#[test]
+fn without_ffmpeg_no_download_is_asked_for() {
+    if !tomada::shots_available() {
+        return;
+    }
+    let root = Root::new("no-ffmpeg");
+    root.workspace(320, 180);
+    let said = |missing: Option<&str>| {
+        use std::io::{BufRead, Write};
+        let mut engine = std::process::Command::new(env!("CARGO_BIN_EXE_tomada-mcp"));
+        engine.args(["--no-app", "--root"]).arg(&root.0).env("TOMADA_HOME", root.0.join("home")).env("TOMADA_MODELS", root.0.join("models"));
+        if let Some(name) = missing {
+            engine.env(name, root.0.join("not-there"));
+        }
+        let mut engine = engine.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let mut to = engine.stdin.take().unwrap();
+        for m in [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } } }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "shot_make", "arguments": { "project": P, "name": "cup", "script": SCENE, "seconds": 1 } } }),
+        ] {
+            writeln!(to, "{m}").unwrap();
+        }
+        let mut answers = std::io::BufReader::new(engine.stdout.take().unwrap()).lines().map(|l| l.unwrap());
+        let answer = answers.find(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["id"] == 2).expect("an answer");
+        drop(to);
+        engine.wait().unwrap();
+        answer
+    };
+    for name in ["TOMADA_FFMPEG", "TOMADA_FFPROBE"] {
+        let text = said(Some(name));
+        assert!(text.contains("cannot run") && text.contains("not-there") && !text.contains("again with download"), "{name}: {text}");
+    }
+    let text = said(None);
+    assert!(text.contains("again with download"), "{text}");
+}
+
 /// A script that came with a project is shown, not run.
 #[test]
 fn a_script_from_elsewhere_does_not_run_by_its_name() {
