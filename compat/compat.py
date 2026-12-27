@@ -121,6 +121,8 @@ def asked(e, f):
     call("chat-1", "edit_apply", expected_revision=head(), ops=[dict(LABEL, id="two", y=250)])
     undone = call("chat-2", "edit_undo", expected_revision=head())
     print("   undone together:", json.dumps(undone.get("undone"))[:300])
+    if len(undone.get("undone") or []) != 2:
+        raise RuntimeError("the request was not undone as a whole")
 
 
 # name: what is done to a film that has the clip `one`. What is expected of the older Tomada: False, it refuses.
