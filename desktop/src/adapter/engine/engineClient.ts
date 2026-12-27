@@ -1,6 +1,7 @@
 import { dissolveAt } from "../../domain/transitions";
 import { stackOf } from "./frameStack";
 import { rowName, type HistoryPage, type HistoryRow } from "../../domain/history";
+import { fileOf, MAIN, nameFor, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../../domain/versions";
 import { batchId, filmAt, nextRedo, PERSON, stepsOf, type Lost, type Row, type Step, type Steps } from "./steps";
 import type { EditOp } from "../../domain/edits";
 import type { BroughtStep } from "../client";
@@ -22,7 +23,7 @@ import { enginePeaks } from "../peakSource";
 import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
 import type { FeedbackSent, Sharing } from "../../domain/sharing";
-import type { EngineClip, EngineCommit, EngineGraph, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
+import type { BranchNotice, EngineBranch, EngineClip, EngineCommit, EngineGraph, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
 import { compareVersions, EXPECTED_ENGINE_CONTRACT, parseVersion } from "../host/engineVersion";
 
 /** The only engine contract this client speaks. */
@@ -49,7 +50,8 @@ function safeStem(name: string): string {
 }
 
 /** "cuts/First cut.toma" -> "First cut.mp4", safe on every desktop OS. */
-export function exportFileName(projectId: Id): string {
+export function exportFileName(id: Id): string {
+  const projectId = fileOf(id);
   return `${safeStem(basename(projectId).replace(/\.toma$/i, "")) || "Export"}.mp4`;
 }
 
@@ -134,7 +136,12 @@ interface Rect {
 }
 
 interface Open {
+  /** The project's id here: the file, and which version of the film (domain/versions.ts). */
+  id: Id;
+  /** The file, from the root: `project` in every call to the engine. */
   rel: string;
+  /** The version, as the engine names it. */
+  branch: string;
   head: number;
   /** The engine's hash of the state at `head`; empty when it came by a notice. */
   hash: string;
@@ -143,7 +150,7 @@ interface Open {
   clips: Map<string, EngineClip>;
   media: Map<string, EngineMedia>;
   storedSolo: Set<Id>;
-  /** main's undo and redo state, as the engine reports it. */
+  /** This version's undo and redo state, as the engine reports it. */
   history: History;
   /** Paths outside the root that the host has looked at on the user's word. Any other there is held (`held`). */
   opened: Set<string>;
@@ -161,6 +168,14 @@ interface Open {
   /** This client's track moves, by the revision that committed each: their undo and redo move held settings exactly. */
   trackMoves: Map<number, Map<Id, Id>>;
 }
+
+/** Which version a call is for. Nothing for main: the engine takes that for granted. */
+const onBranch = (id: Id): { branch?: string } => (versionOf(id) === MAIN ? {} : { branch: versionOf(id) });
+
+const versionFrom = (b: EngineBranch): FilmVersion => {
+  const at = Date.parse(b.changed?.at ?? "");
+  return { name: b.name, title: titleOf(b.name, b.title), tip: b.tip, origin: b.origin ?? 0, ...(Number.isNaN(at) ? {} : { at }), ...(b.changed?.author ? { author: b.changed.author } : {}), ...(b.changed?.label ? { label: b.changed.label } : {}) };
+};
 
 /** A first media_peaks decodes the whole file (later calls are cached): as long as the UI gave its own decode. */
 const PEAKS_TIMEOUT_MS = 60_000;
@@ -348,13 +363,13 @@ export class EngineClient implements TomadaClient {
   }
 
   /** The shown project's absolute path and the revision the app shows (its head as last applied). */
-  protected shownProject(): { path: string; revision: number } | null {
+  protected shownProject(): { path: string; branch: string; revision: number } | null {
     const p = this.shown === null ? undefined : this.open.get(this.shown);
-    return p ? { path: joinRoot(this.root, p.rel), revision: p.head } : null;
+    return p ? { path: joinRoot(this.root, p.rel), branch: p.branch, revision: p.head } : null;
   }
 
   /** Called when the shown project or its shown revision changes. The desktop client writes the session record. */
-  protected reportShown(_shown: { path: string; revision: number } | null): void {}
+  protected reportShown(_shown: { path: string; branch: string; revision: number } | null): void {}
 
   /** Engines of their own beside this client's (with the export spawner), started on first use and again after one stops. */
   private readonly sideEngines = new Map<SideEngine, Promise<McpClient>>();
@@ -469,7 +484,7 @@ export class EngineClient implements TomadaClient {
       return urlOf(s, file);
     };
     // Its own prefix, so what this project no longer uses can go without touching another's.
-    const prefix = `part-${nameOf([rel])}-`;
+    const prefix = `part-${nameOf([o.id])}-`;
     const file = (key: string) => `${prefix}${key}.mp4`;
     const files = (keys: readonly string[]) => new Set(keys.map(file));
     return {
@@ -833,7 +848,7 @@ export class EngineClient implements TomadaClient {
     if (watch) Object.assign(watch, { reload: false, notice: undefined, media: [] });
     let status: EngineStatus;
     try {
-      status = await this.mcp.callTool<EngineStatus>("project_status", { project: id, detail: "full" });
+      status = await this.mcp.callTool<EngineStatus>("project_status", { project: fileOf(id), detail: "full", ...onBranch(id) });
     } catch (e) {
       // Pushed, nothing else would ask again: keep the change pending and wake the watcher in a second, as a poll would.
       if (watch && this.watches.get(id) === watch) {
@@ -890,7 +905,7 @@ export class EngineClient implements TomadaClient {
     try {
       const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
       // Read again meanwhile, the project is another object.
-      (this.open.get(p.rel) ?? p).media.set(m.hash, m);
+      (this.open.get(p.id) ?? p).media.set(m.hash, m);
       p.media.set(m.hash, m);
       const own = this.linkedIn(p.rel);
       own.set(m.hash, [...(own.get(m.hash) ?? []).filter((at) => at !== m.path), m.path]);
@@ -975,6 +990,7 @@ export class EngineClient implements TomadaClient {
     // Never retried here: a stale head is thrown for the UI to reload.
     const commit = await this.mcp.callTool<EngineCommit>("edit_apply", {
       project: p.rel,
+      ...onBranch(p.id),
       expected_revision: p.head,
       batch_id: batch,
       ops,
@@ -1005,7 +1021,7 @@ export class EngineClient implements TomadaClient {
   }
 
   private stepsAt(p: Open): Steps | null {
-    const v = this.visits.get(p.rel);
+    const v = this.visits.get(p.id);
     return v ? stepsOf(v.floor, p.head, v.rows) : null;
   }
 
@@ -1020,7 +1036,7 @@ export class EngineClient implements TomadaClient {
   /** The whole history from the engine. What the edits did is only passed on: it can be megabytes. */
   private async learn(p: Open, mcp: McpClient = this.mcp): Promise<Map<number, EngineOp[]>> {
     const { revisions } = await mcp.callTool<{ revisions: (Row & { ops?: EngineOp[] })[] }>("history_list", { project: p.rel });
-    const { rows } = this.visits.get(p.rel)!;
+    const { rows } = this.visits.get(p.id)!;
     for (const { ops, ...row } of revisions) {
       const back = ops?.find((o) => (o as { op: string }).op === "restore_state") as unknown as { revision: number } | undefined;
       rows.set(row.revision, back && row.kind === "edit" ? { ...row, restores: back.revision } : row);
@@ -1034,14 +1050,14 @@ export class EngineClient implements TomadaClient {
    */
   async readHistory(projectId: Id): Promise<History> {
     const p = await this.require(projectId);
-    if (!this.stepsAt(p) || (p.head > 0 && !this.visits.get(p.rel)?.rows.size)) await this.learn(p, (await this.sideEngine("peaks", "waveform engine")?.catch(() => undefined)) ?? this.mcp).catch(() => {});
+    if (!this.stepsAt(p) || (p.head > 0 && !this.visits.get(p.id)?.rows.size)) await this.learn(p, (await this.sideEngine("peaks", "waveform engine")?.catch(() => undefined)) ?? this.mcp).catch(() => {});
     return this.historyOf(this.open.get(projectId) ?? p);
   }
 
   /** What can be taken back and made again: the engine's word, and what the steps since the opening add to it. */
   private historyOf(p: Open): History {
     const s = this.stepsAt(p);
-    const v = this.visits.get(p.rel);
+    const v = this.visits.get(p.id);
     const { undoLabel, ...h } = p.history;
     // Undo goes no further than the opening: it names nothing there, and says so when pressed.
     const start = s ? s.done.length === 0 : p.head === v?.floor;
@@ -1070,14 +1086,14 @@ export class EngineClient implements TomadaClient {
   private async restore(projectId: Id, p: Open, revision: number, batch: string): Promise<EditResult | null> {
     let r: Pick<EngineUndo, "revision" | "state_hash">;
     try {
-      r = await this.mcp.callTool<Pick<EngineUndo, "revision" | "state_hash">>("edit_undo", { project: p.rel, expected_revision: p.head, to: revision, batch_id: batch });
+      r = await this.mcp.callTool<Pick<EngineUndo, "revision" | "state_hash">>("edit_undo", { project: p.rel, ...onBranch(p.id), expected_revision: p.head, to: revision, batch_id: batch });
     } catch (e) {
       if (e instanceof EngineError && e.code === "invalid_op" && /\bchanges nothing\b/.test(e.message)) return null;
       throw e;
     }
     // From 0.49.0 on that is no refusal: the revision is the one there was.
     if (r.revision === p.head) return null;
-    const rows = this.visits.get(p.rel)?.rows ?? new Map<number, Row>();
+    const rows = this.visits.get(p.id)?.rows ?? new Map<number, Row>();
     const then = filmAt(rows, revision).edits;
     const tookOut = [...filmAt(rows, p.head).edits].some((e) => !then.has(e) && rows.get(e)?.restores === undefined);
     this.note(projectId, { revision: r.revision, parent: p.head, kind: "edit", label: null, batch_id: batch, restores: revision, state_hash: r.state_hash });
@@ -1091,7 +1107,7 @@ export class EngineClient implements TomadaClient {
       const p = await this.require(projectId);
       if (this.historyOf(p).canRedo) await this.steps(p).catch(() => null);
       // Redo makes the step of the newest undo again. Only when that is this very one is it the same as going there.
-      if (p.history.canRedo && nextRedo(this.visits.get(p.rel)!.rows, p.head)?.edit === revision) {
+      if (p.history.canRedo && nextRedo(this.visits.get(p.id)!.rows, p.head)?.edit === revision) {
         const from = p.head;
         const r = await this.redoNow(projectId);
         const now = this.open.get(projectId) ?? p;
@@ -1107,7 +1123,7 @@ export class EngineClient implements TomadaClient {
   async historyPage(projectId: Id, before?: number): Promise<HistoryPage> {
     const p = await this.require(projectId);
     const mcp = (await this.sideEngine("peaks", "waveform engine")?.catch(() => undefined)) ?? this.mcp;
-    const page = await mcp.callTool<{ steps?: EngineStep[]; next?: number }>("history_list", { project: p.rel, limit: HISTORY_PAGE, ...(before === undefined ? {} : { before }) });
+    const page = await mcp.callTool<{ steps?: EngineStep[]; next?: number }>("history_list", { project: p.rel, ...onBranch(p.id), limit: HISTORY_PAGE, ...(before === undefined ? {} : { before }) });
     return { rows: (page.steps ?? []).map(historyRow), ...(page.next === undefined ? {} : { next: page.next }) };
   }
 
@@ -1158,7 +1174,7 @@ export class EngineClient implements TomadaClient {
       // The edit that put them out of reach has itself been undone, as asked: all is as it was then, and they fit.
       const top = now.undone.at(-1);
       const cleared = top && now.lost.find((g) => g.by === top.root);
-      const v = this.visits.get(p.rel)!;
+      const v = this.visits.get(p.id)!;
       const refused = v.refused;
       v.refused = false;
       const got = cleared && (await bring(cleared));
@@ -1186,11 +1202,11 @@ export class EngineClient implements TomadaClient {
     // Not to be read just now: the engine still undoes, and says how far back that went.
     const known = await this.steps(p).catch(() => null);
     const step = known?.done.at(-1);
-    const { floor } = this.visits.get(p.rel)!;
+    const { floor } = this.visits.get(p.id)!;
     if (known ? !step : p.head === floor) return null;
     let undo: EngineUndo;
     try {
-      undo = await this.mcp.callTool<EngineUndo>("edit_undo", { project: p.rel, expected_revision: p.head });
+      undo = await this.mcp.callTool<EngineUndo>("edit_undo", { project: p.rel, ...onBranch(p.id), expected_revision: p.head });
     } catch (e) {
       if (e instanceof EngineError && e.code === "nothing_to_undo") {
         // No refresh: that would move the head past a timeline the UI hasn't shown.
@@ -1232,12 +1248,12 @@ export class EngineClient implements TomadaClient {
         const r = step.restores === undefined ? await this.commitRest(projectId, p, opsOf(ops, [step]), step.label, mark) : await this.restore(projectId, p, step.restores, mark);
         if (r) return r;
       }
-      this.visits.get(p.rel)!.idle = p.head;
+      this.visits.get(p.id)!.idle = p.head;
       if (undone.length) return null;
     }
     let redo: EngineRedo;
     try {
-      redo = await this.mcp.callTool<EngineRedo>("edit_redo", { project: p.rel, expected_revision: p.head });
+      redo = await this.mcp.callTool<EngineRedo>("edit_redo", { project: p.rel, ...onBranch(p.id), expected_revision: p.head });
     } catch (e) {
       if (e instanceof EngineError && e.code === "nothing_to_redo") {
         p.history = { ...p.history, canRedo: false };
@@ -1248,7 +1264,7 @@ export class EngineClient implements TomadaClient {
     const several = (redo.redone?.length ?? 0) > 1;
     if (several) await this.learn(p).catch(() => {});
     else {
-      const undo = nextRedo(this.visits.get(p.rel)?.rows ?? new Map(), p.head)?.undo;
+      const undo = nextRedo(this.visits.get(p.id)?.rows ?? new Map(), p.head)?.undo;
       this.note(projectId, { revision: redo.revision, parent: p.head, kind: "redo", redoes: undo ?? null, state_hash: redo.state_hash });
     }
     const fps = p.seq.fps;
@@ -1291,7 +1307,7 @@ export class EngineClient implements TomadaClient {
       }
       return w.reload || (!this.linking && w.media.length > 0) || (w.notice !== undefined && w.notice.revision > p.head);
     }
-    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel, detail: "full" });
+    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel, detail: "full", ...onBranch(p.id) });
     return status.head_revision !== p.head;
   }
 
@@ -1304,7 +1320,7 @@ export class EngineClient implements TomadaClient {
   private async toldBy({ id }: Project, from: number, to: number): Promise<BroughtStep[] | undefined> {
     if (to - from > HISTORY_PAGE) return undefined;
     // The film is shown either way: who changed it is only said beside it.
-    const page = await this.mcp.callTool<{ steps?: EngineStep[] }>("history_list", { project: id, limit: to - from, before: to + 1 }).catch(() => undefined);
+    const page = await this.mcp.callTool<{ steps?: EngineStep[] }>("history_list", { project: fileOf(id), ...onBranch(id), limit: to - from, before: to + 1 }).catch(() => undefined);
     const steps = (page?.steps ?? []).filter((s) => s.revision > from);
     // All of them: from the one shown now back to the one shown before.
     if (steps[0]?.revision !== to || !((steps.at(-1)!.parent ?? to) <= from) || !steps.every((s) => s.author)) return undefined;
@@ -1525,7 +1541,7 @@ export class EngineClient implements TomadaClient {
 
   /** `moves`: the tracks this client knows moved since the last read (its own move, undo or redo). */
   private async refresh(projectId: Id, p: Open, moves?: Map<Id, Id>) {
-    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel, detail: "full" });
+    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel, detail: "full", ...onBranch(p.id) });
     this.apply(projectId, p, status, moves);
   }
 
@@ -1535,12 +1551,13 @@ export class EngineClient implements TomadaClient {
     p.head = status.head_revision;
     p.hash = status.state_hash;
     if (moved && projectId === this.shown) this.reportShown(this.shownProject());
-    const main = status.branches?.find((b) => b.name === "main");
-    p.history = { canUndo: main?.can_undo ?? false, canRedo: main?.can_redo ?? false, ...(main?.undo_label ? { undoLabel: main.undo_label } : {}) };
+    if (status.branches) this.branches.set(p.rel, status.branches);
+    const own = status.branches?.find((b) => b.name === p.branch);
+    p.history = { canUndo: own?.can_undo ?? false, canRedo: own?.can_redo ?? false, ...(own?.undo_label ? { undoLabel: own.undo_label } : {}) };
     p.media = new Map(status.media.map((m) => [m.hash, m]));
     // Another place now, or gone, by someone else's hand or in another film at this path: no longer this app's.
-    const own = this.linkedIn(p.rel);
-    for (const [hash, paths] of own) if (p.media.get(hash)?.path !== paths.at(-1)) own.delete(hash);
+    const linked = this.linkedIn(p.rel);
+    for (const [hash, paths] of linked) if (p.media.get(hash)?.path !== paths.at(-1)) linked.delete(hash);
     this.followMoves(p, timeline, moves);
     p.timeline = timeline;
     p.canvas = status.state.canvas;
@@ -1558,10 +1575,10 @@ export class EngineClient implements TomadaClient {
    * them. `known`: the exact moves, when this client made them; otherwise a guess from the clips.
    */
   private followMoves(p: Open, next: EngineTimeline, known?: Map<Id, Id>) {
-    const local = this.localTracks.get(p.rel);
+    const local = this.localTracks.get(p.id);
     if (!p.timeline || !local?.size) return;
     const moves = known ?? trackMoves(p.timeline.clips, next.clips);
-    if (moves.size) this.localTracks.set(p.rel, new Map([...local].map(([id, v]) => [moves.get(id) ?? id, v])));
+    if (moves.size) this.localTracks.set(p.id, new Map([...local].map(([id, v]) => [moves.get(id) ?? id, v])));
   }
 
   /** The UI's view of `p.timeline`. */
@@ -1569,7 +1586,7 @@ export class EngineClient implements TomadaClient {
     p.clips = new Map(p.timeline.clips.map((c) => [c.id, c]));
     p.storedSolo = storedSolos(p.timeline);
     const end = graphicsEnd(p.state.layers, p.fps);
-    p.seq = { ...withLocalTracks(toSequence(p.timeline, p.canvas, p.fps, p.name), this.localTracks.get(p.rel), p.storedSolo, this.keepsState), ...(end ? { graphicsEnd: end } : {}) };
+    p.seq = { ...withLocalTracks(toSequence(p.timeline, p.canvas, p.fps, p.name), this.localTracks.get(p.id), p.storedSolo, this.keepsState), ...(end ? { graphicsEnd: end } : {}) };
     const groups = layerGroupsOf(p.state.layer_groups as EngineLayerGroup[] | undefined, p.fps);
     const layers = layersOf(p.state.layers, p.fps, sequenceDuration(p.seq), groups, p.graphs);
     if (layers.length) p.seq.layers = layers;
@@ -1602,7 +1619,7 @@ export class EngineClient implements TomadaClient {
     const mine = () => this.watches.get(projectId) === w;
     const p = this.open.get(projectId);
     const started = p
-      ? this.mcp.callTool<{ revision: number }>("project_watch", { project: p.rel }).then((r) => {
+      ? this.mcp.callTool<{ revision: number }>("project_watch", { project: p.rel, ...onBranch(p.id), branches: true }).then((r) => {
           if (!mine()) return true;
           w.live = true;
           // A commit between the last read and the watch has no notice of its own.
@@ -1621,7 +1638,7 @@ export class EngineClient implements TomadaClient {
       if (!mine()) return;
       this.watches.delete(projectId);
       // The engine keeps one watch per project: one started again meanwhile must not be ended by this late unwatch.
-      void started.then((ok) => (ok && !this.watches.has(projectId) ? this.mcp.callTool("project_unwatch", { project: p!.rel }) : null)).catch(() => {});
+      void started.then((ok) => (ok && ![...this.watches.keys()].some((id) => fileOf(id) === p!.rel) ? this.mcp.callTool("project_unwatch", { project: p!.rel }) : null)).catch(() => {});
     };
   }
 
@@ -1632,8 +1649,8 @@ export class EngineClient implements TomadaClient {
   }
 
   private notified(method: string, params: unknown) {
-    const project = (params as { project?: unknown } | null)?.project;
-    const id = typeof project === "string" ? this.openIdFor(project) : undefined;
+    const { project, branch } = (params ?? {}) as { project?: unknown; branch?: unknown };
+    const id = typeof project === "string" ? this.watchedAt(project, branch) : undefined;
     const w = id === undefined ? undefined : this.watches.get(id);
     if (!w || id === undefined) return;
     if (method === "notifications/tomada/revision") {
@@ -1643,6 +1660,9 @@ export class EngineClient implements TomadaClient {
       w.notice = n;
     } else if (method === "notifications/tomada/media") {
       w.media.push(params as MediaNotice);
+    } else if (method === "notifications/tomada/branches") {
+      this.branchMoved(this.open.get(id)?.rel ?? fileOf(id), params as BranchNotice);
+      return;
     } else if (method === "notifications/tomada/watch_ended") {
       this.endWatch(id);
       return;
@@ -1650,11 +1670,88 @@ export class EngineClient implements TomadaClient {
     w.changed();
   }
 
-  /** The open project a notice names, by the path the engine echoes (as given, or resolved). */
-  private openIdFor(project: string): Id | undefined {
+  /** The watched project a notice is about, by the path the engine echoes (as given, or resolved). One about another version of it is late. */
+  private watchedAt(project: string, branch: unknown): Id | undefined {
     const abs = normalize(stripVerbatim(project));
-    for (const [id, p] of this.open) if (project === p.rel || abs === normalize(joinRoot(this.root, p.rel))) return id;
+    for (const id of this.watches.keys()) {
+      const p = this.open.get(id);
+      if (p && (project === p.rel || abs === normalize(joinRoot(this.root, p.rel))) && (typeof branch !== "string" || branch === p.branch)) return id;
+    }
     return undefined;
+  }
+
+  /* ---------------------------------------------------------- versions */
+
+  /** Every version of each file, as last heard. */
+  private readonly branches = new Map<string, EngineBranch[]>();
+  private readonly versionEars = new Set<(file: string, news: VersionNews) => void>();
+
+  private branchMoved(rel: string, n: BranchNotice): void {
+    const known = this.branches.get(rel) ?? [];
+    const was = known.find((b) => b.name === n.name);
+    const title = n.title === undefined ? was?.title : n.title;
+    const moved = was?.tip !== n.tip;
+    const now: EngineBranch = {
+      ...(was ?? { can_undo: false, can_redo: false }),
+      name: n.name,
+      tip: n.tip,
+      ...(n.origin === undefined ? {} : { origin: n.origin }),
+      ...(title === undefined ? {} : { title }),
+      ...(moved && was ? { changed: { at: new Date(this.now()).toISOString(), ...(n.author ? { author: n.author } : {}) } } : {}),
+    };
+    this.branches.set(rel, was ? known.map((b) => (b === was ? now : b)) : [...known, now]);
+    const news: VersionNews = { version: versionFrom(now), what: !was ? "made" : moved ? "changed" : "renamed", own: n.own, ...(n.author ? { author: n.author } : {}) };
+    for (const hear of this.versionEars) hear(rel, news);
+  }
+
+  versions(projectId: Id): FilmVersion[] {
+    return (this.branches.get(fileOf(projectId)) ?? []).map(versionFrom);
+  }
+
+  /** `heard` for every version of this project's file that is made, renamed or changed, while the project is watched. */
+  watchVersions(projectId: Id, heard: (news: VersionNews) => void): () => void {
+    const ear = (file: string, news: VersionNews) => void (file === fileOf(projectId) && heard(news));
+    this.versionEars.add(ear);
+    return () => void this.versionEars.delete(ear);
+  }
+
+  /** A new version that begins as this one is shown, and its id. */
+  createVersion(projectId: Id, title: string): Promise<Id> {
+    return this.inOrder(async () => {
+      const p = await this.require(projectId);
+      const name = nameFor(title, this.versions(projectId).map((v) => v.name));
+      const made = await this.mcp.callTool<EngineBranch>("branch_create", { project: p.rel, name, revision: p.head, title });
+      this.heardOf(p.rel, { title, ...made });
+      return versionId(projectId, made.name);
+    });
+  }
+
+  async renameVersion(projectId: Id, title: string): Promise<void> {
+    const [file, name] = [fileOf(projectId), versionOf(projectId)];
+    await this.mcp.callTool("branch_rename", { project: file, name, title });
+    const was = this.branches.get(file)?.find((b) => b.name === name);
+    if (was) this.heardOf(file, { ...was, title });
+  }
+
+  private heardOf(rel: string, branch: EngineBranch): void {
+    const known = this.branches.get(rel) ?? [];
+    this.branches.set(rel, known.some((b) => b.name === branch.name) ? known.map((b) => (b.name === branch.name ? { ...b, ...branch } : b)) : [...known, branch]);
+  }
+
+  /**
+   * One new step on this version, which makes everything as it is in the version `name`. That one stays as it is, what this
+   * one was stays in its history, and one undo takes the step back. Null when both are alike already.
+   */
+  useVersion(projectId: Id, name: string): Promise<EditResult | null> {
+    return this.inOrder(async () => {
+      const p = await this.require(projectId);
+      const r = await this.mcp.callTool<Pick<EngineUndo, "revision" | "state_hash"> & { restored_revision: number }>("branch_use", { project: p.rel, name, expected_revision: p.head });
+      if (r.revision === p.head) return null;
+      this.note(projectId, { revision: r.revision, parent: p.head, kind: "edit", label: null, restores: r.restored_revision, state_hash: r.state_hash });
+      const fps = p.seq.fps;
+      await this.refresh(projectId, p);
+      return this.result(p, fps);
+    });
   }
 
   /**
@@ -1691,7 +1788,7 @@ export class EngineClient implements TomadaClient {
       p.hash = notice.state_hash;
       p.history = { canUndo: notice.can_undo, canRedo: notice.can_redo, ...(notice.undo_label ? { undoLabel: notice.undo_label } : {}) };
       this.rebuild(p);
-      if (p.rel === this.shown) this.reportShown(this.shownProject());
+      if (p.id === this.shown) this.reportShown(this.shownProject());
     }
     for (const m of media) {
       for (const hash of m.removed) p.media.delete(hash);
@@ -1700,14 +1797,16 @@ export class EngineClient implements TomadaClient {
     return this.projectOf(p);
   }
 
-  private async load(rel: string, status: EngineStatus, quick = false): Promise<Project> {
+  private async load(id: Id, status: EngineStatus, quick = false): Promise<Project> {
     const timeline = status.state.timeline;
     if (!timeline) {
       throw new EngineError("unsupported", "This project has no video timeline (it was made without a frame rate), so the editor can’t open it.");
     }
     const fps = parseTime(timeline.frame_rate);
     const p: Open = {
-      rel,
+      id,
+      rel: fileOf(id),
+      branch: versionOf(id),
       head: status.head_revision,
       hash: status.state_hash,
       fps,
@@ -1716,19 +1815,19 @@ export class EngineClient implements TomadaClient {
       media: new Map(),
       storedSolo: new Set(),
       history: { canUndo: false, canRedo: false },
-      opened: this.open.get(rel)?.opened ?? new Set(),
+      opened: this.open.get(id)?.opened ?? this.open.get(fileOf(id))?.opened ?? new Set(),
       timeline,
       canvas: status.state.canvas,
       state: {},
       layers: [],
       // A reload keeps what this client knows of its own track moves, for their undo and redo.
-      trackMoves: this.open.get(rel)?.trackMoves ?? new Map(),
+      trackMoves: this.open.get(id)?.trackMoves ?? new Map(),
     };
-    this.apply(rel, p, status);
-    this.open.set(rel, p);
-    if (!this.visits.has(rel)) this.visits.set(rel, { floor: p.head, rows: new Map() });
+    this.apply(id, p, status);
+    this.open.set(id, p);
+    if (!this.visits.has(id)) this.visits.set(id, { floor: p.head, rows: new Map() });
     // A reload (an agent's edit, a stale edit) builds a new Open: the head it shows may have moved.
-    if (rel === this.shown) this.reportShown(this.shownProject());
+    if (id === this.shown) this.reportShown(this.shownProject());
     return this.projectOf(p, quick);
   }
 
@@ -1736,7 +1835,7 @@ export class EngineClient implements TomadaClient {
     const rel = p.rel;
     const media = await this.assets(p, quick);
     return {
-      id: rel,
+      id: p.id,
       name: p.name ?? basename(rel).replace(/\.toma$/i, ""),
       path: joinRoot(this.root, rel),
       // The engine reports no file times; this is when the app read it.
@@ -1831,8 +1930,13 @@ export class EngineClient implements TomadaClient {
 
   private remember(project: Project) {
     const now = this.now();
-    const rel = project.id;
+    const rel = fileOf(project.id);
     const existing = this.recents.find((r) => r.id === rel);
+    // Home has the film once, as its main version is.
+    if (rel !== project.id) {
+      if (existing) existing.openedAt = now;
+      return;
+    }
     const entry: RecentProject = {
       id: rel,
       name: project.name,

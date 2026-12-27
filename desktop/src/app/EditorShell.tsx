@@ -34,6 +34,7 @@ import { watchExternalChanges } from "./externalChanges";
 const REOPEN_ID = { left: "reopen-left", right: "reopen-right" } as const;
 const holdsMedia = (column: Column) => column.stacks.some((s) => s.tabs.includes("media"));
 import { ProjectMenu } from "./ProjectMenu";
+import { VersionMenu } from "./VersionMenu";
 
 function useWindowSize() {
   const [size, setSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
@@ -222,6 +223,7 @@ export function EditorShell() {
         <header className={styles.top} data-tauri-drag-region>
           <HomeMark onClick={() => s.goHome()} />
           <ProjectMenu />
+          <VersionMenu />
           <IconButton label="Undo" title={`${undoLabel ? `Undo ${undoLabel}` : "Undo"}  ${keyLabel("Ctrl+Z")}`} aria-keyshortcuts={ariaKeys("Ctrl+Z")} disabled={!canUndo} onClick={() => void api.getState().undo()}>
             <Undo2 size={17} />
           </IconButton>

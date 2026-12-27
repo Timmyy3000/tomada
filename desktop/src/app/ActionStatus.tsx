@@ -45,7 +45,8 @@ export function ActionStatus() {
       const t = setTimeout(() => api.getState().dismissToast(), FADE_MS);
       return () => clearTimeout(t);
     }
-    const t = setTimeout(() => setLeaving(true), STATUS_MS);
+    // Something to decide on: it stays long enough for that.
+    const t = setTimeout(() => setLeaving(true), toast.version ? 3 * STATUS_MS : STATUS_MS);
     return () => clearTimeout(t);
   }, [toast, held, details, leaving, api]);
 
@@ -92,6 +93,11 @@ export function ActionStatus() {
           {toast.undoable && toast.projectId === projectId && (
             <button type="button" className={styles.action} onClick={() => void s.undo().then((done) => done && s.dismissToast())} title={`Undo (${keyLabel("Ctrl+Z")})`}>
               Undo
+            </button>
+          )}
+          {toast.version && toast.projectId === projectId && (
+            <button type="button" className={styles.action} onClick={() => void s.openVersion(toast.version!)}>
+              Open it
             </button>
           )}
           {toast.offer && toast.projectId === projectId && (

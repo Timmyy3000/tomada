@@ -286,6 +286,12 @@ export interface EngineBranch {
   /** Absent when the edit had no label. */
   undo_label?: string;
   redo_label?: string;
+  /** The revision it began from. */
+  origin?: number;
+  /** What a person calls it. Absent: nobody has given it one. */
+  title?: string | null;
+  /** Its newest step. */
+  changed?: { at?: string; author?: string; label?: string };
 }
 
 export interface EngineCommit {
@@ -428,6 +434,18 @@ export interface RevisionNotice {
   /** The committing MCP client's name, when recorded. */
   author?: string;
   /** Committed through this server: this app's own edit, already applied. */
+  own: boolean;
+}
+
+/** notifications/tomada/branches: a branch was made, got another title or moved, whichever one is watched. */
+export interface BranchNotice {
+  project: string;
+  name: string;
+  title?: string | null;
+  tip: number;
+  origin?: number;
+  /** The committing MCP client's name, when recorded. */
+  author?: string;
   own: boolean;
 }
 

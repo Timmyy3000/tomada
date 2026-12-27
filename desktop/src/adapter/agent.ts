@@ -3,6 +3,7 @@ import type { BridgeCall } from "../../agent-host/bridge";
 import type { HostCommand, HostOutput } from "../../agent-host/host";
 import { modelName } from "../../agent-host/modelName";
 import type { AgentConnection, AgentModel, ChatMessage } from "../domain/types";
+import { MAIN } from "../domain/versions";
 import type { AgentSendResult } from "./client";
 import type { Progress } from "./engine/mcp";
 import type { LineTransport } from "./engine/transport";
@@ -60,10 +61,26 @@ function parseModel(id: string): { provider: ProviderId; model?: string } | null
  * What the agent is sent: the user's words, what they pointed at (as Tomada ids and frames), and the open project as
  * the tomada tools name it.
  */
-export function promptOf(message: ChatMessage, project: string): string {
+export function promptOf(message: ChatMessage, of: Film | string): string {
+  const film = filmOf(of);
   const refs = message.references.map((r) => `- ${JSON.stringify(r.target)}`).join("\n");
   const pointed = refs ? `\n\nThe user pointed at these (Tomada ids, times in frames):\n${refs}` : "";
-  return `${message.text}${pointed}\n\n(Open project: ${JSON.stringify(project)}, the \`project\` argument of the tomada tools.)`;
+  const { project, branch, title, others } = film;
+  const said = (b: { name: string; title: string }) => `${JSON.stringify(b.title)} (branch ${JSON.stringify(b.name)})`;
+  // Nothing of versions where there is only one.
+  const which = branch === MAIN && !others.length ? "" : ` The version open in the app is ${said({ name: branch, title })}: calls without \`branch\` or \`revision\` are for it.${others.length ? ` There ${others.length === 1 ? "is" : "are"} also ${others.map(said).join(", ")}.` : ""}`;
+  return `${message.text}${pointed}\n\n(Open project: ${JSON.stringify(project)}, the \`project\` argument of the tomada tools.${which})`;
+}
+
+/** A name alone is a film with one version. */
+const filmOf = (f: Film | string): Film => (typeof f === "string" ? { project: f, branch: MAIN, title: "", others: [] } : f);
+
+/** The film a request is about: its file as the engine names it, the version that is open, and the others there are. */
+export interface Film {
+  project: string;
+  branch: string;
+  title: string;
+  others: { name: string; title: string }[];
 }
 
 /** The newer Codex the person said yes to (major.minor): asked once for each. */
@@ -122,6 +139,10 @@ export class AgentLink {
   private readonly requests = new Map<string, string>();
   /** Each chat's own project, as the engine names it: the only one its Tomada calls may name. */
   private readonly projects = new Map<string, string>();
+  /** The version each chat's calls are for when they name none: the one open when the person asked, or one it has made since. */
+  private readonly branches = new Map<string, string>();
+  /** The tools that can be told a version. */
+  private branching: Promise<Set<string>> | null = null;
 
   constructor(
     /** Starts the host for a project file; it works in that file's folder for its life. */
@@ -172,11 +193,13 @@ export class AgentLink {
 
   /**
    * One turn: opens the chat's session if needed, then streams the turn's events. Resolves when it has ended.
-   * `project` is the chat's project file; `name` is that project as the engine names it.
+   * `project` is the chat's project file; `film` says what the engine calls it, and which version is open.
    */
-  async send(chatId: string, project: string, name: string, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
+  async send(chatId: string, project: string, of: Film | string, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
+    const film = filmOf(of);
     this.stopped.delete(chatId);
-    this.projects.set(chatId, name);
+    this.projects.set(chatId, film.project);
+    this.branches.set(chatId, film.branch);
     // Never the same again, not after a restart either.
     this.requests.set(chatId, `${chatId}/${crypto.randomUUID()}`);
     const parsed = parseModel(model.id);
@@ -185,16 +208,16 @@ export class AgentLink {
     const h = this.start(project);
     h.busy.add(chatId);
     try {
-      return await this.turn(h, chatId, name, message, parsed, model.effort?.toLowerCase(), onEvent);
+      return await this.turn(h, chatId, film, message, parsed, model.effort?.toLowerCase(), onEvent);
     } finally {
       h.busy.delete(chatId);
       this.closeIdle();
     }
   }
 
-  private async turn(h: HostRun, chatId: string, name: string, message: ChatMessage, parsed: { provider: ProviderId; model?: string }, effort: string | undefined, onEvent: (e: ProviderEvent) => void, more = 2): Promise<AgentSendResult> {
+  private async turn(h: HostRun, chatId: string, film: Film, message: ChatMessage, parsed: { provider: ProviderId; model?: string }, effort: string | undefined, onEvent: (e: ProviderEvent) => void, more = 2): Promise<AgentSendResult> {
     /** Another session for the same request, which reached no model yet. */
-    const anew = () => this.turn(h, chatId, name, message, parsed, effort, onEvent, more - 1);
+    const anew = () => this.turn(h, chatId, film, message, parsed, effort, onEvent, more - 1);
     let t: LineTransport;
     try {
       t = await h.transport;
@@ -229,7 +252,7 @@ export class AgentLink {
     const end = await this.next(
       h,
       chatId,
-      () => this.write(t, { cmd: "send", chatId, text: promptOf(message, name) }),
+      () => this.write(t, { cmd: "send", chatId, text: promptOf(message, film) }),
       (o) => {
         if (o.type === "error" || o.type === "gone" || o.type === "opened" || o.type === "status" || o.type === "models" || o.type === "mcp.call" || o.type === "mcp.cancel") return o.type === "error" || o.type === "gone";
         const { chatId: _, ...event } = o;
@@ -378,7 +401,46 @@ export class AgentLink {
     return { ...call, _meta: { ...call?._meta, "tomada/request": request } };
   }
 
-  private async runTool(h: HostRun, c: BridgeCall): Promise<void> {
+  /**
+   * The same call for the version its chat is at, when it names none: the engine would take main, and the agent would
+   * change or look at another film than the person sees.
+   */
+  private async forVersion(c: BridgeCall): Promise<BridgeCall> {
+    const branch = this.branches.get(c.chatId);
+    if (c.method !== "tools/call" || !branch || branch === MAIN) return c;
+    const call = c.params as { name?: unknown; arguments?: Record<string, unknown> } | null;
+    if (!call?.arguments || call.arguments.branch !== undefined || call.arguments.revision !== undefined) return c;
+    this.branching ??= this.tools("tools/list", {}, new AbortController().signal).then((r) => {
+      const all = (r as { tools?: { name: string; inputSchema?: { properties?: object } }[] }).tools ?? [];
+      return new Set(all.filter((t) => t.inputSchema?.properties && "branch" in t.inputSchema.properties).map((t) => t.name));
+    });
+    this.branching.catch(() => (this.branching = null));
+    return (await this.branching).has(String(call.name)) ? { ...c, params: { ...call, arguments: { ...call.arguments, branch } } } : c;
+  }
+
+  /** What a chat has just made is what it goes on with, and what the app may open. */
+  private madeVersion(h: HostRun, c: BridgeCall, result: unknown): unknown {
+    const call = c.params as { name?: unknown } | null;
+    const r = result as { isError?: boolean; structuredContent?: { name?: unknown }; content?: { type: string; text?: string }[] } | null;
+    if (c.method !== "tools/call" || call?.name !== "branch_create" || !r || r.isError) return result;
+    let name = r.structuredContent?.name;
+    if (name === undefined) {
+      try {
+        name = (JSON.parse(r.content?.find((x) => x.type === "text")?.text ?? "") as { name?: unknown }).name;
+      } catch {
+        return result;
+      }
+    }
+    if (typeof name !== "string") return result;
+    this.branches.set(c.chatId, name);
+    const l = this.listeners.get(c.chatId);
+    if (l?.host === h) l.hear({ type: "version.made", chatId: c.chatId, turnId: "", name });
+    const note = `Your calls without \`branch\` or \`revision\` are for ${JSON.stringify(name)} from here on.`;
+    return { ...r, content: [...(r.content ?? []), { type: "text", text: note }] };
+  }
+
+  private async runTool(h: HostRun, asked: BridgeCall): Promise<void> {
+    let c = asked;
     let answer: HostCommand;
     const own = this.projects.get(c.chatId);
     const named = c.method === "tools/call" ? (c.params as { arguments?: { project?: unknown } } | null)?.arguments?.project : undefined;
@@ -396,7 +458,8 @@ export class AgentLink {
         if (l?.host === h) l.hear({ type: "tool.progress", chatId: c.chatId, turnId: "", name, ...p });
       };
       try {
-        answer = { cmd: "mcp.result", callId: c.callId, result: await this.tools(c.method, this.marked(c), stop.signal, this.providers.get(c.chatId), far) };
+        c = await this.forVersion(c);
+        answer = { cmd: "mcp.result", callId: c.callId, result: this.madeVersion(h, c, await this.tools(c.method, this.marked(c), stop.signal, this.providers.get(c.chatId), far)) };
       } catch (e) {
         answer = { cmd: "mcp.result", callId: c.callId, error: e instanceof Error ? e.message : String(e) };
       } finally {

@@ -1,4 +1,5 @@
 import type { Frames, Id, Project, RecentProject } from "../domain/types";
+import { fileOf, MAIN, versionId, versionOf } from "../domain/versions";
 import type { FolderProblem, NewProject, TomadaClient } from "./client";
 import type { DesktopEngineClient } from "./desktop";
 import type { Host } from "./host/host";
@@ -25,8 +26,8 @@ interface Folder {
   used: number;
 }
 
-/** A project outside the workspace: the full path of a .toma file. */
-export const isElsewhere = (id: unknown): id is Id => typeof id === "string" && /\.toma$/i.test(id) && /^(?:[A-Za-z]:[\\/]|[\\/])/.test(id);
+/** A project outside the workspace: the full path of a .toma file, in any of its versions. */
+export const isElsewhere = (id: unknown): id is Id => typeof id === "string" && /\.toma$/i.test(fileOf(id)) && /^(?:[A-Za-z]:[\\/]|[\\/])/.test(id);
 const split = (path: string): [folder: string, name: string] => {
   const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   return [path.slice(0, at), path.slice(at + 1)];
@@ -140,9 +141,17 @@ class Projects {
 
   async openProject(id: Id, options?: { quick?: boolean }): Promise<Project> {
     // Shown already: a refresh after an edit, not the user choosing it again.
-    const open = id === this.shown && isElsewhere(id) ? this.at(id) : null;
+    // Another version of it is in the same file, with the same engine.
+    const same = this.shown !== null && fileOf(id) === fileOf(this.shown);
+    const open = same && isElsewhere(id) ? this.at(id) : null;
     if (open) return this.openIn(open.folder, id, options);
-    if (id === this.shown) return this.base.openProject(id, options);
+    if (same) return this.base.openProject(id, options);
+    if (versionOf(id) !== MAIN) {
+      // The file first: that says where it is, and which engine has it.
+      const to = versionId((await this.openProject(fileOf(id), { quick: true })).id, versionOf(id));
+      const at = isElsewhere(to) ? this.at(to) : null;
+      return at ? this.openIn(at.folder, to, options) : this.base.openProject(to, options);
+    }
     const path = isElsewhere(id) ? id : joinNative(this.workspace, id);
     const inside = this.base.projectAt(path);
     if (!(await this.rooted(path))) return this.base.openProject(inside ?? id, options);
@@ -170,8 +179,14 @@ class Projects {
     return this.named(project, path);
   }
 
+  /** Its client knows the file by its name alone. */
+  async createVersion(id: Id, title: string): Promise<Id> {
+    const at = isElsewhere(id) ? this.at(id) : null;
+    return versionId(id, versionOf(await (at?.folder.client ?? this.base).createVersion(at?.id ?? id, title)));
+  }
+
   private named(project: Project, path: string): Project {
-    this.seen.set(keyOf(path), { duration: project.sequence.clips.reduce((n, c) => Math.max(n, c.start + c.duration), project.sequence.graphicsEnd ?? 0), fps: project.sequence.fps });
+    if (versionOf(path) === MAIN) this.seen.set(keyOf(path), { duration: project.sequence.clips.reduce((n, c) => Math.max(n, c.start + c.duration), project.sequence.graphicsEnd ?? 0), fps: project.sequence.fps });
     return { ...project, id: path };
   }
 
@@ -204,6 +219,8 @@ class Projects {
 
   /** Home's picture of a project: `url` is the engine's picture of `frame`, where the playhead stands. */
   async keepPicture(id: Id, url: string, frame: Frames, signal: AbortSignal): Promise<void> {
+    // Home shows the film as its main version is.
+    if (versionOf(id) !== MAIN) return;
     const at = isElsewhere(id) ? this.at(id) : { folder: { client: this.base }, id };
     const project = at?.folder.client.enginePicture(at.id);
     if (!at || !project) return;

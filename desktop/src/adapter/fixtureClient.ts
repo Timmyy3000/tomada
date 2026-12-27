@@ -1,6 +1,7 @@
 import { DEFAULT_FRAME } from "../domain/properties";
 import { applyEdit } from "../domain/edits";
 import { effectProblem } from "../domain/effects";
+import { fileOf, MAIN, nameFor, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
 import { PERSON, type HistoryRow } from "../domain/history";
 import type { Id, MediaAsset, Project, RecentProject } from "../domain/types";
 import type { ProviderEvent } from "../../agent-host/events";
@@ -189,6 +190,47 @@ export class FixtureClient implements TomadaClient {
     }
     project.media.push(...imported);
     return structuredClone({ imported, rejected });
+  }
+
+  private readonly made = new Map<Id, FilmVersion[]>();
+  private readonly versionEars = new Set<(id: Id, news: VersionNews) => void>();
+  private versionsOf(id: Id): FilmVersion[] {
+    const file = fileOf(id);
+    let all = this.made.get(file);
+    if (!all) this.made.set(file, (all = [{ name: MAIN, title: titleOf(MAIN), tip: 0, origin: 0 }]));
+    return all;
+  }
+  versions(id: Id): FilmVersion[] {
+    return this.versionsOf(id).map((v) => {
+      const last = this.projects.has(versionId(id, v.name)) ? this.stepsOf(versionId(id, v.name)).rows.at(-1)! : undefined;
+      return { ...v, ...(last && last.kind !== "create" ? { tip: last.id, at: last.at!, author: last.author ?? PERSON, ...(last.label ? { label: last.label } : {}) } : {}) };
+    });
+  }
+  watchVersions(id: Id, heard: (news: VersionNews) => void) {
+    const ear = (of: Id, news: VersionNews) => void (fileOf(of) === fileOf(id) && heard(news));
+    this.versionEars.add(ear);
+    return () => void this.versionEars.delete(ear);
+  }
+  async createVersion(id: Id, title: string, by?: Pick<FilmVersion, "author" | "at" | "label">) {
+    const all = this.versionsOf(id);
+    const version: FilmVersion = { name: nameFor(title, all.map((v) => v.name)), title, tip: 0, origin: 0, ...by };
+    all.push(version);
+    const to = versionId(id, version.name);
+    this.projects.set(to, { ...structuredClone(this.require(id)), id: to });
+    for (const hear of this.versionEars) hear(id, { version, what: "made", own: !by, author: by?.author ?? PERSON });
+    return to;
+  }
+  async renameVersion(id: Id, title: string) {
+    this.versionsOf(id).find((v) => v.name === versionOf(id))!.title = title;
+  }
+  async useVersion(id: Id, name: string) {
+    const [project, from] = [this.require(id), this.require(versionId(id, name))];
+    if (JSON.stringify(project.sequence) === JSON.stringify(from.sequence)) return null;
+    this.historyOf(id).past.push(project.sequence);
+    this.historyOf(id).future = [];
+    const next = structuredClone(from.sequence);
+    this.stepsOf(id).done.push(this.step(id, next, { kind: "edit", label: `Use “${this.versionsOf(id).find((v) => v.name === name)!.title}”` }));
+    return this.show(id, next);
   }
 
   private stepsOf(id: Id) {
