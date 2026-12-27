@@ -75,6 +75,8 @@ const save = (key: string, value: string) => {
   }
 };
 const ROW_KEY = "tomada.rows.";
+/** The version of each film that was open last. */
+export const VERSION_KEY = "tomada.version.";
 const savedRows = (project: Id) => {
   const scale = Number(saved(ROW_KEY + project));
   return scale >= ROW_SCALE.min && scale <= ROW_SCALE.max ? scale : 1;
@@ -1197,6 +1199,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // Rejections are listed in the Media panel, so make sure it's the one showing.
         ...(lastImport && lastImport.rejected.length > 0 ? { railTool: "media" as const } : {}),
       });
+      save(VERSION_KEY + file, versionOf(project.id));
       followVersions(project.id);
       // As the last project had it until this one's says; nothing for the first.
       showAgents(get().agentProviders, "any");
@@ -1378,7 +1381,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (get().busy) return;
         set({ busy: "Opening project…", homeError: null });
         try {
-          await enterProject(await client.openProject(id, { quick: true }));
+          // Back in the version it was left in. That one gone or unreadable, the film opens on main, and says so.
+          const last = versionOf(id) === MAIN && client.versions ? saved(VERSION_KEY + id) : null;
+          let lost: string | null = null;
+          const there = last && last !== MAIN ? await client.openProject(versionId(id, last), { quick: true }).catch((e: unknown) => ((lost = plainError(e).text), null)) : null;
+          await enterProject(there ?? (await client.openProject(id, { quick: true })));
+          if (lost) set({ toast: { id: ++toastId, text: `“${titleOf(last!)}”, the version you had open, didn’t open. This is the main version.`, undoable: false, keep: true, detail: lost, detailLabel: "Why:" } });
           // The timeline is up; now what of its media is there.
           void get().lookAgain();
         } catch (e) {

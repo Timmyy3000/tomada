@@ -1,8 +1,12 @@
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import type { ProviderEvent } from "../../../agent-host/events";
 import { FixtureClient } from "../../adapter/fixtureClient";
 import { versionId } from "../../domain/versions";
+import { watchFilm } from "../../features/preview/watch";
 import { createEditorStore } from "../store";
+
+// jsdom has no small window.
+vi.mock("../../features/preview/store", async (real) => ({ ...(await real<object>()), openPreview: async () => {}, usePreview: { getState: () => ({ small: {} }) } }));
 
 const FILM = "p-walkthrough";
 const opened = async () => {
@@ -12,9 +16,10 @@ const opened = async () => {
   const s = () => store.getState();
   const clips = (id = s().project!.id) => (client as unknown as { projects: Map<string, { sequence: { clips: { id: string }[] } }> }).projects.get(id)!.sequence.clips.map((c) => c.id);
   const drop = (clip: string) => s().edit({ type: "delete", clipIds: [clip] }, `Deleted ${clip}`, `Delete ${clip}`);
-  return { client, s, clips, drop };
+  return { client, store, s, clips, drop };
 };
 const SHORT = versionId(FILM, "short");
+beforeEach(() => localStorage.clear());
 
 it("keeps an edit, its Undo and its History in the version it was made in", async () => {
   const { client, s, clips, drop } = await opened();
@@ -188,4 +193,29 @@ it("opens the main version, and says so, when the one that was open is gone afte
   expect(await s().openVersion("short")).toBe(false);
   expect(s().project!.id).toBe(versionId(FILM, "other"));
   expect(s().toast?.text).toMatch(/^That version didn’t open\./);
+});
+
+it("comes back to the version a film was left in, or to main when that is gone", async () => {
+  const { client, s } = await opened();
+  await s().newVersion("Short");
+  s().goHome();
+  await s().openProject(FILM);
+  expect(s().project!.id).toBe(SHORT);
+  s().goHome();
+  const open = client.openProject.bind(client);
+  client.openProject = async (id) => {
+    if (id === SHORT) throw Object.assign(new Error("no branch"), { code: "not_found" });
+    return open(id);
+  };
+  await s().openProject(FILM);
+  expect(s()).toMatchObject({ project: { id: FILM }, toast: { text: "“Short”, the version you had open, didn’t open. This is the main version." } });
+});
+
+it("leaves the version open that the person looks at when an agent asks for the film, and says which it is", async () => {
+  const { store, s } = await opened();
+  await s().newVersion("Short");
+  const { says } = await watchFilm(store, FILM, { ask: "1", at: 1, alone: false } as never);
+  expect(says).not.toMatch(/another film/);
+  expect(says).toContain("in its version “Short” (branch short)");
+  expect(s().project!.id).toBe(SHORT);
 });
