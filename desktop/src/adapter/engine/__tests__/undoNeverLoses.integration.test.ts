@@ -136,7 +136,12 @@ describe.skipIf(!BIN)("what is undone can always come back (TOMADA_MCP)", { time
           // Offered, it does something, or is offered no more.
           if (offered) expect(did ? (await head(id)) > was : !app.s().canRedo, where()).toBe(true);
         } else if (what === "agent's undo") {
-          await agent.callTool("edit_undo", { project: id, expected_revision: await head(id) }).catch(() => {});
+          const undo = { project: id, expected_revision: await head(id) };
+          // The person's edit it has to name: the answer says how.
+          await agent.callTool("edit_undo", undo).catch(async (e: Error) => {
+            const from = /and from (\d+) takes back that edit/.exec(e.message);
+            if (from) await agent.callTool("edit_undo", { ...undo, from: Number(from[1]) });
+          });
           await reload();
         } else if (what === "home") {
           app.s().goHome();

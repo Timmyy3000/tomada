@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { missingOriginals } from "../../../features/export/exportMath";
 import { EngineClient } from "../engineClient";
 import { layersOf, mediaInLayers } from "../mapping";
@@ -36,6 +36,13 @@ it("exports no film with such a video either, and starts nothing", async () => {
   const { t, client } = await open(OUTSIDE);
   await expect(client.exportVideo("p.toma")).rejects.toThrow(/^out\.mp4 can’t be exported/);
   expect(t.sent.some((m) => m.params?.name === "render_range")).toBe(false);
+});
+
+it("exports however long it takes: the engine's limit is for agents", async () => {
+  const { t, client } = await open(INSIDE);
+  void client.exportVideo("p.toma").catch(() => {});
+  await vi.waitFor(() => expect(t.sent.some((m) => m.params?.name === "render_range")).toBe(true));
+  expect(t.sent.find((m) => m.params?.name === "render_range")!.params).toMatchObject({ arguments: { minutes: 0 } });
 });
 
 it("says where a missing file is used when only a scene shows it", async () => {

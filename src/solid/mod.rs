@@ -689,7 +689,7 @@ impl Laid {
         }
         // The surface of a part with this frame on it, made once for all moments.
         let screens: BTreeMap<&String, Arc<Shape>> = shown.iter().filter_map(|(part, s)| Some((part, Arc::new(on_front(&self.pieces.get(part)?.first()?.shape, s, self.scene.parts.get(part)?.wrap))))).collect();
-        Ok(draw::Frame { moments: scenes.iter().map(|s| self.moment(s, &screens)).collect(), middle: self.middle, size: self.radius / 0.9, lay, key })
+        Ok(draw::Frame { moments: scenes.iter().map(|s| self.moment(s, &screens)).collect(), middle: self.middle, size: self.radius / 0.9, lay, key, coarse: None })
     }
 
     fn moment(&self, scene: &Space, screens: &BTreeMap<&String, Arc<Shape>>) -> draw::Moment {

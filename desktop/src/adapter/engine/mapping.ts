@@ -16,7 +16,7 @@ import { around, atRest, type Count, type Separator } from "../../domain/count";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
 import { add, eq, formatTime, frameAt, framesIn, framesToTime, frameTime, mul, parseTime, rational, spanFrames, sub, toNumber, type Rational } from "./time";
-import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineLayerGroup, EngineMoment, EngineTie, EngineMedia, EngineNumber, EngineOp, EngineTimeline, Time } from "./wire";
+import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineGraph, EngineLayerGroup, EngineMoment, EngineTie, EngineMedia, EngineNumber, EngineOp, EngineTimeline, Time } from "./wire";
 
 /*
  * Engine state <-> UI types. Pure functions; the engine stays the authority.
@@ -204,6 +204,9 @@ function scenePart(id: string, p: RawPart | null, moves: boolean): ScenePart {
   };
 }
 
+/** Whether a drawing is a character: it has poses, joints or shapes to change into. A line that only draws itself, as the curve of a graph, is none. */
+const jointed = ({ poses, parts }: RawFigure): boolean => Object.keys(poses ?? {}).length > 0 || Object.values(parts ?? {}).some((p) => !!p?.pivot || Object.keys(p?.shapes ?? {}).length > 0 || (p?.keyframes ?? []).some((k) => k.property !== "trim"));
+
 /** What a layer is besides text or a drawing, and what is in it. */
 function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; scene?: RawScene; figure?: RawFigure | null; effects?: { id: string; effect: string; bypass?: boolean; params?: unknown }[]; blend?: string; paths?: unknown[]; motion?: unknown }): Partial<Layer> & Pick<Layer, "kind"> {
   const kind = l.kind ?? "text";
@@ -221,7 +224,7 @@ function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; s
     // layer's id; a shape given a filter of the project's own that way is called an effect too.
     const effect = first && first.id === l.id && !FILTERS.has(first.effect) && !l.paths?.length && !l.motion;
     // Joints and poses in a drawing (docs/figures.md of the engine).
-    if (l.figure) {
+    if (l.figure && jointed(l.figure)) {
       const poses = Object.keys(l.figure.poses ?? {}).map((name) => ({ name: spoken(name), what: "Pose" }));
       return { kind: "vector", what: "Character", ...shared, ...params, ...(poses.length ? { parts: poses } : {}) };
     }
@@ -259,8 +262,19 @@ export function mediaInLayers(layers: unknown): Id[] {
 
 type RawKeys = Parameters<typeof tiedKeys>[0];
 
+/** What each layer is of a graph, by what the engine lists: never by its name, which anyone can give. */
+function graphParts(graphs: readonly EngineGraph[] | undefined): Map<string, { part: NonNullable<Layer["graph"]>; at?: { x: number; y: number } }> {
+  const out: ReturnType<typeof graphParts> = new Map();
+  for (const g of Array.isArray(graphs) ? (graphs as readonly EngineGraph[]) : []) {
+    const all = { axes: g?.axes === undefined ? [] : [g.axes], curve: g?.curves, point: g?.points, value: g?.values, formula: g?.formulas, number: g?.numbers };
+    for (const [part, ids] of Object.entries(all)) for (const id of Array.isArray(ids) ? ids : []) out.set(id, { part: part as NonNullable<Layer["graph"]>, ...(part === "curve" && Number.isFinite(g.frame?.x) && Number.isFinite(g.frame?.y) ? { at: g.frame! } : {}) });
+  }
+  return out;
+}
+
 /** The state's layers as the timeline shows them. One without a time of its own, or its motion's, is there to `end`. */
-export function layersOf(layers: unknown, fps: Rational, end: number, groups: readonly LayerGroup[] = []): Layer[] {
+export function layersOf(layers: unknown, fps: Rational, end: number, groups: readonly LayerGroup[] = [], graphs?: readonly EngineGraph[]): Layer[] {
+  const parts = graphParts(graphs);
   if (!Array.isArray(layers)) return [];
   type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[]; number?: EngineNumber | null; word_times?: Time[]; start_on?: EngineTie; follow?: { clip?: string } | null } & Parameters<typeof madeOf>[0];
   const read = (layers as Raw[]).map((whole): Layer => {
@@ -273,6 +287,7 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
     // One key is a fixed value, not an animation; but the layer's own opacity isn't used while there is any.
     const lane = (property: string) => l.keyframes?.find((k) => laneKey(k) === property)?.keys ?? [];
     const made = madeOf(l);
+    const part = parts.get(l.id);
     // It has no opacity but in keys: a single one is the value.
     const own = made.kind === "text" || made.kind === "vector";
     const seen = own ? l.opacity : lane("opacity").length === 1 ? (lane("opacity")[0]!.value as number) : 1;
@@ -311,6 +326,8 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
       ...(Object.keys(keys).length ? { keys } : {}),
       ...(moves.length ? { moves } : {}),
       ...(animation.length ? { animation } : {}),
+      ...(part ? { graph: part.part } : {}),
+      ...(part?.at ? { graphFrom: { x: part.at.x - (l.x ?? 0), y: part.at.y - (l.y ?? 0) } } : {}),
       ...(typeof l.follow?.clip === "string" ? { follows: l.follow.clip } : {}),
       ...(l.start_on ? { startsOn: { moment: l.start_on.moment, by: Math.round(toNumber(parseTime(l.start_on.offset ?? 0)) * toNumber(fps)) } } : {}),
       ...tiedKeys(l.keyframes as RawKeys, (t) => frameAt(add(start, parseTime(t)), fps)),

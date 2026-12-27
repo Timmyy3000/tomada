@@ -119,6 +119,37 @@ fn a_fault_fails_the_call_keeps_nothing_and_the_next_call_works() {
     }
 }
 
+/// A computer that slept while it waited for a frame has waited too long to believe the card. That
+/// frame is drawn once more, and an export goes on as if nothing had been.
+#[test]
+fn a_frame_that_was_waited_for_too_long_is_drawn_once_more() {
+    let root = Root::new("slept");
+    let mut ws = Workspace::new(&root.0).unwrap();
+    let (_, b) = build(&mut ws);
+    let whole = ws.render_range(P, "whole.mkv", Some(b), None, None, true, true).unwrap();
+    for frames in [0, 10, 11] {
+        ws.cache_clear();
+        ws.fail_gpu(frames, GpuFault::Late);
+        let film = ws.render_range(P, "slept.mkv", Some(b), None, None, false, true).unwrap_or_else(|e| panic!("after {frames} frames: {e}"));
+        assert_eq!((&film.frames_sha256, &film.frame_hashes), (&whole.frames_sha256, &whole.frame_hashes), "after {frames} frames");
+        assert!(ws.render_verify(P, Some(b), None, None).unwrap().identical, "what is kept is right too");
+        std::fs::remove_file(root.0.join("slept.mkv")).unwrap();
+    }
+    // One that is never done fails: after one more try, and nothing of it is kept.
+    ws.cache_clear();
+    let before = names(&root.0);
+    ws.fail_gpu(10, GpuFault::NeverDone);
+    let e = ws.render_range(P, "never.mkv", Some(b), None, None, false, false).unwrap_err();
+    assert!(e.code == Code::Render && e.message.starts_with(tomada::render::NOT_DONE), "{e}");
+    assert_eq!(names(&root.0), before);
+    ws.fail_gpu(0, GpuFault::Late);
+    assert!(ws.render_verify(P, Some(b), None, None).unwrap().identical, "what was kept is right");
+    // A single frame as well.
+    let right = ws.render_frame_pixels_clean(P, Some(b), 5).unwrap().1;
+    ws.fail_gpu(0, GpuFault::Late);
+    assert!(ws.render_frame_pixels_clean(P, Some(b), 5).unwrap().1 == right);
+}
+
 #[test]
 fn the_server_answers_with_the_error_and_stays_up() {
     let root = Root::new("server");
@@ -148,7 +179,7 @@ fn the_server_answers_with_the_error_and_stays_up() {
             }
         };
         ask(1, "initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "gpu", "version": "0" } }));
-        let export = json!({ "name": "render_range", "arguments": { "project": P, "output": "o.mkv", "clean": true, "overwrite": true } });
+        let export = json!({ "name": "render_range", "arguments": { "project": P, "output": "o.mkv", "clean": true, "overwrite": true, "minutes": 0 } });
         let failed = ask(2, "tools/call", export.clone());
         assert_eq!((&failed["isError"], failed["structuredContent"]["error"]["code"].as_str()), (&json!(code.is_some()), code), "{fault}: {failed}");
         assert_eq!(root.0.join("o.mkv").exists(), code.is_none());

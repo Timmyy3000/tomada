@@ -53,7 +53,7 @@ jobs:
         run: python3 scripts/ci_plan.py plan
       # A fault here doesn't keep the other jobs from starting: one run is to show all there are.
       - name: The scripts of CI and of the release
-        run: python3 -m unittest scripts/test_ci.py scripts/test_installer_plan.py scripts/test_draft_release.py scripts/test_mac_release.py
+        run: python3 -m unittest scripts/test_ci.py scripts/test_installer_plan.py scripts/test_draft_release.py scripts/test_mac_release.py scripts/test_engine_pin.py
       - name: One version everywhere
         if: ${{ !cancelled() }}
         run: python3 scripts/installer_plan.py --version
@@ -280,8 +280,9 @@ jobs:
         with:
           path: ~/tomada-engine/tomada-mcp
           key: tomada-mcp-${{ runner.os }}-${{ hashFiles('src/**', 'assets/**', 'build.rs', 'Cargo.toml', 'Cargo.lock') }}
-      # The engine of the last release, for what it says to a project saved by this one.
-      - name: Restore the last release's engine
+      # An engine from long ago, of 0.1.1 (contract 0.37.1), for what it says to a project saved by this one. Which of the
+      # new things the last release can't open is tried before each release, with its own engine.
+      - name: Restore an old engine
         id: old-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -308,7 +309,7 @@ jobs:
         with:
           ref: cd84e43c9bfb4eb359dd5a913c7d823e7a029009
           path: engine-old
-      - name: Build the last release's engine
+      - name: Build the old engine
         if: steps.old-cache.outputs.cache-hit != 'true'
         working-directory: engine-old
         run: |

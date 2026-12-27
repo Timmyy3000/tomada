@@ -3,6 +3,21 @@
 ## Unreleased
 
 - Your agent can hand Tomada edits that its own script made as a file, instead of typing them out. Long films go faster.
+- Look at a long film sooner: ask your agent for a draft, a smaller file that is ready much earlier where 3D scenes are drawn without a graphics card. See [drafts](docs/reference.md#a-smaller-quicker-draft).
+- A frame that takes longer than a minute to draw, on a computer without a graphics card, is always waited for to its end. Until now, when the computer was paused for over a minute in the middle of such a frame, it could come out black, and nothing said so.
+- One slow frame no longer ruins a long export. On a computer without a graphics card, an effect such as `grade` over a 3D scene could be switched off for the rest of the render, and every frame after it failed.
+- See a [graph from a formula](docs/plots.md) on the timeline for what it is: its curve, point and axes by name, and the numbers along the axes on one line that opens. **Position** says where the graph is.
+- Your agent's undo leaves an edit you made yourself alone, unless you say so.
+- Hear before a long export how long it takes: your agent is told when one would clearly take over 10 minutes, and asks you first. See [long exports](docs/reference.md#a-long-export).
+
+## 0.9.2 (27 December 2026)
+
+Ask your agent for a graph of a formula, and the curve draws itself. Say "undo that", and it can take back everything it did for your last request. And change the videos and colours of a 3D scene yourself.
+
+- Say "undo that", and your agent can take back everything it did for a request at once, not only its last edit. Redo brings all of it back. If you edited in between, nothing is undone until you choose. An undo that leaves a gap in the picture says where.
+- Show a formula as a graph that draws itself: ask your agent. A point runs along the curve with its value beside it, and another formula later leaves the graph where you put it. See [graphs](docs/plots.md).
+- Swap the video on a surface of a 3D scene, or the colours of what is in it, by hand in **Properties**.
+- A 3D scene with the glowing table takes about a third less time on a computer without a graphics card.
 
 ## 0.9.1 (26 December 2026)
 

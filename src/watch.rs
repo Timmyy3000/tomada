@@ -383,7 +383,7 @@ mod tests {
             let op = Op::SetProjectName {
                 name: Some(format!("name-{i}")),
             };
-            store::commit(&mut writer, store::MAIN, i, &[op], None, None, None).unwrap();
+            store::commit(&mut writer, store::MAIN, i, &[op], None, None, store::By::default()).unwrap();
             {
                 let mut list = watches.lock();
                 let w = &mut list.watches[0];

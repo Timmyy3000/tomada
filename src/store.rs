@@ -211,8 +211,24 @@ fn back_from(all: &[Step], tip: i64) -> impl Iterator<Item = i64> + '_ {
 /// The newest edit behind `tip` that has not been undone: what undo takes
 /// back. An edit made again by a redo counts as an edit.
 fn to_undo(all: &[Step], tip: i64) -> Option<i64> {
-    let undone: Vec<i64> = back_from(all, tip).filter(|id| all[*id as usize].kind == RevisionKind::Undo).filter_map(|id| all[id as usize].answers).collect();
-    back_from(all, tip).find(|id| matches!(all[*id as usize].kind, RevisionKind::Edit | RevisionKind::Redo) && !undone.contains(id))
+    undoable(all, tip).next()
+}
+
+/// Every edit behind `tip` that has not been undone, the newest first: what
+/// one undo after the other takes back.
+fn undoable(all: &[Step], tip: i64) -> impl Iterator<Item = i64> + '_ {
+    let undone: std::collections::HashSet<i64> = back_from(all, tip).filter(|id| all[*id as usize].kind == RevisionKind::Undo).filter_map(|id| all[id as usize].answers).collect();
+    back_from(all, tip).filter(move |id| matches!(all[*id as usize].kind, RevisionKind::Edit | RevisionKind::Redo) && !undone.contains(id))
+}
+
+/// The edit as it was first made, of one that redos have made again.
+fn first_made(all: &[Step], mut id: i64) -> i64 {
+    // Each is further back: `steps_of` has seen to that. The first of all is none, whatever a damaged file says.
+    while id > 0 && all[id as usize].kind == RevisionKind::Redo {
+        let undo = all[id as usize].answers.unwrap_or(0);
+        id = all[undo as usize].answers.unwrap_or(0);
+    }
+    id
 }
 
 /// The undo redo takes back, and the edit it undid: walking back from `tip`,
@@ -350,16 +366,92 @@ pub fn author(conn: &Connection, revision: i64) -> Option<String> {
 /// The longest author name kept; a longer one is cut at a character boundary.
 pub const MAX_AUTHOR: usize = 200;
 
-fn record_author(tx: &Connection, revision: i64, author: Option<&str>) -> Result<()> {
-    let Some(author) = author.map(str::trim).filter(|a| !a.is_empty()) else {
-        return Ok(());
-    };
+/// An author's name as a file has it.
+fn as_kept(author: Option<&str>) -> Option<&str> {
+    let author = author.map(str::trim).filter(|a| !a.is_empty())?;
     let mut end = author.len().min(MAX_AUTHOR);
     while !author.is_char_boundary(end) {
         end -= 1;
     }
+    Some(&author[..end])
+}
+
+fn record_author(tx: &Connection, revision: i64, author: Option<&str>) -> Result<()> {
+    let Some(author) = as_kept(author) else {
+        return Ok(());
+    };
     tx.execute_batch("CREATE TABLE IF NOT EXISTS authors (revision INTEGER PRIMARY KEY, author TEXT NOT NULL)").map_err(db)?;
-    tx.execute("INSERT OR REPLACE INTO authors VALUES (?1, ?2)", params![revision, &author[..end]]).map_err(db)?;
+    tx.execute("INSERT OR REPLACE INTO authors VALUES (?1, ?2)", params![revision, author]).map_err(db)?;
+    Ok(())
+}
+
+/// Who makes a revision, and for which request.
+#[derive(Clone, Copy, Default)]
+pub struct By<'a> {
+    /// Such as the name an MCP client gives itself.
+    pub author: Option<&'a str>,
+    /// See [`request_mark`].
+    pub request: Option<&'a str>,
+}
+
+/// How many hex digits stand for a request.
+const MARK: usize = 16;
+
+/// What stands for a request in a project: a short hash of who asks and what
+/// they call it, so that no id of a chat is in a file that goes elsewhere.
+pub fn request_mark(author: Option<&str>, request: &str) -> Option<String> {
+    let request = request.trim();
+    (!request.is_empty()).then(|| sha256_hex(&serde_json::to_vec(&(author, request)).unwrap())[..MARK].to_string())
+}
+
+/// What belongs together, by revision: the request an edit was made for, and
+/// for one of several undos made as one the first of them.
+#[derive(Default)]
+struct Marks {
+    request: HashMap<i64, String>,
+    together: HashMap<i64, i64>,
+}
+
+/// From the optional `requests` table. Like the authors it is no part of the
+/// history, and a file without it has every edit by itself. A project can come
+/// from somebody else, and agents read these: a mark that is not as
+/// [`request_mark`] writes them is none.
+fn marked(conn: &Connection) -> Marks {
+    let read = || -> rusqlite::Result<Marks> {
+        let mut q = conn.prepare("SELECT revision, request, together FROM requests")?;
+        let mut rows = q.query([])?;
+        let mut out = Marks::default();
+        while let Some(r) = rows.next()? {
+            let revision = r.get(0)?;
+            // Looked at where it lies: it can be of any kind and length.
+            if let rusqlite::types::ValueRef::Text(mark) = r.get_ref(1)? {
+                if mark.len() == MARK && mark.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+                    out.request.insert(revision, String::from_utf8_lossy(mark).into_owned());
+                }
+            }
+            r.get::<_, Option<i64>>(2)?.map(|v| out.together.insert(revision, v));
+        }
+        Ok(out)
+    };
+    read().unwrap_or_default()
+}
+
+/// A table of that name in some other shape takes no marks, and the step is kept all the same.
+fn mark_as(tx: &Connection, revision: i64, request: Option<&str>, together: Option<i64>) {
+    if request.is_none() && together.is_none() {
+        return;
+    }
+    let write = || -> rusqlite::Result<()> {
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS requests (revision INTEGER PRIMARY KEY, request TEXT, together INTEGER)")?;
+        tx.execute("INSERT OR REPLACE INTO requests (revision, request, together) VALUES (?1, ?2, ?3)", params![revision, request, together])?;
+        Ok(())
+    };
+    let _ = write();
+}
+
+fn record_by(tx: &Connection, revision: i64, by: By) -> Result<()> {
+    record_author(tx, revision, by.author)?;
+    mark_as(tx, revision, by.request, None);
     Ok(())
 }
 
@@ -465,6 +557,15 @@ fn in_place(all: &[Arc<Revision>], tip: i64) -> std::collections::HashSet<i64> {
     there
 }
 
+/// The edit that a redo makes again, or the revision itself.
+fn made_first(all: &[Arc<Revision>], rev: &Revision) -> i64 {
+    let mut id = rev.revision;
+    while let Some(edit) = all.get(id as usize).and_then(|r| all.get(r.redoes? as usize)?.undoes).filter(|edit| *edit < id) {
+        id = edit;
+    }
+    id
+}
+
 /// The operations that take a revision back, as they are stored. Of one that
 /// goes back to a step, which holds what differs, and one that cannot be read, none.
 fn undoing(conn: &Connection, revision: i64) -> Vec<serde_json::Value> {
@@ -505,6 +606,7 @@ pub fn history_page(conn: &Connection, branch: &str, before: Option<i64>, limit:
     let mut counted = if open.is_empty() { HashMap::new() } else { count_again(&tx, &all, &marks, &chain, &open)? };
     let taken_back: std::collections::HashSet<i64> = chain.iter().filter_map(|id| all[*id as usize].undoes).collect();
     let there = in_place(&all, tip);
+    let requests = marked(&tx).request;
     let steps = (start..end).rev().map(|i| {
         let rev = &all[chain[i] as usize];
         let (at, changes) = notes.remove(&rev.revision).unwrap_or_default();
@@ -522,6 +624,7 @@ pub fn history_page(conn: &Connection, branch: &str, before: Option<i64>, limit:
             did: crate::history::did(&of.ops, &undoing(&tx, of.revision)),
             label,
             author: author(&tx, rev.revision),
+            request: requests.get(&made_first(&all, rev)).cloned(),
             at: at.and_then(crate::history::moment),
             undone: taken_back.contains(&rev.revision) && !there.contains(&rev.revision),
             changes: changes.or_else(|| counted.remove(&i)),
@@ -535,7 +638,7 @@ pub fn history_page(conn: &Connection, branch: &str, before: Option<i64>, limit:
 /// What is stored is what differs, not a copy. `batch_id` is a retry key as
 /// in [`commit`], and like there it is kept with the revision. When all is
 /// like that already nothing is stored, and the revision is the one there was.
-pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batch_id: Option<&str>, author: Option<&str>) -> Result<Restored> {
+pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batch_id: Option<&str>, by: By) -> Result<Restored> {
     if batch_id.is_some_and(|b| b.is_empty() || b.len() > 200) {
         return Err(Error::new(Code::InvalidRequest, "batch_id is limited to 1..200 bytes"));
     }
@@ -549,7 +652,8 @@ pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batc
                 return Err(Error::new(Code::BatchConflict, format!("batch_id {batch_id:?} was already committed as revision {revision} with different content")));
             }
             let changes = noted(&tx, revision, revision).remove(&revision).and_then(|n| n.1);
-            return Ok(Restored { revision, restored_revision: to, state_hash, changes, retried: true, notes: Vec::new() });
+            let notes = kept_notes(&tx, revision).unwrap_or_default();
+            return Ok(Restored { revision, restored_revision: to, state_hash, changes, retried: true, notes });
         }
     }
     let head = tip(&tx, branch)?;
@@ -584,12 +688,16 @@ pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batc
     .map_err(db)?;
     advance(&tx, branch, head, revision)?;
     sign(&tx)?;
-    record_author(&tx, revision, author)?;
+    record_by(&tx, revision, by)?;
     let changes = crate::history::changes(&base.state, &state);
     record_step(&tx, revision, &changes)?;
     keep(&tx, &base, revision, &ops_json, &state, &then.hash);
+    let notes: Vec<String> = crate::notes::uncovered(&base.state, &state).into_iter().collect();
+    if batch_id.is_some() && !notes.is_empty() {
+        keep_notes(&tx, revision, &notes)?;
+    }
     tx.commit().map_err(db)?;
-    Ok(Restored { revision, restored_revision: to, state_hash: then.hash, changes: Some(changes), retried: false, notes: Vec::new() })
+    Ok(Restored { revision, restored_revision: to, state_hash: then.hash, changes: Some(changes), retried: false, notes })
 }
 
 /// A hash of what decides a revision's state as it is stored.
@@ -1134,8 +1242,8 @@ fn advance(conn: &Connection, branch: &str, from: i64, to: i64) -> Result<()> {
 /// Commit a batch as one revision at the tip of `branch`, or nothing at all.
 /// `author` names who made it, such as the MCP client's name; it is kept
 /// beside the history, not in it, and changes no state or hash.
-pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>, author: Option<&str>) -> Result<Commit> {
-    Ok(commit_seen(conn, branch, expected, ops, None, batch_id, label, author)?.0)
+pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>, by: By) -> Result<Commit> {
+    Ok(commit_seen(conn, branch, expected, ops, None, batch_id, label, by)?.0)
 }
 
 /// The state before a commit and the one it made.
@@ -1167,13 +1275,13 @@ pub(crate) fn answered(conn: &Connection, branch: &str, expected: i64, batch_id:
 
 /// [`commit`], with what is known of it, unless it was made earlier.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], measured: Option<&Measured>, batch_id: Option<&str>, label: Option<&str>, author: Option<&str>) -> Result<(Commit, Option<Seen>)> {
-    committed(conn, branch, expected, ops, measured, batch_id, label, author, true)
+pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], measured: Option<&Measured>, batch_id: Option<&str>, label: Option<&str>, by: By) -> Result<(Commit, Option<Seen>)> {
+    committed(conn, branch, expected, ops, measured, batch_id, label, by, true)
 }
 
 /// What [`commit`] would say to these edits, refusals too. Nothing is written.
 pub(crate) fn rehearse(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op]) -> Result<Commit> {
-    Ok(committed(conn, branch, expected, ops, None, None, None, None, false)?.0)
+    Ok(committed(conn, branch, expected, ops, None, None, None, By::default(), false)?.0)
 }
 
 /// Read-only answers about what a project holds, for edits that are thought through before they are made.
@@ -1182,7 +1290,7 @@ pub(crate) fn asset_check(conn: &Connection) -> impl AssetCheck + '_ {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], measured: Option<&Measured>, batch_id: Option<&str>, label: Option<&str>, author: Option<&str>, write: bool) -> Result<(Commit, Option<Seen>)> {
+fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], measured: Option<&Measured>, batch_id: Option<&str>, label: Option<&str>, by: By, write: bool) -> Result<(Commit, Option<Seen>)> {
     if ops.is_empty() {
         return Err(Error::new(Code::InvalidOp, "ops is empty: give the operations in ops, or in ops_file the path of a .json file that holds them"));
     }
@@ -1407,7 +1515,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
     .map_err(db)?;
     advance(&tx, branch, head, revision)?;
     sign(&tx)?;
-    record_author(&tx, revision, author)?;
+    record_by(&tx, revision, by)?;
     record_step(&tx, revision, &crate::history::changes(&base.state, &state))?;
     if (left_out || told) && batch_id.is_some() {
         keep_notes(&tx, revision, &notes)?;
@@ -1569,70 +1677,213 @@ fn retried_notes(conn: &Connection, parent: i64, revision: i64, ops: &[Op]) -> R
     Ok(notes)
 }
 
+/// Longest pause between two edits of one author that an undo of the later
+/// speaks of the earlier. It takes back none by that: two requests can follow
+/// each other faster.
+const PAUSE: i64 = 10 * 60_000;
+
+/// What Tomada's app calls itself where a person works in it: Undo there takes
+/// back what came last, whoever made it. Its agents have longer names.
+const APP: &str = "tomada-desktop";
+
+/// What an undo is about to take back, the newest first, and what to say of it.
+fn asked_back(conn: &Connection, all: &[Step], branch: &str, head: i64, from: Option<i64>, by: By) -> Result<(Vec<i64>, Vec<String>)> {
+    let there: Vec<i64> = undoable(all, head).collect();
+    let Some(newest) = there.first().copied() else {
+        return Err(Error::new(Code::NothingToUndo, "there is no edit left to undo"));
+    };
+    let (marks, authors) = (marked(conn), authors(conn).into_iter().collect::<HashMap<_, _>>());
+    // An edit made again is still for the request it was made for, and of who made it.
+    let request = |id: i64| marks.request.get(&first_made(all, id));
+    let author = |id: i64| authors.get(&first_made(all, id)).map(String::as_str);
+    let named = |id: i64| match &all[id as usize].label {
+        Some(label) => format!("revision {id} ({label:?})"),
+        None => format!("revision {id}"),
+    };
+    let me = as_kept(by.author);
+    let on = if branch == MAIN { String::new() } else { format!(", branch {branch:?}") };
+    let (first, others): (usize, Vec<usize>) = if let Some(from) = from {
+        let Some(first) = there.iter().position(|id| *id == from || first_made(all, *id) == from) else {
+            return Err(Error::new(Code::InvalidRequest, format!("from is {from}, and that is no edit in the film on branch {branch:?}: it was undone, or is of another branch, or is an undo itself. history_list with a limit lists what is")));
+        };
+        (first, (0..first).filter(|i| author(there[*i]) != author(there[first])).collect())
+    } else if by.request.is_some() && request(newest).is_some_and(|r| Some(r.as_str()) != by.request) && author(newest) == me {
+        let first = there.iter().rposition(|id| request(*id) == request(newest)).unwrap_or(0);
+        (first, (0..first).filter(|i| request(there[*i]) != request(newest)).collect())
+    } else {
+        let mut notes = Vec::new();
+        match (author(newest), me) {
+            // An agent asked to undo means what it did itself.
+            (Some(theirs), Some(me)) if theirs != me && me != APP => {
+                // What it did last, from the start of the request where that is known.
+                let mine = there.iter().position(|id| author(*id) == Some(me)).map(|k| match request(there[k]) {
+                    // Within a request it means the one step, as ever.
+                    Some(r) if Some(r.as_str()) != by.request => there.iter().rposition(|id| request(*id) == Some(r)).unwrap_or(k),
+                    _ => k,
+                });
+                let before = mine.map_or(String::new(), |k| {
+                    let start = all[there[k] as usize].parent.unwrap_or(0);
+                    format!("; edit_undo with expected_revision {head}{on} and to {start} makes the film as it was before what you did last, from {} on, without that and what others did since", named(there[k]))
+                });
+                // The other edits that call takes back too; where it did nothing here, all there are.
+                let theirs_too: Vec<i64> = there[..mine.unwrap_or(there.len())].iter().skip(1).copied().filter(|id| author(*id) != Some(me)).collect();
+                let some: Vec<String> = theirs_too.iter().take(3).map(|id| named(*id)).collect();
+                let more = if theirs_too.len() > 3 { format!(" and {} more", theirs_too.len() - 3) } else { String::new() };
+                let below = if some.is_empty() { String::new() } else { format!(". Below it others made {}{more}", some.join(", ")) };
+                return Err(Error::new(Code::InvalidRequest, format!("nothing was undone: the newest edit, {}, was made by {theirs}, not by you{below}. Ask the person, or choose: edit_undo with expected_revision {head}{on} and from {newest} takes back that edit{before}. To keep it and undo your own, make an edit that sets yours back", named(newest))));
+            }
+            (Some(theirs), me) if me != Some(theirs) => notes.push(format!("{} was made by {theirs}, not by you", named(newest))),
+            (None, Some(me)) if me != APP => notes.push(format!("the file does not say who made {}: if it was not you, tell the person", named(newest))),
+            _ => {
+                let mut at = noted(conn, 0, head);
+                let mut when = |id: i64| at.remove(&id).and_then(|n| n.0);
+                let mut last = when(newest);
+                let before = there[1..].iter().take_while(|id| {
+                    let now = when(**id);
+                    let near = matches!((now, last), (Some(now), Some(last)) if last.saturating_sub(now) <= PAUSE);
+                    last = now;
+                    near && author(**id) == author(newest) && request(**id) == request(newest) && author(newest).is_some()
+                });
+                let before: Vec<i64> = before.copied().collect();
+                if let Some(first) = before.last() {
+                    let some = before.iter().take(3).map(|id| named(*id)).collect::<Vec<_>>().join(", ");
+                    let more = if before.len() > 3 { format!(" and {} more", before.len() - 3) } else { String::new() };
+                    let next = next_revision(conn)?;
+                    notes.push(format!("only {} was taken back. You also made {some}{more} shortly before it. If the person wants more undone, edit_undo with expected_revision {next}{on} and from {first} takes back all of these; if only some were for that request, give the first of those as from", named(newest)));
+                }
+            }
+        }
+        return Ok((vec![newest], notes));
+    };
+    let Some(newest_other) = others.first().copied() else {
+        let theirs = author(there[first]).filter(|a| Some(*a) != me);
+        let notes = theirs.map(|a| format!("what was taken back was made by {a}, not by you")).into_iter().collect();
+        return Ok((there[..=first].to_vec(), notes));
+    };
+    // Half a request undone is a film that nobody had or asked for.
+    let who = |i: &usize| format!("{} by {}", named(there[*i]), author(there[*i]).unwrap_or("somebody the file does not name"));
+    let more = if others.len() > 3 { format!(" and {} more", others.len() - 3) } else { String::new() };
+    let between = others.iter().take(3).map(who).collect::<Vec<_>>().join(", ");
+    let after = match newest_other.checked_sub(1) {
+        Some(i) => format!("edit_undo with expected_revision {head}{on} and from {} takes back only what came after {}", there[i], if others.len() == 1 { "it" } else { "them" }),
+        None => "there is nothing of the request after it to take back alone".into(),
+    };
+    let start = all[there[first] as usize].parent.unwrap_or(0);
+    Err(Error::new(Code::InvalidRequest, format!("nothing was undone: since {}, where the request begins, there is also {between}{more}. Ask the person, or choose: {after}; edit_undo with expected_revision {head}{on} and to {start} makes the film as it was before the request, without {} too", named(there[first]), if others.len() == 1 { "that edit" } else { "those edits" })))
+}
+
 /// Undo the newest edit on `branch` that has not been undone, as a new
 /// revision. Edits on other branches are not considered. An edit made again
 /// by a redo counts as an edit: undo takes the redo back.
-pub fn undo(conn: &mut Connection, branch: &str, expected: i64, author: Option<&str>) -> Result<Undo> {
+///
+/// Where the call says which request it is for and the newest edit is of an
+/// earlier one of the same author, all edits of that request are taken back.
+/// Within a request an agent takes back a step of its own: one edit. With
+/// `from`, that edit and all since. Each by a revision of its own, all of them
+/// or none, and one redo makes them again. Nothing is undone when somebody
+/// else's edit is among them.
+pub fn undo(conn: &mut Connection, branch: &str, expected: i64, from: Option<i64>, by: By) -> Result<Undo> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
     let head = tip(&tx, branch)?;
     if expected != head {
         return Err(stale(branch, expected, head));
     }
     let steps = steps_of(&tx)?;
-    let target: Option<(i64, String, String)> = match to_undo(&steps, head) {
-        Some(id) => Some(tx.query_row("SELECT id, ops, inverse FROM revisions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(db)?),
-        None => None,
-    };
-    let Some((target, original, inverse_json)) = target else {
-        return Err(Error::new(Code::NothingToUndo, "there is no edit left to undo"));
-    };
-    let label = steps[target as usize].label.clone();
+    let (targets, mut notes) = asked_back(&tx, &steps, branch, head, from, by)?;
+    let before = rebuild(&tx, Some(head), true)?;
+    let first = next_revision(&tx)?;
+    let mut now = (head, before.hash.clone(), before.state.clone());
+    for target in &targets {
+        now = undo_one(&tx, branch, now.0, *target, by.author)?;
+        if targets.len() > 1 {
+            mark_as(&tx, now.0, None, Some(first));
+        }
+    }
+    tx.commit().map_err(db)?;
+    let (revision, state_hash, state) = now;
+    notes.extend(crate::notes::uncovered(&before.state, &state));
+    let named = |id: &i64| Named { revision: *id, label: steps[*id as usize].label.clone() };
+    let undone = if targets.len() > 1 { targets.iter().map(named).collect() } else { Vec::new() };
+    Ok(Undo { revision, undone_revision: targets[0], undone, state_hash, label: named(&targets[0]).label, changes: crate::history::changes(&before.state, &state), notes })
+}
+
+/// Take back the edit `target`, the newest not undone behind `head`.
+fn undo_one(tx: &Connection, branch: &str, head: i64, target: i64, author: Option<&str>) -> Result<(i64, String, State)> {
+    let (original, inverse_json): (String, String) = tx.query_row("SELECT ops, inverse FROM revisions WHERE id = ?1", [target], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db)?;
     // Unreadable here means a newer engine wrote it, when one has; only otherwise is it damage.
-    let inverse: Vec<Op> = serde_json::from_str(&inverse_json).map_err(|e| newer(&tx, format!("the inverse operations of revision {target} are unreadable: {e}")))?;
-    let base = rebuild(&tx, Some(head), true)?;
+    let inverse: Vec<Op> = serde_json::from_str(&inverse_json).map_err(|e| newer(tx, format!("the inverse operations of revision {target} are unreadable: {e}")))?;
+    let base = rebuild(tx, Some(head), true)?;
     let mut state = base.state.clone();
-    let revision = next_revision(&tx)?;
+    let revision = next_revision(tx)?;
     for (i, op) in inverse.iter().enumerate() {
         state::apply(&mut state, op, revision, i, None).map_err(|e| corrupt(format!("revision {target} cannot be undone: {}", e.message)))?;
     }
     let hash = state_hash(&state);
-    restores(&inverse, &hash, Some(head), &stored(&tx)?.0)?;
+    restores(&inverse, &hash, Some(head), &stored(tx)?.0)?;
     tx.execute(
         "INSERT INTO revisions (id, parent, kind, undoes, ops, inverse, state_hash) VALUES (?1, ?2, 'undo', ?3, ?4, ?5, ?6)",
         params![revision, head, target, inverse_json, original, hash],
     )
     .map_err(db)?;
-    advance(&tx, branch, head, revision)?;
-    sign(&tx)?;
-    record_author(&tx, revision, author)?;
-    let changes = crate::history::changes(&base.state, &state);
-    record_step(&tx, revision, &changes)?;
-    keep(&tx, &base, revision, &inverse_json, &state, &hash);
-    tx.commit().map_err(db)?;
-    Ok(Undo { revision, undone_revision: target, state_hash: hash, label, changes })
+    advance(tx, branch, head, revision)?;
+    sign(tx)?;
+    record_author(tx, revision, author)?;
+    record_step(tx, revision, &crate::history::changes(&base.state, &state))?;
+    keep(tx, &base, revision, &inverse_json, &state, &hash);
+    Ok((revision, hash, state))
 }
 
 /// Make again the edit that the newest undo on `branch` took back, as a new
 /// revision. Only undos at the end of the branch can be redone: walking back
 /// from the tip, the first undo that no redo has answered is the one, and an
 /// edit met before it means there is nothing to redo. Several undos in a row
-/// are redone one at a time, the last undone first.
-pub fn redo(conn: &mut Connection, branch: &str, expected: i64, author: Option<&str>) -> Result<Redo> {
+/// are redone one at a time, the last undone first; those that were made as
+/// one, all at once.
+pub fn redo(conn: &mut Connection, branch: &str, expected: i64, by: By) -> Result<Redo> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
     let head = tip(&tx, branch)?;
     if expected != head {
         return Err(stale(branch, expected, head));
     }
-    let all = stored(&tx)?.0;
-    well_formed(&all)?;
-    let Some((undo, target)) = to_redo(&steps_of(&tx)?, head) else {
+    well_formed(&stored(&tx)?.0)?;
+    let steps = steps_of(&tx)?;
+    let Some((undo, _)) = to_redo(&steps, head) else {
         return Err(Error::new(Code::NothingToRedo, "there is no undo to take back: nothing has been undone since the last edit"));
     };
+    let together = marked(&tx).together;
+    let group = together.get(&undo);
+    let mut waiting: Vec<(i64, i64)> = vec![];
+    // The last undone comes first. Behind it lie the others, up to an undo that is by itself.
+    let mut answered = std::collections::HashSet::new();
+    for id in back_from(&steps, head) {
+        let step = &steps[id as usize];
+        match step.kind {
+            RevisionKind::Redo => answered.extend(step.answers),
+            RevisionKind::Undo if answered.contains(&id) => {}
+            RevisionKind::Undo if waiting.is_empty() || group.is_some() && together.get(&id) == group => waiting.extend(step.answers.map(|edit| (id, edit))),
+            _ => break,
+        }
+    }
+    let before = rebuild(&tx, Some(head), true)?;
+    let mut now = (head, before.hash.clone(), before.state.clone());
+    for (undo, target) in &waiting {
+        now = redo_one(&tx, branch, now.0, *undo, *target, by.author)?;
+    }
+    tx.commit().map_err(db)?;
+    let (revision, state_hash, state) = now;
+    let named = |(_, id): &(i64, i64)| Named { revision: *id, label: steps[*id as usize].label.clone() };
+    let last = waiting.last().map(named).ok_or_else(|| corrupt("an undo that names no edit"))?;
+    let redone = if waiting.len() > 1 { waiting.iter().map(named).collect() } else { Vec::new() };
+    Ok(Redo { revision, redone_revision: last.revision, redone, state_hash, label: last.label, changes: crate::history::changes(&before.state, &state) })
+}
+
+fn redo_one(tx: &Connection, branch: &str, head: i64, undo: i64, target: i64, author: Option<&str>) -> Result<(i64, String, State)> {
+    let all = stored(tx)?.0;
     let again = &all[target as usize];
     let (ops_json, inverse_json): (String, String) = tx.query_row("SELECT ops, inverse FROM revisions WHERE id = ?1", [target], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db)?;
-    let base = rebuild(&tx, Some(head), true)?;
+    let base = rebuild(tx, Some(head), true)?;
     let mut state = base.state.clone();
-    let revision = next_revision(&tx)?;
+    let revision = next_revision(tx)?;
     for (i, op) in again.ops.iter().enumerate() {
         state::apply(&mut state, op, revision, i, None).map_err(|e| corrupt(format!("revision {target} cannot be redone: {}", e.message)))?;
     }
@@ -1646,14 +1897,12 @@ pub fn redo(conn: &mut Connection, branch: &str, expected: i64, author: Option<&
         params![revision, head, undo, again.label, ops_json, inverse_json, hash],
     )
     .map_err(db)?;
-    advance(&tx, branch, head, revision)?;
-    sign(&tx)?;
-    record_author(&tx, revision, author)?;
-    let changes = crate::history::changes(&base.state, &state);
-    record_step(&tx, revision, &changes)?;
-    keep(&tx, &base, revision, &ops_json, &state, &hash);
-    tx.commit().map_err(db)?;
-    Ok(Redo { revision, redone_revision: target, state_hash: hash, label: again.label.clone(), changes })
+    advance(tx, branch, head, revision)?;
+    sign(tx)?;
+    record_author(tx, revision, author)?;
+    record_step(tx, revision, &crate::history::changes(&base.state, &state))?;
+    keep(tx, &base, revision, &ops_json, &state, &hash);
+    Ok((revision, hash, state))
 }
 
 /// How engines before contract 0.50.0 began to tell of a video with
@@ -1896,6 +2145,15 @@ pub fn asset_bytes(conn: &Connection, hash: &str) -> Result<Vec<u8>> {
         return Err(corrupt(format!("embedded asset {hash} does not match its hash")));
     }
     Ok(bytes)
+}
+
+/// The first `most` bytes of an SVG of the project, and how large all of it is.
+/// Only to look at: nothing says that they are what the hash is of. `None`:
+/// there is none, or it is larger than an SVG may be.
+pub(crate) fn svg_head(conn: &Connection, hash: &str, most: usize) -> Option<(Vec<u8>, usize)> {
+    let mut read = conn.prepare_cached("SELECT substr(bytes, 1, ?2), length(bytes) FROM assets WHERE hash = ?1 AND kind = 'svg' AND length(bytes) <= ?3").ok()?;
+    let (head, all): (Vec<u8>, i64) = read.query_row(params![hash, most as i64, svg::MAX_SVG_BYTES as i64], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+    Some((head, all as usize))
 }
 
 /// Validate and embed an asset under its content hash. Importing the same
