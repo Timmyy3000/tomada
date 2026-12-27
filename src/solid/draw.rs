@@ -20,6 +20,8 @@ use crate::svg::Affine;
 
 /// How many looks a frame is the mean of.
 pub const LOOKS: usize = 32;
+/// And in a draft: shadows are still soft with them.
+const DRAFT_LOOKS: usize = 8;
 
 /// One shape at one moment.
 pub struct Thing {
@@ -63,6 +65,9 @@ pub struct Frame {
     pub lay: Affine,
     /// The same bytes for the same picture.
     pub key: Vec<u8>,
+    /// In a draft: the part of the canvas' width and height it is drawn at, with fewer looks. It is laid
+    /// on the canvas as large as ever.
+    pub coarse: Option<f64>,
 }
 
 struct SoftBox {
@@ -269,7 +274,12 @@ impl Gpu {
     }
 
     /// The picture of a frame, as large as the canvas: colours times alpha.
-    pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, (w, h): (u32, u32)) -> wgpu::Texture {
+    pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, full: (u32, u32)) -> wgpu::Texture {
+        let (looks, (w, h)) = match frame.coarse {
+            None => (LOOKS, full),
+            Some(part) => (DRAFT_LOOKS, (((full.0 as f64 * part).round() as u32).max(1), ((full.1 as f64 * part).round() as u32).max(1))),
+        };
+        let parts = [w as f64 / full.0 as f64, h as f64 / full.1 as f64];
         let clock = crate::timing::start();
         // The shapes of this frame go last, then the oldest are let go.
         let mut seen = std::collections::HashSet::new();
@@ -309,7 +319,7 @@ impl Gpu {
         let sum_of = |v| device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("3D sum"), layout: &self.sum_bgl, entries: &[view(0, v)] });
         let (one_in, sum_in) = (sum_of(&targets.one), sum_of(&targets.sum));
         // Its own, as a frame may show more than one scene.
-        let picture = Targets::texture(device, (w, h), HDR);
+        let picture = Targets::texture(device, full, HDR);
         let out = picture.create_view(&Default::default());
 
         let uniform = |data: &[f32]| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("3D numbers"), contents: bytemuck::cast_slice(data), usage: wgpu::BufferUsages::UNIFORM });
@@ -323,13 +333,15 @@ impl Gpu {
             (held, thing)
         };
         let mut things = of(&frame.moments[0]);
-        for i in 0..LOOKS {
-            let moment = &frame.moments[i % frame.moments.len()];
+        for i in 0..looks {
+            // With fewer looks than moments, those in the middle of each few.
+            let each = frame.moments.len() / looks;
+            let moment = &frame.moments[if each == 0 { 0 } else { i * each + each / 2 }];
             if frame.moments.len() > 1 && i > 0 {
                 things = of(moment);
             }
             let (held, thing) = (&things.0, &things.1);
-            let look = bind(&self.look_bgl, &uniform(&frame.look(moment, i, (w, h))), LOOK_READ);
+            let look = bind(&self.look_bgl, &uniform(&frame.look(moment, (i, looks), (w, h), parts)), LOOK_READ);
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("3D look") });
             let color = |view, load| Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } });
             let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
@@ -389,7 +401,7 @@ impl Gpu {
                 p.set_bind_group(1, &one_in, &[]);
                 p.draw(0..3, 0..1);
             });
-            if i + 1 == LOOKS {
+            if i + 1 == looks {
                 pass(color(&out, clear), None, &|p| {
                     p.set_pipeline(&self.out);
                     p.set_bind_group(0, &look, &[0]);
@@ -403,7 +415,7 @@ impl Gpu {
             // Only when timing: otherwise nothing waits for the card here.
             let _ = device.poll(wgpu::Maintain::Wait);
             let seconds = clock.map_or(0.0, |c| c.elapsed().as_secs_f64());
-            (0..LOOKS).for_each(|_| crate::timing::put("card: one look at a 3D scene", seconds / LOOKS as f64));
+            (0..looks).for_each(|_| crate::timing::put("card: one look at a 3D scene", seconds / looks as f64));
         }
         picture
     }
@@ -485,8 +497,7 @@ impl Frame {
     }
 
     /// The numbers of a look, and after them the same from below the table, for the mirror image.
-    fn look(&self, moment: &Moment, i: usize, (w, h): (u32, u32)) -> Vec<f32> {
-        let n = LOOKS;
+    fn look(&self, moment: &Moment, (i, n): (usize, usize), (w, h): (u32, u32), parts: [f64; 2]) -> Vec<f32> {
         let (px, py) = spread(i, n, 1);
         let (lx, ly) = on_disc(spread(i, n, 5));
         let (view, eye) = self.seen(moment, (w, h), (lx * moment.blur, ly * moment.blur), (px * 2.0 - 1.0, py * 2.0 - 1.0));
@@ -535,8 +546,8 @@ impl Frame {
                 four(tinted(times(b.tint, b.light)), 0.025);
             }
             four([kind, moment.ground_size, GLOW], size);
-            four(moment.ground_color, 0.0);
-            four(self.middle, 0.0);
+            four(moment.ground_color, parts[1]);
+            four(self.middle, parts[0]);
             four([STUDIO.len() as f64, 1.0 / n as f64, 1.0], below);
             out.resize(out.len().next_multiple_of(LOOK as usize / 4), 0.0);
         }

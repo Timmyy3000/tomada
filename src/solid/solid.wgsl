@@ -9,8 +9,8 @@ struct Look {
     sky_dir: vec4f, sky_color: vec4f,
     boxes: array<Box, 6>,
     ground: vec4f, // 0 none, 1 shadow, 2 table; its size, its light, the size of the scene
-    ground_color: vec4f,
-    middle: vec4f, // of the scene
+    ground_color: vec4f, // and the part of the picture's height the looks are drawn at
+    middle: vec4f, // of the scene, and the part of the picture's width
     count: vec4f, // boxes, share of the frame, exposure, whether this is the mirror image
 }
 struct Thing {
@@ -213,7 +213,18 @@ struct Full { @builtin(position) clip: vec4f }
 
 // To what the compositor takes: encoded colours times alpha, with a grain below one step so that no bands show.
 @fragment fn fs_out(i: Full) -> @location(0) vec4f {
-    let c = textureLoad(sum, vec2i(i.clip.xy), 0);
+    var c = textureLoad(sum, vec2i(i.clip.xy), 0);
+    let parts = vec2f(look.middle.w, look.ground_color.w);
+    if any(parts < vec2f(1.0)) {
+        // A draft: what lies between the four pixels round it.
+        let last = vec2i(textureDimensions(sum)) - 1;
+        let at = i.clip.xy * parts - 0.5;
+        let p = vec2i(floor(at));
+        let f = at - floor(at);
+        let a = clamp(p, vec2i(0), last);
+        let b = clamp(p + 1, vec2i(0), last);
+        c = mix(mix(textureLoad(sum, a, 0), textureLoad(sum, vec2i(b.x, a.y), 0), f.x), mix(textureLoad(sum, vec2i(a.x, b.y), 0), textureLoad(sum, b, 0), f.x), f.y);
+    }
     let a = clamp(c.a, 0.0, 1.0);
     let l = clamp(c.rgb / max(a, 1e-5), vec3f(0.0), vec3f(1.0));
     let e = select(1.055 * pow(l, vec3f(1.0 / 2.4)) - 0.055, l * 12.92, l < vec3f(0.0031308));

@@ -297,6 +297,7 @@
         "peak_ceiling": {"type": "number"},
         "project": {"type": "string"},
         "quality": {"enum": ["draft", "standard", "high"], "description": "mp4"},
+        "scale": {"type": "number", "description": "Below 1 a smaller, quick draft: 0.33"},
         "revision": {"type": "integer"},
         "start": {"$ref": "#/$defs/t"} } } },
   { "name": "render_compare",

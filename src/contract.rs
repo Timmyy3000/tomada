@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.75.0";
+pub const CONTRACT_VERSION: &str = "0.999.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -3165,6 +3165,9 @@ pub enum Request {
         /// For `.mp4` only. Left out: `standard`.
         #[serde(default)]
         quality: Option<Quality>,
+        /// From 0.1 to 1. Below 1 a draft, so many times as wide and high, with coarser 3D scenes.
+        #[serde(default)]
+        scale: Option<f64>,
     },
     /// Render a range twice, once reusing cached frames and once from the
     /// project alone, and compare the two frame by frame.
@@ -5319,6 +5322,9 @@ pub struct RangeRender {
     pub lossless: bool,
     pub width: u32,
     pub height: u32,
+    /// With `scale`: that this is not the finished film, and what differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
     pub frame_rate: Time,
     pub first_frame: i64,
     pub end_frame: i64,
