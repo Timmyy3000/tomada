@@ -20,6 +20,8 @@ function engine(diff: Partial<TimelineDiff> = {}, moments: EngineMoment[] = []) 
   const calls: string[] = [];
   let watchRevision = 1;
   const fail = { diff: 0, status: 0 };
+  /** What history_list tells, the newest first. */
+  const told: { steps?: object[] } = {};
   const status = (): EngineStatus => ({
     contract: ENGINE_CONTRACT,
     revision: 1,
@@ -37,6 +39,7 @@ function engine(diff: Partial<TimelineDiff> = {}, moments: EngineMoment[] = []) 
     if (name === "project_status") return fail.status-- > 0 ? refuse() : toolResult(msg.id!, status());
     if (name === "project_watch") return toolResult(msg.id!, { project: "p.toma", branch: "main", revision: watchRevision });
     if (name === "project_unwatch") return toolResult(msg.id!, {});
+    if (name === "history_list" && told.steps) return toolResult(msg.id!, told);
     if (name === "timeline_diff") {
       if (fail.diff-- > 0) return refuse();
       const out: TimelineDiff = {
@@ -59,7 +62,7 @@ function engine(diff: Partial<TimelineDiff> = {}, moments: EngineMoment[] = []) 
       method: "notifications/tomada/revision",
       params: { project: "p.toma", branch: "main", revision, state_hash: String(revision), previous_revision: previous, can_undo: true, can_redo: false, undo_label: "Agent's", redo_label: null, ...(author === null ? {} : { author }), own },
     });
-  return { t, calls, fail, revision, setWatchRevision: (r: number) => (watchRevision = r) };
+  return { t, calls, fail, told, revision, setWatchRevision: (r: number) => (watchRevision = r) };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -87,7 +90,8 @@ describe("live refresh (project_watch)", () => {
     expect(calls).toEqual([]);
 
     const project = await client.openProject("p.toma");
-    expect(calls).toEqual(["timeline_diff"]);
+    // The second only as no notice told of step 2: whose it was.
+    expect(calls).toEqual(["timeline_diff", "history_list"]);
     expect(project.sequence.clips.map((c) => [c.id, c.start])).toEqual(expect.arrayContaining([["a", 150], ["c", 60]]));
     expect(project.sequence.clips.map((c) => c.id)).not.toContain("b");
     expect(await client.historyState("p.toma")).toEqual({ canUndo: true, canRedo: false, undoLabel: "Agent's" });
@@ -115,6 +119,14 @@ describe("live refresh (project_watch)", () => {
     // Two commits in one notice, which names one maker; and one that names nobody.
     expect(await brought((e) => e.revision(3, false, "codex", 1))).toBeUndefined();
     expect(await brought((e) => (e.revision(2, false, null), e.revision(3, false, "codex")))).toBeUndefined();
+    // The history knows it: an undo of a whole request makes several steps in one call.
+    const told = (steps: object[]) => brought((e) => ((e.told.steps = steps), e.revision(3, false, "claude-code", 1)));
+    const [third, second] = [{ revision: 3, parent: 2, kind: "undo", author: "claude-code" }, { revision: 2, parent: 1, kind: "undo", author: "claude-code" }];
+    expect(await told([third, second])).toEqual([{ revision: 3, author: "claude-code" }, { revision: 2, author: "claude-code" }]);
+    expect(await told([third, { ...second, author: "tomada-desktop" }])).toEqual([{ revision: 3, author: "claude-code" }]);
+    expect(await told([third, { ...second, author: undefined }])).toBeUndefined();
+    // Not back to where the film was.
+    expect(await told([third])).toBeUndefined();
     // Asked on a timer, without notices.
     const e = await watched();
     e.stop();
