@@ -111,9 +111,9 @@ impl Workspace {
     }
 
     /// How many threads each decoder of the film gets, by the clips that play while it is open: from two
-    /// seconds before its own shows until that ends. Who has none, but plays from small copies. And how small each file is read.
+    /// seconds before its own shows until that ends. Who has none, but plays from small copies. How small each file is read. And the threads of a decoder that is for none of them.
     #[allow(clippy::type_complexity)]
-    fn live_plan(&self, state: &State, library: &Library) -> Result<(Vec<(String, i64, i64, u32)>, HashSet<(String, bool)>, HashMap<String, u32>)> {
+    fn live_plan(&self, state: &State, library: &Library) -> Result<(Vec<(String, i64, i64, u32)>, HashSet<(String, bool)>, HashMap<String, u32>, u32)> {
         let tl = timeline::of(state)?;
         let hidden = |c: &Clip| tl.video_tracks.iter().any(|t| t.track == c.track && t.hidden);
         let mut reads: Vec<(&str, i64, i64)> = Vec::new();
@@ -191,6 +191,12 @@ impl Workspace {
         }
         // Without a preview that is watched there is no limit to keep to.
         let mut copied = if self.warm.live { allot::copied(&needs, self.warm.most, budget::cores()) } else { vec![false; needs.len()] };
+        // Paused, those that play from copies are read too. Too many at once get one thread each; otherwise as many as
+        // they would have to play.
+        let paused = match copied.contains(&true) {
+            true => 1,
+            false => allot::threads(&needs, self.warm.most).into_iter().min().unwrap_or(budget::THREADS[0]),
+        };
         // In a picture so small that a copy loses nothing in it, one that is there spares all the decoding.
         if self.live_part < 1.0 {
             for ((copied, need), (media, first, last)) in copied.iter_mut().zip(&needs).zip(&reads) {
@@ -207,7 +213,7 @@ impl Workspace {
                 false => plan.push((media.to_string(), first, last, threads.next().expect("one for each"))),
             }
         }
-        Ok((plan, small, if self.warm.live { halved } else { HashMap::new() }))
+        Ok((plan, small, if self.warm.live { halved } else { HashMap::new() }, paused))
     }
 
     /// These play from small copies from now on: what is copied first goes by that.
@@ -302,13 +308,11 @@ impl Workspace {
         let (full, whole) = ((state.canvas.width, state.canvas.height), self.live_part >= 1.0);
         let small = u64::from(full.0) * u64::from(full.1) > FULL_HD || !whole;
         self.live_view = self.live_asked.map(|view| if small { Smaller::size(full, view, self.live_part) } else { view });
-        let (plan, small, halved) = self.live_plan(&state, &library)?;
+        let (plan, small, halved, paused) = self.live_plan(&state, &library)?;
         self.halved = halved;
         self.warm.plan = plan;
         self.plays_small(small);
-        // Paused, those that play from copies are read too, and there are many.
-        let few = if self.from_small.is_empty() { budget::THREADS[0] } else { 1 };
-        self.warm.threads = self.warm.plan.iter().map(|(.., n)| *n).min().unwrap_or(few).min(few);
+        self.warm.threads = self.warm.plan.iter().map(|(.., n)| *n).min().unwrap_or(paused).min(paused);
         Ok(Film { project: project.to_string(), revision, conn, state, library, frames, frame_rate })
     }
 
