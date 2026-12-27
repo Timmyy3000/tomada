@@ -962,6 +962,8 @@ pub(crate) fn follow(before: &State, after: &State, done: &[Op], heard: &dyn Hea
         let n = count(&there, &m.id);
         notes.push(format!("moment {:?} went from {} s to {} s, and {n} {} on it", m.id, old.at, m.at, if n == 1 { "time that hangs" } else { "times that hang" }));
     }
+    // Only told: what can't be worked out for it is no reason to refuse the edit.
+    notes.extend(left_behind(before, after, &there, done, heard).unwrap_or_default());
     for g in after.layer_groups.iter().filter(|g| crate::groups::around(after, Some(&g.group)).any(|g| g.locked)) {
         if there.layer_groups.iter().any(|n| n.group == g.group && n.keyframes != g.keyframes) {
             return Err(invalid(format!("group {:?} is locked; unlock it first with set_group", g.group)));
@@ -976,6 +978,37 @@ pub(crate) fn follow(before: &State, after: &State, done: &[Op], heard: &dyn Hea
     }
     // Most edits move nothing: then there is nothing to compare in full.
     Ok((if there == *after { None } else { patch(after, &there) }, notes))
+}
+
+/// The layers that let go of their end in the edit that moved its moment: they end elsewhere than
+/// where the moment is by now, which may not be what was meant.
+fn left_behind(before: &State, after: &State, there: &State, done: &[Op], heard: &dyn Heard) -> Result<Vec<String>> {
+    // One made anew, or given a length by hand, ends where it was asked to.
+    let asked = |id: &str| done.iter().any(|op| matches!(op, Op::RemoveLayer { id: l } | Op::SetLayer { layer: l, duration: Some(_), end_on: None, .. } if l == id));
+    let free = before.layers.iter().filter_map(|l| {
+        let tie = l.staging()?.end_on.as_ref()?;
+        let s = there.layers.iter().find(|n| n.id() == l.id())?.staging().filter(|s| s.end_on.is_none())?;
+        Some((l.id(), tie, s.start, s.duration?))
+    });
+    let free: Vec<_> = free.filter(|(id, ..)| !asked(id)).collect();
+    if free.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Where those would be that are gone.
+    let gone = before.moments.iter().filter(|m| !after.moments.iter().any(|o| o.id == m.id)).cloned().collect();
+    let gone = now(before, &State { moments: gone, ..after.clone() }, done, heard)?;
+    let mut out = Vec::new();
+    for (id, tie, start, d) in free {
+        let Some(m) = there.moments.iter().chain(gone.iter().map(|g| &g.0)).find(|m| m.id == tie.moment && !m.lost) else { continue };
+        let moved = before.moments.iter().any(|o| o.id == m.id && o.at != m.at);
+        let (ends, would) = (start.plus(d)?, m.at.plus(tie.offset)?);
+        if !moved || ends == would {
+            continue;
+        }
+        let long = Some(would.minus(start)?).filter(|d| d.is_positive()).map_or(String::new(), |d| format!(". To end it at {would} s, where the moment puts its end now, give it duration {d}"));
+        out.push(format!("layer {id:?} let go of the moment {:?} in the edit that moved it: it is {d} s long and ends at {ends} s{long}", tie.moment));
+    }
+    Ok(out)
 }
 
 /// Whether no other clip is on the track of `c` while it lasts from `start` on.

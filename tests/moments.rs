@@ -910,6 +910,30 @@ fn a_layer_that_lets_go_of_its_end_stays_as_long_as_it_was_in_any_order() {
 }
 
 #[test]
+fn an_end_let_go_of_in_the_edit_that_moves_the_word_is_told() {
+    let mut f = leaves("end-told");
+    let voice = |at: i64| json!({ "op": "move_clip", "id": "voice", "start": at });
+    let set = |what: &str, v: Value| json!({ "op": "set_layer", "layer": "hint", what: v });
+    let gone = json!({ "op": "remove_moment", "id": "boom" });
+    let mut told = |ops: Value| {
+        let notes = f.edit(ops);
+        f.head = f.ws.edit_undo(P, f.head).unwrap().revision;
+        notes.into_iter().find(|n| n.contains("let go of the moment"))
+    };
+    let off = set("end_on", json!(null));
+    for ops in [json!([voice(2), off]), json!([off, voice(2)]), json!([voice(2), gone]), json!([gone, voice(2)])] {
+        let note = told(ops).unwrap();
+        assert!(note.contains("\"hint\"") && note.contains("ends at 57/25 s") && note.contains("To end it at 82/25 s") && note.ends_with("duration 57/25"), "{note}");
+    }
+    // Where the word is before the layer there is no such length.
+    assert!(told(json!([set("start", json!(2)), voice(0), off])).is_some_and(|n| !n.contains("duration")));
+    // Nothing is said where nothing moved, or where it was asked to end.
+    for ops in [json!([off]), json!([gone]), json!([voice(2)]), json!([voice(2), off, set("duration", json!(1))]), json!([voice(2), voice(1), off]), json!([voice(2), { "op": "remove_layer", "id": "hint" }])] {
+        assert_eq!(told(ops.clone()), None, "{ops}");
+    }
+}
+
+#[test]
 fn both_ends_on_one_moment_come_off_it_in_any_order() {
     let mut f = leaves("end-one");
     f.edit(json!([{ "op": "set_layer", "layer": "hint", "start": { "moment": "boom", "offset": -1 }, "end": { "moment": "boom", "offset": "1/2" } }]));
