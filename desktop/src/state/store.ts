@@ -1393,7 +1393,16 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const p = get().project;
         if (!p) return;
         try {
-          await enterProject(await client.openProject(p.id, { quick: true }));
+          let lost: string | null = null;
+          const project = await client.openProject(p.id, { quick: true }).catch((e: unknown) => {
+            if (versionOf(p.id) === MAIN) throw e;
+            // The film is there still, if not this version of it.
+            lost = plainError(e).text;
+            return client.openProject(versionId(p.id, MAIN), { quick: true });
+          });
+          const title = titleOf(versionOf(p.id), get().versions.find((v) => v.name === versionOf(p.id))?.title);
+          await enterProject(project);
+          if (lost) set({ toast: { id: ++toastId, text: `“${title}” didn’t open again. This is the main version.`, undoable: false, keep: true, detail: lost, detailLabel: "Why:" } });
           void get().lookAgain();
         } catch (e) {
           get().goHome();
@@ -1985,7 +1994,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const rowScale = Math.min(Math.max(scale, ROW_SCALE.min), ROW_SCALE.max);
         set({ rowScale });
         const id = get().project?.id;
-        if (id) save(ROW_KEY + id, String(rowScale));
+        if (id) save(ROW_KEY + fileOf(id), String(rowScale));
       },
       setZoom: (zoom) => set({ zoom: Math.min(Math.max(zoom, 1), 64) }),
       toggleSnapping: () => set((s) => ({ snapping: !s.snapping })),

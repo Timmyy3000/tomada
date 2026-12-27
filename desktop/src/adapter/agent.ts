@@ -403,19 +403,23 @@ export class AgentLink {
 
   /**
    * The same call for the version its chat is at, when it names none: the engine would take main, and the agent would
-   * change or look at another film than the person sees.
+   * change or look at another film than the person sees. Every call of such a chat waits for the same thing first, so
+   * none overtakes another; on main nothing waits.
    */
-  private async forVersion(c: BridgeCall): Promise<BridgeCall> {
+  private forVersion(c: BridgeCall): BridgeCall | Promise<BridgeCall> {
     const branch = this.branches.get(c.chatId);
-    if (c.method !== "tools/call" || !branch || branch === MAIN) return c;
-    const call = c.params as { name?: unknown; arguments?: Record<string, unknown> } | null;
-    if (!call?.arguments || call.arguments.branch !== undefined || call.arguments.revision !== undefined) return c;
+    return c.method !== "tools/call" || !branch || branch === MAIN ? c : this.withBranch(c, branch);
+  }
+  private async withBranch(c: BridgeCall, branch: string): Promise<BridgeCall> {
     this.branching ??= this.tools("tools/list", {}, new AbortController().signal).then((r) => {
       const all = (r as { tools?: { name: string; inputSchema?: { properties?: object } }[] }).tools ?? [];
       return new Set(all.filter((t) => t.inputSchema?.properties && "branch" in t.inputSchema.properties).map((t) => t.name));
     });
     this.branching.catch(() => (this.branching = null));
-    return (await this.branching).has(String(call.name)) ? { ...c, params: { ...call, arguments: { ...call.arguments, branch } } } : c;
+    const can = await this.branching;
+    const call = c.params as { name?: unknown; arguments?: Record<string, unknown> } | null;
+    if (!call?.arguments || call.arguments.branch !== undefined || call.arguments.revision !== undefined || !can.has(String(call.name))) return c;
+    return { ...c, params: { ...call, arguments: { ...call.arguments, branch } } };
   }
 
   /** What a chat has just made is what it goes on with, and what the app may open. */
@@ -458,7 +462,11 @@ export class AgentLink {
         if (l?.host === h) l.hear({ type: "tool.progress", chatId: c.chatId, turnId: "", name, ...p });
       };
       try {
-        c = await this.forVersion(c);
+        const meant = this.forVersion(c);
+        if (meant instanceof Promise) {
+          c = await meant;
+          if (stop.signal.aborted) throw new Error("Cancelled.");
+        }
         answer = { cmd: "mcp.result", callId: c.callId, result: this.madeVersion(h, c, await this.tools(c.method, this.marked(c), stop.signal, this.providers.get(c.chatId), far)) };
       } catch (e) {
         answer = { cmd: "mcp.result", callId: c.callId, error: e instanceof Error ? e.message : String(e) };
