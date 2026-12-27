@@ -133,6 +133,20 @@ def from_file(e, f):
         raise RuntimeError("the two edits of the file are not in the film")
 
 
+def version(e, f, main=False, own=True):
+    """Another version with a title and an edit of its own, and perhaps the main one made like it."""
+    head = lambda: e.call("project_status", f)["head_revision"]
+    first = head()
+    if not own:
+        e.edit(f, LABEL)
+    e.call("branch_create", f, name="shorter", revision=first, title="Shorter opening")
+    if own:
+        e.call("edit_apply", f, branch="shorter", expected_revision=first, ops=[LABEL])
+    e.call("branch_title", f, name="main", title="The long one")
+    if main:
+        e.call("branch_to_main", f, name="shorter", expected_revision=head())
+
+
 # name: what is done to a film that has the clip `one`. What is expected of the older Tomada: False, it refuses.
 CASES = {
     "nothing new": (True, lambda e, f: e.edit(f, LABEL)),
@@ -166,6 +180,9 @@ CASES = {
     "a whole request undone": (True, asked),
     "a layer that ends on a moment": (True, lambda e, f: (e.edit(f, {"op": "set_moment", "id": "boom", "at": 3}), e.edit(f, {k: v for k, v in dict(LABEL, end={"moment": "boom"}).items() if k != "duration"}))),
     "edits from a file": (True, from_file),
+    "another version, with a title and an edit": (True, version),
+    "another version used as the main one": (False, lambda e, f: version(e, f, main=True)),
+    "a version without changes of its own used as the main one": (True, lambda e, f: version(e, f, main=True, own=False)),
 }
 new, old = Engine(NEW, "new"), Engine(OLD, "old")
 print("NEW contract", new.contract, "- OLD contract", old.contract)

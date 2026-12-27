@@ -18,8 +18,8 @@ jobs:
           persist-credentials: false
       - shell: pwsh
         run: |
-          gh run download (Get-Content compat/run.txt -TotalCount 1) -R $env:R -n tomada-windows-installer -D new; gh run download 52086976841 -R $env:R -n tomada-windows-installer -D old
-          if ((Get-FileHash old\*setup.exe).Hash.ToLower() -ne "a07392af3427bd765998d50dec61a52898bf59a749187f6f4533d1790ad79be5") { throw "not 0.9.3" }
+          gh run download (Get-Content compat/run.txt -TotalCount 1) -R $env:R -n tomada-windows-installer -D new; gh run download 52124659305 -R $env:R -n tomada-windows-installer -D old
+          if ((Get-FileHash old\*setup.exe).Hash.ToLower() -ne "b007cad0518d905918f683421b025428c3cde48c09227b4f4fa377a8de9b442a") { throw "not 0.9.4" }
           7z x -y -bso0 -bsp0 -oC:\new (Get-Item new\*setup.exe).FullName; 7z x -y -bso0 -bsp0 -oC:\old (Get-Item old\*setup.exe).FullName
           python compat/compat.py C:\new C:\old C:\work
       - name: The films in the installed app
@@ -30,7 +30,7 @@ jobs:
           cd C:\in; npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f
           "INSTALLED $((Start-Process C:\in\new-setup.exe -ArgumentList '/S' -Wait -PassThru).ExitCode)"
-          $steps = @("start"); foreach ($n in 5, 20, 24, 26, 27, 28) { $steps += "file=C:/work/case$n.toma", "play" }
+          $steps = @("start"); foreach ($n in 5, 20, 24, 27, 29, 30) { $steps += "file=C:/work/case$n.toma", "play" }
           C:\in\node.exe C:\in\sand.mjs app @steps policy keeplog close; Get-Content C:\out\app.txt; Get-Content C:\out\*.log -ea 0 | Select-String "picture|error|lost" | Select-Object -Last 30
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
