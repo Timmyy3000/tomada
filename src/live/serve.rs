@@ -28,6 +28,8 @@ const SETTLED: Duration = Duration::from_millis(40);
 const ASK_WAIT: Duration = Duration::from_secs(5);
 /// Connections listened to at once while the page's is waited for.
 const ASKING: usize = 16;
+/// The most frames that are drawn before the clock is at them: those of a full ring, and one that waits for room.
+const AHEAD: i32 = 9;
 /// How many frames the clock must go back for playing to start again there. By less it
 /// is only put right by the sound, and soon where it was.
 const BACK: i32 = 8;
@@ -622,10 +624,11 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
     let to = Answered::new(ws, &opened.project, id, revision, view, heard)?;
     let second = to.film.frame_rate.as_f64().ceil().max(1.0) as i32;
     // It played here just now, and is asked for at another size or quality.
-    let mut goes_on = opened.played.take().is_some_and(|(of, at, when)| of == revision && at.abs_diff(frame) <= second as u32 && when.elapsed() < Duration::from_secs(1));
+    let on = opened.played.take().filter(|(of, _, when)| *of == revision && when.elapsed() < Duration::from_secs(1)).and_then(|(_, at, _)| goes_on_at(at, frame, second));
+    let mut goes_on = on.is_some();
     // Whether the picture is still to come at the place playing starts from.
     let mut start = true;
-    let mut k = frame;
+    let mut k = on.unwrap_or(frame);
     // The furthest the clock has been, and when the last frame was begun.
     let mut furthest = opened.way.at(desk);
     let mut before = Instant::now();
@@ -744,6 +747,13 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
     }
 }
 
+/// Where a film goes on that was drawn up to `drawn` and is asked for anew at `frame`: after what was drawn, which is as
+/// far ahead of the clock as there is room for frames that wait. The decoders stand there and cannot go back; until the clock
+/// is there the picture on screen stays. `None`: that is another place.
+fn goes_on_at(drawn: i32, frame: i32, second: i32) -> Option<i32> {
+    (-second..=AHEAD).contains(&(drawn - frame)).then(|| frame.max(drawn + 1))
+}
+
 /// How many frames to go on by when the clock is `late` frames ahead, to draw one took as long as
 /// `drawn` frames last, and the decoders took `reads` of a frame's time for each. They read past what is left out.
 fn stride(late: i32, drawn: i32, reads: f64) -> i32 {
@@ -778,6 +788,14 @@ fn one(ws: &mut Workspace, desk: &Desk, to: &Answered, frame: i32, view: (u32, u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_quality_goes_on_where_the_decoders_are() {
+        // Ahead of the clock by a full ring, just behind it, and late.
+        assert_eq!([goes_on_at(108, 100, 60), goes_on_at(99, 100, 60), goes_on_at(70, 100, 60)], [Some(109), Some(100), Some(100)]);
+        // A click a little further back, and one far ahead.
+        assert_eq!([goes_on_at(130, 100, 60), goes_on_at(30, 100, 60)], [None, None]);
+    }
 
     #[test]
     fn a_late_picture_moves_while_it_catches_up() {
