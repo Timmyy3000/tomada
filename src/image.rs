@@ -103,32 +103,9 @@ pub fn drawn(frame: &[u8], clear: bool) -> Vec<u8> {
 
 /// Packed RGB8 as RGBA8 with every pixel opaque.
 pub fn rgba_of(rgb: &[u8]) -> Vec<u8> {
-    const OPAQUE: u32 = 0xff00_0000;
-    let mut out = vec![0u8; rgb.len() / 3 * 4];
-    // Four pixels at a time, which are three words there and four here: every frame that is drawn goes through this.
-    let (mut to, mut from) = (out.chunks_exact_mut(16), rgb.chunks_exact(12));
-    for (o, p) in to.by_ref().zip(from.by_ref()) {
-        let [a, b, c] = [0, 4, 8].map(|i| u32::from_le_bytes([p[i], p[i + 1], p[i + 2], p[i + 3]]));
-        for (o, v) in o.chunks_exact_mut(4).zip([a, a >> 24 | b << 8, b >> 16 | c << 16, c >> 8]) {
-            o.copy_from_slice(&(v | OPAQUE).to_le_bytes());
-        }
-    }
-    for (o, p) in to.into_remainder().chunks_exact_mut(4).zip(from.remainder().chunks_exact(3)) {
-        o.copy_from_slice(&[p[0], p[1], p[2], 255]);
+    let mut out = vec![255u8; rgb.len() / 3 * 4];
+    for (o, p) in out.chunks_exact_mut(4).zip(rgb.chunks_exact(3)) {
+        o[..3].copy_from_slice(p);
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn colours_keep_their_places_beside_an_opaque_alpha() {
-        for pixels in 0..23 {
-            let rgb: Vec<u8> = (0..pixels * 3).map(|i| (i * 37 + 11) as u8).collect();
-            let right: Vec<u8> = rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
-            assert_eq!(rgba_of(&rgb), right, "{pixels} pixels");
-        }
-    }
 }

@@ -273,6 +273,74 @@ fn stepping_does_not_open_a_file_again_for_each_picture() {
     assert_eq!(started[1], started[5], "{started:?}");
 }
 
+/// The same where memory has no room for the decoder of the sharp picture beside the one of a playing film, as with 4K:
+/// never both at once, and they change places only once nobody steps any more.
+#[test]
+fn a_large_file_has_one_decoder_at_a_time() {
+    let mut s = Studio::new("one");
+    let large = s.media("large.mp4");
+    s.edit(json!([{ "op": "add_clip", "id": "v", "media": large, "stream": "video", "track": 0, "start": 0, "source_in": 0, "duration": 2 }]));
+    // Enough for one decoder of this file with the most threads, not for two.
+    s.ws.live_limit(400 << 20);
+    let (film, small) = s.asked((W, H), 1.0);
+    let step = |s: &mut Studio, k: i64| {
+        s.ws.live_arrive(&film, k).unwrap();
+        s.ws.live_soft(&film, k, small).unwrap();
+        s.ws.live_make_room(&film, k);
+        s.ws.live_frame(&film, k, (W, H)).unwrap();
+        assert_eq!(s.ws.live_held().0, 1, "at {k}");
+        s.ws.live_ahead(&film, k, || false).unwrap();
+        assert_eq!(s.ws.live_held().0, 1, "at {k}, looking ahead");
+        s.ws.frame_decoders_started()
+    };
+    let started: Vec<u64> = (10..15).map(|k| step(&mut s, k)).collect();
+    assert_eq!(started[1], started[4], "{started:?}");
+    assert!(s.ws.live_swap(&film, 14), "at rest the one to play from comes");
+    s.ws.live_ahead(&film, 14, || false).unwrap();
+    assert!(s.ws.frame_decoders_started() > started[4] && s.ws.live_held().0 == 1);
+    assert!(!s.ws.live_swap(&film, 14));
+}
+
+/// Another size while it plays goes on at once only where there is something to show of every clip, and a clip that
+/// comes in soon keeps the decoder that was opened for it.
+#[test]
+fn a_change_while_it_plays_never_leaves_a_clip_out() {
+    let mut s = Studio::new("change");
+    let (clip, other) = (s.media("clip.mp4"), s.media("other.mp4"));
+    s.edit(json!([
+        { "op": "add_clip", "id": "v", "media": clip, "stream": "video", "track": 0, "start": 0, "source_in": 0, "duration": 1 },
+        { "op": "add_clip", "id": "n", "media": other, "stream": "video", "track": 0, "start": 1, "source_in": 0, "duration": 1 },
+    ]));
+    s.ws.live_limit(4 << 30);
+    s.plays(20, 1.0);
+    let (film, _) = s.asked((W, H), 1.0);
+    s.ws.live_playing(true);
+    s.ws.live_ahead(&film, 20, || false).unwrap();
+    let started = s.ws.frame_decoders_started();
+    let (film, size) = s.asked((W, H), 0.5);
+    s.ws.live_playing(true);
+    s.ws.live_arrive(&film, 21).unwrap();
+    assert!(s.ws.live_goes_on(&film, 21), "both have a decoder");
+    for k in [21, 29, 30, 31] {
+        s.ws.live_frame(&film, k, size).unwrap();
+    }
+    assert_eq!(s.ws.frame_decoders_started(), started, "over the cut with those that were open");
+    s.ws.live_playing(false);
+
+    // More clips than there are decoders for play from copies, and no copy is made yet.
+    let many: Vec<Value> = (1..=12).flat_map(|i| [json!({ "op": "add_clip", "id": format!("c{i}"), "media": other, "stream": "video", "track": i, "start": 0, "source_in": json!(format!("{i}/30")), "duration": 1 }), json!({ "op": "set_transform", "clip": format!("c{i}"), "x": i * 60 - 400, "y": 200, "scale": 0.1 })]).collect();
+    s.edit(json!(many));
+    s.ws.live_limit(400 << 20);
+    let (film, size) = s.asked((W, H), 0.5);
+    s.ws.live_playing(true);
+    s.ws.live_arrive(&film, 12).unwrap();
+    assert!(!s.ws.live_goes_on(&film, 12), "there is nothing to show of some");
+    let seen = s.ws.live_frame(&film, 12, size).unwrap().to_vec();
+    s.ws.live_playing(false);
+    let (here, worst, beside) = off(&seen, &s.still(12), (W, H), size);
+    assert!(here < 2.5 && worst < WORST && here < beside, "off by {here:.2}, at worst {worst:.1}, a pixel to the side by {beside:.2}");
+}
+
 /// A canvas larger than a viewer ever is: drawn as large as the viewer while it plays at full, and whole at rest.
 #[test]
 fn a_large_canvas_plays_at_the_viewers_size() {

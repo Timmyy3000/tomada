@@ -18,6 +18,9 @@ const LOOK_EVERY: i32 = 10;
 /// copies made. Somebody who drags, or clicks from place to place, asks for the
 /// next sooner, and those would only be in the way. Playing opens them itself.
 const RESTED: Duration = Duration::from_millis(500);
+/// How long after that before the decoders of the sharp picture make place for those of a playing film, where memory has
+/// no room for both. Somebody who steps from picture to picture goes on with the former.
+const STEPPED: Duration = Duration::from_millis(1500);
 /// How long the soft picture of a new place stands before the sharp one is
 /// begun. A dragging hand asks for the next place sooner.
 const SETTLED: Duration = Duration::from_millis(40);
@@ -590,6 +593,7 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i
     if soft_at > 0.0 && !desk.rests(id, SETTLED) {
         return Ok(());
     }
+    ws.live_make_room(&to.film, i64::from(frame));
     let pixels = one(ws, desk, &to, frame, to.view)?;
     if !opened.way.put(desk, &to.head(frame, 1, to.view), &pixels, i32::MIN)? {
         return Ok(());
@@ -604,6 +608,10 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i
     }
     if !desk.past(id) {
         let _ = ws.live_copies(&to.film, i64::from(frame));
+    }
+    // Nobody steps from picture to picture any more: the next is to play.
+    if desk.rests(id, STEPPED) && ws.live_swap(&to.film, i64::from(frame)) {
+        ws.live_ahead(&to.film, i64::from(frame), || desk.past(id))?;
     }
     Ok(())
 }
@@ -693,9 +701,8 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
         if start {
             ws.live_arrive(&to.film, i64::from(k))?;
             let _ = ws.live_copies(&to.film, i64::from(k));
-            if goes_on {
-                ws.live_goes_on();
-            } else {
+            goes_on = goes_on && ws.live_goes_on(&to.film, i64::from(k));
+            if !goes_on {
                 match to.soft(ws, &mut opened.way, desk, k)? {
                     Some(at) => soft_at = at,
                     None => return Ok(false),

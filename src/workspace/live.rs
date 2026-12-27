@@ -441,9 +441,10 @@ impl Workspace {
     pub fn live_arrive(&mut self, film: &Film, frame: i64) -> Result<()> {
         self.warm.arriving = self.warm.playing;
         if self.warm.len().0 > 0 && (0..film.frames).contains(&frame) {
-            let read = if self.warm.playing { ReadAs::There } else { ReadAs::Whole };
+            // One that is open already for a clip that comes in soon serves it at whatever size it reads.
+            let (read, next) = if self.warm.playing { (ReadAs::There, ReadAs::There) } else { (ReadAs::Whole, ReadAs::Small) };
             let now = self.live_shown(film, frame, (frame + 1).min(film.frames), false, read)?;
-            let soon = self.live_shown(film, frame + 1, Self::live_until(film, frame)?, false, ReadAs::Small)?;
+            let soon = self.live_shown(film, frame + 1, Self::live_until(film, frame)?, false, next)?;
             let now = self.live_wants(&now, frame);
             let soon = self.live_wants(&soon, frame + 1);
             self.warm.only(&now, &soon);
@@ -571,9 +572,39 @@ impl Workspace {
     }
 
     /// The film played here a moment ago and only its size or quality is another: small copies stand in for
-    /// decoders that are still to be opened, rather than that the first picture is waited for.
-    pub fn live_goes_on(&mut self) {
-        self.warm.arriving = false;
+    /// decoders that are still to be opened, rather than that the first picture is waited for. False, and it is waited for as
+    /// at any other place, when a clip is to play from its copies and has none here: there would be nothing to show of it.
+    pub fn live_goes_on(&mut self, film: &Film, frame: i64) -> bool {
+        let Ok(all) = self.live_shown(film, frame, frame + 1, true, ReadAs::There) else { return false };
+        let Ok(read) = self.live_shown(film, frame, frame + 1, false, ReadAs::There) else { return false };
+        let has = |(of, source, _): &(Source, i64, i64)| read.iter().any(|(o, s, _)| (o, s) == (of, source)) || self.small.get(&of.copies(), *source).is_some();
+        let on = all.iter().all(has);
+        self.warm.arriving &= !on;
+        on
+    }
+
+    /// Before the sharp picture of `frame` is read: where memory has no room for the decoders of that beside those that
+    /// playing on from here would read, these make place.
+    pub fn live_make_room(&mut self, film: &Film, frame: i64) {
+        let Ok(shown) = self.live_shown(film, frame, frame + 1, false, ReadAs::Whole) else { return };
+        let have = self.warm.have(&self.live_wants(&shown, frame));
+        let missing: Vec<(&Source, i64)> = shown.iter().zip(have).filter(|((of, source, _), have)| !have && !self.sources.has(&of.name(), *source)).map(|((of, source, _), _)| (of, *source)).collect();
+        if !missing.is_empty() && !self.warm.room_for(&missing) {
+            missing.iter().for_each(|(of, _)| self.warm.drop_other_sizes(of));
+        }
+    }
+
+    /// The other way round, once nobody steps on from `frame` any more. True when some made place: then
+    /// [`Workspace::live_ahead`] opens those that playing on will read.
+    pub fn live_swap(&mut self, film: &Film, frame: i64) -> bool {
+        let Ok(next) = self.live_shown(film, frame + 1, (frame + 2).min(film.frames), false, ReadAs::Small) else { return false };
+        let have = self.warm.have(&self.live_wants(&next, frame + 1));
+        let missing: Vec<(&Source, i64)> = next.iter().zip(have).filter(|(_, have)| !have).map(|((of, source, _), _)| (of, *source)).collect();
+        let crowded = !missing.is_empty() && !self.warm.room_for(&missing);
+        if crowded {
+            missing.iter().for_each(|(of, _)| self.warm.drop_other_sizes(of));
+        }
+        crowded
     }
 
     /// Whether the clock has come to the frame that is drawn next. Then a clip whose decoder has no
@@ -613,13 +644,10 @@ impl Workspace {
         let read = if self.warm.playing { ReadAs::There } else { ReadAs::Small };
         let soon = self.live_shown(film, frame + 1, Self::live_until(film, frame)?, false, read)?;
         let wants = self.live_wants(&soon, frame + 1);
-        // Paused, the decoders of the sharp picture stay for a step to the next, unless those to play from have no room beside them.
+        // Paused, the decoders of the sharp picture stay for a step to the next. Where those to play from have no room
+        // beside them, see [`Workspace::live_swap`].
         let steps = if self.warm.playing { Vec::new() } else { self.live_shown(film, frame + 1, (frame + 2).min(film.frames), false, ReadAs::Whole)? };
         self.warm.only(&self.live_wants(&steps, frame + 1), &wants);
-        let missing: Vec<(&Source, i64)> = soon.iter().zip(self.warm.have(&wants)).filter(|((.., first), have)| !have && *first <= frame + 1).map(|((of, source, _), _)| (of, *source)).collect();
-        if !steps.is_empty() && !missing.is_empty() && !self.warm.room_for(&missing) {
-            self.warm.only(&[], &wants);
-        }
         let have = self.warm.have(&wants);
         // Whether the clip that comes in next is open.
         let mut next = soon.iter().zip(&have).any(|((.., first), have)| *have && *first > frame + 1);
