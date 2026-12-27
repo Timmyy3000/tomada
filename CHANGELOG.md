@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `npx tomada` says what the FFmpeg is that it offers to download on Linux: a build with parts that are not free, for you to use and not to pass on. It comes from its maker, not from Tomada.
+- On Linux, `npx tomada` offers another build of FFmpeg 9.0.2, by BtbN, all of it under the GPL 3. The one before had parts that are not free and may not be passed on. If you have it, Tomada goes on using it; delete `ffmpeg-9.0.2` in `~/.local/share/tomada/npm` and run `npx tomada setup` to get the new one.
 - Your agent can make 3D shots on a Mac with Apple silicon too, the same as on Windows and Linux. Blender runs shut in, unable to open your files or reach the internet; on a Mac the walls were tried on macOS 15 and 26.
 - The desktop app now decides whether a project folder is allowed by where the folder really is, so a link inside your workspace can't lead the engine or the agent to a folder outside it. Thanks to @Chukwuebuka-2003 (#2).
 

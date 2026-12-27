@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { clear, copy, place } from "./copy.js";
-import { ensure, find, pair, folder } from "./ffmpeg.js";
+import { downloaded, ensure, find } from "./ffmpeg.js";
 import { words } from "./main.js";
 import { ask, byHand, engine, home, onPath, outside, real, remove } from "./system.js";
 
@@ -41,7 +41,7 @@ function must(program, args, options) {
  */
 async function entry(root) {
   const { use } = await find();
-  const { ffmpeg, ffprobe } = use ?? pair(folder());
+  const { ffmpeg, ffprobe } = use ?? downloaded();
   return { command: place(), args: root ? ["--root", root] : [], env: { TOMADA_FFMPEG: ffmpeg, TOMADA_FFPROBE: ffprobe } };
 }
 
