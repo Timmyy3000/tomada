@@ -1,7 +1,7 @@
 name: 0.9.1, tried
 on:
   push:
-    branches: [ci/look-try-graphs]
+    branches: [ci/look-try-end]
 permissions:
   contents: read
   actions: read
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [graphmove]
+        part: [ends]
     env:
       GH_TOKEN: ${{ github.token }}
       PART: ${{ matrix.part }}
@@ -30,7 +30,7 @@ jobs:
           New-Item -ItemType Directory -Force C:\in | Out-Null; Push-Location C:\in
           npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1 | Out-Null
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f | Out-Null
-          gh run download 52023097093 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
+          gh run download 52029920386 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
           $f = Get-ChildItem C:\in -Recurse -Filter *setup.exe | Select-Object -First 1
           $h = (Get-FileHash $f.FullName).Hash.ToLower(); "installer $($f.Name) $h"
           # Nothing of a trial may be counted.

@@ -162,6 +162,25 @@ if (part === "graph") {
   });
   await step("wrong formula", async () => { console.log("PAGE wrong", said(await plot({ y: "sin(" }))); console.log("PAGE endless", said(await plot({ y: "1/x" }))); check("nothing changed", same(await full(), S)); });
 }
+if (part === "ends") {
+  const full = async () => (await outside(["project_status", { project: P, detail: "full" }]))[0], sec = (t) => { const [a, b = 1] = String(t ?? 0).split("/"); return +a / +b; };
+  const span = (s) => { const l = s.state.layers.find((x) => x.id === "wait"); return [sec(l.start), sec(l.start) + sec(l.duration)].map((v) => +v.toFixed(3)); }, says = (a) => JSON.stringify(a);
+  const edit = async (label, ops) => { const [, r] = await outside(["project_status", { project: P }], ["edit_apply", (o) => ({ project: P, expected_revision: o[0].head_revision, label, ops })]); await sleep(2500); return r; };
+  const bar = () => p.getByRole("button", { name: /^Wait for it, text/ }).first(), mark = p.locator("[data-moment=boom]"), near = (a, b, d = 0.05) => a.every((v, i) => Math.abs(v - b[i]) < d);
+  const pull = async (x, y, dx, n) => { await p.mouse.move(x, y); await p.mouse.down(); for (let i = 1; i <= 12; i++) { await p.mouse.move(x + (dx * i) / 12, y); await sleep(30); } await sleep(500); await shot(n); const r = await bar().boundingBox(); await p.mouse.up(); await sleep(3000); return r; };
+  const undo = async () => { await p.evaluate(() => document.activeElement?.blur()); await p.keyboard.press("Control+z"); await sleep(2500); return span(await full()); };
+  let S;
+  await step("made", async () => {
+    await edit("A title that leaves on the hit", [{ op: "set_moment", id: "boom", at: 10 }, { op: "add_text", id: "wait", text: "Wait for it", font: "DM Sans 700", size_px: 120, x: 640, y: 360, align: "center", color: "#ffffff", start: 4, end: { moment: "boom" } }, { op: "set_sound", id: "hit", sound: "impact", track: 2, start: { moment: "boom" } }]);
+    await bar().waitFor(); await sleep(2500); S = span(await full()); check("it ends on the moment", near(S, [4, 10]), says(S)); console.log("PAGE bar", await bar().getAttribute("aria-label"), "| lines at its end", await bar().locator("[data-tie-end]").count());
+    await bar().click(); await p.getByRole("tab", { name: "Properties" }).first().click(); await sleep(1200); const panel = p.locator("aside[aria-label='Right panels']"); if (!(await panel.getByText("Ends on", { exact: true }).count())) { await panel.getByRole("button", { name: /^Time/ }).first().click(); await sleep(600); }
+    check("Properties says it", (await panel.getByText("Ends on", { exact: true }).count()) === 1); await shot("made"); console.log("PROPERTIES", (await words(panel)).slice(0, 700));
+  });
+  await step("moment moved", async () => { const a = await bar().boundingBox(), r = await mark.boundingBox(), b = await pull(r.x + 4, r.y + 8, 100, "moment-in-hand"); check("in the hand its start stays and its end goes along", Math.abs(b.x - a.x) < 1 && b.width - a.width > 80, `${b.x - a.x} ${b.width - a.width}`); const n = span(await full()); await shot("moment-moved"); check("let go it is so", n[0] === S[0] && n[1] > S[1] + 1, says(n)); const c = await bar().boundingBox(); check("nothing jumps when it is let go", Math.abs(c.x - b.x) < 1.5 && Math.abs(c.width - b.width) < 1.5, `${c.width - b.width}`); check("one undo", says(await undo()) === says(S)); });
+  await step("moved whole", async () => { const a = await bar().boundingBox(); await pull(a.x + a.width / 2, a.y + a.height / 2, 90, "whole"); const n = span(await full()); console.log("PAGE moved", says(S), "to", says(n)); check("it keeps its length", n[0] > S[0] + 1 && Math.abs(n[1] - n[0] - (S[1] - S[0])) < 0.002, says(n)); await shot("whole-moved"); console.log("PAGE says", (await words(p.locator("aside[aria-label='Right panels']"))).match(/Ends on \| [^|]*/)?.[0]); check("one undo", says(await undo()) === says(S)); });
+  await step("trimmed", async () => { const a = await bar().boundingBox(), y = a.y + a.height / 2; await pull(a.x + 3, y, 50, "trim-start"); let n = span(await full()); check("its start trimmed, the end stays", n[0] > S[0] + 0.5 && n[1] === S[1], says(n)); check("one undo", says(await undo()) === says(S)); await pull(a.x + a.width - 4, y, -60, "trim-end"); n = span(await full()); check("its end trimmed, the start stays", n[0] === S[0] && n[1] < S[1] - 0.5, says(n)); await shot("trimmed"); console.log("PAGE says", (await words(p.locator("aside[aria-label='Right panels']"))).match(/Ends on \| [^|]*/)?.[0]); check("one undo", says(await undo()) === says(S)); });
+  await step("before its start", async () => { const r = await mark.boundingBox(), a = await bar().boundingBox(); await pull(r.x + 4, r.y + 8, a.x - r.x - 40, "before"); const n = span(await full()); check("it stays as long as it was", says(n) === says(S), says(n)); await shot("before-let-go"); check("one undo", says(await undo()) === says(S)); });
+}
 if (part === "settings") {
   const nav = () => p.getByRole("navigation", { name: "Settings pages" });
   for (const theme of ["Dark", "Light"]) {
