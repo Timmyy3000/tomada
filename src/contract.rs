@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.81.0";
+pub const CONTRACT_VERSION: &str = "0.999.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -2867,6 +2867,9 @@ pub enum Request {
         project: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         /// Omit for a summary. Ask for `full` for the whole state and library.
         #[serde(default)]
         detail: Option<StatusDetail>,
@@ -2917,6 +2920,9 @@ pub enum Request {
         /// With `clip`: the revision to look it up in. Default the head.
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         /// Source seconds. Default the whole clip or file.
         #[serde(default)]
         start: Option<Time>,
@@ -2976,6 +2982,9 @@ pub enum Request {
         /// Without `media`: default the head.
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         /// The words from here on, in the seconds the reply has.
         #[serde(default, deserialize_with = "crate::asked::go_on")]
         start: Option<Time>,
@@ -3074,6 +3083,9 @@ pub enum Request {
         scale: Option<f64>,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         #[serde(default)]
         overwrite: bool,
         /// Render this output frame of the timeline: the video under it and
@@ -3100,6 +3112,9 @@ pub enum Request {
         picture: Option<bool>,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         /// These output frames, in this order. Or, instead:
         #[serde(default)]
         frames: Option<Vec<i64>>,
@@ -3134,6 +3149,9 @@ pub enum Request {
         layer: Option<String>,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         /// Measure only this named range of a text layer.
         #[serde(default)]
         range: Option<String>,
@@ -3149,6 +3167,9 @@ pub enum Request {
         project: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         #[serde(default)]
         start: Option<Time>,
         #[serde(default)]
@@ -3159,7 +3180,7 @@ pub enum Request {
         output: String,
         #[serde(default)]
         revision: Option<i64>,
-        /// Render the tip of this branch. Not with `revision`. Default: main's tip.
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
         #[serde(default)]
         branch: Option<String>,
         #[serde(default)]
@@ -3197,6 +3218,9 @@ pub enum Request {
         project: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         #[serde(default)]
         start: Option<Time>,
         #[serde(default)]
@@ -3226,6 +3250,10 @@ pub enum Request {
         /// Default `main`.
         #[serde(default)]
         branch: Option<String>,
+        /// Send a [`BranchNotice`] too when any branch is made, given another
+        /// title or moves.
+        #[serde(default)]
+        branches: bool,
     },
     ProjectUnwatch {
         project: String,
@@ -3253,6 +3281,9 @@ pub enum Request {
         output: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         #[serde(default)]
         overwrite: bool,
         #[serde(default)]
@@ -3264,6 +3295,9 @@ pub enum Request {
         output: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         #[serde(default)]
         overwrite: bool,
     },
@@ -3337,7 +3371,7 @@ pub enum Request {
         output: String,
         #[serde(default)]
         revision: Option<i64>,
-        /// Mix the tip of this branch. Not with `revision`. Default: main's tip.
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
         #[serde(default)]
         branch: Option<String>,
         #[serde(default)]
@@ -3401,6 +3435,9 @@ pub enum Request {
         project: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         #[serde(default)]
         start: Option<Time>,
         #[serde(default)]
@@ -3427,6 +3464,9 @@ pub enum Request {
         /// Its name, for the version stored last, or its hash.
         effect: String,
         output: String,
+        /// Whose clip or layer it is. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         /// A video clip whose picture to use. Default a test picture.
         #[serde(default)]
         clip: Option<String>,
@@ -3630,8 +3670,13 @@ pub struct ProjectStatus {
     pub contract: String,
     /// The revision described here.
     pub revision: i64,
-    /// The tip of `main`. Pass it as `expected_revision` to edit `main`.
+    /// The tip of the branch asked for, else of `main`. Pass it as
+    /// `expected_revision` to edit that branch.
     pub head_revision: i64,
+    /// The branch asked for, with what undo and redo would do there. Absent
+    /// when none was named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<Branch>,
     pub state_hash: String,
     pub state: State,
     pub assets: Vec<AssetInfo>,
@@ -5560,6 +5605,22 @@ pub struct RevisionNotice {
     pub own: bool,
 }
 
+/// A branch of a watched project was made, given another title, or moved. Sent
+/// for every branch, the watched one too, to a watch that asked for it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BranchNotice {
+    pub project: String,
+    pub name: String,
+    pub tip: i64,
+    /// The revision the branch was created from.
+    pub origin: i64,
+    /// Who made `tip`, when the branch moved and the file records it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// True when this workspace did it.
+    pub own: bool,
+}
+
 /// Media was linked to a watched project, or relinked from a new place.
 /// An import does not make a revision, so it has a notice of its own.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -5584,6 +5645,7 @@ pub struct WatchEnded {
 pub enum WatchEvent {
     Revision(RevisionNotice),
     Media(MediaNotice),
+    Branch(BranchNotice),
     Ended(WatchEnded),
 }
 

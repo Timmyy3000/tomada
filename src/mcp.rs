@@ -256,12 +256,13 @@ const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(100
 const EARLY_CANCELS: usize = 1024;
 
 /// What a watch found, as the notification a client receives:
-/// `notifications/tomada/revision`, `notifications/tomada/media` or
-/// `notifications/tomada/watch_ended`, with the notice as `params`.
+/// `notifications/tomada/revision`, `notifications/tomada/media`,
+/// `notifications/tomada/branches` or `notifications/tomada/watch_ended`, with the notice as `params`.
 pub fn notification(event: &WatchEvent) -> Value {
     let (method, params) = match event {
         WatchEvent::Revision(n) => ("notifications/tomada/revision", json!(n)),
         WatchEvent::Media(n) => ("notifications/tomada/media", json!(n)),
+        WatchEvent::Branch(n) => ("notifications/tomada/branches", json!(n)),
         WatchEvent::Ended(n) => ("notifications/tomada/watch_ended", json!(n)),
     };
     json!({ "jsonrpc": "2.0", "method": method, "params": params })

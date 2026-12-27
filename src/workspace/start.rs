@@ -34,8 +34,8 @@ fn tidy(mut v: Value) -> Value {
 }
 
 impl Workspace {
-    pub(super) fn status_to_start(&mut self, project: &str, revision: Option<i64>) -> Result<Value> {
-        let mut out = self.status_summary(project, revision)?;
+    pub(super) fn status_to_start(&mut self, project: &str, branch: Option<&str>, revision: Option<i64>) -> Result<Value> {
+        let mut out = self.status_summary(project, branch, revision)?;
         let revision = out["revision"].as_i64();
         let status = self.project_status(project, revision)?;
         let (state, media, assets) = (&status.state, &status.media, &status.assets);

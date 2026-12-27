@@ -58,12 +58,18 @@ struct Watch {
     tip: i64,
     /// Hash to the stored media record, as text.
     media: BTreeMap<String, String>,
+    /// Every branch with its tip and origin, for a watch that tells of them.
+    branches: Option<Branches>,
 }
+
+type Branches = BTreeMap<String, (i64, i64)>;
 
 #[derive(Default)]
 pub(crate) struct List {
     watches: Vec<Watch>,
     own: Vec<(PathBuf, i64)>,
+    /// Branches made here, until a watch has told of them.
+    made: Vec<(PathBuf, String)>,
 }
 
 impl List {
@@ -76,6 +82,17 @@ impl List {
         self.own.push((path.to_path_buf(), revision));
         let extra = self.own.len().saturating_sub(OWN_KEPT);
         self.own.drain(..extra);
+        true
+    }
+
+    /// Mark a branch of the file at `path` as made here. True as for [`List::own`].
+    pub(crate) fn made(&mut self, path: &Path, branch: &str) -> bool {
+        if !self.watches.iter().any(|w| w.path == path) {
+            return false;
+        }
+        self.made.push((path.to_path_buf(), branch.to_string()));
+        let extra = self.made.len().saturating_sub(OWN_KEPT);
+        self.made.drain(..extra);
         true
     }
 }
@@ -156,6 +173,10 @@ fn media_of(conn: &Connection) -> Result<BTreeMap<String, String>> {
     read().map_err(|e| Error::new(Code::Io, format!("project database: {e}")))
 }
 
+fn branches_of(conn: &Connection) -> Result<Branches> {
+    Ok(store::branch_tips(conn)?.into_iter().map(|(name, tip, origin)| (name, (tip, origin))).collect())
+}
+
 fn branch_of(conn: &Connection, name: &str) -> Result<Branch> {
     store::branches(conn)?
         .into_iter()
@@ -198,8 +219,8 @@ impl Watches {
 
     /// Start watching `branch` of the project file at `path`, or move an
     /// existing watch of that file to `branch`. `project` is how notices
-    /// name it.
-    pub(crate) fn add(&self, project: &str, path: &Path, branch: &str, root: &Path) -> Result<Watching> {
+    /// name it, and `branches` whether it tells of every branch too.
+    pub(crate) fn add(&self, project: &str, path: &Path, branch: &str, branches: bool, root: &Path) -> Result<Watching> {
         let conn = store::open(path)?;
         let dirty = Arc::new(AtomicBool::new(true));
         let watcher = hints(path, dirty.clone(), self.0.signal.clone());
@@ -210,6 +231,7 @@ impl Watches {
         let version = data_version(&tx).map_err(|e| Error::new(Code::Io, format!("project database: {e}")))?;
         let tip = branch_of(&tx, branch)?;
         let media = media_of(&tx)?;
+        let branches = if branches { Some(branches_of(&tx)?) } else { None };
         drop(tx);
         let _ = conn.busy_timeout(PATIENCE);
         let mut list = self.lock();
@@ -228,6 +250,7 @@ impl Watches {
             unsettled: None,
             tip: tip.tip,
             media,
+            branches,
         });
         drop(list);
         self.wake();
@@ -245,6 +268,7 @@ impl Watches {
         let before = list.watches.len();
         list.watches.retain(|w| w.path != path);
         list.own.retain(|(p, _)| p != path);
+        list.made.retain(|(p, _)| p != path);
         list.watches.len() != before
     }
 
@@ -262,11 +286,11 @@ impl Watches {
     /// ends its watch with [`WatchEvent::Ended`].
     pub fn poll(&self) -> Vec<WatchEvent> {
         let mut list = self.lock();
-        let List { watches, own } = &mut *list;
+        let List { watches, own, made } = &mut *list;
         let mut events = Vec::new();
         let mut ended = Vec::new();
         for (i, w) in watches.iter_mut().enumerate() {
-            match look(w, own, &mut events) {
+            match look(w, own, made, &mut events) {
                 Ok(()) => {}
                 Err(e) => {
                     events.push(WatchEvent::Ended(WatchEnded {
@@ -280,12 +304,13 @@ impl Watches {
         for i in ended.into_iter().rev() {
             let gone = watches.remove(i);
             own.retain(|(p, _)| *p != gone.path);
+            made.retain(|(p, _)| *p != gone.path);
         }
         events
     }
 }
 
-fn look(w: &mut Watch, own: &[(PathBuf, i64)], events: &mut Vec<WatchEvent>) -> Result<()> {
+fn look(w: &mut Watch, own: &[(PathBuf, i64)], made: &mut Vec<(PathBuf, String)>, events: &mut Vec<WatchEvent>) -> Result<()> {
     let Ok(stamp) = stamp_of(&w.path) else {
         return Err(Error::new(Code::NotFound, format!("{} is no longer there", w.path.display())));
     };
@@ -318,11 +343,11 @@ fn look(w: &mut Watch, own: &[(PathBuf, i64)], events: &mut Vec<WatchEvent>) -> 
             .conn
             .unchecked_transaction()
             .map_err(|e| Error::new(Code::Io, format!("project database: {e}")))?;
-        let read = (media_of(&tx)?, branch_of(&tx, &w.branch)?);
+        let read = (media_of(&tx)?, branch_of(&tx, &w.branch)?, w.branches.is_some().then(|| branches_of(&tx)).transpose()?);
         drop(tx);
         Ok::<_, Error>(read)
     })();
-    let (media, branch) = match read {
+    let (media, branch, branches) = match read {
         Ok(read) => read,
         Err(e) if e.code == Code::Io && (e.message.contains("database is locked") || e.message.contains("database is busy")) => {
             w.dirty.store(true, Ordering::Release);
@@ -362,6 +387,21 @@ fn look(w: &mut Watch, own: &[(PathBuf, i64)], events: &mut Vec<WatchEvent>) -> 
             own: own.iter().any(|(p, r)| *p == w.path && *r == branch.tip),
         }));
     }
+    if let (Some(now), Some(was)) = (branches, &mut w.branches) {
+        for (name, (tip, origin)) in now.iter().filter(|(name, at)| was.get(*name) != Some(*at)) {
+            let moved = was.contains_key(name);
+            events.push(WatchEvent::Branch(BranchNotice {
+                project: w.project.clone(),
+                name: name.clone(),
+                tip: *tip,
+                origin: *origin,
+                author: if moved { store::author(&w.conn, *tip) } else { None },
+                own: if moved { own.iter().any(|(p, r)| *p == w.path && r == tip) } else { made.iter().any(|(p, n)| *p == w.path && n == name) },
+            }));
+        }
+        *was = now;
+    }
+    made.retain(|(p, _)| *p != w.path);
     Ok(())
 }
 
@@ -375,7 +415,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let mut writer = store::create(&path, Canvas { width: 64, height: 36 }, None).unwrap();
         let watches = Watches::default();
-        watches.add("project", &path, store::MAIN, Path::new("/")).unwrap();
+        watches.add("project", &path, store::MAIN, false, Path::new("/")).unwrap();
         // Simulate a filesystem without notifications or visible stamp changes.
         watches.lock().watches[0]._watcher.take();
         assert!(watches.poll().is_empty());
@@ -391,7 +431,7 @@ mod tests {
                 w.asked = Instant::now();
                 w.dirty.store(false, Ordering::Release);
                 let mut events = Vec::new();
-                look(w, &[], &mut events).unwrap();
+                look(w, &[], &mut Vec::new(), &mut events).unwrap();
                 assert!(events.is_empty());
                 if i == 0 {
                     w.dirty.store(true, Ordering::Release);
