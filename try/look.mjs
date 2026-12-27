@@ -101,6 +101,50 @@ if (part === "release") {
   await step("heard", async () => {
     await p.evaluate(() => { window.__E = []; const k = "Couldn"; new MutationObserver(() => { const t = document.body.innerText.match(/couldn’t get the sound|can’t be played here|effects made on another/)?.[0]; if (t) window.__E.push(t); }).observe(document.body, { childList: true, subtree: true }); }); await at(7); await btn("Play").first().click(); await sleep(7000); await p.keyboard.press("Space"); check("nothing complains while it plays over the sparks", !(await p.evaluate(() => window.__E.length)), JSON.stringify(await p.evaluate(() => window.__E))); });
 }
+function model() {
+  const part = (material) => ({ attributes: { POSITION: 0 }, material }), json = JSON.stringify({ asset: { version: "2.0" }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }], meshes: [{ primitives: [part(0), part(1)] }], materials: [{ name: "Body", doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [1, 0, 0, 1], metallicFactor: 0 } }, { doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [0, 0, 1, 1], metallicFactor: 0 } }], accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0] }], bufferViews: [{ buffer: 0, byteLength: 36 }], buffers: [{ byteLength: 36 }] });
+  const text = Buffer.from(json.padEnd(Math.ceil(json.length / 4) * 4)), head = Buffer.alloc(20), mid = Buffer.alloc(8), bin = Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer);
+  [0x46546c67, 2, 28 + text.length + 36, text.length, 0x4e4f534a].forEach((v, i) => head.writeUInt32LE(v, i * 4)); mid.writeUInt32LE(36, 0); mid.writeUInt32LE(0x004e4942, 4); return Buffer.concat([head, text, mid, bin]);
+}
+if (part === "scene") {
+  const now = async () => { const [s] = await outside(["project_status", { project: P, detail: "full" }]); return s.state.layers.find((l) => l.id === "ad").scene.parts; };
+  let media;
+  /** Until the viewer has the scene: how long that took, or what the app's log says when it doesn't come. */
+  const drawn = async (what) => { const t = Date.now(); await sleep(1500); while (Date.now() - t < 240000 && (await p.getByText("Preparing preview…").count())) await sleep(500); const s = Math.round((Date.now() - t) / 1000), there = !(await p.getByText("Preparing preview…").count()); check(`the viewer has it: ${what}`, there, `${s} s`); if (!there) console.log("PAGE log", fs.readFileSync(`${process.env.LOCALAPPDATA}\\dev.tomada.desktop\\logs\\tomada.log`, "utf8").split("\n").slice(-15).join(" | ")); };
+  await step("made", async () => {
+    fs.writeFileSync(`${T}\\thing.glb`, model()); fs.mkdirSync(`${T}\\exports`, { recursive: true });
+    const [s] = await outside(["project_status", { project: P, detail: "full" }], ["asset_import", { project: P, path: "thing.glb", kind: "model" }], ["edit_apply", (o) => ({ project: P, expected_revision: o[0].head_revision, label: "A screen in a scene", ops: [
+      { op: "set_scene", layer: "ad", scene: { camera: { eye: [0.6, 0.7, 3.2], at: [0, 0.45, 0] }, ground: { kind: "table" }, parts: { screen: { shape: "box", size: [1.6, 0.9, 0.12], glow: 1, video: { media: o[0].media.find((m) => m.name === "Pier.mp4").hash } }, cup: { shape: "cylinder", size: [0.3, 0.4, 0.3], at: [1.1, 0, 0.4], color: "#1d4ed8" }, thing: { model: o[1].hash, at: [-1.1, 0, 0.3], scale: 0.6 } } } },
+      { op: "set_layer", layer: "ad", start: 0, duration: 6 }] })]);
+    media = Object.fromEntries(s.media.map((m) => [m.name, m.hash]));
+    const bar = p.locator('[data-layer-bar][data-name="Ad"]').first(); await bar.waitFor(); await drawn("the scene"); await bar.click(); await p.getByRole("tab", { name: "Properties" }).first().click(); await sleep(1500); await shot("closed"); { const t = Date.now(); const [o] = await outside(["render_png", { project: P, frame: 0, output: "exports/alone.png" }]); console.log("PAGE alone", Math.round((Date.now() - t) / 1000), "s", JSON.stringify(o).slice(0, 200)); }
+    console.log("PROPERTIES", (await words(p.locator("aside[aria-label='Right panels']"))).slice(0, 700));
+  });
+  const list = p.getByRole("list", { name: "In the scene" }), line = (n) => list.getByRole("button", { name: n, exact: false }).first();
+  await step("video", async () => {
+    await line("Screen").click(); await sleep(500); await shot("screen"); await list.getByRole("button", { name: /Video on Screen/ }).click(); await sleep(500); await shot("choose");
+    await p.getByRole("option", { name: "Sunset.mp4", exact: true }).click(); await drawn("the other video"); await shot("other-video"); const v = (await now()).screen.video; console.log("PAGE video", JSON.stringify(v)); check("the other video is on the screen", v.media === media["Sunset.mp4"]);
+  });
+  await step("colours", async () => {
+    await line("Cup").click(); const cup = list.getByRole("textbox", { name: "Colour of Cup", exact: true }); await cup.fill("ff8800"); await cup.press("Enter"); await sleep(4000); check("the cup is orange", (await now()).cup.color === "#ff8800");
+    await line("Thing").click(); const one = list.getByRole("textbox", { name: "Colour of Material 1", exact: true }); await one.waitFor(); await shot("model"); await one.fill("00ff00"); await one.press("Enter"); await drawn("the colours"); await shot("coloured"); const t = (await now()).thing; console.log("PAGE thing", JSON.stringify(t.materials)); check("one material is green, and only that", t.materials["material-1"].color === "#00ff00" && !t.color && !t.materials.Body);
+    await p.evaluate(() => document.activeElement?.blur()); await p.keyboard.press("Control+z"); await sleep(4000); check("one undo takes it back", !(await now()).thing.materials?.["material-1"]);
+  });
+}
+if (part === "request") {
+  const st = async () => { const [x] = await outside(["project_status", { project: P }]); return [x.state_hash.slice(0, 12), x.head_revision]; };
+  const panel = p.locator("aside[aria-label='Right panels']"), key = async (k) => { await p.evaluate(() => document.activeElement?.blur()); await p.keyboard.press(k); await sleep(2500); return st(); };
+  const ask = async (t, end) => { await p.getByRole("textbox", { name: "Request" }).click(); await p.keyboard.insertText(t); await sleep(400); await p.keyboard.press("Enter"); for (let i = 0; i < 300 && !(await words(panel)).includes(end); i++) await sleep(300); await sleep(2500); return st(); };
+  await step("undo that", async () => {
+    await p.keyboard.press("Control+Comma"); await sleep(1200); await p.getByRole("dialog").getByRole("button", { name: "Chat", exact: true }).click(); await sleep(3500); await btn("Connect Claude Code").click(); await sleep(4000); await p.keyboard.press("Escape"); await sleep(5000); await p.getByRole("tab", { name: "Chat" }).first().click(); await sleep(1500);
+    const A = await st(); check("the film is at step 1, as the stand-in expects", A[1] === 1); const B = await ask("Add two titles.", "Both titles are in."); check("two edits, two steps", B[1] === 3, String(B)); await shot("titles");
+    const C = await ask("Undo that.", "Both titles are gone."); check("one undo by the agent takes back both", C[0] === A[0], String([A, B, C])); await shot("undone"); console.log("PAGE chat", (await words(panel)).slice(-500));
+    await p.keyboard.press("Control+h"); const tree = p.getByRole("tree", { name: "Steps, the newest first" }); await tree.waitFor(); await sleep(1500); await shot("history"); console.log("PAGE history", (await words(tree)).slice(0, 600)); await p.keyboard.press("Control+h"); await sleep(600);
+    const D = await key("Control+Shift+z"); console.log("PAGE after one Redo", String(D), D[0] === B[0] ? "both are back" : "not both"); const E = D[0] === B[0] ? D : await key("Control+Shift+z"); check("the person's Redo brings both back", E[0] === B[0], String(E)); await shot("redone");
+    const F = await key("Control+z"); check("the person's Undo still takes one step", F[0] !== B[0], String(F)); console.log("PAGE after one Undo", F[0] === A[0] ? "both are gone" : "one is gone");
+    const G = await key("Control+Shift+z"); check("and Redo brings it back", G[0] === B[0], String(G));
+  });
+}
 if (part === "undo") {
   const hash = async () => { const [s] = await outside(["project_status", { project: P }]); return `${s.state_hash.slice(0, 12)}`; }, rev = async () => (await outside(["project_status", { project: P }]))[0].head_revision;
   const panel = p.locator("aside[aria-label='Right panels']"), undo = async (k = "Control+z") => { await p.evaluate(() => document.activeElement?.blur()); await p.keyboard.press(k); await sleep(2500); return hash(); };
@@ -112,7 +156,7 @@ if (part === "undo") {
     A[1] = await undo(); check("Undo takes back one edit, as in 0.9.0", A[1] !== A[2] && A[1] !== A[0]); check("the second Undo takes back the other", (await undo()) === A[0]);
     check("Redo brings back the first", (await undo("Control+Shift+z")) === A[1]); check("and then the second", (await undo("Control+Shift+z")) === A[2]);
   });
-  await step("the agent undoes", async () => { await ask("Take the last one back.", "The last title is gone."); check("the agent's undo takes back one edit, as in 0.9.0", (await hash()) === A[1], String(await rev())); check("the person's Redo brings it back", (await undo("Control+Shift+z")) === A[2]); });
+  await step("the agent undoes", async () => { await ask("Take the last one back.", "The last title is gone."); check("the agent's undo takes back all of its request", (await hash()) === A[0], String(await rev())); check("the person's Redo brings it back", (await undo("Control+Shift+z")) === A[2]); });
   await step("the person's edits", async () => {
     const gone = async (n) => { await p.getByRole("button", { name: new RegExp(`^${n}, V1`) }).first().click(); await p.keyboard.press("Delete"); await sleep(2500); return hash(); };
     const H = [A[2], await gone("Sunset.mp4"), await gone("Beach.mp4")]; check("two edits by hand", new Set(H).size === 3);
