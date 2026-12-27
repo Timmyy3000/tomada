@@ -26,6 +26,14 @@ The first makes a graph that draws itself, the second changes its formula and no
 
 **Gaps:** where the formula has no value, or one outside `range`, nothing is drawn, and the point and its value are away. From one side of a pole or a jump to the other there is no line. A formula that grows past all bounds needs `range`, and one that goes up and down many hundred times a shorter `x`.
 
+**For an app:** `project_status` with `detail: "full"` lists the graphs there are as `graphs`, beside `state`. It is worked out when asked and no part of the state. New in contract 0.999.0.
+
+```json
+"graphs": [{ "group": "wave", "y": "sin(x)", "frame": { "x": 268.8, "y": 259.2, "width": 1344, "height": 626.4 }, "axes": "wave-axes", "curves": ["wave-curve"], "points": ["wave-point"], "values": ["wave-value"], "formulas": ["wave-formula"], "numbers": ["wave-x0", "wave-y0"] }]
+```
+
+A layer that was deleted or put in another group is in none of the lists. A graph without its curve, or one in no group, is not listed. `y` is what was asked for, cut at 120 letters. `frame` is where the axes lie now, in canvas pixels, also after the group was moved or the formula changed, and before what keys of the group do. It is left out when the axes and the curve do not lie together any more, or one of them has a scale or keys of its own. Without graphs, `graphs` is left out.
+
 Limits: `x` and `range` within ±1,000,000,000. `draw` ends while the graph is there. Left out, it is 5 s, or as long as `duration` leaves.
 
 On another canvas (`set_canvas`) it keeps its size: give a new `frame`.
