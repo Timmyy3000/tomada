@@ -267,7 +267,24 @@ static MARKS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// A file that is there while a card is tried out, named after the card and its
 /// driver. A driver that takes the engine down with it, or the computer, leaves
 /// it behind: the next engine then keeps off that card.
+///
+/// So does an engine that is stopped by force in just that moment, which says
+/// nothing of the card. One that has lain for [`REST`] is therefore tried once
+/// more, by the engine that makes a second file beside it, [`again`]. When that
+/// one is left behind too, both stay.
 struct Mark(PathBuf);
+
+/// How long a card is left alone after an engine ended over it for the first time.
+const REST: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+fn again(mark: &Path) -> PathBuf {
+    mark.with_extension("again")
+}
+
+/// Whether the mark at `path` is old enough for a second trial. One from the future is not.
+fn rested(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age > REST)))
+}
 
 impl Mark {
     /// `Err`: there is one already, or none can be made. Says so.
@@ -287,16 +304,25 @@ impl Mark {
     fn leave(folder: &Path, card: &str) -> Result<Mark, (bool, String)> {
         let name: String = Sha256::digest(card).iter().take(8).map(|b| format!("{b:02x}")).collect();
         let path = folder.join(format!("card-{name}.trying"));
-        let make = || -> std::io::Result<()> {
-            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(crate::cache::unlinked(&path)?)?;
+        let make = |at: &Path, until: &str| -> std::io::Result<()> {
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(crate::cache::unlinked(at)?)?;
             // Listed before anything can go wrong, and on the disk before the card is touched.
             MARKS.lock().unwrap_or_else(|e| e.into_inner()).push(path.clone());
-            file.write_all(format!("Tomada is trying this graphics card out. If it ended meanwhile, the card is not tried again until this file is deleted or the driver is another.\n{card}\n").as_bytes())?;
+            file.write_all(format!("Tomada is trying this graphics card out. If it ended meanwhile, the card is not tried again until {until}.\n{card}\n").as_bytes())?;
             file.sync_all()
         };
-        match make() {
+        let made = make(&path, "a week has gone by, or this file is deleted, or the driver is another").or_else(|e| {
+            if e.kind() != std::io::ErrorKind::AlreadyExists || !rested(&path) {
+                return Err(e);
+            }
+            // Of engines that come at the same time only one can make it.
+            make(&again(&path), "this file and the one beside it are deleted or the driver is another")?;
+            eprintln!("[tomada] over a week ago an engine ended while it tried this graphics card out; it is tried once more");
+            Ok(())
+        });
+        match made {
             Ok(()) => Ok(Mark(path)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err((true, format!("an engine ended while it tried this graphics card out, or is trying it now; to have it tried again when no other engine runs, delete {}", path.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err((true, format!("an engine ended while it tried this graphics card out, or is trying it now; to have it tried again when no other engine runs, delete {} and, if it is there, {}", path.display(), again(&path).display()))),
             Err(e) => {
                 Mark(path).sound();
                 Err((false, format!("no note of the trial can be kept: {e}")))
@@ -326,8 +352,15 @@ pub fn leaving() {
     }
 }
 
-/// A scanner may hold a new file for a moment.
+/// The mark, with that of a second trial.
 fn take_away(mark: &Path) {
+    // The later one last to go: with it alone nothing is tried a third time.
+    remove(mark);
+    remove(&again(mark));
+}
+
+/// A scanner may hold a new file for a moment.
+fn remove(mark: &Path) {
     for _ in 0..10 {
         match std::fs::remove_file(mark) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(20)),
@@ -456,6 +489,45 @@ mod tests {
         leaving();
         assert_eq!(there(), 1);
         other.sound();
+        // A week later it is tried once more, by one engine alone.
+        let mark_of = |card: &str| {
+            let left = Mark::leave(&folder, card).unwrap();
+            let path = left.0.clone();
+            left.lost();
+            path
+        };
+        let age = |path: &Path, days: u64| std::fs::File::options().write(true).open(path).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
+        let path = mark_of("true an old card");
+        age(&path, 6);
+        assert!(Mark::leave(&folder, "true an old card").is_err(), "not before");
+        age(&path, 8);
+        let second = Mark::leave(&folder, "true an old card").unwrap();
+        assert!(Mark::leave(&folder, "true an old card").is_err(), "the new one is another engine's");
+        assert!(path.exists() && again(&path).exists());
+        // That one ends badly as well: its mark stays, however old it gets.
+        second.lost();
+        age(&path, 400);
+        assert!(Mark::leave(&folder, "true an old card").is_err());
+        // One that goes well leaves nothing, and the card is as any other.
+        let path = mark_of("true a sound card");
+        age(&path, 8);
+        Mark::leave(&folder, "true a sound card").unwrap().sound();
+        assert!(!path.exists() && !again(&path).exists());
+        // Of many engines at once one tries it.
+        for turn in 0..20 {
+            let card = format!("true card {turn}");
+            let path = mark_of(&card);
+            age(&path, 8);
+            let tried: usize = std::thread::scope(|s| (0..8).map(|_| s.spawn(|| Mark::leave(&folder, &card).is_ok() as usize)).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).sum());
+            assert_eq!(tried, 1);
+            // The engine ends as it should: that says nothing against the card.
+            leaving();
+            assert!(!path.exists() && !again(&path).exists());
+        }
+        // One dated in the future is not old, so it is left alone.
+        let path = mark_of("true a card of tomorrow");
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(std::time::SystemTime::now() + REST * 2).unwrap();
+        assert!(Mark::leave(&folder, "true a card of tomorrow").is_err());
         // Where no note can be kept the card is not tried either.
         assert!(Mark::leave_in(&[folder.join("not there")], "true a card").is_err() && Mark::leave_in(&[], "true a card").is_err());
         let _ = std::fs::remove_dir_all(&folder);
