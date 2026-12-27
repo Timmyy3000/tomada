@@ -509,3 +509,23 @@ fn a_long_export_says_so_before_it_begins() {
     let again = call("render_range", part(json!({ "minutes": 1 }))).unwrap();
     assert_eq!((&again["frame_hashes"], &again["reuse"]["rendered"]), (&first["frame_hashes"], &json!(0)));
 }
+
+#[test]
+fn a_stretch_without_a_clip_says_which_layers_are_there() {
+    let mut s = Studio::new("gap");
+    let ball = json!({ "parts": { "ball": { "shape": "ball" } } });
+    let warned = |s: &mut Studio| -> Vec<String> {
+        let seen = s.call("timeline_inspect", json!({})).unwrap();
+        seen["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.starts_with("no video clip covers frames 20 ..")).map(String::from).collect()
+    };
+    // The film ends after two seconds, the scene goes on for two more.
+    s.edit(json!([{ "op": "set_scene", "layer": "ball", "scene": ball }, { "op": "set_layer", "layer": "ball", "start": 1, "duration": 3 }]));
+    assert_eq!(warned(&mut s), ["no video clip covers frames 20 .. 40: the layer \"ball\" shows all through, over the still background or black"]);
+    s.edit(json!([{ "op": "add_vector", "id": "back", "path": "M0 0H192V108H0Z", "fill": "#ffffff" }]));
+    assert!(warned(&mut s)[0].contains("the layers \"ball\" and \"back\" show all through, over"), "{:?}", warned(&mut s));
+    // One that is there for a part of it only, or hidden, does not count.
+    s.edit(json!([{ "op": "set_layer", "layer": "ball", "start": 0, "duration": 3 }, { "op": "set_layer", "layer": "back", "start": 3, "duration": 1 }]));
+    assert!(warned(&mut s)[0].contains("any layers there are drawn over"), "{:?}", warned(&mut s));
+    s.edit(json!([{ "op": "set_layer", "layer": "ball", "duration": 4, "hidden": true }]));
+    assert!(warned(&mut s)[0].contains("any layers there are drawn over"), "{:?}", warned(&mut s));
+}

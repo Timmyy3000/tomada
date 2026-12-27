@@ -1301,6 +1301,12 @@ fn field(h: &mut Sha256, name: &str, bytes: &[u8]) {
 /// its transition, and where it is while the shutter is open.
 type Picture = (Arc<image::Rgba>, Placed, Vec<Step>, Option<mask::Image>, Option<(Step, Side)>, Vec<Move>);
 
+/// The layers that show in all of the frames `first .. end`, from the lowest up.
+fn through(state: &State, rate: Time, first: i64, end: i64) -> Vec<String> {
+    let all = |l: &&Layer| !order::hidden(state, l) && pose::span(l, rate).is_ok_and(|s| s.is_none_or(|s| s.covers(first) && s.covers(end - 1)));
+    state.layers.iter().filter(all).map(|l| l.id().to_string()).collect()
+}
+
 /// How a video that a 3D scene shows is read: with its transparency, if it has any.
 fn film_source(info: &MediaInfo, video: &VideoInfo, file: PathBuf) -> Source {
     Source { media: info.hash.clone(), file, width: video.width, height: video.height, clear: (video.clear == Some(true)).then(|| video.codec.clone()) }
@@ -3575,7 +3581,7 @@ impl Workspace {
             None => None,
         };
         // A viewer takes what is quick; a draft is a file to look at.
-        let (view, shrinking) = (self.view, matches!(self.coarse, Some(Coarse::Draft(_))));
+        let (view, shrinking) = (self.view, matches!(self.coarse, Some(Coarse::Draft(_) | Coarse::Sample(_))));
         let renderer = self.renderer()?;
         stall::stage("giving the frame to the graphics card");
         renderer.view = view;
@@ -6056,7 +6062,7 @@ impl Workspace {
         audio.retain(|s| there(&s.clip));
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
         let duration = timeline::duration(&state)?;
-        let mut warnings = timeline::warnings(tl, &library, &clips, &video);
+        let mut warnings = timeline::warnings(tl, &library, &clips, &video, |a, b| through(&state, tl.frame_rate, a, b));
         let mut cues = Vec::new();
         for cue in seen_tl.captions.iter().flat_map(|c| &c.cues) {
             let (a, b) = (timeline::frame_at_or_after(tl, cue.start)?, timeline::frame_at_or_after(tl, cue.end)?);
@@ -6194,6 +6200,7 @@ impl Workspace {
         }
         let (first_sample, end_sample) = (timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?);
         Self::programme(&state, options)?;
+        let begun = Instant::now();
         // Before anything is begun, and before anybody waits.
         let long = match options.minutes.filter(|m| *m > 0) {
             Some(minutes) => self.agreed(minutes, &conn, &state, &library, (first_frame, end_frame), clean, scale)?,
@@ -6259,6 +6266,7 @@ impl Workspace {
         self.job.stage(0.0, 1.0);
         let video = timeline::video_spans(tl, &stacks, first_frame)?;
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
+        let over = options.minutes.filter(|m| *m > 0).and_then(|m| forecast::overrun(begun.elapsed().as_secs_f64(), m));
         let encoded = (normalization.is_some() && format != Format::Mkv).then(|| "loudness and true peak are of the sound before it is encoded: AAC can put a peak a few tenths of a dB higher. For a strict limit ask for a lower peak_ceiling, or render an .mkv".to_string());
         Ok(RangeRender {
             path: path.to_string_lossy().into_owned(),
@@ -6281,7 +6289,7 @@ impl Workspace {
             file_sha256,
             normalization,
             silent_tracks,
-            warnings: timeline::warnings(tl, &library, &clips, &video).into_iter().chain(self.turns_spent()).chain(encoded).chain(long).collect(),
+            warnings: timeline::warnings(tl, &library, &clips, &video, |a, b| through(&state, tl.frame_rate, a, b)).into_iter().chain(self.turns_spent()).chain(encoded).chain(long).chain(over).collect(),
             video,
             audio,
             adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },

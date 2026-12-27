@@ -76,6 +76,8 @@ pub enum Coarse {
     Draft(f64),
     /// Two looks at full size, to find out how long one takes: see [`Gpu::tasted`].
     Taste,
+    /// A draft that is timed: see [`Gpu::tasted`].
+    Sample(f64),
 }
 
 impl Coarse {
@@ -84,19 +86,16 @@ impl Coarse {
         let (kind, part) = match self {
             Coarse::Draft(part) => (1, part),
             Coarse::Taste => (2, 1.0),
+            Coarse::Sample(part) => (3, part),
         };
         let mut mark = [kind; 9];
         mark[1..].copy_from_slice(&part.to_le_bytes());
         mark
     }
 
-    /// How many looks of the finished film's one of these takes, for all of a frame's.
-    pub fn cost(self) -> f64 {
-        match self {
-            // The shadows cost the same at any size. Measured on two software renderers.
-            Coarse::Draft(part) => DRAFT_LOOKS as f64 * (0.05 + 0.95 * part * part),
-            Coarse::Taste => 2.0,
-        }
+    /// How often what [`Gpu::tasted`] says of a scene lies in the time of drawing it.
+    pub fn times(self) -> f64 {
+        if self == Coarse::Taste { 2.0 } else { 1.0 }
     }
 }
 
@@ -174,7 +173,8 @@ pub struct Gpu {
     bare: wgpu::BindGroup,
     /// Two triangles on the ground.
     ground: wgpu::Buffer,
-    /// Seconds of the second look of each scene drawn as a [`Coarse::Taste`], until they are asked for.
+    /// Seconds of the second look of each scene drawn as a [`Coarse::Taste`], and of all of one drawn as a
+    /// [`Coarse::Sample`], until they are asked for.
     pub tasted: Vec<f64>,
 }
 
@@ -312,7 +312,7 @@ impl Gpu {
         let (looks, (w, h)) = match frame.coarse {
             None => (LOOKS, full),
             Some(Coarse::Taste) => (2, full),
-            Some(Coarse::Draft(part)) => (DRAFT_LOOKS, (((full.0 as f64 * part).round() as u32).max(1), ((full.1 as f64 * part).round() as u32).max(1))),
+            Some(Coarse::Draft(part) | Coarse::Sample(part)) => (DRAFT_LOOKS, (((full.0 as f64 * part).round() as u32).max(1), ((full.1 as f64 * part).round() as u32).max(1))),
         };
         let parts = [w as f64 / full.0 as f64, h as f64 / full.1 as f64];
         let clock = crate::timing::start();
@@ -369,6 +369,10 @@ impl Gpu {
         };
         let mut things = of(&frame.moments[0]);
         let taste = frame.coarse == Some(Coarse::Taste);
+        let sample = matches!(frame.coarse, Some(Coarse::Sample(_)));
+        if sample {
+            idle(device);
+        }
         let mut begun = std::time::Instant::now();
         for i in 0..looks {
             // With fewer looks than moments, those in the middle of each few.
@@ -447,6 +451,10 @@ impl Gpu {
                 });
             }
             queue.submit([encoder.finish()]);
+            if sample && i + 1 == looks {
+                idle(device);
+                self.tasted.push(begun.elapsed().as_secs_f64());
+            }
             if taste {
                 // What was given to the card before, and what a first look sets up, is not in the second's time.
                 idle(device);

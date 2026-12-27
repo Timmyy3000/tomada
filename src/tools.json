@@ -292,7 +292,7 @@
         "project": {"type": "string"},
         "quality": {"enum": ["draft", "standard", "high"], "description": "mp4"},
         "scale": {"type": "number", "description": "Below 1 a smaller, quick draft: 0.33"},
-        "minutes": {"type": "integer", "description": "Most it may take, default 10; longer is refused: tell the person"},
+        "minutes": {"type": "integer", "description": "Checked against an estimate before drawing, default 10; clearly longer is refused: tell the person. A running export is not stopped"},
         "revision": {"type": "integer"},
         "start": {"type": ["string", "integer"]} } } },
   { "name": "render_compare",
