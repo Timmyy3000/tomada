@@ -6,6 +6,7 @@
 - Your agent can look at another version of your film the way it looks at the film itself: see frames, measure the sound, read the timeline and export it.
 - Your agent is told which version you have open in the app, so a change you ask for goes into the one you see.
 - A damaged or hostile project file can't make Tomada hang when it is opened. Such a file is refused.
+- Installing the desktop app on Windows no longer fails with an unclear error when a virus scanner is looking at the fresh download. Tomada waits a few seconds for the file to be free, then installs it; if it stays held, it says so and tells you where the file is so you can start it yourself.
 
 ## 0.9.4 (27 December 2026)
 

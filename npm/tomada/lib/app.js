@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,14 +12,56 @@ function run(program, args) {
   return said.stdout;
 }
 
+/** Codes a start gives while another program — a virus scanner looking at the fresh download, most often — holds the file. */
+const HELD = new Set(["EBUSY", "EACCES", "EPERM"]);
+/** How long, in all, a held file is waited out before Tomada gives up on starting it. */
+const SOME_SECONDS = 10_000;
+
+/** Wait `ms`, synchronously. The install runs in step, and nothing else is going on meanwhile. */
+const nap = (ms) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Throw if `file` is no longer the one that was checked. If it can't be read yet (still held), say nothing: the next start will. */
+function changed(file, sha256) {
+  let bytes;
+  try {
+    bytes = readFileSync(file);
+  } catch {
+    return;
+  }
+  const got = createHash("sha256").update(bytes).digest("hex");
+  if (got !== sha256) throw new Error(`${file} was changed by another program while it was held open, so it wasn't started: its SHA-256 is now ${got}, not ${sha256}. Nothing of the changed file was used.`);
+}
+
+/**
+ * Start the downloaded installer. A program that holds the fresh file open — most often a virus scanner looking at it —
+ * makes the start fail for a moment; that, and only that, is waited out for [`SOME_SECONDS`]. The file that is started
+ * must still be the one that was checked, so after each wait its hash is looked at again, and a file changed while it
+ * was held is not started. `spawn` and `sleep` are passed only by the test.
+ */
+export function startInstaller(file, args, sha256, spawn = spawnSync, sleep = nap) {
+  const held = (e) => !!e && HELD.has(e.code);
+  for (let waited = 0, pause = 200; ; pause = Math.min(pause * 2, 2000)) {
+    const said = spawn(file, args, { encoding: "utf8", windowsHide: true });
+    if (!said.error && said.status === 0) return said.stdout;
+    if (!held(said.error)) {
+      if (said.error) throw new Error(`${file} ${args[0] ?? ""} couldn't start: ${said.error.message}`);
+      throw new Error(`${file} ${args[0] ?? ""} ended with an error (${said.status}): ${(said.stderr ?? "").trim()}`);
+    }
+    if (waited + pause > SOME_SECONDS) throw new Error(`another program is holding ${file} open, most likely a virus scanner looking at the fresh download, so Tomada couldn't start it. It lies at ${file}: wait a moment and run "npx tomada@latest app" again, or start that file yourself.`);
+    sleep(pause);
+    waited += pause;
+    changed(file, sha256);
+  }
+}
+
 const SYSTEMS = {
   "win32-x64": {
     running: () => run(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tasklist.exe"), ["/FI", "IMAGENAME eq tomada-desktop.exe", "/NH", "/FO", "CSV"]).includes("tomada-desktop.exe"),
     where: () => join(process.env.LOCALAPPDATA ?? "", "Tomada"),
     about: "It isn't signed yet. Where Smart App Control is on, Windows blocks it, and there is no way round that but turning Smart App Control off.",
-    install(file, where) {
-      // For this user only, without questions: they were asked here.
-      run(file, ["/S"]);
+    install(file, where, sha256) {
+      // For this user only, without questions: they were asked here. A scanner on the fresh file is waited out.
+      startInstaller(file, ["/S"], sha256);
       const app = join(where, "tomada-desktop.exe");
       if (!existsSync(app)) throw new Error(`the installer ended, but ${app} isn't there`);
       return () => spawn(app, [], { detached: true, stdio: "ignore" }).unref();
@@ -97,7 +140,7 @@ Your agent can use Tomada without the app. To connect it, ${byHand("setup")}`);
   try {
     const to = join(work, file.name);
     await download(file.url, to, file);
-    const open = system.install(to, where);
+    const open = system.install(to, where, file.sha256);
     open();
     console.log("Tomada is installed and opens now. To update it later, run this in a folder of your own: npx tomada@latest app");
   } finally {
