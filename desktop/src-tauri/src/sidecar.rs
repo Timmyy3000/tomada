@@ -135,16 +135,15 @@ pub fn home_folder() -> Option<PathBuf> {
     std::env::var_os(k).filter(|v| !v.is_empty()).and_then(|h| PathBuf::from(h).canonicalize().ok()).map(plain)
 }
 
-/// A folder a sidecar may work in: an absolute, existing folder inside the granted fs scope (as named or where it
-/// really is), not a drive root, not the home folder or one above it, and not inside a system folder. Returns its
-/// canonical form.
+/// A folder a sidecar may work in: an absolute, existing folder whose real location is inside the granted fs scope,
+/// not a drive root, not the home folder or one above it, and not inside a system folder. A link is fine, as the scope
+/// resolves one before matching it: the folder it really is decides. Returns its canonical form.
 pub fn work_folder(dir: &Path, home: Option<&Path>, os: &[PathBuf], in_scope: &dyn Fn(&Path) -> bool) -> Result<PathBuf, String> {
     if !dir.is_absolute() {
         return Err(format!("{} isn't an absolute path", dir.display()));
     }
-    let named = dir;
     let dir = plain(dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?);
-    if !in_scope(named) && !in_scope(&dir) {
+    if !in_scope(&dir) {
         return Err(format!("{} is outside the workspace Tomada was given", dir.display()));
     }
     if !dir.is_dir() {
@@ -383,6 +382,64 @@ mod tests {
         assert!(agent_folder(&work.join("Downloads").join("x.toma"), None, &[], &scope).unwrap_err().contains("outside the workspace"));
         assert!(work_folder(&work.join("Downloads"), None, &[], &scope).unwrap_err().contains("outside the workspace"));
         assert!(work_folder(Path::new("granted"), None, &[], &any).unwrap_err().contains("absolute"));
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    fn link_folder(to: &Path, at: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(to, at).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            // A junction, which needs no rights on Windows, unlike a symlink.
+            std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().is_ok_and(|o| o.status.success())
+        }
+    }
+
+    /// A real scope resolves links before matching them, so a link inside a granted folder that leads outside never
+    /// reaches an engine: the folder it really is decides, and that is what `work_folder` asks about.
+    #[test]
+    fn a_real_scope_refuses_a_link_outside_it() {
+        use tauri_plugin_fs::FsExt;
+        let work = temp("real-scope");
+        let (granted, secret) = (work.join("granted"), work.join("secret"));
+        std::fs::create_dir_all(&granted).unwrap();
+        std::fs::create_dir_all(&secret).unwrap();
+        std::fs::write(granted.join("cut.toma"), b"{}").unwrap();
+        std::fs::write(secret.join("cut.toma"), b"{}").unwrap();
+        let app = tauri::test::mock_builder().plugin(tauri_plugin_fs::init()).build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        app.fs_scope().allow_directory(&granted, true).unwrap();
+        let scope = |p: &Path| app.fs_scope().is_allowed(p);
+        assert!(scope(&granted));
+        assert_eq!(work_folder(&granted, None, &[], &scope).unwrap(), granted);
+        // Windows needs Developer Mode or admin rights for a junction; without them there is nothing to check.
+        if link_folder(&secret, &granted.join("out")) {
+            assert!(!scope(&granted.join("out")));
+            for said in [
+                work_folder(&granted.join("out"), None, &[], &scope).unwrap_err(),
+                agent_folder(&granted.join("out").join("cut.toma"), None, &[], &scope).unwrap_err(),
+            ] {
+                assert!(said.contains("outside the workspace"), "{said}");
+            }
+        } else {
+            assert!(cfg!(windows), "symlinks always work on unix");
+        }
+        assert!(work_folder(&secret, None, &[], &scope).unwrap_err().contains("outside the workspace"));
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    /// The scope takes a folder by where it really is, so a name with `..` in it still names the folder granted.
+    #[test]
+    fn a_real_scope_takes_a_folder_by_its_name() {
+        use tauri_plugin_fs::FsExt;
+        let work = temp("real-name");
+        let granted = work.join("granted");
+        std::fs::create_dir_all(&granted).unwrap();
+        let app = tauri::test::mock_builder().plugin(tauri_plugin_fs::init()).build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        app.fs_scope().allow_directory(&granted, true).unwrap();
+        let scope = |p: &Path| app.fs_scope().is_allowed(p);
+        assert_eq!(work_folder(&granted.join("..").join("granted"), None, &[], &scope).unwrap(), granted);
         std::fs::remove_dir_all(&work).unwrap();
     }
 
