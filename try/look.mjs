@@ -21,7 +21,7 @@ async function outside(...calls) {
   let k = 0, buf = ""; const asked = new Map(), out = [];
   e.stdout.on("data", (d) => { buf += d; for (let i; (i = buf.indexOf("\n")) >= 0; buf = buf.slice(i + 1)) { const m = JSON.parse(buf.slice(0, i)); asked.get(m.id)?.(m); } });
   const rpc = (method, params) => new Promise((ok) => { asked.set(++k, ok); e.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: k, method, params }) + "\n"); });
-  await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "outside", version: "1" } });
+  await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: globalThis.as ?? "outside", version: "1" } });
   for (const [name, args] of calls) { const r = await rpc("tools/call", { name, arguments: typeof args === "function" ? args(out) : args }); const s = r.result?.structuredContent ?? JSON.parse(r.result.content[0].text); if (r.result?.isError) console.log("REFUSED", name, JSON.stringify(s).slice(0, 400)); out.push(s); }
   e.kill(); return out;
 }
@@ -215,6 +215,24 @@ if (part === "small") {
     const red = async (n) => { const f = `C:/out/small-${n}.png`; await small.screenshot({ path: f }); console.log("shot", n); return p.evaluate(async (d) => { const i = new Image(); i.src = d; await i.decode(); const c = document.createElement("canvas"); [c.width, c.height] = [i.width, i.height]; const x = c.getContext("2d"); x.drawImage(i, 0, 0); const a = x.getImageData(0, 0, c.width, c.height).data; let k = 0; for (let j = 0; j < a.length; j += 4) if (a[j] > 200 && a[j + 1] < 110 && a[j + 2] < 110) k++; return +((400 * k) / a.length).toFixed(2); }, "data:image/png;base64," + fs.readFileSync(f).toString("base64")); };
     const a = await red("version"); await to(/^Main version/); await drawn("main"); await sleep(2000); const m = await red("main"); await to(/^Red one/); await drawn("the version again"); await sleep(2000); const z = await red("version-again"); check("it shows the version that is open, each time", a > 1 && m < 0.2 && z > 1, JSON.stringify([a, m, z])); check("and stays open", !small.isClosed());
     await small.getByRole("button", { name: "Play" }).first().click({ force: true }).catch((e) => console.log("PAGE play", e.message.split("\n")[0])); await sleep(2500); await shot("playing"); check("it plays the version", /Red one/.test(await button().getAttribute("aria-label")));
+  });
+}
+if (part === "pictures") {
+  globalThis.as = "tomada-desktop"; // The film as its owner made it.
+  const button = () => p.getByRole("button", { name: /^Version: / }), title = (text, size, y) => ({ op: "add_text", id: "title", text, font: "DM Sans 700", size_px: size, x: 960, y, align: "center", color: "#ffffff", start: "1/2", duration: 5 });
+  const tip = async (branch) => (await outside(["project_status", { project: P, ...(branch ? { branch } : {}) }]))[0].head_revision, edit = async (branch, label, ops) => { const r = await tip(branch); await outside(["edit_apply", { project: P, ...(branch ? { branch } : {}), expected_revision: r, label, ops }]); };
+  await step("pictures", async () => {
+    await edit(null, "Title", [title("A day by the sea", 150, 560)]); const r = await tip();
+    for (const [name, t] of [["shorter", "Shorter opening"], ["evening", "Evening at the start"]]) await outside(["branch_create", { project: P, name, revision: r, title: t }]);
+    const s = (await outside(["project_status", { project: P, detail: "full" }]))[0].state.timeline.clips, of = (n) => s.filter((c) => c.stream === "video")[n];
+    await edit("shorter", "Shorter", [{ op: "remove_layer", id: "title" }, title("Low tide", 260, 600)]); await edit("evening", "Evening", [{ op: "remove_layer", id: "title" }, title("Until the sun goes down", 130, 560)]);
+    console.log("PAGE clips", JSON.stringify(s.map((c) => [c.id, c.start])).slice(0, 300));
+    await sleep(3000); await at(2); await p.getByRole("tab", { name: "Properties" }).first().click(); const news = p.getByRole("button", { name: /^Version: / }); await sleep(1500);
+    // What only came in while the film was open says "New": opened once each, as their owner has.
+    for (const n of [/^Shorter opening/, /^Evening at the start/]) { await news.click(); await p.getByRole("menuitemradio", { name: n }).first().click(); await sleep(2500); }
+    const Shorter = async () => { await gone(/^Sunset\.mp4, V1/); }, gone = async (n) => { await p.getByRole("button", { name: n }).first().click(); await p.keyboard.press("Delete"); await sleep(2500); };
+    await button().click(); await p.getByRole("menuitemradio", { name: /^Shorter opening/ }).first().click(); await sleep(2500); await gone(/^Waves\.mp4, V1/); await at(2); await drawn("the shorter one"); await sleep(17000); await p.mouse.move(1000, 880); await shot("shorter");
+    await button().click(); await p.getByRole("menuitemradio", { name: /^Main version/ }).first().click(); await sleep(2500); await at(2); await drawn("main"); await sleep(17000); await button().click(); await sleep(600); await p.mouse.move(1000, 880); await sleep(300); await shot("menu");
   });
 }
 if (part === "undo") {
