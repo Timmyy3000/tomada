@@ -1,0 +1,55 @@
+name: Mac, over the old one
+on:
+  push:
+    branches: [ci/mac-over]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: mac-over
+  cancel-in-progress: true
+env:
+  GH_TOKEN: ${{ github.token }}
+  R: ${{ github.repository }}
+jobs:
+  over:
+    if: ${{ !contains(github.event.head_commit.message, '[shot]') }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: |
+          gh run download "$(cat trial/run.txt)" -R "$R" -n tomada-mac -D new; gh release download v0.9.3 -R "$R" -p "*.dmg" -D old
+          echo "b4b3bb031967a1ee3a1a98b0a59317ca512ee6fb3440d219ced7e04283d8bcc4  $(ls old/*.dmg)" | shasum -a 256 --check
+          brew install --quiet cliclick
+      - timeout-minutes: 20
+        run: bash trial/over.sh "$(ls old/*.dmg)" "$(ls new/*.dmg)" "$RUNNER_TEMP/shots"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: over
+          path: ${{ runner.temp }}/shots
+          retention-days: 7
+  shot:
+    if: ${{ !contains(github.event.head_commit.message, '[over]') }}
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: |
+          gh run download "$(cat trial/run.txt)" -R "$R" -n tomada-mac -D new
+          hdiutil attach -quiet -nobrowse -mountpoint /tmp/new "$(ls new/*.dmg)"; ditto /tmp/new/Tomada.app /Applications/Tomada.app; hdiutil detach -quiet /tmp/new
+          codesign -dv /Applications/Tomada.app 2>&1 | grep -E "Signature|flags"
+          echo "127.0.0.1 usage.tomada.video" | sudo tee -a /etc/hosts > /dev/null
+      - timeout-minutes: 30
+        run: python3 trial/shot.py /Applications/Tomada.app "$RUNNER_TEMP/shots"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: shot
+          path: ${{ runner.temp }}/shots
+          retention-days: 7
