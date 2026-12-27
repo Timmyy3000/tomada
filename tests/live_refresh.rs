@@ -293,7 +293,7 @@ fn an_app_is_told_when_an_agent_edits() {
 
     // After unwatch the app hears nothing more: the next thing on its line is the reply it asks for.
     assert_eq!(app.call("project_unwatch", json!({ "project": P }))["was_watching"], true);
-    agent.call("edit_undo", json!({ "project": P, "expected_revision": 2 }));
+    agent.call("edit_undo", json!({ "project": P, "expected_revision": 2, "from": 2 }));
     std::thread::sleep(Duration::from_millis(300));
     app.call("cache_status", json!({}));
     assert!(app.notes.is_empty(), "{:?}", app.notes);

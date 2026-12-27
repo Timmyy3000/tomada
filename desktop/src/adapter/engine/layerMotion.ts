@@ -34,7 +34,7 @@ export const laneKey = ({ property, part, effect, param }: Pick<RawLane, "proper
 export interface RawFigure {
   poses?: Record<string, unknown>;
   keyframes?: RawLane[];
-  parts?: Record<string, { keyframes?: RawLane[] } | null>;
+  parts?: Record<string, { keyframes?: RawLane[]; pivot?: unknown; shapes?: object } | null>;
 }
 /** A layer's own lanes of keys and those of a character's poses and parts, each as set_keyframes names it. */
 export const lanesOf = <L extends RawLane>({ keyframes = [], figure }: { keyframes?: L[]; figure?: RawFigure | null }): L[] =>

@@ -28,6 +28,7 @@ use crate::watch::Watches;
 use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer, Scope, Side};
 use crate::shutter::Move;
 use crate::small::Small;
+use crate::solid::draw::Coarse;
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
@@ -37,6 +38,7 @@ use crate::{cutout, groups, locks, mask, order, audio, export, image, media, lim
 mod brief;
 mod effects;
 mod following;
+mod forecast;
 mod landed;
 mod live;
 mod parts;
@@ -623,6 +625,11 @@ pub struct MixOptions {
     pub clean: bool,
     /// Of an `.mp4` from [`Workspace::render_range_as`]. Left out: `standard`.
     pub quality: Option<Quality>,
+    /// Of a file with picture: below 1 a draft, so many times as wide and high.
+    pub scale: Option<f64>,
+    /// The most a file with picture should take: one that clearly would take longer is refused, with
+    /// about how long that is. Left out or 0, nothing is estimated.
+    pub minutes: Option<u32>,
 }
 
 /// What [`Workspace::sound_begin`] found.
@@ -1113,6 +1120,8 @@ pub struct Workspace {
     decoder: Option<(String, bool)>,
     /// Who the revisions this workspace commits are recorded as made by.
     author: Option<String>,
+    /// What stands for the request the calls are for: [`store::request_mark`].
+    request: Option<String>,
     /// Only where the program gave one: see [`crate::telemetry`].
     pub telemetry: Option<crate::telemetry::Telemetry>,
     /// The projects this workspace watches for commits by anyone.
@@ -1167,6 +1176,8 @@ pub struct Workspace {
     matrices: HashMap<String, String>,
     /// Set while a frame of a live preview is drawn: how large it is to come back.
     view: Option<(u32, u32)>,
+    /// While a draft is drawn, the part of the canvas its 3D scenes are drawn at.
+    coarse: Option<Coarse>,
     /// Small copies of footage, for the first look at a new place of a live preview.
     small: Small,
     /// Which of them the film needs and at which of its frames: by project and revision.
@@ -1254,6 +1265,8 @@ struct Pass {
 struct Told {
     how: Vec<How>,
     keys: Vec<Option<Key>>,
+    /// Asked for with an empty one: nothing is drawn, and this says what would be.
+    plan: Option<Vec<forecast::Due>>,
 }
 
 /// What lies under the layers of one frame.
@@ -1414,7 +1427,7 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         }
         if let Laid::Scene(laid, _) = &layer.laid {
             if laid.moves() {
-                if let Some(solid) = layer.solid(Some(frame), &plan.lifted, &BTreeMap::new())? {
+                if let Some(solid) = layer.solid(Some(frame), &plan.lifted, &BTreeMap::new(), scene.coarse)? {
                     field(&mut h, "scene at that time", &solid.key);
                 }
             }
@@ -1525,6 +1538,8 @@ struct Scene {
     masks: HashMap<usize, mask::Laid>,
     /// The frames that the videos on its 3D scenes show in the frame being drawn, by layer and part.
     shown: RefCell<HashMap<usize, BTreeMap<String, crate::solid::Shown>>>,
+    /// In a draft: see [`crate::solid::draw::Frame::coarse`].
+    coarse: Option<Coarse>,
     /// The groups that can be one picture, and the group each layer is in.
     wholes: whole::Wholes,
     paths: Vec<Option<String>>,
@@ -1724,7 +1739,7 @@ impl Drawn {
     }
 
     /// The 3D scene it is, as it is drawn at an output frame, or at rest. `None`: it is none, or does not show.
-    fn solid(&self, frame: Option<i64>, lifted: &[String], shown: &BTreeMap<String, crate::solid::Shown>) -> Result<Option<Arc<crate::solid::draw::Frame>>> {
+    fn solid(&self, frame: Option<i64>, lifted: &[String], shown: &BTreeMap<String, crate::solid::Shown>, coarse: Option<Coarse>) -> Result<Option<Arc<crate::solid::draw::Frame>>> {
         let Laid::Scene(laid, _) = &self.laid else { return Ok(None) };
         let (t, pose, open) = match (frame, &self.poser) {
             (Some(k), _) if !self.covers(k) => return Ok(None),
@@ -1734,7 +1749,25 @@ impl Drawn {
         if pose.is_some_and(|p| p.flat()) {
             return Ok(None);
         }
-        laid.frame(t, open, pose.map_or(svg::IDENTITY, |p| p.map()), shown).map(|f| Some(Arc::new(f)))
+        laid.frame(t, open, pose.map_or(svg::IDENTITY, |p| p.map()), shown).map(|mut f| {
+            if let Some(how) = coarse {
+                f.coarse = coarse;
+                f.key.extend(how.mark());
+            }
+            Some(Arc::new(f))
+        })
+    }
+
+    /// The same bytes in two frames that show its 3D scene alike, but for its videos. `None`: it is none, or
+    /// does not show. Quick, as it is asked of every frame of a film.
+    fn posed_key(&self, frame: i64) -> Result<Option<Vec<u8>>> {
+        let Laid::Scene(laid, _) = &self.laid else { return Ok(None) };
+        let Some(poser) = self.poser.as_ref().filter(|p| laid.moves() || p.keyed()) else { return Ok(Some(Vec::new())) };
+        let pose = self.pose_in(frame, &[])?;
+        if pose.is_some_and(|p| p.flat()) {
+            return Ok(None);
+        }
+        Ok(Some(laid.frame(poser.seconds(frame)?, None, pose.map_or(svg::IDENTITY, |p| p.map()), &BTreeMap::new())?.key))
     }
 
     /// Where it is while the shutter is open: see [`Poser::smear`].
@@ -2065,7 +2098,7 @@ impl Scene {
     fn solids(&self, frame: Option<i64>, lifted: &[String]) -> Result<Vec<Option<Arc<crate::solid::draw::Frame>>>> {
         let shown = self.shown.borrow();
         let none = BTreeMap::new();
-        self.layers.iter().enumerate().map(|(i, l)| l.solid(frame, lifted, shown.get(&i).unwrap_or(&none))).collect()
+        self.layers.iter().enumerate().map(|(i, l)| l.solid(frame, lifted, shown.get(&i).unwrap_or(&none), self.coarse)).collect()
     }
 
     /// Per layer, where it is while the shutter is open at `frame`.
@@ -2210,6 +2243,7 @@ fn fault_from_environment() -> Option<(u32, GpuFault)> {
         "lost" => GpuFault::Lost,
         "refused" => GpuFault::Refused,
         "late" => GpuFault::LostLate,
+        "slow" => GpuFault::Late,
         _ => return None,
     };
     Some((frames.parse().ok()?, fault))
@@ -2356,7 +2390,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2610,6 +2644,7 @@ impl Workspace {
         let conn = &read.tx;
         let (revision, state, state_hash) = read.replay(revision)?;
         let assets = store::assets(conn)?;
+        let graphs = crate::plot::graphs(&state, |hash, most| store::svg_head(conn, hash, most));
         Ok(ProjectStatus {
             contract: CONTRACT_VERSION.into(),
             revision,
@@ -2620,6 +2655,7 @@ impl Workspace {
             assets,
             branches: read.branches()?,
             notes: Vec::new(),
+            graphs,
             media: {
                 let mut media = store::media_infos(conn)?;
                 media.iter_mut().for_each(|m| self.place(conn, m));
@@ -3364,9 +3400,9 @@ impl Workspace {
 
     /// Commit a batch at the tip of a branch. `expected_revision` must be that tip.
     pub fn edit_apply_on(&mut self, project: &str, branch: &str, expected_revision: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>) -> Result<Commit> {
-        let author = self.author.clone();
+        let (author, request) = self.by();
         let measured = self.followed(project, branch, expected_revision, ops, batch_id)?;
-        Ok(self.committing(project, |conn| store::commit_seen(conn, branch, expected_revision, ops, measured.as_ref(), batch_id, label, author.as_deref()), |c| c.0.revision)?.0)
+        Ok(self.committing(project, |conn| store::commit_seen(conn, branch, expected_revision, ops, measured.as_ref(), batch_id, label, store::By { author: author.as_deref(), request: request.as_deref() }), |c| c.0.revision)?.0)
     }
 
     /// Run a commit with the watch list held, and mark what it made as this
@@ -3392,6 +3428,17 @@ impl Workspace {
         if let Some(t) = &mut self.telemetry {
             t.called_by(author);
         }
+    }
+
+    /// Record the revisions that follow as made for `request`, whatever the
+    /// caller names it, so that an undo can take back all of one. `None`: the
+    /// caller says nothing of it. Set [`Workspace::set_author`] before.
+    pub fn set_request(&mut self, request: Option<&str>) {
+        self.request = request.and_then(|r| store::request_mark(self.author.as_deref().map(str::trim), r));
+    }
+
+    fn by(&self) -> (Option<String>, Option<String>) {
+        (self.author.clone(), self.request.clone())
     }
 
     /// Run the calls that follow under `job`, which another thread can
@@ -3447,8 +3494,13 @@ impl Workspace {
     }
 
     pub fn edit_undo_on(&mut self, project: &str, branch: &str, expected_revision: i64) -> Result<Undo> {
-        let author = self.author.clone();
-        self.committing(project, |conn| store::undo(conn, branch, expected_revision, author.as_deref()), |u| u.revision)
+        self.edit_undo_from(project, branch, expected_revision, None)
+    }
+
+    /// Take back the edit `from` and all since, as one. See [`store::undo`].
+    pub fn edit_undo_from(&mut self, project: &str, branch: &str, expected_revision: i64, from: Option<i64>) -> Result<Undo> {
+        let (author, request) = self.by();
+        self.committing(project, |conn| store::undo(conn, branch, expected_revision, from, store::By { author: author.as_deref(), request: request.as_deref() }), |u| u.revision)
     }
 
     /// Make everything as it was at revision `to`, as one new edit. See [`store::restore`].
@@ -3457,8 +3509,8 @@ impl Workspace {
     }
 
     pub fn edit_restore_on(&mut self, project: &str, branch: &str, expected_revision: i64, to: i64, batch_id: Option<&str>) -> Result<Restored> {
-        let author = self.author.clone();
-        self.committing(project, |conn| store::restore(conn, branch, expected_revision, to, batch_id, author.as_deref()), |r| r.revision)
+        let (author, request) = self.by();
+        self.committing(project, |conn| store::restore(conn, branch, expected_revision, to, batch_id, store::By { author: author.as_deref(), request: request.as_deref() }), |r| r.revision)
     }
 
     /// Make again the edit the newest undo took back. See [`store::redo`].
@@ -3467,8 +3519,8 @@ impl Workspace {
     }
 
     pub fn edit_redo_on(&mut self, project: &str, branch: &str, expected_revision: i64) -> Result<Redo> {
-        let author = self.author.clone();
-        self.committing(project, |conn| store::redo(conn, branch, expected_revision, author.as_deref()), |r| r.revision)
+        let (author, request) = self.by();
+        self.committing(project, |conn| store::redo(conn, branch, expected_revision, store::By { author: author.as_deref(), request: request.as_deref() }), |r| r.revision)
     }
 
     /// Start a named version at any saved revision. Existing branches are untouched.
@@ -3514,6 +3566,7 @@ impl Workspace {
     /// which gives back the memory it held; the next use starts a new one.
     fn launched(&mut self, width: u32, height: u32, background: Option<&image::Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Drawing> {
         let fault = match &mut self.gpu_fault {
+            Some((0, GpuFault::NeverDone)) => Some(GpuFault::NeverDone),
             Some((0, _)) => self.gpu_fault.take().map(|(_, fault)| fault),
             Some((frames, _)) => {
                 *frames -= 1;
@@ -3521,10 +3574,12 @@ impl Workspace {
             }
             None => None,
         };
-        let view = self.view;
+        // A viewer takes what is quick; a draft is a file to look at.
+        let (view, shrinking) = (self.view, matches!(self.coarse, Some(Coarse::Draft(_))));
         let renderer = self.renderer()?;
         stall::stage("giving the frame to the graphics card");
         renderer.view = view;
+        renderer.shrinking = shrinking;
         if let Some(fault) = fault {
             renderer.fail_next(fault);
         }
@@ -3674,7 +3729,7 @@ impl Workspace {
             layers.push(drawn.clone());
             self.laid.insert(key, drawn);
         }
-        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), files: Default::default(), masks: HashMap::new(), shown: Default::default(), wholes: whole::Wholes::of(state)?, paths: state.layers.iter().map(|l| groups::of(l).map(str::to_string)).collect(), rate })
+        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), files: Default::default(), masks: HashMap::new(), shown: Default::default(), coarse: self.coarse, wholes: whole::Wholes::of(state)?, paths: state.layers.iter().map(|l| groups::of(l).map(str::to_string)).collect(), rate })
     }
 
     /// The cues that show on output frames `first .. end`, laid out, unless
@@ -3855,9 +3910,20 @@ impl Workspace {
         };
         let mut told = Told::default();
         let mut pass = self.frames_held(conn, state, library, first, end, clean, false, these, &mut told, &mut in_turn);
-        if end - first > 1 && next.get() < end && pass.as_ref().is_err_and(|e| e.code == Code::GpuMemory) {
-            // Two frames at once did not fit on the card. One at a time may: go on from the first not handed over.
-            eprintln!("[tomada] going on from frame {} with one frame on the card at a time", next.get());
+        let (mut one, mut again) = (false, None);
+        while next.get() < end {
+            let Err(e) = &pass else { break };
+            if end - first > 1 && !one && e.code == Code::GpuMemory {
+                // Two frames at once did not fit on the card. One at a time may: go on from the first not handed over.
+                eprintln!("[tomada] going on from frame {} with one frame on the card at a time", next.get());
+                one = true;
+            } else if again != Some(next.get()) && e.message.starts_with(crate::render::NOT_DONE) {
+                // The computer may have slept while it waited for the card. Each frame gets one more try.
+                eprintln!("[tomada] drawing frame {} once more: the wait for it was too long", next.get());
+                again = Some(next.get());
+            } else {
+                break;
+            }
             let done = (next.get() - first) as usize;
             told.how.truncate(done);
             told.keys.truncate(done);
@@ -3865,7 +3931,7 @@ impl Workspace {
                 cache.settle();
                 cache.release();
             }
-            pass = self.frames_held(conn, state, library, next.get(), end, clean, true, these, &mut told, &mut in_turn);
+            pass = self.frames_held(conn, state, library, next.get(), end, clean, one, these, &mut told, &mut in_turn);
             if pass.is_ok() {
                 pass = timeline::stacks(timeline::of(state)?, library, state.canvas, first, end).map(|stacks| (stacks, true));
             }
@@ -4087,6 +4153,30 @@ impl Workspace {
         // A frame expected from the cache needs no decoding. Claiming it keeps
         // it there while this render stores the frames before it.
         let expected: Vec<bool> = keys.iter().zip(&passed).map(|(key, passed)| *passed || key.is_some_and(|key| self.cache.as_mut().is_some_and(|cache| cache.claim(&key)))).collect();
+        if let Some(plan) = told.plan.as_mut() {
+            let mut before = HashMap::new();
+            for (offset, stack) in stacks.iter().enumerate() {
+                if offset % 256 == 0 {
+                    self.job.check()?;
+                }
+                // One like the frame before it is drawn once.
+                let again = offset > 0 && keys[offset].is_some() && keys[offset] == keys[offset - 1];
+                let shows = |i: usize| seats[offset][i].is_some() && scene.layers[i].covers(first + offset as i64);
+                let layers: Vec<usize> = (0..scene.layers.len()).filter(|i| shows(*i)).collect();
+                // What each 3D scene is there: only one that is not as in the frame before is drawn.
+                let mut now = HashMap::new();
+                for i in layers.iter().copied().filter(|i| matches!(scene.layers[*i].laid, Laid::Scene(..))) {
+                    let films: Vec<Option<i64>> = screens.iter().filter(|s| s.layer == i).map(|s| s.frames[offset]).collect();
+                    if let Some(key) = scene.layers[i].posed_key(first + offset as i64)? {
+                        now.insert(i, (key, films));
+                    }
+                }
+                let scenes = now.iter().filter(|(i, it)| before.get(*i) != Some(*it)).count();
+                before = now;
+                plan.push(forecast::Due { drawn: !(expected[offset] || direct[offset] || again), like: (stack.iter().map(|(clip, _)| *clip).collect(), layers), scenes });
+            }
+            return Ok((stacks, false));
+        }
         // About to decode with keys made from a noted decoder: ask the decoder itself, and if it
         // is not the one noted, make the keys again with the one that will draw the frames.
         let decodes = stacks.iter().zip(&expected).zip(&filmed).any(|((stack, expected), filmed)| (!stack.is_empty() || *filmed) && !expected);
@@ -6082,6 +6172,10 @@ impl Workspace {
         if options.tracks.is_some() {
             return Err(Error::new(Code::InvalidRequest, "a render with picture has every heard track; mute the others with set_track"));
         }
+        if options.scale.is_some_and(|s| !(0.1..=1.0).contains(&s)) {
+            return Err(Error::new(Code::InvalidRequest, "scale is from 0.1 to 1: below 1 the file is a smaller draft, such as 0.33 for a third of the width and height"));
+        }
+        let scale = options.scale.filter(|s| *s < 1.0);
         Self::loudness_asked(options)?;
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
@@ -6092,12 +6186,19 @@ impl Workspace {
         if end_frame - first_frame > MAX_RANGE_FRAMES {
             return Err(Error::new(Code::InvalidRequest, format!("a render is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
         }
-        let Canvas { width, height } = state.canvas;
+        // Even in both directions, as every format takes it.
+        let part = |side: u32| scale.map_or(side, |s| ((side as f64 * s / 2.0).round() as u32 * 2).max(2));
+        let (width, height) = (part(state.canvas.width), part(state.canvas.height));
         if format != Format::Mkv && (width % 2 == 1 || height % 2 == 1) {
             return Err(Error::new(Code::InvalidRequest, "an .mp4 needs even canvas dimensions; render to .mkv instead"));
         }
         let (first_sample, end_sample) = (timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?);
         Self::programme(&state, options)?;
+        // Before anything is begun, and before anybody waits.
+        let long = match options.minutes.filter(|m| *m > 0) {
+            Some(minutes) => self.agreed(minutes, &conn, &state, &library, (first_frame, end_frame), clean, scale)?,
+            None => None,
+        };
         let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(&conn, project)?)?;
         // A render with picture decodes its sound each time; only render_audio and audio_measure keep decoded sound.
         self.job.stage(0.0, 0.05);
@@ -6125,9 +6226,16 @@ impl Workspace {
             Ok((encoder, all, each))
         })?;
         self.job.stage(0.05, 0.97);
-        let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean, |_, rgb| {
-            hand.send(rgb.clone()).map_err(|_| Error::new(Code::Render, "the encoder stopped taking frames"))
+        // A draft is made smaller on the card, as for a viewer, and neither reads nor fills the cache.
+        (self.view, self.coarse) = (scale.map(|_| (width, height)), scale.map(Coarse::Draft));
+        let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean || scale.is_some(), |_, pixels| {
+            let rgb = match scale {
+                None => pixels.clone(),
+                Some(_) => Arc::new(pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect()),
+            };
+            hand.send(rgb).map_err(|_| Error::new(Code::Render, "the encoder stopped taking frames"))
         });
+        (self.view, self.coarse) = (None, None);
         // The thread ends once it has taken every frame. A render that failed or was cancelled ends here, and its encoder with it.
         drop(hand);
         let handed = handing.join().unwrap_or_else(|_| Err(Error::new(Code::Render, "handing frames to the encoder failed")));
@@ -6160,6 +6268,7 @@ impl Workspace {
             lossless: format == Format::Mkv,
             width,
             height,
+            draft: scale.map(|_| format!("a draft of {width}x{height}: the film is {}x{}, and any 3D scenes in it are drawn finer. For the finished film leave out scale", state.canvas.width, state.canvas.height)),
             frame_rate: tl.frame_rate,
             first_frame,
             end_frame,
@@ -6172,11 +6281,11 @@ impl Workspace {
             file_sha256,
             normalization,
             silent_tracks,
-            warnings: timeline::warnings(tl, &library, &clips, &video).into_iter().chain(self.turns_spent()).chain(encoded).collect(),
+            warnings: timeline::warnings(tl, &library, &clips, &video).into_iter().chain(self.turns_spent()).chain(encoded).chain(long).collect(),
             video,
             audio,
             adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },
-            reuse: reuse_of(self.mode(clean), first_frame, &how),
+            reuse: reuse_of(self.mode(clean || scale.is_some()), first_frame, &how),
         })
     }
 
@@ -7217,9 +7326,9 @@ impl Workspace {
             Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
             Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
-                let (branch, author) = (branch.as_deref().unwrap_or(store::MAIN), self.author.clone());
+                let (branch, (author, request)) = (branch.as_deref().unwrap_or(store::MAIN), self.by());
                 let measured = self.followed(&project, branch, expected_revision, &ops, batch_id.as_deref())?;
-                let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &ops, measured.as_ref(), batch_id.as_deref(), label.as_deref(), author.as_deref());
+                let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &ops, measured.as_ref(), batch_id.as_deref(), label.as_deref(), store::By { author: author.as_deref(), request: request.as_deref() });
                 let (commit, seen) = self.committing(&project, made, |c| c.0.revision)?;
                 // Of what was measured, the notes say enough: there can be a key for every frame.
                 let brief = if measured.is_none() { brief::ops(&ops, &commit, seen.as_ref()) } else { Some(serde_json::json!(ops)) };
@@ -7230,16 +7339,17 @@ impl Workspace {
                 }
                 Ok(reply)
             }
-            Request::EditUndo { project, expected_revision, branch, to: Some(to), batch_id } => out(self.edit_restore_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, to, batch_id.as_deref())?),
-            Request::EditUndo { to: None, batch_id: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "batch_id goes with to; an undo of the newest edit takes none")),
-            Request::EditUndo { project, expected_revision, branch, to: None, batch_id: None } => out(self.edit_undo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
+            Request::EditUndo { to: Some(_), from: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "give from or to, not both: from takes back that edit and all since, to makes everything as it was at a revision")),
+            Request::EditUndo { project, expected_revision, branch, to: Some(to), batch_id, from: None } => out(self.edit_restore_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, to, batch_id.as_deref())?),
+            Request::EditUndo { to: None, batch_id: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "batch_id goes with to; any other undo takes none")),
+            Request::EditUndo { project, expected_revision, branch, to: None, batch_id: None, from } => out(self.edit_undo_from(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, from)?),
             Request::EditRedo { project, expected_revision, branch } => out(self.edit_redo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
             Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
             Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
             Request::TimelineInspect { project, revision, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
-            Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality } => {
+            Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, scale, minutes } => {
                 let revision = self.pinned(&project, revision, branch.as_deref())?;
-                out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, ..MixOptions::default() })?)
+                out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, scale, minutes: Some(minutes.unwrap_or(forecast::MINUTES)), ..MixOptions::default() })?)
             }
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, start, end } => out(self.render_verify(&project, revision, start, end)?),
@@ -7284,7 +7394,7 @@ impl Workspace {
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
             Request::RenderAudio { project, output, revision, branch, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
                 let revision = self.pinned(&project, revision, branch.as_deref())?;
-                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, quality: None })?)
+                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, quality: None, scale: None, minutes: None })?)
             }
             Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean } => {
                 out(self.render_pcm_window(&project, revision, start_sample, n_samples, tracks.as_deref(), master_gain_db, clean)?)

@@ -1208,3 +1208,20 @@ it("says of a file in Media that a 3D scene shows it, and selects that scene", a
   fireEvent.click(within(screen.getByRole("list", { name: "On the timeline" })).getByRole("button", { name: /Advert/ }));
   expect(store.getState().selectedLayerIds).toEqual(["advert"]);
 });
+
+it("says of a graph where it lies, and nothing where it has no one place", async () => {
+  const of = { x: 0, y: 0, start: "1", duration: "4", group: "wave" };
+  const raw = [{ id: "wave-axes", kind: "vector", svg: "f", ...of }, { id: "wave-curve", kind: "vector", svg: "f", ...of }, { id: "wave-formula", kind: "text", text: "y = x", ...of, x: 700, y: 90 }];
+  const { store } = await setup(null, raw, [{ group: "wave" }]);
+  const listed = { group: "wave", axes: "wave-axes", curves: ["wave-curve"], formulas: ["wave-formula"] };
+  const show = (frame?: { x: number; y: number }) => act(async () => store.setState((s) => ({ project: { ...s.project!, sequence: { ...s.project!.sequence, layers: layersOf(raw, FPS, 960, s.project!.sequence.layerGroups, [{ ...listed, ...(frame ? { frame } : {}) }]) } } })));
+  await show({ x: 268.8, y: 259.2 });
+  act(() => store.getState().selectLayers(raw.map((l) => l.id), "stored:wave"));
+  expect(screen.getByText(/^Graph, 0:01/)).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: /^Position X/ })).toHaveValue("269");
+  expect(screen.getByRole("textbox", { name: /^Position Y/ })).toHaveValue("259");
+  await show();
+  expect(screen.getByText(/^Graph, 0:01/)).toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: /^Position/ })).toBeNull();
+  expect(screen.getByRole("textbox", { name: /^Scale/ })).toBeInTheDocument();
+});

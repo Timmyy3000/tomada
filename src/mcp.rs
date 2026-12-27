@@ -33,7 +33,7 @@ EFFECTS: add_effect on a clip, layer or group: blur, colour_adjust (exposure, te
 SOUND: all tracks are summed. set_clip_gain is for a whole clip, set_gain for part of one, such as a word, set_fade for its ends, and keys of property gain, in dB, for a level that moves. For music under a voice, give the voice's track a role with set_track, then set_duck on the music's track. \
 At the end, audio_measure gives loudness and which clip peaks when, and render_range or render_audio with loudness_target (-14 for the web) and limiter sets it.\n\
 CAPTIONS: captions_make from speech, or add_cue; set_caption_style sets font, colour, outline; captions_export writes .srt or .vtt.\n\
-VERSIONS: edit_undo and edit_redo; edit_undo with to goes back to a step of history_list. branch_create tries an alternative beside the original, and render_compare compares two. \
+VERSIONS: edit_undo (from: all edits of one request; to: back to a step of history_list) and edit_redo. branch_create tries an alternative, and render_compare compares two. \
 timeline_export hands a cut to another editor.";
 
 /// Every operation in one line: its name and fields, `?` after an optional
@@ -83,6 +83,19 @@ fn reply(id: &Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
+/// What a client calls the request of the person that a call is for, where it
+/// says so: under a name of ours, as the app does for its agent, or as Codex
+/// names its turns.
+fn request_of(params: &Value) -> Option<String> {
+    let meta = params.get("_meta")?;
+    if let Some(ours) = meta.get("tomada/request").and_then(Value::as_str) {
+        return Some(ours.into());
+    }
+    let codex = meta.get("x-codex-turn-metadata")?;
+    let turn = codex.get("turn_id")?.as_str().filter(|t| !t.trim().is_empty())?;
+    Some(format!("{} {turn}", codex.get("session_id").and_then(Value::as_str).unwrap_or_default()))
+}
+
 fn failure(id: &Value, code: i64, message: impl Into<String>) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message.into() } })
 }
@@ -121,6 +134,7 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
                 return Some(failure(&id, -32602, format!("unknown tool {name:?}")));
             }
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            ws.set_request(request_of(&params).as_deref());
             if let Some(t) = &mut ws.telemetry {
                 t.hears(&args);
             }

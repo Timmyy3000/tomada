@@ -22,6 +22,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   TRIPLE: aarch64-apple-darwin
+  # GitHub keeps 10 GB of caches, and a branch reads only its own and those of main. So only main and next write any.
+  KEEPS_CACHES: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/next' }}
 
 jobs:
   build:
@@ -40,17 +42,17 @@ jobs:
         id: ffmpeg
         with:
           for: macOS-ARM64
-      # The engine at the pin, as in the Windows installer, built once and then restored.
-      - name: Read the engine pin
+      # For a release the engine at the pin, for every other build its own commit's, as in the Windows installer.
+      - name: Which engine
         id: pin
         run: |
-          echo "commit=$(jq -r .engineCommit engine-pin.json)" >> "$GITHUB_OUTPUT"
+          python3 ../scripts/engine_pin.py
           echo "version=$(cd .. && python3 scripts/installer_plan.py --version)" >> "$GITHUB_OUTPUT"
       - id: engine
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/tomada-engine/tomada-mcp
-          key: tomada-mcp-mac-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.version }}
+          key: tomada-mcp-mac-${{ steps.pin.outputs.sources }}-${{ steps.pin.outputs.release == 'yes' && steps.pin.outputs.version || 'own' }}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: steps.engine.outputs.cache-hit != 'true'
         with:
@@ -61,14 +63,20 @@ jobs:
         working-directory: engine-pin
         env:
           MACOSX_DEPLOYMENT_TARGET: "13.0"
-          TOMADA_RELEASE: tomada-release:${{ steps.pin.outputs.version }}:app
+          TOMADA_RELEASE: ${{ steps.pin.outputs.release == 'yes' && format('tomada-release:{0}:app', steps.pin.outputs.version) || '' }}
         run: |
           rustup toolchain install 1.91.1 --profile minimal --target "$TRIPLE"
           cargo +1.91.1 build --locked --release --bin tomada-mcp --target "$TRIPLE"
           mkdir -p ~/tomada-engine && cp "target/$TRIPLE/release/tomada-mcp" ~/tomada-engine/
+      - if: env.KEEPS_CACHES == 'true' && steps.engine.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/tomada-engine/tomada-mcp
+          key: ${{ steps.engine.outputs.cache-primary-key }}
+      - name: A release's engine knows its version, and any other knows none
+        run: python3 ../scripts/engine_release.py ~/tomada-engine/tomada-mcp "${{ steps.pin.outputs.release == 'yes' && steps.pin.outputs.version || 'none' }}" app
       - name: The programs beside the app
         run: |
-          python3 ../scripts/engine_release.py ~/tomada-engine/tomada-mcp "${{ steps.pin.outputs.version }}" app
           mkdir -p src-tauri/binaries
           cp ~/tomada-engine/tomada-mcp "src-tauri/binaries/tomada-mcp-$TRIPLE"
           for f in ffmpeg ffprobe; do cp "${{ steps.ffmpeg.outputs.dir }}/$f" "src-tauri/binaries/$f-$TRIPLE"; done
@@ -79,6 +87,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.5.0
+          no-cache: ${{ env.KEEPS_CACHES != 'true' }}
       - run: bun install --frozen-lockfile
       - name: Install the app's Rust toolchain
         run: |
