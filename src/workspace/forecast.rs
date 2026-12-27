@@ -124,8 +124,18 @@ fn total(kinds: &[Kind], tried: &[Tried], cost: fn(&Kind) -> Work, looks: f64, b
 fn reckoned(ready: &[f64], looks: &[f64], anew: &[usize], two: f64) -> Option<(f64, Option<f64>)> {
     let last = anew[ready.len().min(anew.len() - 1)];
     let own = &looks[looks.len().saturating_sub(last)..];
-    // Those of scenes that rest are not what the moving ones take.
-    let look = if own.is_empty() { looks.iter().copied().reduce(f64::min) } else { Some(own.iter().sum::<f64>() / own.len() as f64) };
+    // A computer has slow moments: of the frames that drew a scene anew the middle one counts, of two the quicker.
+    // The first drew those that rest as well, which are not what the moving ones take: then it is left out.
+    let (mut rest, mut each) = (looks, Vec::new());
+    for (i, n) in anew.iter().enumerate().take(ready.len() + 1).rev().filter(|(_, n)| **n > 0) {
+        if i > 0 || rest.len() == *n && *n == last {
+            let (before, these) = rest.split_at(rest.len().saturating_sub(*n));
+            each.push(these.iter().sum::<f64>() / these.len().max(1) as f64);
+            rest = before;
+        }
+    }
+    each.sort_by(f64::total_cmp);
+    let look = each.get(each.len().saturating_sub(1) / 2).copied().or_else(|| looks.iter().copied().reduce(f64::min));
     let base = match ready {
         [] => return None,
         // The next was drawn before the first was handed over.
@@ -324,6 +334,12 @@ mod tests {
         };
         // A table that rests, at 4 s a look, and a logo that turns, at 0.4: only the logo is drawn for each frame.
         near(reckoned(&[13.0, 14.8, 16.0], &[4.0, 0.4, 0.4, 0.4], &[2, 1, 1], 2.0), 1.0, Some(0.4));
+        // As measured on a server: three frames alike, and the last at a slow moment. Neither the scene nor the rest
+        // of the frame is taken for as slow.
+        let got = reckoned(&[4.0, 14.145, 14.3], &[2.5, 2.52, 9.983], &[1, 1, 1], 1.0).unwrap();
+        assert!((got.0 - 0.162).abs() < 1e-9 && got.1 == Some(2.52), "{got:?}");
+        // The first drew a scene that rests as well: of the other two the quicker counts.
+        assert_eq!(reckoned(&[4.0, 14.145, 14.3], &[7.0, 2.5, 9.983, 2.52], &[2, 1, 1], 1.0).unwrap().1, Some(2.52));
         // All of it rests: the frames take what is over it, and a look the least that was seen.
         near(reckoned(&[13.0, 14.0, 15.0], &[4.0, 3.0], &[2, 0, 0], 2.0), 1.0, Some(3.0));
         // No scene at all, after a slow beginning.
