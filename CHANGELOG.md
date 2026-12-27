@@ -7,6 +7,7 @@
 - The desktop app now decides whether a project folder is allowed by where the folder really is, so a link inside your workspace can't lead the engine or the agent to a folder outside it. Thanks to @Chukwuebuka-2003 (#2).
 - Your agent can look at another version of your film the way it looks at the film itself: see frames, measure the sound, read the timeline and export it.
 - Your agent is told which version you have open in the app, so a change you ask for goes into the one you see.
+- A damaged or hostile project file can't make Tomada hang when it is opened. Such a file is refused.
 
 ## 0.9.3 (27 December 2026)
 
