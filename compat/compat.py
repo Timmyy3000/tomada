@@ -151,8 +151,8 @@ CASES = {
     "green screen with a shade": (True, lambda e, f: e.edit(f, {"op": "add_effect", "clip": "one", "effect": "green_screen", "id": "key", "params": {"shade": 0.5}})),
     "a sound through a phone": (True, lambda e, f: e.edit(f, {"op": "add_effect", "clip": "one-sound", "effect": "phone", "id": "far"})),
     # Since 0.9.1.
-    "a graph": (False, lambda e, f: e.edit(f, {"op": "set_plot", "group": "wave", "y": "sin(x)", "x": [0, "2*pi"], "start": 1, "draw": 3})),
-    "a graph with another formula": (False, lambda e, f: (e.edit(f, {"op": "set_plot", "group": "wave", "y": "sin(x)", "start": 1}), e.edit(f, {"op": "set_plot", "group": "wave", "y": "sqrt(x)"}))),
+    "a graph": (True, lambda e, f: e.edit(f, {"op": "set_plot", "group": "wave", "y": "sin(x)", "x": [0, "2*pi"], "start": 1, "draw": 3})),
+    "a graph with another formula": (True, lambda e, f: (e.edit(f, {"op": "set_plot", "group": "wave", "y": "sin(x)", "start": 1}), e.edit(f, {"op": "set_plot", "group": "wave", "y": "sqrt(x)"}))),
     "a whole request undone": (True, asked),
 }
 new, old = Engine(NEW, "new"), Engine(OLD, "old")
