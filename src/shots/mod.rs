@@ -63,19 +63,15 @@ static BLENDER: Need = Need {
     said: AtomicBool::new(false),
 };
 
-/// Whether shots can be made on this computer. Off on macOS until its walls are proven on a real card and the
-/// imported system profile is read; the rest of 0.9 ships with it on elsewhere, and a later version turns it on here.
-pub(crate) const MACOS: bool = false;
-
+/// Whether shots can be made on this kind of computer: Windows and Linux on x86-64, and a Mac with Apple
+/// silicon. On a Mac the script runs between a `sandbox-exec` profile built on the system's own; where that
+/// cannot be put up (an untried macOS, or Blender won't start under it), `ready` and the walls refuse in plain words.
 pub(crate) fn available() -> bool {
-    !cfg!(target_os = "macos") || MACOS
+    BAKU.is_some()
 }
 
 /// Have Blender in place: as it is, or fetched when `download` says the person agreed. Gives the program to speak to.
 pub(crate) fn ready(download: &Agreed, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
-    if !available() {
-        return Err(Error::new(Code::Unsupported, "shot_make is not available on macOS yet; it works on Windows and Linux. A shot made on another computer plays here: import its video with media_import"));
-    }
     static HERE: Option<Runtime> = BAKU;
     let runtime = HERE.as_ref().ok_or_else(|| Error::new(Code::Unsupported, BLENDER.nowhere))?;
     let dir = models::have_with(&BLENDER, runtime, download, progress, cancelled)?;

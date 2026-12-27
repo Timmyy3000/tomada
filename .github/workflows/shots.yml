@@ -18,8 +18,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # ci/shots-linux and so on: that system alone, for a quick answer.
-        os: ${{ fromJSON(endsWith(github.ref, '-linux') && '["ubuntu-24.04"]' || endsWith(github.ref, '-windows') && '["windows-latest"]' || endsWith(github.ref, '-mac') && '["macos-15"]' || '["ubuntu-24.04", "windows-latest", "macos-15"]') }}
+        # ci/shots-linux and so on: that system alone, for a quick answer. The walls build on a system profile Apple
+        # changes between releases, so the Mac runs cover the current release and the newest. GitHub no longer gives
+        # this repo a macOS 14 runner (the job is cancelled with none assigned), so the walls go untried on it.
+        os: ${{ fromJSON(endsWith(github.ref, '-linux') && '["ubuntu-24.04"]' || endsWith(github.ref, '-windows') && '["windows-latest"]' || endsWith(github.ref, '-mac') && '["macos-15", "macos-26"]' || '["ubuntu-24.04", "windows-latest", "macos-15", "macos-26"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     env:
@@ -58,3 +60,13 @@ jobs:
         run: |
           export TOMADA_HOME="$RUNNER_TEMP/tomada"
           cargo test --locked --test shot_make -- --include-ignored --test-threads 1 --nocapture
+      # When a Mac run fails, what the walls denied Blender (`ba`) is in the system log, not in the shot's own.
+      # The service or path named here is what Blender needs on that macOS and the profile must leave reachable.
+      - if: ${{ failure() && runner.os == 'macOS' }}
+        name: What the walls denied Blender
+        continue-on-error: true
+        run: |
+          echo "===== sandbox denials against ba (last 12 min) ====="
+          log show --last 12m --info --style syslog --predicate 'eventMessage CONTAINS "Sandbox: ba"' 2>/dev/null | head -200 || true
+          echo "===== broad sweep (deny lines mentioning ba) ====="
+          log show --last 12m --info --style syslog 2>/dev/null | grep -iE 'ba\([0-9]+\) deny|Sandbox: ba' | head -200 || echo "(none captured)"

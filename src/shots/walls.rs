@@ -384,6 +384,37 @@ mod system {
     }
 }
 
+/// Mach services the imported `bsd.sb`/`system.sb` grant that drawing a scene has no need of, denied back by
+/// global name so that what the walls leave reachable is as small as Blender will still start with. `trustd` and
+/// `trustd.agent` can fetch a URL named in a certificate, which would be a way out past the closed network, so they
+/// go first; the rest are telemetry, activity scheduling, and directory and preference lookups. Each name that a
+/// machine grants is proven denied by `a_mach_service_off_the_list_is_refused`. Left reachable, because Blender
+/// needs them to start on macOS 26 (it draws without them on 15, but on 26 its daemon aborts): the opendirectoryd
+/// `libinfo` and `membership` lookups — resolving the user and its groups, identity only, no network or file reach.
+/// `trustd`, `runningboard`, `cfprefsd` and the rest stay denied; Blender starts without them, shown on 15 and 26.
+#[cfg(target_os = "macos")]
+const DENIED: &[&str] = &[
+    // A way out: a certificate can name a URL to fetch.
+    "com.apple.trustd",
+    "com.apple.trustd.agent",
+    // Scheduling and lifecycle a lone, short-lived program does not need.
+    "com.apple.runningboard",
+    "com.apple.xpc.activity.unmanaged",
+    // Directory and preference lookups Blender starts without. Its own user/group resolution (opendirectoryd
+    // libinfo and membership) is NOT here: macOS 26's Blender daemon needs those to start. cfprefsd is the
+    // preference store (a local-name entry is denied beside these).
+    "com.apple.system.DirectoryService.libinfo_v1",
+    "com.apple.cfprefsd.daemon",
+    "com.apple.cfprefsd.agent",
+    // Telemetry and diagnostics, already pared in the first pass.
+    "com.apple.analyticsd",
+    "com.apple.analyticsd.messagetracer",
+    "com.apple.diagnosticd",
+    "com.apple.osanalytics.osanalyticshelper",
+    "com.apple.appsleep",
+    "com.apple.dt.automationmode.reader",
+];
+
 #[cfg(target_os = "macos")]
 mod system {
     use std::fs::File;
@@ -418,7 +449,11 @@ mod system {
         let (tool, own) = (beneath(order.tool)?, beneath(order.own)?);
         // What of a file's data is not named here is refused. That a file is there, and how large, can be asked.
         // One program and no more, as on the other systems: it starts and forks nothing. Children would evade the
-        // memory watch and outlive a cancel, so they are refused, not only contained.
+        // memory watch and outlive a cancel, so they are refused, not only contained. The imported profiles grant a
+        // broad set of mach services; the catch-all XPC prefix, cfprefsd's local name, and every global name in
+        // `DENIED` are taken back, so only what Blender needs to start is left reachable. Rules read last to first,
+        // so these denials come after the import and so override it.
+        let denied: String = DENIED.iter().map(|s| format!("(global-name \"{s}\")")).collect();
         let rules = format!(
             "(version 1)(deny default)(import \"/System/Library/Sandbox/Profiles/bsd.sb\")\
              (allow sysctl-read)(deny sysctl-read (sysctl-name-prefix \"kern.proc\"))(allow file-read-metadata)(allow signal (target self))\
@@ -426,7 +461,10 @@ mod system {
              (allow file-map-executable file-read* (subpath \"/usr/lib\") (subpath \"/System/Library\") (subpath \"/System/Cryptexes\") (subpath \"/System/Volumes/Preboot/Cryptexes\") (subpath \"/Library/Fonts\"))\
              (allow file-read* file-write* {own})\
              (deny network*)(allow network-bind network-inbound {own})(allow system-socket)\
-             (deny process-fork)"
+             (deny process-fork)\
+             (deny mach-lookup (xpc-service-name-prefix \"\"))\
+             (deny mach-lookup (local-name \"com.apple.cfprefsd.agent\"))\
+             (deny mach-lookup {denied})"
         );
         let log = File::create(order.log).map_err(|e| Error::new(Code::Io, format!("{}: {e}", order.log.display())))?;
         let same = log.try_clone().map_err(|e| Error::new(Code::Io, e.to_string()))?;
@@ -921,6 +959,50 @@ print('END')
         assert!(!place.0.join("outside").exists());
         let said = place.run(&tool.join("curl.exe"), &tool, &["-sS", "-m", "5", &format!("http://127.0.0.1:{port}/")]);
         assert!(said.contains("curl:") && listener.accept().is_err(), "{said}");
+    }
+
+    /// Every service the walls take off the list is refused inside them, and — the control — reachable outside them.
+    /// Without that control the test would pass for a service that never existed on the machine. A tiny program of
+    /// its own, linked against libSystem alone, so it reads nothing but `/usr/lib`: Python's files would be unreadable
+    /// in here. Where there is no compiler it cannot run; on CI, where the walls are the whole point, that is a failure.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mach_service_off_the_list_is_refused() {
+        let place = Place::new("mach");
+        let src = place.0.join("tool").join("probe.c");
+        // dlsym for the lookup so no private header is needed; bootstrap_port is a plain extern in libSystem. The
+        // service to ask for is the one argument, so the one program serves every name on the list.
+        std::fs::write(&src, "#include <stdio.h>\n#include <dlfcn.h>\n#include <mach/mach.h>\nextern mach_port_t bootstrap_port;\ntypedef int (*look_t)(mach_port_t, const char*, mach_port_t*);\nint main(int c, char** v){look_t look=(look_t)dlsym(RTLD_DEFAULT,\"bootstrap_look_up\");mach_port_t p=0;int d=look?look(bootstrap_port,v[1],&p):-999;printf(\"%d\\n\",d);return 0;}\n").unwrap();
+        let bin = place.0.join("tool").join("probe");
+        let built = std::process::Command::new("cc").arg(&src).arg("-o").arg(&bin).status();
+        if !built.map(|s| s.success()).unwrap_or(false) {
+            // A missing compiler must not quietly pass on CI, where this run exists to prove the walls.
+            assert!(std::env::var_os("CI").is_none(), "no cc to build the mach probe, and this is CI");
+            return println!("no cc here");
+        }
+        // What libSystem returns for the lookup when the sandbox stands between it and the service.
+        const NOT_PERMITTED: &str = "1100";
+        let code = |name: &str, walled: bool| -> String {
+            let said = if walled {
+                place.run(&bin, bin.parent().unwrap(), &[name])
+            } else {
+                let out = std::process::Command::new(&bin).arg(name).output().unwrap();
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            };
+            said.split_whitespace().next().unwrap_or("").to_string()
+        };
+        let mut proven = 0;
+        for &name in DENIED {
+            // The control: a service the machine does not grant at all answers the same walled or not, so it proves
+            // nothing and is skipped. Only a name reachable without the walls is held to being refused inside them.
+            if code(name, false) != "0" {
+                println!("{name}: not reachable unwalled on this machine, skipped");
+                continue;
+            }
+            assert_eq!(code(name, true), NOT_PERMITTED, "{name} was not refused inside the walls");
+            proven += 1;
+        }
+        assert!(proven > 0, "no denied service was reachable unwalled, so nothing was proven");
     }
 
     #[test]

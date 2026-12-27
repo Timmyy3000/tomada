@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Your agent can make 3D shots on a Mac with Apple silicon too, the same as on Windows and Linux. Blender runs shut in, unable to open your files or reach the internet; on a Mac the walls were tried on macOS 15 and 26.
+
 ## 0.9.3 (27 December 2026)
 
 Let a title leave on a word, and it stays on that word when you cut. See a long film as a quick draft first, and hear how long an export takes before it begins. And one slow frame no longer ruins a long export.
