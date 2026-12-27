@@ -306,11 +306,18 @@ impl Pic {
     /// Half as wide and high, each pixel the mean of four.
     pub fn half(&self) -> Pic {
         let (width, height) = ((self.width / 2).max(1), (self.height / 2).max(1));
-        let at = |x: u32, y: u32, c: usize| self.data[(y.min(self.height - 1) as usize * self.width as usize + x.min(self.width - 1) as usize) * 4 + c] as u32;
-        let mut data = Vec::with_capacity(width as usize * height as usize * 4);
-        for y in 0..height {
-            for x in 0..width {
-                data.extend([0, 1, 2, 3].map(|c| ((at(2 * x, 2 * y, c) + at(2 * x + 1, 2 * y, c) + at(2 * x, 2 * y + 1, c) + at(2 * x + 1, 2 * y + 1, c) + 2) / 4) as u8));
+        let long = self.width as usize * 4;
+        let row = |y: u32| &self.data[y.min(self.height - 1) as usize * long..][..long];
+        let mut data = vec![0; width as usize * height as usize * 4];
+        // For each frame of a video on a surface: whole rows, so that the compiler makes many pixels at once.
+        for (y, out) in data.chunks_exact_mut(width as usize * 4).enumerate() {
+            let (above, below) = (row(2 * y as u32), row(2 * y as u32 + 1));
+            if self.width == 1 {
+                (0..4).for_each(|c| out[c] = ((above[c] as u16 + below[c] as u16 + 1) / 2) as u8);
+                continue;
+            }
+            for ((out, a), b) in out.chunks_exact_mut(4).zip(above.chunks_exact(8)).zip(below.chunks_exact(8)) {
+                (0..4).for_each(|c| out[c] = ((a[c] as u16 + a[c + 4] as u16 + b[c] as u16 + b[c + 4] as u16 + 2) / 4) as u8);
             }
         }
         Pic { width, height, data }
