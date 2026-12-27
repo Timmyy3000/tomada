@@ -6268,7 +6268,7 @@ impl Workspace {
             lossless: format == Format::Mkv,
             width,
             height,
-            draft: scale.map(|_| format!("a draft of {width}x{height}: the film is {}x{}, and any 3D scenes in it are drawn finer. For the finished film leave out scale", state.canvas.width, state.canvas.height)),
+            draft: scale.map(|_| format!("a draft of {width}x{height}. The finished film is {}x{} and also draws 3D scenes finer; for that leave out scale", state.canvas.width, state.canvas.height)),
             frame_rate: tl.frame_rate,
             first_frame,
             end_frame,
