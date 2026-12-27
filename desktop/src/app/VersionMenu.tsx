@@ -19,7 +19,7 @@ export function lastChange(at: number, now = Date.now()): string {
   const day = relativeDay(at, now);
   return day === "Today" || day === "Yesterday" ? `${day}, ${new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}` : day;
 }
-const said = (v: FilmVersion) => (v.at === undefined ? "" : `${lastChange(v.at)} · ${whoName(v)}`);
+const said = (v: FilmVersion) => (v.at === undefined ? "" : `${v.fresh ? "Made " : ""}${v.fresh ? lastChange(v.at).replace(/^[A-Z]/, (c) => c.toLowerCase()) : lastChange(v.at)} · ${whoName(v)}`);
 
 /** Typing a version's name, in the menu's own place. */
 function Naming({ label, start, done, busy, onDone, onCancel }: { label: string; start: string; done: string; busy: string | null; onDone: (title: string) => Promise<string | null>; onCancel: () => void }) {

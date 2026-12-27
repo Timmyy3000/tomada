@@ -21,6 +21,8 @@ export interface FilmVersion {
   at?: number;
   author?: string;
   label?: string;
+  /** Nothing was done in it yet: when and whose are of its making. */
+  fresh?: true;
 }
 
 /** Something that happened to a version, and who did it. `own`: this app, by the person's hand. */

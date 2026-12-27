@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep several versions of a film side by side: the menu beside the project's name shows which one is open, makes a new one, switches and renames. Ask in the chat for "a new version" and it opens. Undo and History are each version's own, and **Use as the main version** takes one over without losing the other.
 - Your agent can make 3D shots on a Mac with Apple silicon too, the same as on Windows and Linux. Blender runs shut in, unable to open your files or reach the internet; on a Mac the walls were tried on macOS 15 and 26.
 - The desktop app now decides whether a project folder is allowed by where the folder really is, so a link inside your workspace can't lead the engine or the agent to a folder outside it. Thanks to @Chukwuebuka-2003 (#2).
 - Your agent can look at another version of your film the way it looks at the film itself: see frames, measure the sound, read the timeline and export it.

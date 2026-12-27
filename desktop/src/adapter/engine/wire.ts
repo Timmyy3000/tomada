@@ -290,8 +290,9 @@ export interface EngineBranch {
   origin?: number;
   /** What a person calls it. Absent: nobody has given it one. */
   title?: string | null;
-  /** Its newest step. */
+  /** Its newest step, and when it was made and by whom. */
   changed?: { at?: string; author?: string; label?: string };
+  created?: { at?: string; author?: string };
 }
 
 export interface EngineCommit {
@@ -444,8 +445,10 @@ export interface BranchNotice {
   title?: string | null;
   tip: number;
   origin?: number;
-  /** The committing MCP client's name, when recorded. */
+  /** Who made its newest step: nobody's yet where the branch was only made. */
   author?: string;
+  changed?: EngineBranch["changed"];
+  created?: EngineBranch["created"];
   own: boolean;
 }
 

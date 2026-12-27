@@ -173,8 +173,11 @@ interface Open {
 const onBranch = (id: Id): { branch?: string } => (versionOf(id) === MAIN ? {} : { branch: versionOf(id) });
 
 const versionFrom = (b: EngineBranch): FilmVersion => {
-  const at = Date.parse(b.changed?.at ?? "");
-  return { name: b.name, title: titleOf(b.name, b.title), tip: b.tip, origin: b.origin ?? 0, ...(Number.isNaN(at) ? {} : { at }), ...(b.changed?.author ? { author: b.changed.author } : {}), ...(b.changed?.label ? { label: b.changed.label } : {}) };
+  // Nothing done in it yet: what there is to say is when it was made. Its newest step is another version's.
+  const fresh = b.name !== MAIN && b.tip === b.origin;
+  const last: EngineBranch["changed"] = fresh ? b.created : b.changed;
+  const at = Date.parse(last?.at ?? "");
+  return { name: b.name, title: titleOf(b.name, b.title), tip: b.tip, origin: b.origin ?? 0, ...(fresh ? { fresh } : {}), ...(Number.isNaN(at) ? {} : { at }), ...(last?.author ? { author: last.author } : {}), ...(last?.label ? { label: last.label } : {}) };
 };
 
 /** A first media_peaks decodes the whole file (later calls are cached): as long as the UI gave its own decode. */
@@ -237,11 +240,13 @@ interface EngineStep {
   author?: string;
   at?: string;
   changes?: NonNullable<HistoryRow["changes"]>;
+  /** The branch whose state it took over (branch_to_main). */
+  branch?: string;
 }
 function historyRow(s: EngineStep): HistoryRow {
   const of = s.undoes ?? s.redoes ?? s.restores;
   const at = s.at === undefined ? NaN : Date.parse(s.at);
-  return { id: s.revision, kind: s.kind, ...(s.parent === undefined ? {} : { parent: s.parent }), ...(of === undefined ? {} : { of }), ...(s.label ? { label: s.label } : {}), ...(s.author ? { author: s.author } : {}), ...(Number.isNaN(at) ? {} : { at }), ...(s.changes ? { changes: s.changes } : {}) };
+  return { id: s.revision, kind: s.kind, ...(s.parent === undefined ? {} : { parent: s.parent }), ...(of === undefined ? {} : { of }), ...(s.branch ? { like: s.branch } : {}), ...(s.label ? { label: s.label } : {}), ...(s.author ? { author: s.author } : {}), ...(Number.isNaN(at) ? {} : { at }), ...(s.changes ? { changes: s.changes } : {}) };
 }
 
 /** The edits `steps` made, once more, in the order given. */
@@ -1124,7 +1129,8 @@ export class EngineClient implements TomadaClient {
     const p = await this.require(projectId);
     const mcp = (await this.sideEngine("peaks", "waveform engine")?.catch(() => undefined)) ?? this.mcp;
     const page = await mcp.callTool<{ steps?: EngineStep[]; next?: number }>("history_list", { project: p.rel, ...onBranch(p.id), limit: HISTORY_PAGE, ...(before === undefined ? {} : { before }) });
-    return { rows: (page.steps ?? []).map(historyRow), ...(page.next === undefined ? {} : { next: page.next }) };
+    const title = (name: string) => titleOf(name, this.branches.get(p.rel)?.find((b) => b.name === name)?.title);
+    return { rows: (page.steps ?? []).map(historyRow).map((r) => (r.like === undefined ? r : { ...r, like: title(r.like) })), ...(page.next === undefined ? {} : { next: page.next }) };
   }
 
   /**
@@ -1697,10 +1703,12 @@ export class EngineClient implements TomadaClient {
       tip: n.tip,
       ...(n.origin === undefined ? {} : { origin: n.origin }),
       ...(title === undefined ? {} : { title }),
-      ...(moved && was ? { changed: { at: new Date(this.now()).toISOString(), ...(n.author ? { author: n.author } : {}) } } : {}),
+      ...(n.created ? { created: n.created } : {}),
+      ...(n.changed ? { changed: n.changed } : moved && was ? { changed: { at: new Date(this.now()).toISOString(), ...(n.author ? { author: n.author } : {}) } } : {}),
     };
     this.branches.set(rel, was ? known.map((b) => (b === was ? now : b)) : [...known, now]);
-    const news: VersionNews = { version: versionFrom(now), what: !was ? "made" : moved ? "changed" : "renamed", own: n.own, ...(n.author ? { author: n.author } : {}) };
+    const author = was ? n.author : (n.created?.author ?? n.author);
+    const news: VersionNews = { version: versionFrom(now), what: !was ? "made" : moved ? "changed" : "renamed", own: n.own || author === PERSON, ...(author ? { author } : {}) };
     for (const hear of this.versionEars) hear(rel, news);
   }
 
@@ -1728,7 +1736,7 @@ export class EngineClient implements TomadaClient {
 
   async renameVersion(projectId: Id, title: string): Promise<void> {
     const [file, name] = [fileOf(projectId), versionOf(projectId)];
-    await this.mcp.callTool("branch_rename", { project: file, name, title });
+    await this.mcp.callTool("branch_title", { project: file, name, title });
     const was = this.branches.get(file)?.find((b) => b.name === name);
     if (was) this.heardOf(file, { ...was, title });
   }
@@ -1745,7 +1753,7 @@ export class EngineClient implements TomadaClient {
   useVersion(projectId: Id, name: string): Promise<EditResult | null> {
     return this.inOrder(async () => {
       const p = await this.require(projectId);
-      const r = await this.mcp.callTool<Pick<EngineUndo, "revision" | "state_hash"> & { restored_revision: number }>("branch_use", { project: p.rel, name, expected_revision: p.head });
+      const r = await this.mcp.callTool<Pick<EngineUndo, "revision" | "state_hash"> & { restored_revision: number }>("branch_to_main", { project: p.rel, name, expected_revision: p.head });
       if (r.revision === p.head) return null;
       this.note(projectId, { revision: r.revision, parent: p.head, kind: "edit", label: null, restores: r.restored_revision, state_hash: r.state_hash });
       const fps = p.seq.fps;

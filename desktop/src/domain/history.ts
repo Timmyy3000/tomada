@@ -13,6 +13,8 @@ export interface HistoryRow {
   kind: "create" | "edit" | "undo" | "redo" | (string & {});
   /** An undo's edit, a redo's undo, or the step an edit made everything as it was at. */
   of?: number;
+  /** What the version of the film is called that this step made it like. */
+  like?: string;
   label?: string;
   author?: string;
   /** When, in ms. Older projects don't say. */
@@ -99,6 +101,7 @@ function didWhat(changes: HistoryRow["changes"]): string {
 /** What a row says of itself. `named` is what the step it went back to is called, when that is known. */
 export function rowName(row: HistoryRow, named?: string): string {
   if (row.kind === "create") return "Project created";
+  if (row.like !== undefined) return `Made like “${row.like}”`;
   if (row.of !== undefined) return row.of === 0 ? "Went back to the start" : named ? `Went back to “${named}”` : "Went back to an earlier step";
   if (!row.label) return didWhat(row.changes);
   return whoOf(row.author) === "you" ? done(row.label) : row.label;
@@ -148,7 +151,7 @@ export function linesOf(rows: readonly HistoryRow[], requests: ReadonlyMap<numbe
   }
   for (const line of lines) {
     const to = line.rows[0]!.of;
-    if (to === undefined) continue;
+    if (to === undefined || line.rows[0]!.like !== undefined) continue;
     const there = lines.find((l) => l.rows.some((r) => r.id === to));
     line.name = rowName(line.rows[0]!, there && (there.rows[0]!.id === to ? there.name : rowName(there.rows.find((r) => r.id === to)!)));
   }
