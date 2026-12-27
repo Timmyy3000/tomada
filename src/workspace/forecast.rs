@@ -124,8 +124,18 @@ fn total(kinds: &[Kind], tried: &[Tried], cost: fn(&Kind) -> Work, looks: f64, b
 fn reckoned(ready: &[f64], looks: &[f64], anew: &[usize], two: f64) -> Option<(f64, Option<f64>)> {
     let last = anew[ready.len().min(anew.len() - 1)];
     let own = &looks[looks.len().saturating_sub(last)..];
-    // Those of scenes that rest are not what the moving ones take.
-    let look = if own.is_empty() { looks.iter().copied().reduce(f64::min) } else { Some(own.iter().sum::<f64>() / own.len() as f64) };
+    // A computer has slow moments: of the frames that drew a scene anew the middle one counts, of two the quicker.
+    // The first drew those that rest as well, which are not what the moving ones take: then it is left out.
+    let (mut rest, mut each) = (looks, Vec::new());
+    for (i, n) in anew.iter().enumerate().take(ready.len() + 1).rev().filter(|(_, n)| **n > 0) {
+        if i > 0 || rest.len() == *n && *n == last {
+            let (before, these) = rest.split_at(rest.len().saturating_sub(*n));
+            each.push(these.iter().sum::<f64>() / these.len().max(1) as f64);
+            rest = before;
+        }
+    }
+    each.sort_by(f64::total_cmp);
+    let look = each.get(each.len().saturating_sub(1) / 2).copied().or_else(|| looks.iter().copied().reduce(f64::min));
     let base = match ready {
         [] => return None,
         // The next was drawn before the first was handed over.
@@ -145,10 +155,17 @@ fn spoken(seconds: f64) -> String {
     }
 }
 
-/// Said of an export that took clearly longer than it was given: an estimate let it begin.
-pub(super) fn overrun(seconds: f64, minutes: u32) -> Option<String> {
+/// `1 minute`, `2 minutes`.
+fn many(minutes: u32) -> String {
+    format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
+}
+
+/// Said of an export that took clearly longer than it was given. `too_low`: an estimate said that
+/// it would not.
+pub(super) fn overrun(seconds: f64, minutes: u32, too_low: bool) -> Option<String> {
     let given = minutes as f64 * 60.0;
-    (seconds > given * 1.2).then(|| format!("this export took {}, longer than the {minutes} minutes it was given: that is checked against an estimate before it begins, and it was too low", spoken(seconds)))
+    let why = if too_low { ": the estimate before it was too low" } else { "" };
+    (seconds > given * 1.2).then(|| format!("this export took {}, longer than the {} it was given{why}", spoken(seconds), many(minutes)))
 }
 
 /// Minutes to ask for: with room, so that the next estimate, a little different, is not refused.
@@ -164,10 +181,10 @@ fn verdict(f: &Forecast, minutes: u32) -> Option<(bool, String)> {
     }
     let about = spoken(f.seconds);
     if f.least <= given * LENIENT {
-        return Some((false, format!("this export was expected to take about {about}, more than the {minutes} minutes it was given")));
+        return Some((false, format!("this export was expected to take about {about}, more than the {} it was given", many(minutes))));
     }
     let here = if f.software { ", which draws without a graphics card" } else { "" };
-    let mut said = format!("this export would take about {about} on this computer{here}, going by a few of its frames, and it was given {minutes} minutes. Nothing was drawn. Tell the person how long it takes, and when they want that call again with minutes: {}", room(f.seconds));
+    let mut said = format!("this export would take about {about} on this computer{here}, going by a few of its frames, and it was given {}. Nothing was drawn. Tell the person how long it takes, and when they want that call again with minutes: {}", many(minutes), room(f.seconds));
     if let Some(draft) = f.draft.filter(|d| *d < f.seconds * 0.7) {
         said += &format!(". Or offer a smaller draft: with scale: {DRAFT} it takes about {}", spoken(draft));
         if draft > given {
@@ -180,14 +197,15 @@ fn verdict(f: &Forecast, minutes: u32) -> Option<(bool, String)> {
 impl Workspace {
     /// Refuses an export that clearly takes longer than `minutes`. What it gives is said with the finished one.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn agreed(&mut self, minutes: u32, conn: &Connection, state: &State, library: &Library, range: (i64, i64), clean: bool, scale: Option<f64>) -> Result<Option<String>> {
+    pub(super) fn agreed(&mut self, minutes: u32, conn: &Connection, state: &State, library: &Library, range: (i64, i64), clean: bool, scale: Option<f64>) -> Result<(bool, Option<String>)> {
         // What is drawn to find out is not progress of the export.
         self.job.stage(0.0, 0.0);
         let found = self.forecast(conn, state, library, range, clean, scale, minutes as f64 * 60.0 * LENIENT);
         self.job.check()?;
+        let estimated = found.is_some();
         match found.and_then(|f| verdict(&f, minutes)) {
             Some((true, said)) => Err(Error::new(Code::InvalidRequest, said)),
-            said => Ok(said.map(|(_, said)| said)),
+            said => Ok((estimated, said.map(|(_, said)| said))),
         }
     }
 
@@ -316,6 +334,12 @@ mod tests {
         };
         // A table that rests, at 4 s a look, and a logo that turns, at 0.4: only the logo is drawn for each frame.
         near(reckoned(&[13.0, 14.8, 16.0], &[4.0, 0.4, 0.4, 0.4], &[2, 1, 1], 2.0), 1.0, Some(0.4));
+        // As measured on a server: three frames alike, and the last at a slow moment. Neither the scene nor the rest
+        // of the frame is taken for as slow.
+        let got = reckoned(&[4.0, 14.145, 14.3], &[2.5, 2.52, 9.983], &[1, 1, 1], 1.0).unwrap();
+        assert!((got.0 - 0.162).abs() < 1e-9 && got.1 == Some(2.52), "{got:?}");
+        // The first drew a scene that rests as well: of the other two the quicker counts.
+        assert_eq!(reckoned(&[4.0, 14.145, 14.3], &[7.0, 2.5, 9.983, 2.52], &[2, 1, 1], 1.0).unwrap().1, Some(2.52));
         // All of it rests: the frames take what is over it, and a look the least that was seen.
         near(reckoned(&[13.0, 14.0, 15.0], &[4.0, 3.0], &[2, 0, 0], 2.0), 1.0, Some(3.0));
         // No scene at all, after a slow beginning.
@@ -354,7 +378,11 @@ mod tests {
         // What a draft saves nothing on, and a draft itself, are offered none.
         assert!(!verdict(&f(60.0, 55.0, true), 10).unwrap().1.contains("scale"));
         assert!(!verdict(&Forecast { draft: None, ..f(60.0, 0.0, true) }, 10).unwrap().1.contains("scale"));
-        assert!(overrun(700.0, 10).is_none() && overrun(1920.0, 15).unwrap().contains("took 32 min, longer than the 15 minutes"));
+        assert!(overrun(700.0, 10, true).is_none());
+        assert_eq!(overrun(1920.0, 15, true).unwrap(), "this export took 32 min, longer than the 15 minutes it was given: the estimate before it was too low");
+        // Of one that was too short for an estimate none is spoken of.
+        assert_eq!(overrun(90.0, 1, false).unwrap(), "this export took 2 min, longer than the 1 minute it was given");
+        assert!(verdict(&f(20.0, 1.0, true), 1).unwrap().1.contains("it was given 1 minute. Nothing"));
         // Asked again with what it says, it is not refused, also when the next estimate is a third higher.
         for minutes in [16.0, 61.0, 160.0, 900.0] {
             assert!(verdict(&f(minutes * 1.33, 1.0, true), room(minutes * 60.0) as u32).is_none_or(|(refused, _)| !refused));
