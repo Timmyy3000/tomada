@@ -125,9 +125,14 @@ mod system {
     use super::*;
 
     impl Running {
-        /// The limit set before it began counts.
+        /// What the program really holds, pages that are shared included. RLIMIT_DATA (set before it began) limits
+        /// only the heap, not shared memory or what is mapped in; this catches those, as the watch on a Mac does.
         pub fn holds(&self) -> Option<u64> {
-            None
+            let statm = std::fs::read_to_string(format!("/proc/{}/statm", self.0.id())).ok()?;
+            let resident: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+            // SAFETY: a plain query of the system.
+            let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+            (page > 0).then(|| resident * page as u64)
         }
     }
 

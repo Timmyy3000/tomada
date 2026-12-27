@@ -130,6 +130,13 @@ function Readout({ project, fps, drag, pickDrag, trimClip, trimAsset, reorder, s
       </PointerReadout>
     );
   }
+  if (drag?.kind === "moments" && !drag.let) {
+    return (
+      <PointerReadout x={drag.x} y={drag.y} detail={`${drag.ids.join(", ")} at ${clock(drag.at, fps)}`}>
+        {byHow(drag.by, fps)}
+      </PointerReadout>
+    );
+  }
   if (drag?.kind === "move" && drag.plan) {
     const { plan } = drag;
     const dragged = project.sequence.clips.find((c) => c.id === drag.draggedId);

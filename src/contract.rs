@@ -643,6 +643,10 @@ pub struct Clip {
     /// moved as one. See [`Op::GroupRange`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// Audio clips: the sound that is made for it, which `media` then stands for
+    /// instead of a file. See [`Op::SetSound`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<Made>,
 }
 
 /// A clip goes from the speed before it to another. In between the speed
@@ -660,6 +664,7 @@ pub struct Ramp {
 }
 
 pub use crate::mask::Mask;
+pub use crate::sounds::Made;
 
 /// A property of a clip, or of a text or vector layer, that keys can set.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -2251,6 +2256,43 @@ pub enum Op {
     RestoreClip {
         clip: Clip,
     },
+    /// Puts a sound on an audio track that is made from a recipe, or changes one:
+    /// one of Tomada's own (`impact`, `whoosh`, `rise`, `heartbeat`)
+    /// or a sound file of the project, by name for the version stored last or by
+    /// `hash`. It is an audio clip like any other.
+    ///
+    /// With a new `id`, or none, it needs `sound` and `start`; `params` left out
+    /// have their defaults, and `duration` is how long the sound is. With the id of
+    /// a clip that this made, only what is given changes, and its level, fades,
+    /// keys and effects stay. One that played its sound to the end does so after,
+    /// as far as there is room on its track.
+    ///
+    /// `start` can hang on a moment, as a layer's can, and `point` names the place
+    /// of the sound that comes at `start` instead of its beginning, such as the
+    /// `peak` of a rise. The stored form has the whole clip in `made`.
+    SetSound {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sound: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hash: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_on: Option<Tie>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        point: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        params: Option<EffectParams>,
+        /// Set by the engine; leave it out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        made: Option<Box<Clip>>,
+    },
     /// Moves a clip in time, to another track of its own kind, or both at
     /// once. The clip stays the same clip: its id, source in-point,
     /// duration, level changes and fades do not change. Give `start` or
@@ -2712,6 +2754,30 @@ pub enum Op {
         parts: std::collections::BTreeMap<String, Option<crate::figure::PartSet>>,
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         poses: std::collections::BTreeMap<String, Option<std::collections::BTreeMap<String, crate::figure::Held>>>,
+    },
+    /// A formula as a graph that draws itself: layers in `group`, which are made anew when it
+    /// is asked for again, with what is left out as it was. Never stored: it comes to those
+    /// layers. See [`crate::plot::Asked`] for the fields.
+    SetPlot {
+        group: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<[crate::plot::Amount; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<[crate::plot::Amount; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<crate::plot::Frame>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draw: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ink: Option<String>,
     },
     /// Gives a text or vector layer a motion, replaces the one it has, or
     /// with `null` removes it. The whole motion is replaced: read it from
@@ -3448,6 +3514,9 @@ pub struct AssetInfo {
     pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    /// Of a model, when it is imported: the names of its materials, for `materials` of a part in `set_scene`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -4143,6 +4212,22 @@ pub struct PathInspection {
     pub length: Option<f64>,
 }
 
+/// What the files of one part of a 3D scene say.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PartInspection {
+    pub id: String,
+    /// The materials of its model by name, as the file has them. `color` is multiplied with the model's
+    /// own picture where it has one, and `glow` is left out where nothing glows.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub materials: std::collections::BTreeMap<String, crate::solid::Material>,
+    /// The second at which its video's file is over, counted as `from` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_end: Option<Time>,
+    /// When its video stands still for good, in seconds after the layer appears. Absent when it loops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_stops: Option<Time>,
+}
+
 /// One cluster of a text layer at one frame.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ClusterMotion {
@@ -4263,6 +4348,9 @@ pub struct Inspection {
     /// The paths of a vector layer, in paint order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<PathInspection>,
+    /// Of a 3D scene, what its files say of the parts that show a model or a video.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<PartInspection>,
     pub adapter: Adapter,
     /// Present when a `frame` was asked for and the layer has a motion.
     /// Everything measured above is then the layer at that frame; `shaping`

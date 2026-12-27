@@ -1,10 +1,11 @@
 import type { EditOp } from "../../domain/edits";
-import type { CaptionStyle, CaptionTrack, Clip, Cue, FrameSettings, Id, KeyTarget, KeyTrack, KeyValue, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
+import { UNKNOWN_LENGTH } from "../../domain/clips";
+import type { Made, CaptionStyle, CaptionTrack, Clip, Cue, FrameSettings, Id, KeyTarget, KeyTrack, KeyValue, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
 import type { ClipLevels } from "../../domain/mix";
 import { captionWords, DEFAULT_CAPTION_STYLE, guessedStarts } from "../../domain/captions";
 import { VARIES } from "../../domain/speed";
 import { effectProblem } from "../../domain/effects";
-import { flagged, groupName, within, withGroups, type Layer, type LayerGroup } from "../../domain/layers";
+import { flagged, groupName, within, withGroups, type Layer, type LayerGroup, type ScenePart } from "../../domain/layers";
 import { momentsOn, type Hangs, type Moment } from "../../domain/moments";
 import { animationOf, laneKey, lanesOf, movesOf, type RawFigure, type RawLane, type RawMotion } from "./layerMotion";
 import { changesIn, groupChange } from "../../domain/layerEdits";
@@ -114,21 +115,44 @@ function tiedKeys(lanes: readonly { keys?: readonly { at: Time; on?: EngineTie }
   return seen.length ? { tied: seen } : {};
 }
 
+/** With the start of a sound that hangs on a moment. */
+const withStart = ({ tied = [] }: { tied?: Hangs[] }, on: EngineTie | undefined): { tied?: Hangs[] } => (on || tied.length ? { tied: [...(on ? [{ at: 0, moment: on.moment }] : []), ...tied] } : {});
+
+/** Levels come for so many seconds at a time (media_peaks): one that beats on and on has an hour of them. */
+const LEVELS_S = 30;
+export const madeUrl = (hash: string, seconds: number) => `tomada-sound:${hash}/${seconds}`;
+
+/** A sound that is made, as a file would be. Its length is not in the project: see assetOf. */
+function madeSound(c: EngineClip, s: NonNullable<EngineClip["sound"]>, fps: number): Made {
+  const fastest = Math.max(...[c.speed ?? "1", ...(c.ramps ?? []).map((r) => r.to)].map((v) => Math.abs(toNumber(parseTime(v)))));
+  const last = toNumber(parseTime(c.source_in)) + toNumber(parseTime(c.duration)) * fastest;
+  const say = (v: unknown) => (typeof v === "number" ? String(Math.round(v * 100) / 100) : typeof v === "boolean" ? (v ? "On" : "Off") : typeof v === "string" ? spoken(v) : null);
+  return {
+    asset: { id: c.media, name: spoken(s.name) || "Sound", kind: "audio", duration: UNKNOWN_LENGTH, hasAudio: true, url: madeUrl(c.media, Math.max(1, Math.ceil(last / LEVELS_S)) * LEVELS_S), status: "ready", addedAt: 0 },
+    fps,
+    ...(s.start_on ? { startsOn: s.start_on.moment } : {}),
+    params: Object.entries(s.params ?? {}).flatMap(([name, v]) => (say(v) === null ? [] : [{ name: spoken(name), value: say(v)! }])),
+  };
+}
+
 /** The state's moments as the ruler shows them. `fileOf` names what a clip plays. */
 export function momentsOf(moments: readonly EngineMoment[] | undefined, fps: Rational, fileOf: (clip: string) => string | undefined): Moment[] {
   const said = (f: EngineMoment["follows"]): string | undefined => {
-    if (typeof f !== "object" || !f || !Object.values(f)[0]) return undefined;
+    if (f == null) return undefined;
+    // Said all the same: as one that follows nothing it could be moved by hand, and would lose what it follows.
+    const unknown = "something this Tomada doesn’t know";
+    if (typeof f !== "object" || !Object.values(f)[0]) return unknown;
     const of = (clip: string, how: string) => (fileOf(clip) ? ` ${how} ${fileOf(clip)}` : "");
     if ("word" in f) return `${f.word.edge === "end" ? "the end of " : ""}the word “${f.word.text}”${of(f.word.clip, "in")}`;
     if ("source" in f) return `a place${of(f.source.clip, "in") || " in a clip"}`;
     if ("cut" in f) return `the ${f.cut.edge}${of(f.cut.clip, "of") || " of a clip"}`;
-    return undefined;
+    return unknown;
   };
   return (moments ?? [])
     .filter((m) => m.at != null)
     .map((m): Moment => {
       const follows = said(m.follows);
-      const clip = follows && Object.values(m.follows!)[0]!.clip;
+      const clip = follows && Object.values(m.follows!)[0]?.clip;
       return { id: m.id, at: frameAt(parseTime(m.at), fps), ...(follows ? { follows } : {}), ...(clip ? { clip } : {}), ...(m.lost ? { lost: true } : {}), ...(m.waits_for?.length ? { waits: true } : {}) };
     })
     .sort((a, b) => a.at - b.at);
@@ -157,6 +181,32 @@ const FILTERS = new Set(["blur", "colour_adjust", "glow", "soft_shadow", "green_
 /** "green_screen" as people say it. */
 const spoken = (name: unknown) => String(name ?? "").replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 
+/** What the engine paints a thing without a colour of its own. */
+const BARE = "#dadada";
+const hex = (c: unknown): string | undefined => (typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : undefined);
+
+/** One thing in a 3D scene. */
+function scenePart(id: string, p: RawPart | null, moves: boolean): ScenePart {
+  const model = typeof p?.model === "string" ? p.model : undefined;
+  const color = hex(p?.color) ?? (model ? undefined : BARE);
+  const video = typeof p?.video?.media === "string" ? p.video.media : undefined;
+  const painted = Object.entries(p?.materials ?? {}).flatMap(([name, m]): [string, string][] => (hex(m?.color) ? [[name, hex(m!.color)!]] : []));
+  return {
+    id,
+    name: spoken(id),
+    what: p?.word !== undefined ? `“${p.word}”` : model !== undefined ? "Model" : typeof p?.shape === "string" ? spoken(p.shape) : "Shape",
+    ...(color ? { color } : {}),
+    ...(moves ? { colorMoves: true as const } : {}),
+    ...(video || typeof p?.picture === "string" ? { covered: true as const } : {}),
+    ...(video ? { video, from: seconds((p!.video!.from as Time | undefined) ?? "0") } : {}),
+    ...(model ? { model } : {}),
+    ...(painted.length ? { painted: Object.fromEntries(painted) } : {}),
+  };
+}
+
+/** Whether a drawing is a character: it has poses, joints or shapes to change into. A line that only draws itself, as the curve of a graph, is none. */
+const jointed = ({ poses, parts }: RawFigure): boolean => Object.keys(poses ?? {}).length > 0 || Object.values(parts ?? {}).some((p) => !!p?.pivot || Object.keys(p?.shapes ?? {}).length > 0 || (p?.keyframes ?? []).some((k) => k.property !== "trim"));
+
 /** What a layer is besides text or a drawing, and what is in it. */
 function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; scene?: RawScene; figure?: RawFigure | null; effects?: { id: string; effect: string; bypass?: boolean; params?: unknown }[]; blend?: string; paths?: unknown[]; motion?: unknown }): Partial<Layer> & Pick<Layer, "kind"> {
   const kind = l.kind ?? "text";
@@ -174,22 +224,40 @@ function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; s
     // layer's id; a shape given a filter of the project's own that way is called an effect too.
     const effect = first && first.id === l.id && !FILTERS.has(first.effect) && !l.paths?.length && !l.motion;
     // Joints and poses in a drawing (docs/figures.md of the engine).
-    if (l.figure) {
+    if (l.figure && jointed(l.figure)) {
       const poses = Object.keys(l.figure.poses ?? {}).map((name) => ({ name: spoken(name), what: "Pose" }));
       return { kind: "vector", what: "Character", ...shared, ...params, ...(poses.length ? { parts: poses } : {}) };
     }
     return { kind: "vector", ...(effect ? { what: "Effect" } : {}), ...shared, ...params };
   }
   if (kind === "scene") {
-    const parts = Object.entries(l.scene?.parts ?? {}).map(([name, p]) => ({ name: spoken(name), what: p?.word !== undefined ? `“${p.word}”` : p?.model !== undefined ? "Model" : typeof p?.shape === "string" ? spoken(p.shape) : "Shape" }));
-    return { kind: "scene", what: "3D scene", ...shared, inside: JSON.stringify([l.scene, l.effects, lanes]), ...(parts.length ? { parts } : {}) };
+    const parts = Object.entries(l.scene?.parts ?? {}).map(([id, p]) => scenePart(id, p, lanes.some((k) => k.property === "scene" && k.param === `${id}.color`)));
+    const shows = mediaInLayers([l]);
+    return { kind: "scene", what: "3D scene", ...shared, inside: JSON.stringify([l.scene, l.effects, lanes]), ...(parts.length ? { parts } : {}), ...(shows.length ? { shows } : {}) };
   }
   // One this version doesn't know yet is there too, under its own name.
   const { id: _i, start: _s, duration: _d, start_on: _o, keyframes: _k, hidden: _h, locked: _l, group: _g, blend: _b, below_track: _t, ...rest } = l as Record<string, unknown>;
   return { kind: "other", what: spoken(kind), ...shared, inside: JSON.stringify([rest, lanes]) };
 }
 interface RawScene {
-  parts?: Record<string, { word?: string; model?: string; shape?: unknown } | null>;
+  /** `video` shows a file of the project's media on a part (docs/scenes.md of the engine). */
+  parts?: Record<string, RawPart | null>;
+}
+interface RawPart {
+  word?: string;
+  model?: string;
+  shape?: unknown;
+  color?: unknown;
+  picture?: unknown;
+  video?: { media?: unknown; from?: unknown } | null;
+  materials?: Record<string, { color?: unknown } | null>;
+}
+
+/** The files of the project's media that layers show: those on the parts of 3D scenes. By their hashes, each once. */
+export function mediaInLayers(layers: unknown): Id[] {
+  if (!Array.isArray(layers)) return [];
+  const all = (layers as ({ scene?: RawScene | null } | null)[]).flatMap((l) => Object.values(l?.scene?.parts ?? {}).map((p) => p?.video?.media));
+  return [...new Set(all.filter((m) => typeof m === "string"))];
 }
 
 type RawKeys = Parameters<typeof tiedKeys>[0];
@@ -302,10 +370,11 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       ...placement(c),
       ...(c.clear ? { clear: true as const } : {}),
       // A mask, or an effect file, can leave parts of the picture see-through.
-      ...(c.clear || c.mask || c.effects?.some((e) => !e.bypass && e.effect !== "blur") ? { seeThrough: true as const } : {}),
+      ...(c.stream === "video" && (c.clear || c.mask || c.effects?.some((e) => !e.bypass && e.effect !== "blur")) ? { seeThrough: true as const } : {}),
       ...(c.effects?.length ? { effects: c.effects.map(({ id, effect, radius, bypass }) => ({ id, effect, radius: radius ?? 0, ...(bypass ? { bypass: true as const } : {}) })) } : {}),
       ...(keyTracks(c, fps).length ? { keyframes: keyTracks(c, fps) } : {}),
-      ...tiedKeys(c.keyframes, (t) => keyFrame(c.start, t, fps)),
+      ...(c.sound ? { made: madeSound(c, c.sound, toNumber(fps)) } : {}),
+      ...withStart(tiedKeys(c.keyframes, (t) => keyFrame(c.start, t, fps)), c.sound?.start_on),
       ...(c.stream === "audio" ? { levels: levelsOf(c) } : {}),
     };
   });
@@ -1293,6 +1362,15 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
     case "removeLayers":
       if (layersOnly(ctx.seq, op.group) !== undefined) return [{ op: "remove_group", group: op.group! }];
       return op.ids.map((id) => ({ op: "remove_layer" as const, id }));
+
+    case "moveMoments":
+      // Looked at again: an agent may have changed it while it was in the hand, and set_moment replaces what it follows, or makes one anew.
+      for (const id of op.ids) {
+        const m = ctx.seq.moments?.find((x) => x.id === id);
+        if (!m) throw invalid(`“${id}” isn’t in the project any more.`);
+        if (m.follows) throw invalid(`“${id}” follows ${m.follows} now, so it stays there.`);
+      }
+      return op.ids.map((id) => ({ op: "set_moment" as const, id, at: at(op.at) }));
 
     case "layerState": {
       if (!ctx.keepsState) throw unsupported(LAYER_STATE);

@@ -1196,8 +1196,25 @@ impl AssetCheck for Check<'_> {
     fn media(&self, hash: &str) -> Result<Option<MediaInfo>> {
         // Without its frame index, which is long and no edit asks for.
         let info: Option<String> = self.0.query_row("SELECT info FROM media WHERE hash = ?1", [hash], |r| r.get(0)).optional().map_err(db)?;
-        info.map(|info| media_info(&info)).transpose()
+        match info {
+            Some(info) => media_info(hash, &info).map(Some),
+            None => effects::made(self.0, hash)?.map(|(sound, params)| sound.info(&params)).transpose(),
+        }
     }
+    fn sound(&self, name: &str, hash: Option<&str>, held: &crate::effects::EffectParams, given: &crate::effects::EffectParams) -> Result<crate::sounds::file::Ready> {
+        let sound = effects::sound(self.0, hash.unwrap_or(name))?;
+        if hash.is_some() && name != sound.recipe.name && name != sound.hash {
+            return Err(Error::new(Code::InvalidOp, format!("the sound {} is named {:?}, not {name:?}", sound.hash, sound.recipe.name)));
+        }
+        let params = sound.filled(held, given)?;
+        effects::put_made(self.0, &sound, &params)?;
+        sound.ready(params)
+    }
+}
+
+fn has_table(conn: &Connection, name: &str) -> Result<bool> {
+    let found: Option<i64> = conn.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", [name], |r| r.get(0)).optional().map_err(db)?;
+    Ok(found.is_some())
 }
 
 fn stale(branch: &str, expected: i64, head: i64) -> Error {
@@ -1383,7 +1400,12 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
             None => op,
         };
         // An edit of a linked clip is one of each it is linked with.
-        let steps = match links.spread(&state, op, revision, i, &Check(&tx)) {
+        let spread = match plotted(&tx, &state, op) {
+            Ok(None) => links.spread(&state, op, revision, i, &Check(&tx)),
+            Ok(Some(steps)) => Ok(steps),
+            Err(e) => Err(e),
+        };
+        let steps = match spread {
             Ok(steps) => steps,
             // Seen before anything was changed.
             Err(e) if state::unchanged(&e) => {
@@ -1394,6 +1416,8 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
             Err(e) => return Err(refused(e)),
         };
         let part = (!state.moments.is_empty() && matches!(op, Op::SetSpeed { push: true, .. } | Op::MoveGroup { .. } | Op::TrimGroup { .. })).then(|| (state.clone(), op.clone()));
+        // What set_sound makes or changes has its distance from it already, and so have the two parts of a split.
+        let ties = (!matches!(op, Op::SetSound { .. } | Op::SplitClip { .. })).then(|| crate::moments::ties(&state));
         for step in steps {
             let op = &step.op;
             let before = matches!(op, Op::TrimClip { .. } | Op::SetCaptions { .. }).then(|| state.clone());
@@ -1437,9 +1461,16 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
                 inverse.push(inv);
             }
         }
+        if let Some(op) = ties.map_or(Ok(None), |old| crate::moments::retied(&base.state, &old, &state, &stored, &heard, matches!(op, Op::TakeOut { .. }))).map_err(refused)? {
+            let (s, inv) = state::apply_new(&mut state, &op, revision, i, &Check(&tx), &mut held).map_err(refused)?;
+            stored.push(s);
+            came_of.push(i);
+            inverse.push(inv);
+        }
     }
     // Last, when everything is where the edit puts it.
-    if !stored.is_empty() && (!state.moments.is_empty() || !base.state.moments.is_empty()) {
+    // A clip put in whole can name a moment in a film that has none.
+    if !stored.is_empty() && (!state.moments.is_empty() || !base.state.moments.is_empty() || !crate::moments::ties(&state).is_empty()) {
         let refused = |e: Error| Error::new(e.code, format!("what hangs on a moment would go along with it, and {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message));
         let (op, said) = crate::moments::follow(&base.state, &state, &stored, &heard).map_err(refused)?;
         told |= !said.is_empty();
@@ -1536,6 +1567,19 @@ fn with_file(tx: &Connection, state: &State, op: &Op) -> Result<Option<Op>> {
         (*left, *top) = (x + corner.0 * scale, y + corner.1 * scale);
     }
     Ok(Some(made))
+}
+
+/// The edits a graph comes to, with its drawings in the project. `None`: the op is something else.
+fn plotted(tx: &Connection, state: &State, op: &Op) -> Result<Option<Vec<crate::links::Step>>> {
+    let Op::SetPlot { group, y, x, range, frame, start, draw, duration, color, ink } = op else { return Ok(None) };
+    let asked = crate::plot::Asked { y: y.clone(), x: x.clone(), range: range.clone(), frame: *frame, start: *start, draw: *draw, duration: *duration, color: color.clone(), ink: ink.clone() };
+    let embed = |file: &str| Ok(embed(tx, "graph.svg", AssetKind::Svg, file.as_bytes())?.hash);
+    let ops = crate::plot::steps(state, group, &asked, |hash| asset_bytes(tx, hash), embed)?;
+    let steps = ops.into_iter().map(|op| {
+        let op = with_file(tx, state, &op)?.unwrap_or(op);
+        Ok(crate::links::Step { op: with_fonts(tx, &op)?.unwrap_or(op), partner: None })
+    });
+    steps.collect::<Result<_>>().map(Some)
 }
 
 /// A line of text whose fonts are given by name: the same op with their
@@ -1847,8 +1891,14 @@ const ADD_AGAIN: &str = "this video has transparency. A clip of it that an older
 
 /// A media record. In one 0.4.0 or 0.4.1 made only a warning says that a video
 /// has transparency; in an older one nothing does.
-fn media_info(record: &str) -> Result<MediaInfo> {
+///
+/// `hash`: what the project finds it under. The record has to say the same, or a
+/// clip would play another file than the one that is listed.
+fn media_info(hash: &str, record: &str) -> Result<MediaInfo> {
     let mut info: MediaInfo = json(record, "media record")?;
+    if info.hash != hash {
+        return Err(corrupt(format!("the media record of {hash:?} is that of {:?}", info.hash)));
+    }
     if let (Some(video), Some(told)) = (info.video.as_mut(), info.warnings.iter_mut().find(|w| w.starts_with(NOT_DRAWN))) {
         video.clear = Some(true);
         *told = ADD_AGAIN.to_string();
@@ -1869,30 +1919,31 @@ pub fn tell_of_older_clips(conn: &Connection, info: &mut MediaInfo) -> Result<()
         return Ok(());
     }
     let known: Option<String> = conn.query_row("SELECT info FROM media WHERE hash = ?1", [&info.hash], |r| r.get(0)).optional().map_err(db)?;
-    let known = known.map(|k| media_info(&k)).transpose()?;
+    let known = known.map(|k| media_info(&info.hash, &k)).transpose()?;
     if known.is_some_and(|k| unasked(&k) || k.warnings.iter().any(|w| w == ADD_AGAIN)) {
         info.warnings.push(ADD_AGAIN.to_string());
     }
     Ok(())
 }
 
-fn media_row(info: String, index: String) -> Result<Media> {
-    Ok(Media { info: media_info(&info)?, index: Arc::new(json(&index, "media index")?) })
+fn media_row(hash: &str, info: &str, index: &str) -> Result<Media> {
+    Ok(Media { info: media_info(hash, info)?, index: Arc::new(json(index, "media index")?) })
 }
 
 fn media_one(conn: &Connection, hash: &str) -> Result<Option<Media>> {
     let row: Option<(String, String)> = conn.query_row("SELECT info, video_index FROM media WHERE hash = ?1", [hash], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db)?;
-    row.map(|(info, index)| media_row(info, index)).transpose()
+    row.map(|(info, index)| media_row(hash, &info, &index)).transpose()
 }
 
 /// Every linked media file's record, without its frame index: cheap to
 /// read however long the media are.
 pub fn media_infos(conn: &Connection) -> Result<Vec<MediaInfo>> {
-    let mut q = conn.prepare("SELECT info FROM media ORDER BY hash").map_err(db)?;
-    let rows = q.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
+    let mut q = conn.prepare("SELECT hash, info FROM media ORDER BY hash").map_err(db)?;
+    let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(db)?;
     let mut out = Vec::new();
     for row in rows {
-        out.push(media_info(&row.map_err(db)?)?);
+        let (hash, info) = row.map_err(db)?;
+        out.push(media_info(&hash, &info)?);
     }
     Ok(out)
 }
@@ -1956,7 +2007,7 @@ pub fn media_library(conn: &Connection) -> Result<Library> {
         while held.next_if(|was| was.hash.as_str() < hash).is_some() {}
         now.push(match held.next_if(|was| was.hash == hash) {
             Some(was) if was.info == info && was.index == index => was.clone(),
-            _ => Arc::new(MediaRow { hash: hash.into(), info: info.into(), index: index.into(), media: Arc::new(media_row(info.into(), index.into())?) }),
+            _ => Arc::new(MediaRow { hash: hash.into(), info: info.into(), index: index.into(), media: Arc::new(media_row(hash, info, index)?) }),
         });
     }
     let out = now.iter().map(|row| (row.hash.clone(), row.media.clone())).collect();
@@ -2048,6 +2099,7 @@ pub fn assets(conn: &Connection) -> Result<Vec<AssetInfo>> {
                 bytes: r.get::<_, i64>(3)? as u64,
                 width: r.get(4)?,
                 height: r.get(5)?,
+                materials: Vec::new(),
             })
         })
         .map_err(db)?;
@@ -2057,7 +2109,7 @@ pub fn assets(conn: &Connection) -> Result<Vec<AssetInfo>> {
 /// What an embedded asset is, without its bytes.
 pub fn asset_info(conn: &Connection, hash: &str) -> Result<AssetInfo> {
     let row = conn.query_row("SELECT kind, name, length(bytes), width, height FROM assets WHERE hash = ?1", [hash], |r| {
-        Ok(AssetInfo { hash: hash.to_string(), kind: kind_of(&r.get::<_, String>(0)?), name: r.get(1)?, bytes: r.get::<_, i64>(2)? as u64, width: r.get(3)?, height: r.get(4)? })
+        Ok(AssetInfo { hash: hash.to_string(), kind: kind_of(&r.get::<_, String>(0)?), name: r.get(1)?, bytes: r.get::<_, i64>(2)? as u64, width: r.get(3)?, height: r.get(4)?, materials: Vec::new() })
     });
     row.optional().map_err(db)?.ok_or_else(|| Error::new(Code::NotFound, format!("this project has no asset {hash}")))
 }
@@ -2085,6 +2137,7 @@ pub fn import_asset(conn: &mut Connection, name: &str, kind: AssetKind, bytes: &
 
 /// [`import_asset`] as part of a larger change.
 fn embed(tx: &Connection, name: &str, kind: AssetKind, bytes: &[u8]) -> Result<AssetInfo> {
+    let mut materials = Vec::new();
     let (width, height) = match kind {
         AssetKind::Image => {
             let img = image::decode_png(bytes)?;
@@ -2099,7 +2152,8 @@ fn embed(tx: &Connection, name: &str, kind: AssetKind, bytes: &[u8]) -> Result<A
             (Some(doc.view[2].ceil() as u32), Some(doc.view[3].ceil() as u32))
         }
         AssetKind::Model => {
-            crate::solid::glb::read(bytes, &mut Default::default()).map_err(|e| Error::new(Code::InvalidRequest, format!("the model cannot be used: {e}")))?;
+            let (parts, _) = crate::solid::glb::read(bytes, &mut Default::default()).map_err(|e| Error::new(Code::InvalidRequest, format!("the model cannot be used: {e}")))?;
+            materials = crate::solid::materials(&parts);
             (None, None)
         }
     };
@@ -2120,7 +2174,7 @@ fn embed(tx: &Connection, name: &str, kind: AssetKind, bytes: &[u8]) -> Result<A
     } else if known.as_deref() != Some(kind_name) {
         return Err(Error::new(Code::InvalidRequest, "these bytes are already embedded as a different kind"));
     }
-    Ok(AssetInfo { hash, kind, name: name.to_string(), bytes: bytes.len() as u64, width, height })
+    Ok(AssetInfo { hash, kind, name: name.to_string(), bytes: bytes.len() as u64, width, height, materials })
 }
 
 fn transitions_of(state: &State) -> Vec<crate::contract::Transition> {

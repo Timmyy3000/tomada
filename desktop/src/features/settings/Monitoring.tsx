@@ -13,6 +13,8 @@ const PARTS: [UsagePart, string][] = [
   ["agent", "Chat"],
 ];
 
+const APART = "Claude Code and Codex are programs of their own and aren’t counted.";
+
 const percent = (n: number) => (n > 0 && n < 1 ? "Under 1%" : `${Math.round(n)}%`);
 export const memory = (bytes: number) => (bytes < 1 << 30 ? `${Math.round(bytes / (1 << 20))} MB` : `${(bytes / (1 << 30)).toFixed(1)} GB`);
 
@@ -55,7 +57,7 @@ export function Monitoring() {
   const card = (id: string) => (u: Usage) => u.cards?.find((c) => c.id === id);
   return (
     <>
-      <p className={styles.lead}>What Tomada uses of this computer, over the last minute.</p>
+      <p className={styles.lead}>Over the last minute</p>
       {failed && (
         <p role="status" className={styles.old}>
           Windows has stopped saying what Tomada uses. These numbers are from before. Trying again.
@@ -94,7 +96,9 @@ export function Monitoring() {
             return (
               p && (
                 <tr key={id}>
-                  <th scope="row">{label}</th>
+                  <th scope="row" {...(id === "agent" ? { title: APART, "aria-description": APART } : {})}>
+                    {label}
+                  </th>
                   <td>{percent(p.processor)}</td>
                   <td>{memory(p.memory)}</td>
                   <td>{p.card === null ? <span title="Windows doesn’t say">–</span> : percent(p.card)}</td>
@@ -104,7 +108,6 @@ export function Monitoring() {
           })}
         </tbody>
       </table>
-      {now.parts.agent && <p className={styles.lead}>Claude Code and Codex are programs of their own and aren’t counted.</p>}
     </>
   );
 }

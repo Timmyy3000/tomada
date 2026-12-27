@@ -218,7 +218,9 @@ fn find(tl: &Timeline, was: &[Clip], m: &Moment, follows: &Follows, parts: &[Str
                 return Ok(Ok((c.shows_at(*source)?, Follows::Source { clip: clip.clone(), media: c.media.clone(), source: *source })));
             }
             let mut found = Vec::new();
-            for c in tl.clips.iter().filter(|c| c.media == *media && !c.holds() && !c.still) {
+            // Another sound of the same kind that itself hangs on a moment is none to go over to.
+            let hangs = |c: &Clip| c.id != *clip && c.sound.as_ref().is_some_and(|s| s.start_on.is_some());
+            for c in tl.clips.iter().filter(|c| c.media == *media && !c.holds() && !c.still && !hangs(c)) {
                 let (first, last) = timeline::source_range(tl, c)?;
                 if first <= *source && *source <= last {
                     // The end of what it plays is shown by what goes on from there, when something does.
@@ -497,6 +499,9 @@ pub(crate) fn apply(state: &mut State, op: &Op) -> Result<(Op, Op)> {
             for s in state.layers.iter_mut().filter_map(Layer::staging_mut).filter(|s| this(&s.start_on)) {
                 s.start_on = None;
             }
+            for s in state.timeline.iter_mut().flat_map(|t| &mut t.clips).filter_map(|c| c.sound.as_mut()).filter(|s| this(&s.start_on)) {
+                s.start_on = None;
+            }
             lanes(state, |lane, _| {
                 lane.keys.iter_mut().filter(|k| this(&k.on)).for_each(|k| k.on = None);
                 Ok(())
@@ -518,11 +523,20 @@ pub(crate) fn apply(state: &mut State, op: &Op) -> Result<(Op, Op)> {
 /// the times that hang on them may differ, and those are held to the rules.
 fn only_times(a: &State, b: &State) -> Result<()> {
     let unfit = || invalid("follow_moments changes what no moment moves");
+    let hung: BTreeSet<String> = ties(a).into_keys().chain(ties(b).into_keys()).collect();
     let bare = |s: &State| -> Result<State> {
         let mut s = s.clone();
         s.moments.clear();
         for l in s.layers.iter_mut().filter_map(Layer::staging_mut) {
             (l.start, l.start_on) = (Time::ZERO, None);
+        }
+        for t in s.timeline.iter_mut() {
+            for c in t.clips.iter_mut().filter(|c| hung.contains(&c.id)) {
+                c.start = Time::ZERO;
+                c.sound.iter_mut().for_each(|s| s.start_on = None);
+            }
+            // One that went past another has another place among them.
+            t.clips.sort_by(|x, y| x.id.cmp(&y.id));
         }
         lanes(&mut s, |lane, _| {
             lane.keys.clear();
@@ -535,7 +549,9 @@ fn only_times(a: &State, b: &State) -> Result<()> {
     }
     let all = |s: &State| {
         let mut out: Vec<Vec<Keyframe>> = Vec::new();
-        lanes(&mut s.clone(), |lane, _| {
+        let mut s = s.clone();
+        s.timeline.iter_mut().for_each(|t| t.clips.sort_by(|x, y| x.id.cmp(&y.id)));
+        lanes(&mut s, |lane, _| {
             out.push(std::mem::take(&mut lane.keys));
             Ok(())
         })?;
@@ -550,6 +566,9 @@ fn only_times(a: &State, b: &State) -> Result<()> {
         }
     }
     b.layers.iter().try_for_each(crate::staging::check)?;
+    if b.timeline.iter().any(|t| t.clips.iter().any(|c| c.start.is_negative() || c.sound.as_ref().is_some_and(|s| s.start_on.is_some()) && !free(t, c, c.start))) {
+        return Err(unfit());
+    }
     if b.moments.len() > MOST || !b.moments.is_sorted_by(|x, y| x.id < y.id) || b.moments.iter().any(|m| m.at.is_negative()) {
         return Err(unfit());
     }
@@ -609,7 +628,7 @@ pub(crate) fn timed(was: &State, state: &State, done: &[Op], op: &Op, heard: &dy
     let keys = |l: &Keyframes| l.keys.iter().any(|k| k.on.is_some());
     let has = match op {
         Op::SetLayer { start, start_on, .. } => start.is_some() || start_on.is_some(),
-        Op::AddText { start_on, .. } | Op::AddVector { start_on, .. } => start_on.is_some(),
+        Op::AddText { start_on, .. } | Op::AddVector { start_on, .. } | Op::SetSound { start_on, .. } => start_on.is_some(),
         Op::SetKeyframe { on, .. } => on.is_some(),
         Op::SetKeyframes { keys, .. } => keys.iter().any(|k| k.on.is_some()),
         Op::SetGroup { keyframes, .. } | Op::AddEffect { keyframes, .. } => keyframes.iter().any(keys),
@@ -627,7 +646,7 @@ pub(crate) fn timed(was: &State, state: &State, done: &[Op], op: &Op, heard: &dy
     } else {
         let moments = now(was, state, done, heard)?.into_iter().map(|m| m.0).collect();
         let mut there = State { moments, ..state.clone() };
-        hang(&mut there, &mut Vec::new())?;
+        hang(&mut there, was, &mut Vec::new())?;
         known = there;
         &known
     };
@@ -663,6 +682,7 @@ pub(crate) fn timed(was: &State, state: &State, done: &[Op], op: &Op, heard: &dy
             }
         }
         Op::AddText { start: at, start_on: Some(tie), .. } | Op::AddVector { start: at, start_on: Some(tie), .. } => *at = start(state, tie)?,
+        Op::SetSound { start: at, start_on: Some(tie), .. } => *at = Some(start(state, tie)?),
         Op::SetKeyframe { clip, layer, property, effect, param, at, on: Some(tie), .. } => {
             // One that hangs there already is the one that is meant.
             let there = lane(clip, layer, *property, effect, *param).and_then(|l| l.keys.iter().find(|k| k.on.as_ref() == Some(tie)));
@@ -718,7 +738,8 @@ pub(crate) fn count(state: &State, id: &str) -> usize {
     let clips = state.timeline.iter().flat_map(|t| &t.clips).flat_map(|c| &c.keyframes);
     let all = layers.flat_map(|s| &s.keyframes).chain(clips).chain(state.layer_groups.iter().flat_map(|g| &g.keyframes));
     let of_parts: usize = figures(state).flat_map(|(_, f)| f.lanes()).map(|(_, l)| l.keys.iter().filter(|k| this(&k.on)).count()).sum();
-    starts + of_parts + all.flat_map(|l| &l.keys).filter(|k| this(&k.on)).count()
+    let sounds = state.timeline.iter().flat_map(|t| &t.clips).filter(|c| c.sound.as_ref().is_some_and(|s| this(&s.start_on))).count();
+    starts + of_parts + sounds + all.flat_map(|l| &l.keys).filter(|k| this(&k.on)).count()
 }
 
 /// Where everything that hangs on each moment is in the film.
@@ -750,6 +771,9 @@ fn hanging(state: &State) -> BTreeMap<&str, Vec<(String, Time)>> {
         all.extend(lane("layer", l.id(), l.time().map_or(Time::ZERO, |t| t.0), &s.keyframes));
     }
     for c in state.timeline.iter().flat_map(|t| &t.clips) {
+        if let Some(tie) = c.sound.as_ref().and_then(|s| s.start_on.as_ref()) {
+            all.push((tie.moment.clone(), format!("clip {}", c.id), c.start));
+        }
         all.extend(lane("clip", &c.id, c.start, &c.keyframes));
     }
     for g in &state.layer_groups {
@@ -821,7 +845,15 @@ pub(crate) fn follow(before: &State, after: &State, done: &[Op], heard: &dyn Hea
         }
         there.moments.push(m);
     }
-    hang(&mut there, &mut notes)?;
+    hang(&mut there, before, &mut notes)?;
+    // What moves with a moment does not carry one: each would wait for the other.
+    let tied = ties(&there);
+    for m in there.moments.iter().filter(|m| !m.lost) {
+        let (Some(Follows::Word { clip, .. }) | Some(Follows::Source { clip, .. }) | Some(Follows::Cut { clip, .. })) = &m.follows else { continue };
+        if let Some(Tied(_, tie, _)) = tied.get(clip) {
+            return Err(invalid(format!("moment {:?} follows the sound {clip:?}, which itself hangs on the moment {:?}: let both hang on what is in the picture, or give the sound a start in seconds", m.id, tie.moment)));
+        }
+    }
     for m in &there.moments {
         let Some(old) = before.moments.iter().find(|o| o.id == m.id && o.at != m.at) else { continue };
         let n = count(&there, &m.id);
@@ -843,7 +875,55 @@ pub(crate) fn follow(before: &State, after: &State, done: &[Op], heard: &dyn Hea
     Ok((if there == *after { None } else { patch(after, &there) }, notes))
 }
 
-fn hang(state: &mut State, notes: &mut Vec<String>) -> Result<()> {
+/// Whether no other clip is on the track of `c` while it lasts from `start` on.
+fn free(tl: &Timeline, c: &Clip, start: Time) -> bool {
+    let Ok(until) = end(&Clip { start, ..c.clone() }) else { return false };
+    tl.clips.iter().filter(|o| o.id != c.id && o.stream == c.stream && o.track == c.track).all(|o| o.start >= until || end(o).is_ok_and(|e| e <= start))
+}
+
+/// The sounds that hang on a moment: where each begins, and what it hangs on.
+pub(crate) type Ties = BTreeMap<String, Tied>;
+
+/// Where a sound begins, what it hangs on, and how long it is.
+#[derive(PartialEq)]
+pub(crate) struct Tied(Time, Tie, Time);
+
+pub(crate) fn ties(state: &State) -> Ties {
+    let clips = state.timeline.iter().flat_map(|t| &t.clips);
+    clips.filter_map(|c| Some((c.id.clone(), Tied(c.start, c.sound.as_ref()?.start_on.clone()?, c.duration)))).collect()
+}
+
+/// A sound that an op put elsewhere stays on its moment, at the distance it has now. That is
+/// measured once all is done that the op comes to, from where the moment is by then: one that
+/// went along with the moment keeps its distance. `old`: the ties before the op. `cut`: it takes
+/// time out of the film, and what is left of a sound it cut stays together.
+pub(crate) fn retied(was: &State, old: &Ties, after: &State, done: &[Op], heard: &dyn Heard, cut: bool) -> Result<Option<Op>> {
+    let mut new = ties(after);
+    new.retain(|id, now| old.get(id).is_none_or(|was| (was.0, &was.1) != (now.0, &now.1) || cut && was.2 != now.2));
+    if new.is_empty() {
+        return Ok(None);
+    }
+    let moments = now(was, after, done, heard)?;
+    let mut there = after.clone();
+    for c in there.timeline.iter_mut().flat_map(|t| &mut t.clips).filter(|c| new.contains_key(&c.id)) {
+        let Some(tie) = c.sound.as_mut().and_then(|s| s.start_on.as_mut()) else { continue };
+        if let Some((m, _)) = moments.iter().find(|(m, _)| m.id == tie.moment) {
+            tie.offset = c.start.minus(m.at)?;
+        }
+    }
+    Ok(if there == *after { None } else { patch(after, &there) })
+}
+
+/// The clips that a lock keeps where they are.
+fn locked_clips(state: &State) -> BTreeSet<String> {
+    let Some(tl) = &state.timeline else { return BTreeSet::new() };
+    let on_track = tl.clips.iter().filter(|c| c.stream == Stream::Audio && tl.audio_tracks.iter().any(|t| t.locked && t.track == c.track));
+    let grouped = state.layer_groups.iter().filter(|g| g.locked).flat_map(|g| crate::footage::clips_in(state, &g.group));
+    on_track.chain(grouped).map(|c| c.id.clone()).collect()
+}
+
+/// `before`: the film before the edit, so that nothing is said twice.
+fn hang(state: &mut State, before: &State, notes: &mut Vec<String>) -> Result<()> {
     // A tie to what there is not, as in a clip put back from elsewhere, is none.
     let names: BTreeSet<String> = state.moments.iter().map(|m| m.id.clone()).collect();
     let none = |t: &Option<Tie>| t.as_ref().is_some_and(|t| !names.contains(&t.moment));
@@ -858,6 +938,46 @@ fn hang(state: &mut State, notes: &mut Vec<String>) -> Result<()> {
         let Some((s, tie)) = l.staging_mut().and_then(|s| s.start_on.clone().map(|t| (s, t))) else { continue };
         s.start = start(&moments, &tie)?;
         crate::staging::check(l).map_err(|e| Error::new(e.code, format!("layer {id:?}, which hangs on moment {:?}: {}", tie.moment, e.message)))?;
+    }
+    let hung = ties(state);
+    let locked = if hung.is_empty() { BTreeSet::new() } else { locked_clips(state) };
+    let earlier = if hung.is_empty() { Ties::new() } else { ties(before) };
+    // The sounds that hang on one, together: one may go where another was.
+    if let Some(tl) = &mut state.timeline {
+        for s in tl.clips.iter_mut().filter_map(|c| c.sound.as_mut()).filter(|s| none(&s.start_on)) {
+            s.start_on = None;
+        }
+        let there = tl.clone();
+        let tied = |c: &Clip| c.sound.as_ref().and_then(|s| s.start_on.clone());
+        // Whether it was asked to go there before this edit, and has been told of then.
+        let old_news = |c: &Clip, tie: &Tie, stays: Time| earlier.get(&c.id).is_some_and(|Tied(at, had, _)| *at == stays && had == tie && when(before, had).ok() == when(&moments, tie).ok());
+        for c in tl.clips.iter_mut() {
+            let Some(tie) = tied(c) else { continue };
+            let at = when(&moments, &tie)?;
+            let goes = at.max(Time::ZERO);
+            if goes != c.start && locked.contains(&c.id) {
+                if !old_news(c, &tie, c.start) {
+                    notes.push(format!("the sound {:?} hangs on a moment and would go to {goes} s, but it is locked: it stays at {} s", c.id, c.start));
+                }
+                continue;
+            }
+            if at.is_negative() && !old_news(c, &tie, goes) {
+                notes.push(format!("the sound {:?} hangs on a moment and would begin {} s before the film: it begins at 0 s, so it is late by that much", c.id, Time::ZERO.minus(at)?));
+            }
+            c.start = goes;
+        }
+        // One with no room there stays where it was.
+        while let Some(i) = (0..tl.clips.len()).find(|i| tied(&tl.clips[*i]).is_some() && tl.clips[*i].start != there.clips[*i].start && !free(tl, &tl.clips[*i], tl.clips[*i].start)) {
+            let stays = there.clips[i].start;
+            let c = &mut tl.clips[i];
+            if tied(c).is_some_and(|tie| old_news(c, &tie, stays)) {
+                c.start = stays;
+                continue;
+            }
+            notes.push(format!("the sound {:?} hangs on a moment and has no room at {} s on audio track {}, where another clip is: it stays at {} s. Give it a track of its own", c.id, c.start, c.track, there.clips[i].start));
+            c.start = there.clips[i].start;
+        }
+        tl.clips.sort_by(|a, b| (a.stream, a.track, a.start, &a.id).cmp(&(b.stream, b.track, b.start, &b.id)));
     }
     let mut crossed = 0;
     lanes(state, |lane, from| {

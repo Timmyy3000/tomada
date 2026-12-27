@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && github.run_id || '' }}
+  group: ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/queue/') && github.run_id || '' }}
   cancel-in-progress: true
 
 env:
@@ -37,6 +37,9 @@ jobs:
     outputs:
       engine: ${{ steps.plan.outputs.engine }}
       desktop: ${{ steps.plan.outputs.desktop }}
+      native: ${{ steps.plan.outputs.native }}
+      tests: ${{ steps.plan.outputs.tests }}
+      jobs: ${{ steps.plan.outputs.jobs }}
     steps:
       # Every commit, for the last one that passed; of the files only what is checked out.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -57,6 +60,20 @@ jobs:
       - name: The guide for agents is made from the engine's
         if: ${{ !cancelled() }}
         run: python3 scripts/agent_guide.py --check && python3 scripts/telemetry_docs.py
+      # On other branches it may still be open: the merge queue gives it.
+      - name: The contract's number is given
+        if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/queue/')) }}
+        run: python3 scripts/merge_queue.py numbers
+
+  # A minute of git, which nobody else waits for.
+  merge-queue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest scripts/test_merge_queue.py
 
   # The tests inside the engine's own source that need neither ffmpeg nor a graphics driver: a second or two, right after
   # the build, so that a small slip is known within two minutes. A new test counts as one of these; when it needs either,
@@ -84,7 +101,8 @@ jobs:
         run: |
           cargo nextest archive --locked --lib --archive-file unit.tar.zst
           cargo nextest list --locked --lib --message-format json > list-unit.json
-      - run: cargo nextest run --locked --lib --profile ci -E "not ($NEEDS_TOOLS)"
+      # A test that fails gets one second try, alone. If it passes then, it is written down: scripts/ci_again.py.
+      - run: cargo nextest run --locked --lib --profile ci -E "not ($NEEDS_TOOLS)" || python3 scripts/ci_again.py engine -- cargo nextest run --locked --lib
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         with:
@@ -99,7 +117,8 @@ jobs:
           name: engine-results-quick
           path: |
             list-unit.json
-            target/nextest/ci/junit.xml
+            target/nextest/*/junit.xml
+            target/nextest/ci/chance.json
           overwrite: true
 
   # The other tests of that same program.
@@ -117,13 +136,15 @@ jobs:
           name: engine-unit
           path: ${{ runner.temp }}/unit
       - run: |
-          cargo-nextest nextest run --profile ci --archive-file "$RUNNER_TEMP/unit/unit.tar.zst" \
-            --extract-to . --extract-overwrite --workspace-remap . -E "$NEEDS_TOOLS"
+          unit=(cargo-nextest nextest run --archive-file "$RUNNER_TEMP/unit/unit.tar.zst" --extract-to . --extract-overwrite --workspace-remap .)
+          "${unit[@]}" --profile ci -E "$NEEDS_TOOLS" || python3 scripts/ci_again.py engine -- "${unit[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: engine-results-unit
-          path: target/nextest/ci/junit.xml
+          path: |
+            target/nextest/*/junit.xml
+            target/nextest/ci/chance.json
           overwrite: true
 
   # The tests in tests/. Each job builds the engine and its own share of the files, and runs them: passing the programs
@@ -136,7 +157,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        job: [1, 2, 3, 4]
+        # Fewer on a branch that can only break some of them: scripts/ci_plan.py.
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/media-tools
@@ -148,12 +170,15 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: engine-tests
-          save-if: ${{ matrix.job == 1 }}
+          # Of the branches only these two: another one could only read its own again, and the store is small.
+          save-if: ${{ matrix.job == 1 && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/queue/')) }}
       # What `cargo test` builds beside the test files goes to the first job.
       - name: This job's share
+        env:
+          ONLY: ${{ needs.plan.outputs.tests }}
         run: |
-          echo "SHARE=$(python3 scripts/ci_shards.py share --job ${{ matrix.job }} --jobs ${{ strategy.job-total }}) ${{ matrix.job == 1 && '--bins --examples' || '' }}" >> "$GITHUB_ENV"
-      - run: cargo nextest run --locked $SHARE --profile ci
+          echo "SHARE=$(python3 scripts/ci_shards.py share --job ${{ matrix.job }} --jobs ${{ strategy.job-total }} --only "$ONLY") ${{ matrix.job == 1 && '--bins --examples' || '' }}" >> "$GITHUB_ENV"
+      - run: cargo nextest run --locked $SHARE --profile ci || python3 scripts/ci_again.py engine -- cargo nextest run --locked $SHARE
       - name: List them, for the count at the end
         if: ${{ !cancelled() }}
         run: cargo nextest list --locked $SHARE --message-format json > list-${{ matrix.job }}.json
@@ -166,7 +191,8 @@ jobs:
           name: engine-results-${{ matrix.job }}
           path: |
             list-${{ matrix.job }}.json
-            target/nextest/ci/junit.xml
+            target/nextest/*/junit.xml
+            target/nextest/ci/chance.json
           overwrite: true
 
   # Clippy's errors, which are likely faults, stop it; its warnings are only shown. Beside the tests, so nobody waits for it.
@@ -186,6 +212,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: engine-clippy
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/queue/') }}
       - run: cargo clippy --locked --all-targets
 
   # The app without the engine.
@@ -205,12 +232,24 @@ jobs:
       # Each goes on after a fault in the one before, as long as there are packages.
       - run: bunx tsc -p agent-host --noEmit
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
-      # A test that is known to fail by chance may have one second try, written on the test itself. It is listed here.
+      # A test that fails gets one second try, alone, and is written down: scripts/ci_again.py. One with a second try
+      # of its own, written on the test itself, is listed here.
       - if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        env:
+          OUTSIDE_ERRORS: /tmp/first/outside.json
         run: |
           set -o pipefail
-          bunx vitest run | tee /tmp/vitest.log
+          mkdir -p /tmp/first
+          bunx vitest run --reporter=default --reporter=json --reporter=./scripts/outside-errors.mjs --outputFile.json=/tmp/first/tests.json | tee /tmp/vitest.log ||
+            python3 ../scripts/ci_again.py app --results /tmp/first/tests.json --again /tmp/first/again.json --outside /tmp/first/outside.json -- bunx vitest run
           grep -F '(retry x' /tmp/vitest.log | sed 's/^ */::warning title=Passed on its second try::/' || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: chance-desktop
+          path: /tmp/first/chance.json
+          if-no-files-found: ignore
+          overwrite: true
       - run: bunx vite build
         id: build
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
@@ -256,6 +295,7 @@ jobs:
         if: steps.engine-cache.outputs.cache-hit != 'true'
         with:
           shared-key: engine-release
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/queue/') }}
       - name: Build the engine
         if: steps.engine-cache.outputs.cache-hit != 'true'
         working-directory: .
@@ -280,21 +320,68 @@ jobs:
       # A disk of 60 MB, less than the 64 MB project_export leaves spare, for its no_space refusal. The app expects the
       # contract it is told here, as Tomada Dev does, not the released pin's.
       - name: vitest with the engine
+        env:
+          OUTSIDE_ERRORS: /tmp/first/outside.json
         run: |
           sudo mkdir -p /mnt/small && sudo mount -t tmpfs -o size=60m,mode=1777 tmpfs /mnt/small
           contract=$(sed -nE 's/^pub const CONTRACT_VERSION: &str = "(.+)";/\1/p' ../src/contract.rs)
           export VITE_TOMADA_DEV_CONTRACT="$contract" VITE_TOMADA_DEV_WORKSPACE=/tmp VITE_TOMADA_DEV_ENGINE=ci
-          TOMADA_MCP="$HOME/tomada-engine/tomada-mcp" TOMADA_MCP_OLD="$HOME/tomada-engine-old/tomada-mcp" TOMADA_SMALL_DISK=/mnt/small bunx vitest run .integration.test --reporter=default --reporter=json --outputFile.json=/tmp/engine-tests.json
+          TOMADA_MCP="$HOME/tomada-engine/tomada-mcp" TOMADA_MCP_OLD="$HOME/tomada-engine-old/tomada-mcp" TOMADA_SMALL_DISK=/mnt/small bash -c '
+            mkdir -p /tmp/first
+            bunx vitest run .integration.test --reporter=default --reporter=json --reporter=./scripts/outside-errors.mjs --outputFile.json=/tmp/first/tests.json ||
+              python3 ../scripts/ci_again.py app --results /tmp/first/tests.json --again /tmp/first/again.json --outside /tmp/first/outside.json -- bunx vitest run'
       # A test that is skipped here has never met the engine it is about.
       - name: no engine test was skipped
+        run: python3 ../scripts/ci_again.py counted --results /tmp/first/tests.json --again /tmp/first/again.json --least 51
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: chance-desktop-engine
+          path: /tmp/first/chance.json
+          if-no-files-found: ignore
+          overwrite: true
+
+  # The app's native part, on the system most people have. Only when something in desktop/src-tauri changed, and always
+  # where everything runs: a release counts on it.
+  host-tests:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.native == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      TRIPLE: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop/src-tauri
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # src-tauri/rust-toolchain.toml names it too; the variable is for the steps that run elsewhere.
+      - name: Install the app's Rust toolchain
         run: |
-          jq -r '.testResults[].assertionResults[] | select(.status != "passed") | "\(.status): \(.fullName)"' /tmp/engine-tests.json
-          jq -e '.numPassedTests > 50 and .numPassedTests == .numTotalTests' /tmp/engine-tests.json
+          rustup toolchain install 1.100.1 --profile minimal
+          echo "RUSTUP_TOOLCHAIN=1.100.1" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri -> target
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/queue/') }}
+      # The build script wants the engine and the agent host to be there. No test starts them.
+      - name: Stand-ins for the programs beside the app
+        run: |
+          New-Item -ItemType Directory -Force -Path binaries | Out-Null
+          foreach ($f in "tomada-mcp", "tomada-agent") { New-Item -ItemType File -Path "binaries/$f-$env:TRIPLE.exe" | Out-Null }
+      - name: The desktop host's tests
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE) { throw "the desktop host's tests failed" }
+          # Tomada Dev's side of it (src/dev_app.rs), which no release build compiles.
+          cargo test --locked --features dev-app
+          if ($LASTEXITCODE) { throw "Tomada Dev's tests failed" }
 
   # The one answer: it runs whatever happened before, and says yes only if every part passed or the plan left it out.
   passed:
     name: CI passed
-    needs: [plan, engine-quick, engine-unit, engine-tests, engine-clippy, desktop, desktop-engine]
+    needs: [plan, merge-queue, engine-quick, engine-unit, engine-tests, engine-clippy, desktop, desktop-engine, host-tests]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -313,4 +400,33 @@ jobs:
           path: results
       - name: Every engine test ran once
         if: ${{ !cancelled() && needs.plan.outputs.engine == 'true' }}
-        run: python3 scripts/ci_shards.py verify --list $(find results -name 'list-*.json') --junit $(find results -name junit.xml)
+        env:
+          ONLY: ${{ needs.plan.outputs.tests }}
+        run: python3 scripts/ci_shards.py verify --only "$ONLY" --list $(find results -name 'list-*.json') --junit $(find results -path '*/ci/junit.xml') --again $(find results -path '*/again/junit.xml')
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: ${{ !cancelled() }}
+        with:
+          pattern: chance-*
+          path: results
+      # What an earlier attempt of this run named already.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: ${{ !cancelled() && github.run_attempt != 1 }}
+        continue-on-error: true
+        with:
+          name: second-tries
+          path: earlier
+      # In one place, where scripts/ci_chance.py makes its list from.
+      - name: What passed on its second try
+        if: ${{ !cancelled() }}
+        env:
+          # Where a release is made of, a person decides about each: see there.
+          DECIDE: ${{ (startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/main') && '--decide' || '' }}
+        run: mkdir -p results && python3 scripts/ci_again.py list results --named earlier/second-tries.json --write second-tries.json $DECIDE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: second-tries
+          path: second-tries.json
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true

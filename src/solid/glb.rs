@@ -35,6 +35,8 @@ pub struct Pic {
 
 #[derive(Default)]
 pub struct Part {
+    /// The name of its material in the file: see [`File::material`].
+    pub material: String,
     pub mesh: Mesh,
     pub base: [f64; 4],
     pub metal: f64,
@@ -51,6 +53,8 @@ const MAX_DEPTH: usize = 64;
 /// Longest side of a picture in the file, and the longest one is used at.
 const MAX_SIDE: u32 = 8192;
 const USED_SIDE: u32 = 2048;
+/// Longest name of a material, in characters.
+pub const MAX_NAME: usize = 100;
 /// Farthest from the middle a corner may be, in the file's units.
 const MAX_FAR: f64 = 1.0e6;
 
@@ -124,6 +128,13 @@ impl File<'_> {
         Some(out)
     }
 
+    /// What a material goes by: its name in the file, or `material-` and its place there. `none`: a part without one.
+    fn material(&self, at: Option<usize>) -> String {
+        let Some(at) = at else { return "none".into() };
+        let name: String = self.json["materials"].get(at).and_then(|m| m["name"].as_str()).unwrap_or_default().chars().filter(|c| !c.is_control()).take(MAX_NAME).collect();
+        if name.trim().is_empty() { format!("material-{at}") } else { name }
+    }
+
     fn part(&self, prim: &Value, place: M4) -> Option<Part> {
         if num(prim, "mode").unwrap_or(4) != 4 { return None; }
         let has = |name: &str| num(&prim["attributes"], name);
@@ -165,6 +176,7 @@ impl File<'_> {
         let pbr = &look["pbrMetallicRoughness"];
         let pic = |t: &Value| num(t, "index").and_then(|t| self.json["textures"].get(t)).and_then(|t| num(t, "source"));
         Some(Part {
+            material: self.material(num(prim, "material")),
             mesh,
             base: floats(&pbr["baseColorFactor"], [1.0; 4]).map(share),
             metal: share(pbr["metallicFactor"].as_f64().unwrap_or(1.0)),
@@ -241,6 +253,15 @@ pub fn picture(bytes: &[u8], most: u64) -> Option<Pic> {
 pub fn small(mut p: Pic, side: u32) -> Pic {
     while p.width.max(p.height) > side {
         p = p.half();
+    }
+    p
+}
+
+/// Of colours that are multiplied by their alpha, as a decoded frame's are, those they were.
+pub fn straight(mut p: Pic) -> Pic {
+    for c in p.data.chunks_exact_mut(4).filter(|c| !matches!(c[3], 0 | 255)) {
+        let a = c[3] as u32;
+        c[..3].iter_mut().for_each(|v| *v = ((*v as u32 * 255 + a / 2) / a).min(255) as u8);
     }
     p
 }

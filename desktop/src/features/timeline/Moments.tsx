@@ -51,7 +51,7 @@ export function MomentMarks({ places, fps, x0, x1 }: { places: readonly MomentPl
     .map(({ moment, x, width }) => {
       const here = places.filter((p) => p.moment.at === moment.at).map((p) => p.moment);
       return (
-        <span key={moment.id} className={css.moment} style={{ left: x }} data-moment={moment.id} data-at={moment.at} data-lost={here.some((m) => m.lost) || undefined} title={`${here.map(momentSays).join("\n")}\n${clock(moment.at, fps)}`}>
+        <span key={moment.id} className={css.moment} style={{ left: x }} data-moment={moment.id} data-at={moment.at} data-lost={here.some((m) => m.lost) || undefined} title={`${here.map(momentSays).join("\n")}\n${clock(moment.at, fps)}${here.some((m) => !m.follows) ? "\nDrag to move it, with what is tied to it." : ""}`}>
           {width > 0 && (
             <span className={css.name} style={{ maxWidth: width }}>
               {here.map((m) => m.id).join(", ")}

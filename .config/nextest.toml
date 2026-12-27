@@ -28,10 +28,20 @@ success-output = "immediate"
 
 [profile.ci]
 fail-fast = false
-# No retries: a test that fails by chance is to be seen.
+# No retries here: a test that fails by chance is to be seen. It gets one second try, alone, and is written down
+# (scripts/ci_again.py).
 retries = 0
 status-level = "all"
 final-status-level = "slow"
 
 [profile.ci.junit]
+path = "junit.xml"
+
+# The second try: one test at a time, with the machine to itself.
+[profile.again]
+fail-fast = false
+retries = 0
+test-threads = 1
+
+[profile.again.junit]
 path = "junit.xml"

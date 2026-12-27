@@ -105,6 +105,9 @@
 .version { margin: 0; font-size: var(--type-reading-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); }
 
 .aboutText { flex: 1; min-width: 0; }
+/* What helps when something is wrong, on one line. */
+.trouble { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-8) var(--space-16); }
+.trouble p { margin: 0; color: var(--color-text-dim); }
 .look { margin: 0; color: var(--color-text-dim); }
 /* A newer version: what it is, and the way to it. */
 .release { --control-fill: var(--color-hover); display: flex; align-items: center; gap: var(--space-16); padding: 14px var(--space-16); border-radius: var(--radius-popover); background: var(--color-field); }

@@ -128,9 +128,16 @@ it("shows an agent's work on what is in a scene, and says what became of a momen
   expect([said(undefined, [{ id: "boom", at: 3 }]), said([{ id: "boom", at: 3 }], [{ id: "boom", at: 9 }]), said([{ id: "boom", at: 3 }], undefined)]).toEqual([expect.stringMatching(/named a moment/), expect.stringMatching(/moved a moment/), expect.stringMatching(/took out a moment/)]);
 });
 
+it("moves only a moment that is still there and follows nothing", () => {
+  const move = (moments: Sequence["moments"]) => () => toEngineOps({ type: "moveMoments", ids: ["boom"], at: 45 }, ctxOf([], [], moments ? { moments } : {}), plan());
+  expect(move([{ id: "boom", at: 30 }])()).toEqual([{ op: "set_moment", id: "boom", at: "3/2" }]);
+  expect(move([{ id: "boom", at: 30, follows: "the word “go”" }])).toThrow(/^“boom” follows the word “go” now/);
+  expect(move(undefined)).toThrow(/isn’t in the project any more/);
+});
+
 it("opens a film with values of a shape it doesn't know", () => {
   for (const raw of [{ ...scene, scene: { parts: { a: null, b: { shape: { box: 1 } } } } }, { ...sparks, effects: [{ id: "x" }] }, { id: "k", kind: null, text: "Hi" }, { ...scene, scene: null }, { ...sparks, blend: "soft_light" }, { ...sparks, effects: [null] }, { ...scene, keyframes: [{ keys: [] }, { property: "scene", param: { a: 1 }, keys: [{ at: "0" }, { at: "1" }] }] }]) expect(() => one(raw)).not.toThrow();
-  expect(momentsOf([{ id: "a", at: "1", follows: "beat" }, { id: "b" }, { id: "c", at: null }, { id: "a", at: "1", follows: { word: null } }] as never, FPS, () => undefined)).toEqual([{ id: "a", at: 30 }, { id: "a", at: 30 }]);
+  expect(momentsOf([{ id: "a", at: "1", follows: "beat" }, { id: "b" }, { id: "c", at: null }, { id: "a", at: "1", follows: { word: null } }] as never, FPS, () => undefined)).toEqual([{ id: "a", at: 30, follows: expect.stringMatching(/doesn’t know/) }, { id: "a", at: 30, follows: expect.stringMatching(/doesn’t know/) }]);
 });
 
 const ctxOf = (raws: object[], groups: Parameters<typeof layerGroupsOf>[0], more: Partial<Sequence>) => {
@@ -140,6 +147,14 @@ const ctxOf = (raws: object[], groups: Parameters<typeof layerGroupsOf>[0], more
 const plan = () => ({ taken: new Set<string>(), local: new Map(), pictureFor: new Map(), rows: new Map() });
 const voice = (group?: string) => ({ id: "voice", trackId: "A1", start: 0, duration: 270, sourceIn: 0, ...(group ? { group } : {}) }) as unknown as Sequence["clips"][number];
 const said = [{ id: "boom", at: 60, follows: "the word “go”", clip: "voice" }];
+it("calls a drawing a character only where something in it is jointed, posed or changes its shape", () => {
+  const of = (figure: object) => one({ id: "wave-curve", kind: "vector", x: 0, y: 0, start: "1", duration: "3", figure }).what;
+  const keys = [{ at: "0", value: 0 }, { at: "1", value: 1 }];
+  // The curve of a graph, which only draws itself.
+  expect(of({ parts: { line: { keyframes: [{ property: "trim", keys }] } } })).toBeUndefined();
+  expect([of({ poses: { up: {} } }), of({ parts: { arm: { pivot: [1, 2] } } }), of({ parts: { mouth: { shapes: { o: "M0 0" } } } }), of({ parts: { arm: { keyframes: [{ property: "rotation", keys }] } } })]).toEqual(Array(4).fill("Character"));
+});
+
 const headline = (group?: string) => ({ id: "t", kind: "text", text: "Hi", x: 0, y: 0, start: "2", duration: "3", start_on: on, ...(group ? { group } : {}), keyframes: [{ property: "opacity", keys: [{ at: "0", value: 0 }, { at: "1/2", value: 1, on: { moment: "boom", offset: "1/2" } }] }] });
 
 it("leaves the distance alone where the clip of the moment moves as far in the same edit", () => {

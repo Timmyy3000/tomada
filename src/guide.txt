@@ -144,7 +144,7 @@ edit_apply {"project":"film.toma","expected_revision":1,"label":"All on the word
 **Usual mistakes**
 - Typing the word's time into keys: they stay behind when the cut changes.
 - A new take that nobody listened to: its words are not known yet.
-- A sound that should hit on the word: the start of a clip can't hang on a moment yet. Move the clip yourself.
+- A recorded sound that should hit on the word: the start of a clip can't hang on a moment yet. Move the clip yourself. One made with `set_sound` can.
 
 === parts | Parts of a film | move, hide, trim or remove a whole stretch with everything in it
 A group can hold clips, their sound, captions and layers. Then one operation moves the whole part, and nothing in it is forgotten.
@@ -206,8 +206,8 @@ render_sheet {"project":"film.toma","of":"card"}
 - Too short to read: allow about a second and a third of a second for each word.
 
 === effects | Effects and looks | green screens, sparks, light, one look over a film
-- **Green or blue screen:** put the clip on a track above the new background and give it `green_screen` with `add_effect`. Its `key` is the screen's colour beside the subject: read it in a frame. Then look with its `view` at `matte`: the subject white, the rest black. Screen left over: more `tolerance`. Holes in the subject: less, or less `softness`. Lamps and stands outside the screen go with `set_mask`. A person without a screen: topic cutouts.
-- **Sparks:** `add_vector` with `effect` and no `svg` or `path` is an empty layer as large as the canvas, for an effect that draws by itself. The burst begins when the layer does, so `set_layer` with `start` moves it, and `update_effect` changes its colour: the effect's id is the layer's. For one more burst add one more layer.
+- **Green or blue screen:** put the clip on a track above the new background and give it `green_screen` with `add_effect`. Its `key` is the screen's colour beside the subject: read it in a frame. Then look with its `view` at `matte`: the subject white, the rest black. Screen left over: more `tolerance`. Holes in the subject: less, or less `softness`. In dark metal or glass: `shade`, up to 0.6. Lamps outside the screen: `set_mask`. A person without a screen: topic cutouts.
+- **Sparks:** `add_vector` with `effect` and no `svg` or `path` is an empty layer for an effect that draws by itself. The burst begins when the layer does, so `set_layer` with `start` moves it, and `update_effect` changes its colour: the effect's id is the layer's. One more burst: one more layer. With `ground` they bounce.
 - **Light adds up:** give such a layer `blend` `add` or `screen` with `set_layer`. `multiply` darkens, for shadows and paper.
 - **A label that sticks to something moving:** place the layer as it should lie in one frame, in an edit before. Then `set_layer` with `follow`: `clip`, `x` and `y` of a point with an edge or a pattern on the thing, and `at`, the time you see it there. The note says from when to when it held, and when to look for yourself. It does not turn or grow with the thing. A label of several layers, a clip, or a robot with its shadow: put them in a group, and give `follow` to `set_group`. When the clip is later moved, trimmed or framed anew, the keys stay: clear them, place the layer, send `follow` again.
 - **One look for all of it:** put clips and layers in a group with `group_range`, then `add_effect` with `group` and `grade`: colours for shadows, midtones and highlights, where grey is neutral. Set single shots right with `colour_adjust` before.
@@ -236,11 +236,11 @@ A 3D scene is a layer: camera, light and parts, over the footage.
 
 - **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` takes a part away. A blue cup: `{"parts":{"cup":{"color":"#1d4ed8"}}}`.
 - **A part** is one of: `model` (hash of a .glb from `asset_import` with `kind` `model`; its longest side is made 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
-- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat` (varnish), these three 0 to 1, and `glow`. `round`, `corner`: edges of a box; `depth`: of a word or outline.
-- **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front, as wide and high as the part: leave room round a logo. `wrap` true: all round a cup, can or ball. With `glow` 1 a lit screen. Not a video yet.
+- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, these three 0 to 1, and `glow`. `round`, `corner`: edges of a box; `depth`: of a word or outline.
+- **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front, as wide and high as the part: leave room round a logo. `wrap` true: all round a cup, can or ball. With `glow` 1 a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
 - **`camera`:** `eye`, `at`, `fov`, and `blur` for a soft background (0.02). Without `eye` and `at` all is in view.
-- **`ground`:** `kind` `none` (the default), `shadow` (on the footage) or `table` (a round white slab, with `size` and `color`). **`light`:** `strength`, `color`, `turn`.
-- **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `cup.turn`, `cup.color`. `set_shutter` 180 blurs what is fast.
+- **`ground`:** `kind` `none`, `shadow` (on the footage) or `table` (a round white slab, `size`, `color`). **`light`:** `strength`, `color`, `turn`.
+- **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `cup.turn`. `set_shutter` 180 blurs what is fast.
 
 Here `film.toma` is at revision 1 and lasts at least 6 s.
 
@@ -255,14 +255,13 @@ edit_apply {"project":"film.toma","expected_revision":1,"label":"A cup that turn
 render_sheet {"project":"film.toma","of":"product"}
 ```
 
-**Check:** a large `render_png`. `layer_inspect` says where the parts lie (`outline_bounds`).
+**Check:** a large `render_png`. `layer_inspect` says where the parts lie.
 
-**Time:** without a graphics card (a reply says adapter: software) a 1080p frame takes 3 to 8 s, 10 s of film up to half an hour. Say so before.
+**Time:** without a graphics card (adapter: software) a 1080p frame takes 3 to 25 s, most with a `table`: 10 s of film up to 2 hours. Say so before.
 
 **Usual mistakes**
-- `color` colours all of a model: what keeps its colour needs a part of its own.
+- `color` colours all of a model. For one: `materials` `{"<name>":{"color":"#1d4ed8"}}`; `layer_inspect` has the names.
 - Each part turns round its own middle: turn the camera.
-- A thin thing looks flat from the front: turn it 20 degrees.
 - People, liquids, glass: topic shots.
 
 === characters | Characters | a figure with joints, poses, walking, waving, blinking, a mouth that speaks
@@ -295,6 +294,32 @@ render_sheet {"project":"film.toma","frames":[6,18,63,99,108]}
 
 **Usual mistakes**
 - No `pivot`: the part turns about its own middle, and the arm comes off.
+
+=== maths | Maths graphics | a formula as a graph that draws itself, a running value, one shape into another
+**A graph** is one operation: `set_plot` with a `group`, a name for it, and `y`, the formula. It makes layers of that group: axes with their numbers, the formula in words, the curve, a point that runs along it and its value.
+
+- **The formula** has `x`, numbers, pi, e, + - * / ^, brackets, sin, cos, tan, asin, acos, atan, exp, ln, log, sqrt and abs. Where it has no value the curve has a gap.
+- **What it takes:** `x` from where to where, such as `["-pi","pi"]` (at first 0 to 2 pi); `range`, the lowest and highest value shown; `start` and `duration`, and `draw`, the seconds the curve takes; the axes come in the second before it. `frame` with `x`, `y`, `width`, `height` is where the axes lie; `color` is the curve's, `ink` that of axes and words: dark on a light film.
+- **Changing it:** the same `group` with only what changes. The rest stays as it was, also where you moved the group to, and layers of your own in it. What you changed on its layers by hand is made anew.
+- **Move, fade or hide** all of it with `set_group`.
+- **Words beside it** are layers of your own, `add_text`: 0 to 1 s for the axes, then with the curve.
+
+**One shape into another:** an SVG path with `shapes` in `set_figure`, then keys of `shape`: see the topic characters. **Something that draws itself:** a stroke with keys of `trim`.
+
+Here `film.toma` is at revision 1 and lasts at least 6 s.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"A sine wave","ops":[
+  {"op":"add_vector","id":"board","path":"M0 0H1920V1080H0Z","fill":"#0f1b2d"},
+  {"op":"set_plot","group":"wave","y":"sin(x)","x":[0,"2*pi"],"start":0,"draw":4}]}
+edit_apply {"project":"film.toma","expected_revision":2,"label":"Twice the frequency","ops":[
+  {"op":"set_plot","group":"wave","y":"sin(2*x)"}]}
+render_sheet {"project":"film.toma","frames":[15,60,100,150]}
+```
+
+**Usual mistakes**
+- A formula that grows without end, such as 1/x, needs `range`.
+- Fractions and roots over several lines aren't set: a formula is one line.
 
 === captions | Captions and speech | what is said, cues, their look, .srt files
 1. `transcribe` the clip or file. The first time it is refused with a download size: ask the person, then repeat with its phrase as `download`.
@@ -427,6 +452,42 @@ render_range {"project":"film.toma","output":"film.mp4","loudness_target":-14,"l
 - Saying that it sounds good. You have measured it, not heard it. Say what you measured.
 - `set_duck` without a role on the voice's track: nothing is turned down.
 - Every sound on one track: clips on one track can't overlap.
+
+=== sounds | Sounds and effects on sound | impacts, whooshes, rises, a heartbeat, a voice on the phone, a room
+`set_sound` makes a sound that stays a recipe: with the same id it changes later, in one step. It is an audio clip like any other. For a recording, or a sound you made with another program, use `media_import` and `add_clip`: both work side by side.
+
+| Sound | Params | Point |
+|---|---|---|
+| `impact` | weight (deeper and longer), hard | hit |
+| `whoosh` | duration, bright, pan (1 left to right) | peak |
+| `rise` | duration, bright | peak |
+| `heartbeat` | every (seconds from beat to beat), deep | beat |
+
+`heartbeat` goes on for as long as `duration` says.
+
+- **In time with the picture:** name the place in the shot with `set_moment` and give it as `start`. When the edit moves, the sound goes along.
+- **`point`** puts that point of the sound at `start`: with `peak` a rise ends there, also after you make it longer.
+- **Heavier, longer, brighter:** `set_sound` with the id and only what changes.
+
+**Effects** go on an audio clip with `add_effect`: `phone`, `filter` (low_cut, high_cut in Hz) and `room` (size; it rings on after the clip). Each has `amount`, 0 to 1, which keys can set. A voice that turns into a call: `split_clip` where the phone comes, then `phone` on the second part.
+
+Here `film.toma` is at revision 1, with clip `shot` from 0 and a spoken clip `voice` from 15 to 19 s. The block lands 3 s into the file of `shot`.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"Sounds","ops":[
+  {"op":"set_moment","id":"lands","clip":"shot","source":3},
+  {"op":"set_sound","id":"hit","sound":"impact","track":1,"start":{"moment":"lands"}},
+  {"op":"set_sound","id":"up","sound":"rise","track":2,"start":11,"point":"peak","params":{"duration":3}},
+  {"op":"set_sound","id":"heart","sound":"heartbeat","track":1,"start":"57/5","duration":4,"params":{"every":0.95}},
+  {"op":"split_clip","id":"voice","at":"35/2","new_id":"call"},
+  {"op":"add_effect","clip":"call","effect":"phone","id":"p"}]}
+edit_apply {"project":"film.toma","expected_revision":2,"label":"Heavier and later","ops":[
+  {"op":"set_sound","id":"hit","start":{"moment":"lands","offset":"1/2"},"params":{"weight":0.9}}]}
+```
+
+**One of your own:** read `effect_read` with `impact`, write a file like it and give it to `effect_create`. It is layers of sine, triangle, saw or noise, each with pitch, level, filter, drive, pan, start and every.
+
+**Check:** you can't hear it. `audio_measure` with `tracks` says how loud each one is and where its peak is. Say that nobody has listened yet.
 
 === checking | Checking your work | what to look at before you say it's done
 1. **Read `notes`** in every reply: a layer nobody sees, sound over black, a clip that came along. Pass on what the person should know.

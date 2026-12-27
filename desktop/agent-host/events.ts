@@ -25,6 +25,8 @@ export type ProviderEvent =
   /** `server` is the MCP server for an MCP tool ("tomada" for Tomada's own), absent for a built-in tool. */
   | { type: "tool.started"; turnId: string; toolId: string; name: string; server?: string; input?: unknown }
   | { type: "tool.finished"; turnId: string; toolId: string; ok: boolean; error?: string }
+  /** How far a running call of Tomada's tools is. The app says so itself: it makes those calls, and the providers don't pass it on. */
+  | { type: "tool.progress"; turnId: string; name: string; percent: number; stage: string }
   /**
    * The provider waits for the user: answer with the host's `approve` command. `tries`: a yes is to this release of
    * Codex, newer than those Tomada was checked with, and holds from then on (SessionOptions.tried).

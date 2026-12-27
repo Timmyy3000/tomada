@@ -3,7 +3,7 @@ import { continues, isCut, sameMapping, shownOf } from "../../features/viewer/pl
 import { workOf } from "../agentWork";
 import { audioStamp } from "../captions";
 import { applyEdit } from "../edits";
-import { heardAtSpeed, mixAt } from "../mix";
+import { heardByEngine, mixAt } from "../mix";
 import { asFilmed, backwards, holds, pace, percent, played, room, sourceAt, sourceSpan, speedProblem, speeds, speedWords, varies, VARIES } from "../speed";
 import type { Clip, MediaAsset, Ramp, Sequence, Track } from "../types";
 
@@ -103,7 +103,7 @@ describe("a clip that changes its speed on the way", () => {
   it("is heard from the engine only, and counts as another sound once its ramps change", () => {
     const sound = { ...at30, id: "s", trackId: "A1" };
     const media = [{ id: "m", kind: "audio", hasAudio: true, duration: 600 }] as unknown as MediaAsset[];
-    expect(heardAtSpeed(film(sound), 70)).toBe(true);
+    expect(heardByEngine(film(sound), 70)).toBe(true);
     expect(mixAt(film(sound), media, 70).voices).toEqual([]);
     const { ramps: _r, ...plain } = sound;
     expect(mixAt(film(plain), media, 70).voices).toHaveLength(1);

@@ -1,0 +1,280 @@
+//! A formula as a graph that draws itself, made anew when it changes. Needs a graphics adapter.
+
+use std::path::PathBuf;
+
+use serde_json::{json, Value};
+use tomada::{Code, Request, Workspace};
+
+const P: &str = "film.toma";
+const W: usize = 960;
+
+struct Board {
+    ws: Workspace,
+    root: PathBuf,
+    head: i64,
+}
+
+impl Drop for Board {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Board {
+    fn new(name: &str) -> Board {
+        let dir = std::env::temp_dir().join(format!("tomada-plots-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let mut s = Board { ws: Workspace::new(&root).unwrap(), root, head: 0 };
+        s.call("project_create", json!({ "width": W, "height": 540, "frame_rate": 10 })).unwrap();
+        s
+    }
+
+    fn call(&mut self, tool: &str, mut args: Value) -> tomada::Result<Value> {
+        args["project"] = json!(P);
+        self.ws.execute(serde_json::from_value::<Request>(json!({ "tool": tool, "args": args })).unwrap_or_else(|e| panic!("{e}: {args}")))
+    }
+
+    fn plot(&mut self, op: Value) -> tomada::Result<Value> {
+        let mut op = op;
+        op["op"] = json!("set_plot");
+        op["group"] = json!("g");
+        let done = self.call("edit_apply", json!({ "expected_revision": self.head, "ops": [op] }))?;
+        self.head = done["revision"].as_i64().unwrap();
+        Ok(done)
+    }
+
+    fn layers(&mut self) -> Vec<Value> {
+        self.call("project_status", json!({ "detail": "full" })).unwrap()["state"]["layers"].as_array().unwrap().clone()
+    }
+
+    fn layer(&mut self, id: &str) -> Value {
+        self.layers().into_iter().find(|l| l["id"] == id).unwrap_or_else(|| panic!("{id}"))
+    }
+
+    fn frame(&mut self, k: i64) -> Vec<u8> {
+        let clean = self.ws.render_frame_pixels_clean(P, None, k).unwrap().1;
+        assert!(self.ws.render_frame_pixels(P, None, k).unwrap().1 == clean, "frame {k} from the cache");
+        clean
+    }
+}
+
+/// How many pixels of the curve's colour a column of the picture has, under the formula, which has it too.
+fn blue(pixels: &[u8], x: usize) -> usize {
+    (96..540).filter(|y| pixels[3 * (y * W + x)..][..3] == [0x4c, 0xc9, 0xf0]).count()
+}
+
+/// The box of the examples: x from 100 to 900, y from 400 up to 100.
+fn frame() -> Value {
+    json!({ "x": 100, "y": 100, "width": 800, "height": 300 })
+}
+
+#[test]
+fn a_graph_draws_itself_with_its_point_at_the_tip() {
+    let mut b = Board::new("draws");
+    let done = b.plot(json!({ "y": "sin(x)", "frame": frame(), "draw": 4, "duration": 6 })).unwrap();
+    assert!(done["ops"].as_array().unwrap().len() == 1 && done.to_string().len() < 4_000, "the reply is short: {}", done.to_string().len());
+    let text = b.layer("g-formula")["text"].clone();
+    assert_eq!(text, "y = sin(x)");
+    let labels: Vec<Value> = b.layers().iter().filter(|l| l["id"].as_str().unwrap().starts_with("g-x")).map(|l| l["text"].clone()).collect();
+    assert!(labels.contains(&json!("π/2")) && labels.contains(&json!("2π")), "{labels:?}");
+    // Half of the time is half of the way to the right.
+    let half = b.frame(30);
+    assert!(blue(&half, 300) > 0 && blue(&half, 480) > 0 && blue(&half, 520) == 0 && blue(&half, 800) == 0);
+    let whole = b.frame(55);
+    assert!(blue(&whole, 800) > 0);
+    let at = |b: &mut Board, layer: &str, frame: i64| b.call("layer_inspect", json!({ "layer": layer, "frame": frame })).unwrap();
+    let point = at(&mut b, "g-point", 20).to_string();
+    // A quarter of the way it is at the top: x 300, y 100, less its radius of 7.
+    let keys = b.layer("g-point")["keyframes"][0]["keys"].clone();
+    let there = keys.as_array().unwrap().iter().find(|k| k["at"] == "1").unwrap()["value"].clone();
+    assert_eq!(there, json!({ "x": 293.0, "y": 93.0 }), "{point}");
+}
+
+#[test]
+fn a_change_needs_only_what_changes() {
+    let mut b = Board::new("change");
+    b.plot(json!({ "y": "sin(x)", "frame": frame(), "start": 1, "draw": 4, "duration": 7, "color": "#4cc9f0" })).unwrap();
+    b.call("edit_apply", json!({ "expected_revision": 1, "ops": [{ "op": "add_text", "id": "mine", "group": "g", "text": "Look", "font": "DM Sans 700", "size_px": 40, "x": 20, "y": 500 }] })).unwrap();
+    b.head = 2;
+    let before = b.layers();
+    b.plot(json!({ "y": "sin(2x)" })).unwrap();
+    let after = b.layers();
+    let ids = |l: &[Value]| l.iter().map(|l| (l["id"].clone(), l["start"].clone())).collect::<Vec<_>>();
+    assert_eq!(ids(&before), ids(&after), "the same layers at the same times, and the other one stays");
+    assert_eq!(b.layer("g-formula")["text"], "y = sin(2x)");
+    let keys = b.layer("g-value")["keyframes"].to_string();
+    assert!(keys.contains("\"at\":\"1/2\""), "twice as soon at the top");
+    let whole = b.frame(65);
+    b.head = b.call("edit_undo", json!({ "expected_revision": b.head })).unwrap()["revision"].as_i64().unwrap();
+    assert_eq!(b.layers(), before);
+    assert!(b.frame(65) != whole);
+}
+
+#[test]
+fn where_there_is_no_value_there_is_no_line() {
+    let mut b = Board::new("gaps");
+    // 1/x and tan x have poles; the square root begins at 0.
+    for (y, x, range, free) in [("1/x", json!([-4, 4]), json!([-5, 5]), 500), ("tan(x)", json!([0, "pi"]), json!([-3, 3]), 500), ("sqrt(x)", json!([-4, 4]), json!([0, 2]), 300)] {
+        b.plot(json!({ "y": y, "x": x, "range": range, "frame": frame(), "draw": 2, "duration": 5 })).unwrap_or_else(|e| panic!("{y}: {e}"));
+        let whole = b.frame(40);
+        assert_eq!(blue(&whole, free), 0, "{y} draws nothing at {free}");
+        assert!((100..900).filter(|x| blue(&whole, *x) > 0).count() > 300 && blue(&whole, 800) > 0, "{y} is drawn where it is");
+        // No column is crossed from top to bottom.
+        assert!((100..900).all(|x| blue(&whole, x) < 150), "{y} has no upright line");
+    }
+    for frame in 0..35 {
+        b.frame(frame);
+    }
+}
+
+#[test]
+fn what_is_no_formula_is_refused() {
+    let mut b = Board::new("refused");
+    for (op, says) in [
+        (json!({}), "a new one needs y"),
+        (json!({ "y": "system(x)" }), "something unknown at character 1"),
+        (json!({ "y": "sin x" }), "needs brackets"),
+        (json!({ "y": "x".repeat(501) }), "at most 500"),
+        (json!({ "y": "sqrt(-1-x^2)" }), "no value anywhere"),
+        (json!({ "y": "exp(x^3)" }), "say with range"),
+        (json!({ "y": "x", "x": [3, 1] }), "from the smaller to the larger"),
+        (json!({ "y": "x", "x": [0, "x"] }), "no x in it"),
+        (json!({ "y": "x", "range": [50, 60] }), "nothing of"),
+        (json!({ "y": "x", "x": [1, 1] }), "apart at least"),
+        (json!({ "y": "x", "color": "blue" }), "no colour"),
+    ] {
+        let e = b.plot(op.clone()).unwrap_err();
+        assert!(e.code == Code::InvalidOp && e.message.contains(says), "{op}: {e}");
+    }
+    assert!(b.layers().is_empty());
+}
+
+/// The middle of the pixels of the point, which is orange.
+fn dot(pixels: &[u8]) -> Option<(f64, f64)> {
+    let all: Vec<(usize, usize)> = (0..W * 540).filter(|i| pixels[3 * i..][..3] == [0xff, 0x5a, 0x36]).map(|i| (i % W, i / W)).collect();
+    let n = all.len() as f64;
+    (n > 20.0).then(|| (all.iter().map(|p| p.0 as f64).sum::<f64>() / n, all.iter().map(|p| p.1 as f64).sum::<f64>() / n))
+}
+
+#[test]
+fn the_point_is_on_the_curve_in_every_frame() {
+    let mut b = Board::new("tip");
+    b.plot(json!({ "y": "sin(20*x)", "frame": frame(), "draw": 3, "duration": 5 })).unwrap();
+    for k in 11..40 {
+        let (x, y) = dot(&b.frame(k)).unwrap_or_else(|| panic!("frame {k}"));
+        let at = ((k - 10) as f64 / 30.0).min(1.0);
+        let want = (100.0 + 800.0 * at, 250.0 - 150.0 * (20.0 * at * 2.0 * std::f64::consts::PI).sin());
+        assert!((x - want.0).abs() < 1.5 && (y - want.1).abs() < 1.5, "frame {k}: {x} {y}, not {want:?}");
+    }
+    // A wave of twenty rounds is drawn in one line, as far as the point and no farther.
+    let half = b.frame(25);
+    assert!((110..490).all(|x| blue(&half, x) > 0) && (512..890).all(|x| blue(&half, x) == 0));
+}
+
+#[test]
+fn a_graph_that_was_moved_stays_where_it_is() {
+    let mut b = Board::new("moved");
+    b.plot(json!({ "y": "sin(x)", "frame": frame(), "draw": 2, "duration": 4 })).unwrap();
+    let edit = |b: &mut Board, ops: Value| b.head = b.call("edit_apply", json!({ "expected_revision": b.head, "ops": ops })).unwrap_or_else(|e| panic!("{e}"))["revision"].as_i64().unwrap();
+    edit(&mut b, json!([{ "op": "move_group", "group": "g", "by": 2 }, { "op": "move_group", "group": "g", "dx": 40, "dy": -20 }]));
+    let places = |b: &mut Board| b.layers().iter().filter(|l| !l["id"].as_str().unwrap().starts_with("g-y")).map(|l| (l["id"].clone(), l["start"].clone(), l["duration"].clone())).collect::<Vec<_>>();
+    let was = places(&mut b);
+    b.plot(json!({ "y": "cos(x)" })).unwrap();
+    assert_eq!(places(&mut b), was);
+    // The first point of a cosine is at the top, and the frame has gone along.
+    let (x, y) = dot(&b.frame(30)).unwrap();
+    assert!((x - 140.0).abs() < 1.5 && (y - 80.0).abs() < 1.5, "{x} {y}");
+    // And once more, for what it was asked with is where it is now.
+    b.plot(json!({ "color": "#ff00ff" })).unwrap();
+    assert_eq!(places(&mut b), was);
+    // Under another name it is the same graph.
+    edit(&mut b, json!([{ "op": "rename_group", "group": "g", "to": "card/intro" }]));
+    b.head = b.call("edit_apply", json!({ "expected_revision": b.head, "ops": [{ "op": "set_plot", "group": "card/intro", "y": "x" }] })).unwrap()["revision"].as_i64().unwrap();
+    assert_eq!((places(&mut b), b.layer("g-formula")["text"].clone()), (was, json!("y = x")));
+}
+
+#[test]
+fn what_lies_between_its_layers_stays_there() {
+    let mut b = Board::new("order");
+    b.plot(json!({ "y": "x", "x": [0, 4], "draw": 2, "duration": 4 })).unwrap();
+    let names = |b: &mut Board| b.layers().iter().map(|l| l["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let at = names(&mut b).iter().position(|n| n == "g-curve").unwrap();
+    b.head = b.call("edit_apply", json!({ "expected_revision": b.head, "ops": [{ "op": "add_vector", "id": "mine", "index": at, "path": "M0 0H50V50H0Z", "fill": "#ff0000" }, { "op": "set_layer", "layer": "g-value", "hidden": true }] })).unwrap()["revision"].as_i64().unwrap();
+    let was = names(&mut b);
+    b.plot(json!({ "y": "x^2-1" })).unwrap();
+    let now = names(&mut b);
+    let mine = |all: &[String]| (all.iter().position(|n| n == "mine").unwrap(), all.iter().position(|n| n == "g-curve").unwrap(), all.iter().position(|n| n == "g-axes").unwrap());
+    let ((m, c, a), (m0, c0, a0)) = (mine(&now), mine(&was));
+    assert!(a < m && m + 1 == c && a0 < m0 && m0 + 1 == c0, "{was:?} {now:?}");
+    assert_eq!(b.layer("g-value")["hidden"], true);
+}
+
+#[test]
+fn any_length_of_a_film_will_do() {
+    let mut b = Board::new("lengths");
+    for (start, draw, duration) in [("1001/30000", "121121/24000", "20"), ("0", "101101/30000", "20"), ("1/7", "22/7", "20"), ("0", "1/50", "2"), ("0", "69", "80"), ("0", "3600", "3700")] {
+        b.plot(json!({ "y": "sin(x)", "start": start, "draw": draw, "duration": duration })).unwrap_or_else(|e| panic!("{draw}: {e}"));
+        b.frame(15);
+    }
+    // One longer than the graph is there is no graph that anybody sees whole.
+    let e = b.plot(json!({ "draw": 5, "duration": 3 })).unwrap_err();
+    assert!(e.message.contains("shorter draw"), "{e}");
+    // A very large number is asked about, and the engine goes on.
+    for y in ["10^17", "exp(50)", "1/x"] {
+        let e = b.plot(json!({ "y": y, "x": [-4, 4] })).unwrap_err();
+        assert!(e.message.contains("say with range"), "{y}: {e}");
+    }
+    b.plot(json!({ "y": "e^x", "x": [0, 2] })).unwrap();
+    assert_eq!(b.layer("g-formula")["text"], "y = e^x");
+}
+
+#[test]
+fn a_graph_that_was_changed_by_hand_is_found_and_kept() {
+    let mut b = Board::new("hand");
+    let edit = |b: &mut Board, ops: Value| b.head = b.call("edit_apply", json!({ "expected_revision": b.head, "ops": ops })).unwrap_or_else(|e| panic!("{e}"))["revision"].as_i64().unwrap();
+    // A layer of somebody else is not taken for a part of a graph there is none of.
+    edit(&mut b, json!([{ "op": "add_text", "id": "g-value", "group": "g", "text": "Mine", "font": "DM Sans 700", "size_px": 30, "x": 9, "y": 40 }]));
+    let e = b.plot(json!({ "y": "x" })).unwrap_err();
+    assert!(e.message.contains("not of the graph"), "{e}");
+    edit(&mut b, json!([{ "op": "remove_layer", "id": "g-value" }]));
+    b.plot(json!({ "y": "sin(x)", "start": 1, "draw": 2, "duration": 6 })).unwrap();
+    let times = |b: &mut Board, id: &str| (b.layer(id)["start"].clone(), b.layer(id)["duration"].clone());
+    // The title earlier: the graph stays where it is.
+    edit(&mut b, json!([{ "op": "set_layer", "layer": "g-formula", "start": 0 }]));
+    b.plot(json!({ "color": "#ff00ff" })).unwrap();
+    assert_eq!((times(&mut b, "g-axes"), times(&mut b, "g-curve")), ((json!("1"), json!("6")), (json!("2"), json!("5"))));
+    // Its start cut off, the curve begins where it begins.
+    edit(&mut b, json!([{ "op": "trim_group", "group": "g", "edge": "start", "to": 3 }]));
+    let was = times(&mut b, "g-curve");
+    b.plot(json!({ "color": "#4cc9f0" })).unwrap();
+    assert_eq!(times(&mut b, "g-curve"), was);
+    // One layer in another group, all of them under a track: so it stays, for new labels too.
+    edit(&mut b, json!([{ "op": "set_layer", "layer": "g-formula", "group": "titles" }]));
+    let all: Vec<Value> = b.layers().iter().map(|l| json!({ "op": "set_layer", "layer": l["id"], "below_track": 1 })).collect();
+    edit(&mut b, json!(all));
+    let few = b.layers().len();
+    b.plot(json!({ "range": [-9, 9], "x": [-20, 20] })).unwrap();
+    assert_eq!(b.layer("g-formula")["group"], "titles");
+    assert!(b.layers().len() != few && b.layers().iter().all(|l| l["below_track"] == 1));
+    // Out of any group it is still the graph of its name.
+    edit(&mut b, json!([{ "op": "rename_group", "group": "g", "to": null }]));
+    b.plot(json!({ "y": "cos(x)" })).unwrap();
+    assert_eq!((b.layer("g-curve")["group"].clone(), b.layer("g-formula")["text"].clone()), (json!("g"), json!("y = cos(x)")));
+}
+
+#[test]
+fn another_canvas_moves_the_graph_once() {
+    let mut b = Board::new("canvas");
+    b.plot(json!({ "y": "sin(x)", "draw": 2, "duration": 4 })).unwrap();
+    let edit = |b: &mut Board, ops: Value| b.head = b.call("edit_apply", json!({ "expected_revision": b.head, "ops": ops })).unwrap_or_else(|e| panic!("{e}"))["revision"].as_i64().unwrap();
+    edit(&mut b, json!([{ "op": "set_canvas", "width": 1200, "height": 700 }]));
+    let place = |b: &mut Board| b.call("layer_inspect", json!({ "layer": "g-axes" })).unwrap()["ink_bounds"].clone();
+    let was = place(&mut b);
+    b.plot(json!({ "color": "#ff00ff" })).unwrap();
+    let now = place(&mut b);
+    for k in ["x0", "x1", "y0", "y1"] {
+        assert!((was[k].as_f64().unwrap() - now[k].as_f64().unwrap()).abs() < 8.0, "{was} {now}");
+    }
+}

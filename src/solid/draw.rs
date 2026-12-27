@@ -338,15 +338,14 @@ impl Gpu {
                 let depth = depth.map(|view| wgpu::RenderPassDepthStencilAttachment { view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None });
                 work(&mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("3D"), color_attachments: &to, depth_stencil_attachment: depth, ..Default::default() }));
             };
-            let all = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, second: bool, maps: Option<&wgpu::BindGroup>| {
+            let all = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, second: bool, maps: Option<&wgpu::BindGroup>, slab: bool| {
                 pass.set_pipeline(pipe);
                 pass.set_bind_group(0, &look, &[if second { LOOK as u32 } else { 0 }]);
                 if let Some(maps) = maps {
                     pass.set_bind_group(3, maps, &[]);
                 }
                 for (k, shape) in held.iter().enumerate() {
-                    // The table keeps no light from what stands on it, and is not on itself.
-                    if shape.key == "table" && (second || maps.is_none()) {
+                    if (shape.key == "table") != slab {
                         continue;
                     }
                     pass.set_bind_group(1, thing, &[k as u32 * THING as u32]);
@@ -358,13 +357,14 @@ impl Gpu {
                     pass.draw_indexed(0..shape.count, 0, 0..1);
                 }
             };
-            pass(None, Some(&targets.key_map), &|p| all(p, &self.key, false, None));
-            pass(None, Some(&targets.sky_map), &|p| all(p, &self.sky, false, None));
+            // The table keeps no light from what stands on it, and is not on itself.
+            pass(None, Some(&targets.key_map), &|p| all(p, &self.key, false, None, false));
+            pass(None, Some(&targets.sky_map), &|p| all(p, &self.sky, false, None, false));
             if moment.ground == GroundKind::Table {
-                pass(color(&targets.mirror, clear), Some(&targets.depth), &|p| all(p, &self.thing, true, Some(&maps_mirror)));
+                pass(color(&targets.mirror, clear), Some(&targets.depth), &|p| all(p, &self.thing, true, Some(&maps_mirror), false));
             }
             pass(color(&targets.one, clear), Some(&targets.depth), &|p| {
-                all(p, &self.thing, false, Some(&maps_main));
+                all(p, &self.thing, false, Some(&maps_main), false);
                 let pipe = match moment.ground {
                     GroundKind::None => return,
                     GroundKind::Shadow => &self.shadow,
@@ -378,6 +378,10 @@ impl Gpu {
                 p.set_bind_group(3, &maps_main, &[]);
                 p.set_vertex_buffer(0, self.ground.slice(..));
                 p.draw(0..6, 0..1);
+                // The slab last: what its own light covers, which is nearly all of it, need not be worked out.
+                if moment.ground == GroundKind::Table {
+                    all(p, &self.thing, false, Some(&maps_main), true);
+                }
             });
             pass(color(&targets.sum, if i == 0 { clear } else { wgpu::LoadOp::Load }), None, &|p| {
                 p.set_pipeline(&self.add);
