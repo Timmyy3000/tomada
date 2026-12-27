@@ -165,7 +165,8 @@ it("opens the version its own chat made, where it was asked for, and goes on wit
   const chat = s().activeChatId;
   await make();
   await vi.waitFor(() => expect(s().project!.id).toBe(versionId(FILM, "new-opening")));
-  expect(s().toast?.text).toBe("This is the new version, “New opening”. The one you had stays as it is.");
+  // It stays while what the chat does in it comes in ("Updated from agent").
+  expect(s().toast).toMatchObject({ text: "This is the new version, “New opening”. The one you had stays as it is.", keep: true });
   expect(s().activeChatId).toBe(chat);
   expect(sent).toEqual([FILM]);
   end();

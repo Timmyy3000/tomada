@@ -671,6 +671,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     let copyToast: Toast | null = null;
     /** The status of what runs in the background, a video export or a project copy (never both), or null. */
     const workToast = () => (get().exporting ? exportToast : get().projectCopy?.status === "running" ? copyToast : null);
+    /** What a film is called where it isn't the one on screen: with its version, unless that is main. */
+    const filmName = (p: Project) => {
+      const name = versionOf(p.id);
+      return name === MAIN ? p.name : `${p.name}, “${titleOf(name, get().versions.find((v) => v.name === name)?.title)}”`;
+    };
     /** The project on screen, or null on Home. */
     const shownId = () => (get().screen === "editor" ? (get().project?.id ?? null) : null);
     /** A status as it reads at project `at` (null: Home). */
@@ -1801,8 +1806,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const abort = apart ? new AbortController() : null;
         exportAbort = abort;
         exportToast = apart
-          ? { id: ++toastId, text: "Later edits won’t be included.", undoable: false, startedAt: Date.now(), cancellable: true, from: p.id, elsewhere: `Exporting ${p.name}.` }
-          : { id: ++toastId, text: `Exporting ${p.name}… Edits wait until it’s done.`, undoable: false, startedAt: Date.now() };
+          ? { id: ++toastId, text: "Later edits won’t be included.", undoable: false, startedAt: Date.now(), cancellable: true, from: p.id, elsewhere: `Exporting ${filmName(p)}.` }
+          : { id: ++toastId, text: `Exporting ${filmName(p)}… Edits wait until it’s done.`, undoable: false, startedAt: Date.now() };
         set({ exporting: true, exportProgress: null, exportStartedAt: null, lastExport: null, toast: exportToast });
         try {
           const onProgress = (progress: ExportProgress) =>
@@ -2137,7 +2142,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             const offer = () => set((s) => ({ newsIn: { ...s.newsIn, [e.name]: "new" }, toast: { id: ++toastId, text: `The chat made a new version, “${title}”.`, undoable: false, keep: true, version: e.name, projectId: get().project!.id } }));
             // They asked for it here, and are still where they asked. Gone elsewhere since, it waits for them.
             if (at.id !== projectId || !shownId()) return offer();
-            return void get().openVersion(e.name, true).then((opened) => (opened ? set({ toast: { id: ++toastId, text: `This is the new version, “${title}”. The one you had stays as it is.`, undoable: false } }) : offer()));
+            return void get().openVersion(e.name, true).then((opened) => (opened ? set({ toast: { id: ++toastId, text: `This is the new version, “${title}”. The one you had stays as it is.`, undoable: false, keep: true } }) : offer()));
           }
           apply(e);
           if (e.type !== "turn.done") return;
