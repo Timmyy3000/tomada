@@ -258,7 +258,7 @@ function layersChanged(from: Sequence, to: Sequence, work: Work, items: Map<stri
       continue;
     }
     // What its groups do to it is said of them.
-    const split = ({ keys, path, moves, animation, arrives, held: _h, carried: _c, start: _s, end: _e, startsOn: _o, tied: _t, ...rest }: Layer) => ({ rest, motion: [keys, path, l.open ? undefined : moves, animation, arrives] });
+    const split = ({ keys, path, moves, animation, arrives, held: _h, carried: _c, start: _s, end: _e, startsOn: _o, endsOn: _n, tied: _t, graph: _g, graphFrom: _f, ...rest }: Layer) => ({ rest, motion: [keys, path, l.open ? undefined : moves, animation, arrives] });
     const [a, b] = [split(old), split(l)];
     const whole = !same(a.rest, b.rest);
     if (!whole && same(a.motion, b.motion)) continue;

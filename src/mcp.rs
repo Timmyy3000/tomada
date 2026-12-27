@@ -28,12 +28,12 @@ TEXT: add_text needs a font: with none given, \"DM Sans 700\" or another bundled
 SHAPES: add_vector takes path data with a fill for a bar, panel or circle, or places an imported SVG.\n\
 MOTION: give a layer start and duration, then set_keyframes for position, scale, rotation or opacity; ease spring or back overshoots and settles. \
 set_motion moves letters one by one (stagger), draws strokes (trim) and zooms on a letter (camera).\n\
-GROUPS: layers that belong together, such as a card or a line set word by word, get one group. What moves together takes its keys once, on the group with set_group, not on every layer.\n\
-EFFECTS: add_effect on a clip, layer or group: blur, colour_adjust (exposure, temperature), glow, soft_shadow, green_screen, sparks, grade, or one of effect_list; its numbers take keys.\n\
+GROUPS: layers that belong together, such as a card, get one group. What moves together takes its keys once, on the group with set_group, not on every layer.\n\
+EFFECTS: add_effect on a clip, layer or group: blur, colour_adjust (exposure, temperature), glow, soft_shadow, green_screen, sparks, grade, or one of effect_list; its numbers take keys. Your own: effect_create.\n\
 SOUND: all tracks are summed. set_clip_gain is for a whole clip, set_gain for part of one, such as a word, set_fade for its ends, and keys of property gain, in dB, for a level that moves. For music under a voice, give the voice's track a role with set_track, then set_duck on the music's track. \
 At the end, audio_measure gives loudness, and render_range or render_audio with loudness_target (-14 for the web) and limiter sets it.\n\
 CAPTIONS: captions_make from speech, or add_cue; set_caption_style sets font, colour, outline.\n\
-VERSIONS: edit_undo and edit_redo; edit_undo with to goes back to a step of history_list. What the person asks to change goes into the film they see, main; branch_create is only for a variant they ask for: nothing merges it back.\n\
+VERSIONS: edit_undo (from: all edits of one request; to: back to a step of history_list) and edit_redo. What the person asks to change goes into the film they see, main; branch_create is only for a variant they ask for: nothing merges it back.\n\
 CHANGES: what waits for a word is tied to it whole, or half stays behind: set_moment, then every start and key, of its end and group too, as {\"moment\":id,\"offset\":s}. After a change of timing, compare the pauses around it with the old ones: only what was asked may differ, and no line may come before its picture. \
 A thing can be in several places (layers, clips, 3D scenes, effects): change all, and see a frame of each before saying it is done.";
 
@@ -62,7 +62,7 @@ fn op_summary(ops: &Value) -> String {
 }
 
 /// Fields that several operations have, by the name they go by in [`op_summary`].
-const SHARED: [(&str, &str); 2] = [("KEY", "clip?,effect?,layer?,param?,property"), ("TEXT", "align?,color?,direction?,fallback?,number?,opacity?,ranges?,tracking_px?,word_times?")];
+const SHARED: [(&str, &str); 3] = [("SPAN", "below_track?,duration?,end?,group?,start?"), ("KEY", "clip?,effect?,layer?,param?,property"), ("TEXT", "align?,color?,direction?,fallback?,number?,opacity?,ranges?,tracking_px?,word_times?")];
 
 /// What an agent is told of each tool, in as few words as fresh agents were found to need: it is
 /// read into the context of every one of them. The words are in `tools.json`, one operation a
@@ -82,6 +82,19 @@ pub fn tools() -> Value {
 
 fn reply(id: &Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+/// What a client calls the request of the person that a call is for, where it
+/// says so: under a name of ours, as the app does for its agent, or as Codex
+/// names its turns.
+fn request_of(params: &Value) -> Option<String> {
+    let meta = params.get("_meta")?;
+    if let Some(ours) = meta.get("tomada/request").and_then(Value::as_str) {
+        return Some(ours.into());
+    }
+    let codex = meta.get("x-codex-turn-metadata")?;
+    let turn = codex.get("turn_id")?.as_str().filter(|t| !t.trim().is_empty())?;
+    Some(format!("{} {turn}", codex.get("session_id").and_then(Value::as_str).unwrap_or_default()))
 }
 
 fn failure(id: &Value, code: i64, message: impl Into<String>) -> Value {
@@ -122,6 +135,7 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
                 return Some(failure(&id, -32602, format!("unknown tool {name:?}")));
             }
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            ws.set_request(request_of(&params).as_deref());
             if let Some(t) = &mut ws.telemetry {
                 t.hears(&args);
             }
@@ -148,10 +162,13 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
 /// Which argument of a call does not fit, and for an op of `edit_apply` which
 /// op and which of its fields and keys: the words serde has say none of it.
 fn misfit(tool: &str, args: &Value, e: &serde_json::Error) -> String {
-    // What a key's value can be, which serde has no words for.
+    plainly(misfit_of(tool, args, e))
+}
+
+/// `said` with what a value can be, which serde has no words for.
+pub(crate) fn plainly(said: String) -> String {
     let place = "a caption's position is \"bottom\", \"middle\", \"top\" or its centre in canvas pixels, { \"x\": 960, \"y\": 800 }";
-    let value = |said: String| said.replace("data did not match any variant of untagged enum CaptionPosition", place).replace("data did not match any variant of untagged enum KeyValue", "a key's value is a number, such as 0 and not \"0\", a point { \"x\": 0, \"y\": 0 } or a colour \"#rrggbb\"");
-    value(misfit_of(tool, args, e))
+    said.replace("data did not match any variant of untagged enum CaptionPosition", place).replace("data did not match any variant of untagged enum KeyValue", "a key's value is a number, such as 0 and not \"0\", a point { \"x\": 0, \"y\": 0 } or a colour \"#rrggbb\"")
 }
 
 fn misfit_of(tool: &str, args: &Value, e: &serde_json::Error) -> String {

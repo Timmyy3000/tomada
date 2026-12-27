@@ -1666,6 +1666,130 @@ fn an_endless_effect_costs_one_call() {
     assert!(status.success(), "{status}");
 }
 
+/// A film with a 3D scene over a dissolve, graded as a whole, and an engine that draws it on a processor with
+/// `env`: the engine, the film's revision, and a try at one frame of it. `None`: no such driver here.
+fn graded(root: &Root, env: &[(&str, &str)], more: &[(&str, &str)]) -> Option<(Server, i64)> {
+    let mut ws = root.workspace();
+    let (made, _) = project(&mut ws);
+    let clip = ws.project_status(P, None).unwrap().state.timeline.unwrap().clips.iter().find(|c| c.id == "v").unwrap().clone();
+    drop(ws);
+    let env: Vec<(&str, &str)> = [("TOMADA_ADAPTER", "llvmpipe")].into_iter().chain(env.iter().copied()).collect();
+    let mut s = Server::start(root, &env);
+    let ball = json!({ "camera": { "eye": [0, 0.5, 4], "at": [0, 0.5, 0], "fov": 30 }, "parts": { "ball": { "shape": "ball", "color": "#e02020" } } });
+    let ops = json!([
+        { "op": "split_clip", "id": "v", "at": clip.start.plus(clip.duration.over(Time::int(2)).unwrap()).unwrap(), "new_id": "w" },
+        { "op": "add_transition", "transition": "dissolve", "from": "v", "to": "w", "before": "1/2", "after": "1/2" },
+        { "op": "set_scene", "layer": "product", "scene": ball },
+        { "op": "group_range", "group": "film", "clips": ["v", "w"], "layers": ["product"] },
+        { "op": "add_effect", "group": "film", "effect": "grade", "id": "g", "params": { "shadows": "#4f7a94" } }
+    ]);
+    let mut head = match s.call("edit_apply", json!({ "project": P, "expected_revision": made, "ops": ops })) {
+        Ok(done) => done["revision"].as_i64().unwrap(),
+        Err(e) => panic!("{e:?}"),
+    };
+    for (name, code) in more {
+        match s.call("effect_create", json!({ "project": P, "source": file(name, "1", "\"picture\"", "", code) })) {
+            Err((_, message)) if message.contains("no usable graphics adapter") => return None,
+            created => created.unwrap(),
+        };
+        let on = json!([{ "op": "add_effect", "clip": "v", "effect": name, "id": name }]);
+        head = s.call("edit_apply", json!({ "project": P, "expected_revision": head, "ops": on })).unwrap()["revision"].as_i64().unwrap();
+    }
+    match draws(&mut s, head, 1) {
+        Err((_, message)) if message.contains("no usable graphics adapter") => None,
+        _ => Some((s, head)),
+    }
+}
+
+fn draws(s: &mut Server, revision: i64, frame: i64) -> Result<Value, (String, String)> {
+    s.call("render_png", json!({ "project": P, "output": format!("{revision}-{frame}.png"), "frame": frame, "revision": revision, "clean": true, "overwrite": true }))
+}
+
+const PLAIN: &str = "fn effect(uv: vec2f) -> vec4f { return sample(uv) * 0.9; }\n";
+
+/// One frame that took long switched `grade` off for the rest of a render of hours. A limit no
+/// frame can keep shows it: Tomada's own effects have none, and are not switched off by it.
+#[test]
+fn our_own_effects_are_never_switched_off_for_being_slow() {
+    let root = Root::new("own-slow");
+    let Some((mut s, head)) = graded(&root, &[("TOMADA_EFFECT_LIMIT_MS", "1")], &[]) else { return eprintln!("skipped: no llvmpipe here") };
+    for frame in [20, 21] {
+        draws(&mut s, head, frame).unwrap_or_else(|e| panic!("frame {frame}: {e:?}"));
+    }
+    let root = Root::new("own-held-up");
+    let Some((mut s, head)) = graded(&root, &[("TOMADA_EFFECT_LIMIT_MS", "100"), ("TOMADA_TEST_SLOW", "grade:400")], &[]) else { return };
+    for frame in [20, 21] {
+        draws(&mut s, head, frame).unwrap_or_else(|e| panic!("frame {frame}: {e:?}"));
+    }
+}
+
+/// What a scene, clips and other effects of the frame take is not the time of an agent's effect.
+// Only a build for tests can be held up.
+#[cfg_attr(not(debug_assertions), ignore)]
+#[test]
+fn an_effect_does_not_answer_for_the_time_of_others() {
+    for slow in ["others:2500", "grade:2500"] {
+        let root = Root::new(&format!("innocent-{}", &slow[..5]));
+        let Some((mut s, head)) = graded(&root, &[("TOMADA_EFFECT_LIMIT_MS", "1500"), ("TOMADA_TEST_SLOW", slow)], &[("dimmer", PLAIN)]) else { return eprintln!("skipped: no llvmpipe here") };
+        let start = Instant::now();
+        draws(&mut s, head, 20).unwrap_or_else(|e| panic!("{slow}: {e:?}"));
+        assert!(start.elapsed() > Duration::from_millis(2400), "{slow}: it was held up, {:?}", start.elapsed());
+    }
+}
+
+/// A frame that never comes is given up, and no effect is switched off for it.
+#[cfg_attr(not(debug_assertions), ignore)]
+#[test]
+fn a_frame_that_never_comes_is_no_effects_fault() {
+    let root = Root::new("never-comes");
+    let env = [("TOMADA_TEST_WHOLE_MS", "3000"), ("TOMADA_TEST_SLOW", "grade:6000")];
+    let Some((mut s, head)) = graded(&root, &env, &[("dimmer", PLAIN)]) else { return eprintln!("skipped: no llvmpipe here") };
+    // Each time the same: it is tried again.
+    for _ in 0..2 {
+        let start = Instant::now();
+        let (code, message) = draws(&mut s, head, 20).unwrap_err();
+        assert!(code == "render" && message.contains("was given up") && !message.contains("dimmer") && !message.contains("grade"), "{code}: {message}");
+        assert!(start.elapsed() > Duration::from_secs(2), "{:?}", start.elapsed());
+    }
+}
+
+/// wgpu stops waiting after a minute and says that all is done. An endless effect whose limit is longer must
+/// not come through by that. Takes over a minute: run it by name after a change to how the card is waited for.
+#[ignore]
+#[test]
+fn an_endless_effect_does_not_outlast_the_wait_of_wgpu() {
+    let root = Root::new("outlasts");
+    let mut ws = root.workspace();
+    let (made, _) = project(&mut ws);
+    drop(ws);
+    let endless = file("endless", "1", "\"picture\"", "", "fn effect(uv: vec2f) -> vec4f {\n    var x = uv.x;\n    loop {\n        x = fract(x * 1.7 + 0.1);\n        if (x > 2.0) { break; }\n    }\n    return vec4f(x);\n}\n");
+    let mut s = Server::start(&root, &[("TOMADA_ADAPTER", "llvmpipe"), ("TOMADA_TEST_UNBOUNDED_EFFECTS", "1"), ("TOMADA_EFFECT_LIMIT_MS", "66000")]);
+    s.call("effect_create", json!({ "project": P, "source": endless })).unwrap();
+    let on = json!([{ "op": "add_effect", "clip": "v", "effect": "endless", "id": "e" }]);
+    let head = s.call("edit_apply", json!({ "project": P, "expected_revision": made, "ops": on })).unwrap()["revision"].as_i64().unwrap();
+    let start = Instant::now();
+    let (code, message) = draws(&mut s, head, 10).unwrap_err();
+    assert!(code == "effect_failed" && message.contains("66.0 s"), "{code}: {message}");
+    assert!((66..80).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
+}
+
+/// And one that does take too long is stopped as before, it alone, whatever else is in the frame.
+#[cfg_attr(not(debug_assertions), ignore)]
+#[test]
+fn the_effect_that_takes_too_long_is_stopped_and_no_other() {
+    let root = Root::new("guilty");
+    let env = [("TOMADA_EFFECT_LIMIT_MS", "1000"), ("TOMADA_TEST_SLOW", "heavy:4000")];
+    let Some((mut s, head)) = graded(&root, &env, &[("dimmer", PLAIN), ("heavy", PLAIN)]) else { return eprintln!("skipped: no llvmpipe here") };
+    // Already refused by the first try: at once, and with its name alone.
+    let start = Instant::now();
+    let (code, message) = draws(&mut s, head, 20).unwrap_err();
+    assert!(code == "effect_failed" && message.contains("heavy") && message.contains("1.0 s") && !message.contains("dimmer") && !message.contains("grade"), "{code}: {message}");
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    // The same frame without it has the other two.
+    let light = s.call("edit_apply", json!({ "project": P, "expected_revision": head, "ops": [{ "op": "update_effect", "clip": "v", "id": "heavy", "bypass": true }] })).unwrap()["revision"].as_i64().unwrap();
+    draws(&mut s, light, 20).unwrap();
+}
+
 /// A loop that is stopped as it runs is told of by the render it is in, each
 /// time, and not kept in the cache as if nothing were wrong. A look of its own
 /// that returns the same odd alpha is not taken for one.

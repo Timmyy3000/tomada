@@ -28,6 +28,7 @@ export interface RawLayer {
   blend?: string;
   figure?: RawFigure | null;
   start_on?: EngineTie;
+  end_on?: EngineTie;
   keyframes?: { property: string; part?: string; effect?: string; param?: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }[];
 }
 
@@ -137,7 +138,9 @@ export function layerOps({ id, patch: p }: LayerChange, stored: RawLayer | undef
     const end = p.end !== undefined ? frameTime(p.end, fps) : p.shift ? ended && add(ended, frameTime(p.shift, fps)) : ended;
     const length = end && sub(end, start);
     const [starts, stays] = [!eq(start, began), length && !(lasted && eq(length, lasted))];
-    if (starts || stays) ops.push({ op: "set_layer", layer: id, ...(starts ? { start: say(start) } : {}), ...(stays ? { duration: say(length as Rational) } : {}) });
+    // An end that hangs on a moment stays there when only the start is given.
+    const whole = stays || (starts && length && raw.end_on);
+    if (starts || stays) ops.push({ op: "set_layer", layer: id, ...(starts ? { start: say(start) } : {}), ...(whole ? { duration: say(length as Rational) } : {}) });
   }
   if (p.retime) ops.push(...retime(id, raw, p.retime, { began, lasted, start: p.start, length: p.end === undefined && p.start === undefined ? null : true }, lanes, fps));
   if (p.part) {

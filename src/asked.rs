@@ -39,12 +39,23 @@ pub(crate) fn own_names(mut op: Value) -> std::result::Result<Value, String> {
 
 /// A moment written where a time goes, `{ "moment": .., "offset": .. }`, in the
 /// field that says what the time hangs on. The time itself is worked out later.
-fn moments(mut op: Value) -> std::result::Result<Value, String> {
+pub(crate) fn moments(mut op: Value) -> std::result::Result<Value, String> {
     let name = op.get("op").and_then(Value::as_str).unwrap_or_default().to_string();
     let Some(fields) = op.as_object_mut() else { return Ok(op) };
     match name.as_str() {
         "set_keyframe" => hangs(fields, "at", "on"),
-        "set_layer" | "add_text" | "add_vector" | "set_sound" => hangs(fields, "start", "start_on"),
+        "set_layer" | "add_text" | "add_vector" | "set_sound" => {
+            hangs(fields, "start", "start_on");
+            if let Some(end) = (name != "set_sound").then(|| fields.remove("end")).flatten() {
+                if end.get("moment").is_none() {
+                    return Err(format!("{name}: end is a moment, {{ \"moment\": .., \"offset\": .. }}. To end at a time give duration, in seconds from the start"));
+                }
+                if fields.contains_key("duration") || fields.contains_key("end_on") {
+                    return Err(format!("{name}: end says how long the layer stays, so leave out duration"));
+                }
+                fields.insert("end_on".into(), end);
+            }
+        }
         "set_keyframes" => {
             let whole = fields.remove("on").filter(|v| !v.is_null());
             for key in fields.get_mut("keys").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
@@ -82,11 +93,15 @@ fn hangs(of: &mut serde_json::Map<String, Value>, time: &str, on: &str) {
     }
 }
 
+/// One operation as a client writes it.
+pub(crate) fn op(given: Value) -> std::result::Result<Op, String> {
+    own_names(given).and_then(moments).and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+}
+
 /// The operations of a call.
 pub(crate) fn ops<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<Vec<Op>, D::Error> {
     use serde::de::Error as _;
-    let op = |v: Value| own_names(v).and_then(moments).and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())).map_err(D::Error::custom);
-    Vec::<Value>::deserialize(from)?.into_iter().map(op).collect()
+    Vec::<Value>::deserialize(from)?.into_iter().map(|v| op(v).map_err(D::Error::custom)).collect()
 }
 
 /// Where to go on from. Agents copy it out of a reply with its quotes, which

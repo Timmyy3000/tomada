@@ -1149,6 +1149,29 @@ it("moves a moment that follows nothing by hand, with what starts on it, and non
   expect(edit).toHaveBeenCalledTimes(2);
 });
 
+it("takes only the end along with a moment that a layer ends on, and says so", async () => {
+  const { store } = await setup(null, [{ id: "price", kind: "text", text: "Today", x: 0, y: 0, start: "1", duration: "2", end_on: { moment: "boom", offset: "1/2" } }]);
+  await act(async () => store.setState((s) => ({ snapping: false, project: { ...s.project!, sequence: { ...s.project!.sequence, moments: [{ id: "boom", at: 75 }] } } })));
+  const bar = () => screen.getByRole("button", { name: /^Today, text/ });
+  const box = () => [parseFloat(bar().style.left), parseFloat(bar().style.width)] as const;
+  expect(bar()).toHaveAccessibleName(/tied to boom/);
+  expect(bar().querySelectorAll("[data-tie-end]")).toHaveLength(1);
+  const was = box();
+  fireEvent.pointerDown(document.querySelector('[data-moment="boom"]')!, { button: 0, clientX: 300 });
+  fireEvent.pointerMove(window, { clientX: 400 });
+  expect(box()[0]).toBe(was[0]);
+  expect(box()[1]).toBeGreaterThan(was[1] + 50);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(box()).toEqual(was);
+  fireEvent.keyDown(bar(), { key: "Enter" });
+  if (!screen.queryByText("Ends on")) fireEvent.click(screen.getByRole("button", { name: /^Time/ }));
+  expect(screen.getByText("Ends on").parentElement).toHaveTextContent(/boom, 0\.50? s after$/);
+  // Before its start it can't end there.
+  await act(async () => store.setState((s) => ({ project: { ...s.project!, sequence: { ...s.project!.sequence, moments: [{ id: "boom", at: 10 }] } } })));
+  expect(screen.getByText("Ends on").parentElement).toHaveTextContent(/boom, 0\.50? s after, now before its start$/);
+  expect(screen.queryByText("Starts on")).toBeNull();
+});
+
 it("says which clip a label sticks to, and selects it", async () => {
   const label = { id: "label", kind: "text", text: "Here", x: 0, y: 0, start: "1", duration: "2" };
   const { store, agent } = await setup(null, [label]);
@@ -1184,4 +1207,21 @@ it("says of a file in Media that a 3D scene shows it, and selects that scene", a
   expect(screen.queryByText("Not yet")).toBeNull();
   fireEvent.click(within(screen.getByRole("list", { name: "On the timeline" })).getByRole("button", { name: /Advert/ }));
   expect(store.getState().selectedLayerIds).toEqual(["advert"]);
+});
+
+it("says of a graph where it lies, and nothing where it has no one place", async () => {
+  const of = { x: 0, y: 0, start: "1", duration: "4", group: "wave" };
+  const raw = [{ id: "wave-axes", kind: "vector", svg: "f", ...of }, { id: "wave-curve", kind: "vector", svg: "f", ...of }, { id: "wave-formula", kind: "text", text: "y = x", ...of, x: 700, y: 90 }];
+  const { store } = await setup(null, raw, [{ group: "wave" }]);
+  const listed = { group: "wave", axes: "wave-axes", curves: ["wave-curve"], formulas: ["wave-formula"] };
+  const show = (frame?: { x: number; y: number }) => act(async () => store.setState((s) => ({ project: { ...s.project!, sequence: { ...s.project!.sequence, layers: layersOf(raw, FPS, 960, s.project!.sequence.layerGroups, [{ ...listed, ...(frame ? { frame } : {}) }]) } } })));
+  await show({ x: 268.8, y: 259.2 });
+  act(() => store.getState().selectLayers(raw.map((l) => l.id), "stored:wave"));
+  expect(screen.getByText(/^Graph, 0:01/)).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: /^Position X/ })).toHaveValue("269");
+  expect(screen.getByRole("textbox", { name: /^Position Y/ })).toHaveValue("259");
+  await show();
+  expect(screen.getByText(/^Graph, 0:01/)).toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: /^Position/ })).toBeNull();
+  expect(screen.getByRole("textbox", { name: /^Scale/ })).toBeInTheDocument();
 });

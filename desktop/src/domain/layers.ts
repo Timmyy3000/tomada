@@ -40,6 +40,10 @@ export interface Layer {
   what?: string;
   /** What a 3D scene holds, or the poses of a character, by name. */
   parts?: ScenePart[];
+  /** What it is of a graph from a formula, as the engine says (docs/plots.md there). */
+  graph?: "axes" | "curve" | "point" | "value" | "formula" | "number";
+  /** A curve's: from its own x and y to where the graph lies, which is drawn inside it. Absent when the graph has no one place. */
+  graphFrom?: { x: number; y: number };
   /** The files of Media it shows, as a video on a part of a scene. */
   shows?: Id[];
   /** What the app has no controls for, as it is stored: only to see that it changed. */
@@ -52,6 +56,8 @@ export interface Layer {
   follows?: Id;
   /** The moment its start hangs on, and how long after it. */
   startsOn?: { moment: Id; by: Frames };
+  /** The same for its end. Its length goes by `end`: where the moment lies before its start, it keeps the one it had. */
+  endsOn?: { moment: Id; by: Frames };
   /** Its keys that hang on a moment, at frames of the film. */
   tied?: Hangs[];
   /** What a text layer says. */
@@ -116,6 +122,16 @@ export const BLENDS: { value: Blend; label: string }[] = [
 export const whatIs = (l: Pick<Layer, "kind" | "what">): string => l.what ?? (l.kind === "text" ? "Text" : l.kind === "scene" ? "3D scene" : "Graphic");
 /** What all of these are, or undefined when they differ. */
 export const whatAll = (layers: readonly Layer[]): string | undefined => (layers.length && layers.every((l) => whatIs(l) === whatIs(layers[0]!)) ? whatIs(layers[0]!) : undefined);
+/** Whether these are a graph from a formula, as the engine says: its curve with more of its group, and nothing from elsewhere. */
+export const isGraph = (layers: readonly Layer[]): boolean => {
+  const group = layers.length > 1 ? layers.find((l) => l.graph === "curve")?.group : undefined;
+  return group !== undefined && layers.every((l) => within(l.group, group));
+};
+/** Where a graph lies, or undefined when it has no one place. */
+export function graphPlace(layers: readonly Layer[]): { x: number; y: number } | undefined {
+  const [at, ...more] = layers.filter((l) => l.graph === "curve").map((l) => l.graphFrom && { x: l.x + l.graphFrom.x, y: l.y + l.graphFrom.y });
+  return at && more.every((o) => o && Math.abs(o.x - at.x) < 0.01 && Math.abs(o.y - at.y) < 0.01) ? at : undefined;
+}
 /** Whether it fills the picture, with no place or size of its own to change. */
 export const fills = (l: Pick<Layer, "kind">): boolean => l.kind === "scene" || l.kind === "other";
 
@@ -365,7 +381,24 @@ function workOut(layers: readonly Layer[], fps: number): LayerBar[] {
   /** A group of the project, however its layers lie among others: the groups in it, and what is in it itself. */
   const stored = (path: string, of: Layer[]): LayerBar => {
     const deeper = groupBy(of.filter((l) => l.group !== path), (l) => l.group!.split("/", path.split("/").length + 1).join("/"));
-    const items = [...deeper.map((in_) => stored(in_[0]!.group!.split("/", path.split("/").length + 1).join("/"), in_)), ...pieces(of.filter((l) => l.group === path), "")];
+    const own = of.filter((l) => l.group === path);
+    if (own.some((l) => l.graph === "curve")) {
+      // Its numbers are one line that opens, and what is drawn goes by what it is: the group's name says the rest.
+      const numbers = own.filter((l) => l.graph === "number");
+      const drawn = own.filter((l) => l.graph && l.graph !== "number" && !l.words?.trim());
+      const label = (l: Layer) => {
+        const alike = drawn.filter((d) => d.graph === l.graph);
+        return `${say([l.graph!])}${alike.length > 1 ? ` ${alike.indexOf(l) + 1}` : ""}`;
+      };
+      const items = [
+        ...deeper.map((in_) => stored(in_[0]!.group!.split("/", path.split("/").length + 1).join("/"), in_)),
+        ...drawn.map((l) => barOf("item", label(l), [l])),
+        ...pieces(own.filter((l) => !drawn.includes(l) && (l.graph !== "number" || numbers.length === 1)), ""),
+        ...(numbers.length > 1 ? [barOf("numbers", "Numbers", numbers, { items: ordered(pieces(numbers, "")) })] : []),
+      ];
+      return { ...barOf("stored", groupName(path), of, { items: ordered(items), group: path }), key: `stored:${path}` };
+    }
+    const items = [...deeper.map((in_) => stored(in_[0]!.group!.split("/", path.split("/").length + 1).join("/"), in_)), ...pieces(own, "")];
     return { ...barOf("stored", groupName(path), of, { items: ordered(items), group: path }), key: `stored:${path}` };
   };
 

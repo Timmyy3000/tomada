@@ -116,12 +116,12 @@ The hold is a clip of its own: `next`, `next-hold`, `next-after`.
 - A longer photo with `set_speed`: use `trim_clip`, a picture has no end.
 
 === moments | Moments | keep titles, shakes and level dips on a word, also after a new take
-A moment is a name for a time. Keys and the start of a layer hang on it, and follow when it moves.
+A moment is a name for a time. Keys and the start or end of a layer hang on it, and follow when it moves.
 
 **When to use it:** while you build the film, for all that waits for a word, a cut or a place in a shot: a reveal, its sound, the title after it. Then a later line or a longer pause takes it along. For a word, `transcribe` the file first; with no speech model, take `clip` and `source`, the word's time in the voice file.
 
 1. Name it with `set_moment`: `word` (with `clip`, and `nth` from 0 if it is said more than once), or `clip` and `source` for a place in its file, or `clip` and `edge`, or only `at`.
-2. Write `{"moment":"boom","offset":"-1/5"}` where a key's `at` or a layer's `start` goes. For a gesture of many keys give `on` once in `set_keyframes`; each `at` then counts from the moment.
+2. Write `{"moment":"boom","offset":"-1/5"}` where a key's `at` or a layer's `start` goes. As a layer's `end`, in place of `duration`, it takes the layer away on the word. For a gesture of many keys give `on` once in `set_keyframes`; each `at` then counts from the moment.
 
 Here `film.toma` is at revision 1. The sound of `talk` says "explosion" once.
 
@@ -142,9 +142,8 @@ edit_apply {"project":"film.toma","expected_revision":1,"label":"All on the word
 **Check:** the notes say where each moment went. If one is lost, they say why, and everything stays where it was: name the word again with `set_moment`, or `transcribe` the new file and make the next edit. `project_status` with `detail` `start` lists the moments.
 
 **Usual mistakes**
-- "Show it later", done by moving the line earlier: the pause before the line is gone. Move what is shown and all that comes after it, the spoken lines too, or the next one tells what nobody sees yet.
+- "Show it later", done by moving the line earlier: the pause before the line is gone. Move what is shown and all after it, the spoken lines too.
 - Half of it tied. What was typed stays behind: the end of a layer, the keys of its group, what makes room before the word. Tie them too, with an `offset`.
-- Naming a moment and typing its time into keys all the same.
 - A new take that nobody listened to: its words are not known yet.
 - A recorded sound that should hit on the word: the start of a clip can't hang on a moment yet. Move the clip yourself. One made with `set_sound` can.
 
@@ -237,14 +236,14 @@ render_png {"project":"film.toma","frame":112}
 A 3D scene is a layer: camera, light and parts, over the footage.
 
 - **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` takes a part away. A blue cup: `{"parts":{"cup":{"color":"#1d4ed8"}}}`.
-- **A part** is one of: `model` (hash of a .glb from `asset_import` with `kind` `model`; its longest side is made 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
+- **A part** is one of: `model` (hash of a .glb from `asset_import` with `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
 - **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, these three 0 to 1, and `glow`. `round`, `corner`: edges of a box; `depth`: of a word or outline.
-- **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front, as wide and high as the part: leave room round a logo. `wrap` true: all round a cup, can or ball. With `glow` 1 a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
+- **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front, as wide and high as the part: leave room round a logo. `wrap` true: all round a cup, can or ball. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
 - **`camera`:** `eye`, `at`, `fov`, and `blur` for a soft background (0.02). Without `eye` and `at` all is in view.
 - **`ground`:** `kind` `none`, `shadow` (on the footage) or `table` (a round white slab, `size`, `color`). **`light`:** `strength`, `color`, `turn`.
 - **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `cup.turn`. `set_shutter` 180 blurs what is fast.
 
-Here `film.toma` is at revision 1 and lasts at least 6 s.
+`film.toma` is at revision 1 and lasts at least 6 s.
 
 ```
 edit_apply {"project":"film.toma","expected_revision":1,"label":"A cup that turns","ops":[
@@ -257,14 +256,14 @@ edit_apply {"project":"film.toma","expected_revision":1,"label":"A cup that turn
 render_sheet {"project":"film.toma","of":"product"}
 ```
 
-**Check:** a large `render_png`. `layer_inspect` says where the parts lie.
+**Check:** a large `render_png`. `layer_inspect` has the places.
 
-**Time:** without a graphics card (adapter: software) a 1080p frame takes 3 to 25 s, most with a `table`: 10 s of film up to 2 hours. Say so before.
+**Time:** without a graphics card (adapter: software) 1080p takes 3 to 25 s a frame, most with a `table`, 10 s of film up to 2 hours. Quick draft: `render_range` with `scale` 0.33.
 
 **Usual mistakes**
 - `color` colours all of a model. For one: `materials` `{"<name>":{"color":"#1d4ed8"}}`; `layer_inspect` has the names.
-- Each part turns round its own middle: turn the camera.
-- People, liquids, glass: topic shots.
+- Parts turn round their own middle: turn the camera.
+- People, liquid, glass: topic shots.
 
 === characters | Characters | a figure with joints, poses, walking, waving, blinking, a mouth that speaks
 One SVG holds the whole figure. Every element with an `id` is a part and takes along what is inside it: a hand goes in its arm's `<g>`.
@@ -500,7 +499,8 @@ edit_apply {"project":"film.toma","expected_revision":2,"label":"Heavier and lat
 6. **Sound:** `audio_measure`. See the topic `sound`.
 7. **A changed colour, name or look:** find every place that shows it, in layers, clips, 3D scenes and effects, with `project_status` `detail` `full`. See a frame of each, or say which you left.
 8. **A changed time:** compare the pauses before and after it with those of the revision before. Only what was asked may differ, and no line may be spoken before its picture.
-9. **Export** with `render_range` to `.mp4`, and check the length in the reply. That is the file for YouTube, for other sites and for watching; `quality` `high` is for an upload, `draft` for a small file to show around. An `.mkv` is lossless and very large: never the one to upload.
+9. **Export** with `render_range` to `.mp4`, and check the length in the reply. That is the file for YouTube, for other sites and for watching; `quality` `high` is for an upload, `draft` for a small file to show around. `scale` 0.33 makes a smaller film, quicker where 3D scenes are slow: a draft, not the finished film. An `.mkv` is lossless and very large: never the one to upload.
+10. **A long export:** one that would clearly take over 10 minutes is refused, with about how long it takes. Tell the person, then give `minutes`, at once if they have already agreed.
 
 Here `film.toma` has a clip and a text layer `title`.
 
@@ -549,7 +549,9 @@ render_sheet {"project":"film.toma","moments":"all"}
 === going back | Going back | undo, redo, earlier steps, trying another version
 Every `edit_apply` is one step. Nothing is lost by an undo: it's a new step of its own.
 
-- **The last step:** `edit_undo`. **Bring it back:** `edit_redo`, as long as no new edit came between.
+- **What you did for the last request:** when it took several edits, `edit_undo` with `from`, the revision of its first. They go as one, and `edit_redo` brings all back, as long as no new edit came between. One edit: plain `edit_undo`.
+- **Read `notes` in the reply.** They name edits that may belong with the one undone, and where the film has no picture now. Never call an undo done over a new gap: tell the person, or fix it.
+- **Nothing was undone:** somebody else edited in between, or last. The error has the calls to choose from; ask the person which.
 - **Further back:** `history_list` with a `limit`, then `edit_undo` with `to` the revision you want. It makes everything as it was there, as one step that can be undone too.
 - **A variant beside the film, when the person asks for one:** `branch_create`, then pass the name as `branch` to `edit_apply` and `render_range`. `render_compare` compares two revisions.
 - **One thing back and the rest kept:** no undo. Make an edit that sets that thing as it was.

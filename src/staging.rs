@@ -25,6 +25,9 @@ pub struct Staging {
     /// How long it stays. Absent: to the end of the timeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<Time>,
+    /// The moment its end hangs on: `duration` is how long it stays until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_on: Option<crate::contract::Tie>,
     /// The point the layer scales and turns about. Absent: its middle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
@@ -82,6 +85,7 @@ impl Default for Staging {
             start: Time::ZERO,
             start_on: None,
             duration: None,
+            end_on: None,
             anchor: None,
             below_track: None,
             hidden: false,
@@ -154,7 +158,7 @@ const MAX_ANCHOR: f64 = 100.0;
 impl Staging {
     /// Whether the layer has a time of its own.
     pub fn timed(&self) -> bool {
-        !self.start.is_zero() || self.duration.is_some() || self.start_on.is_some()
+        !self.start.is_zero() || self.duration.is_some() || self.start_on.is_some() || self.end_on.is_some()
     }
 }
 
@@ -519,7 +523,7 @@ fn lane(state: &State, id: &str, property: Animated, effect: &Option<String>, pa
 
 /// Where a new or moved key may be: from the moment the layer appears for as
 /// long as it stays.
-fn on_layer(layer: &Layer, at: Time) -> Result<()> {
+pub(crate) fn on_layer(layer: &Layer, at: Time) -> Result<()> {
     let stays = layer.time().and_then(|(_, duration)| duration);
     if at.is_negative() || stays.is_some_and(|d| at > d) {
         let until = stays.map_or("on".to_string(), |d| format!("to {d} s"));
@@ -529,6 +533,15 @@ fn on_layer(layer: &Layer, at: Time) -> Result<()> {
         )));
     }
     valid_key_time(at)
+}
+
+/// The same of a layer in the middle of an edit. Where one ends that hangs on a moment is not known
+/// here: `moments::timed` has judged that.
+fn on_layer_now(layer: &Layer, at: Time) -> Result<()> {
+    if layer.staging().is_some_and(|s| s.end_on.is_some()) && !at.is_negative() {
+        return valid_key_time(at);
+    }
+    on_layer(layer, at)
 }
 
 /// Apply `op` when it is one of a layer's: its stored form and its inverse.
@@ -547,6 +560,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             start,
             start_on,
             duration,
+            end_on,
             anchor,
             below_track,
             hidden,
@@ -555,21 +569,24 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             blend,
             follow,
         } => {
-            if start.is_none() && start_on.is_none() && duration.is_none() && anchor.is_none() && below_track.is_none() && hidden.is_none() && locked.is_none() && group.is_none() && blend.is_none() && follow.is_none() {
+            if start.is_none() && start_on.is_none() && duration.is_none() && end_on.is_none() && anchor.is_none() && below_track.is_none() && hidden.is_none() && locked.is_none() && group.is_none() && blend.is_none() && follow.is_none() {
                 return Err(invalid("set_layer needs start, duration, anchor, below_track, group, hidden or locked, or blend or follow"));
             }
             let i = crate::state::find(state, id)?;
-            if start.is_some() || start_on.is_some() || duration.is_some() || below_track.is_some() {
+            if start.is_some() || start_on.is_some() || duration.is_some() || end_on.is_some() || below_track.is_some() {
                 on_timeline(state, "start, duration and below_track need")?;
             }
             let (old, _) = edit(state, id, check, |layer| {
-                if start.is_some() || duration.is_some() {
+                if start.is_some() || duration.is_some() || matches!(end_on, Some(Some(_))) {
                     let (from, stays) = layer.time().unwrap_or((Time::ZERO, None));
                     let now = (start.unwrap_or(from), duration.unwrap_or(stays));
                     retime(layer, now.0, now.1);
                 }
                 if let Some(on) = start_on {
                     layer.staging_mut().expect("not a title").start_on = on.clone();
+                }
+                if let Some(on) = end_on {
+                    layer.staging_mut().expect("not a title").end_on = on.clone();
                 }
                 if let Some(anchor) = anchor {
                     layer.staging_mut().expect("not a title").anchor = anchor.map(|a| Anchor { x: a.x + 0.0, y: a.y + 0.0 }).filter(|a| *a != Anchor::MIDDLE);
@@ -632,8 +649,9 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
         } => {
             let lane = lane(state, id, *property, effect, param)?;
             let value = value.map(|v| valid_value(*property, v)).transpose()?;
-            let (_, (new, was)) = edit(state, id, check, |layer| {
+            let (_, (new, was, all)) = edit(state, id, check, |layer| {
                 let mut keys = lane.keys(layer.staging_mut().expect("not a title"), id).map(|k| k.clone()).unwrap_or_default();
+                let all = keys.clone();
                 let was = keys.iter().find(|k| k.at == *at).cloned();
                 let new = match &was {
                     Some(_) if value.is_none() && ease.is_none() && on.is_none() => return Err(invalid("set_keyframe on a key that exists needs value or ease")),
@@ -646,7 +664,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                     None => {
                         let value = value.ok_or_else(|| invalid(format!("there is no key at {at} s; a new key needs a value")))?;
                         if live {
-                            on_layer(layer, *at)?;
+                            on_layer_now(layer, *at)?;
                         }
                         Keyframe {
                             at: *at,
@@ -663,9 +681,11 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                 keys.push(new.clone());
                 keys.sort_by(|a, b| a.at.cmp(&b.at));
                 lane.put(layer.staging_mut().expect("not a title"), keys);
-                Ok((new, was))
+                Ok((new, was, all))
             })?;
             let inverse = match was {
+                // set_keyframe without a moment leaves a key on the one it has.
+                Some(k) if k.on.is_none() && new.on.is_some() => lane.set_all_op(id, all),
                 Some(k) => lane.set_op(id, k),
                 None => Op::RemoveKeyframe {
                     clip: None,
@@ -693,7 +713,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             }
             edit(state, id, check, |layer| {
                 if live {
-                    on_layer(layer, *to)?;
+                    on_layer_now(layer, *to)?;
                 }
                 let keys = lane.keys(layer.staging_mut().expect("not a title"), id)?;
                 if keys.iter().any(|k| k.at == *to) {

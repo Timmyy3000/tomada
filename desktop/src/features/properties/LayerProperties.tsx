@@ -13,7 +13,7 @@ import type { Began } from "../../components/useDraft";
 import { carriedReason, filledReason, keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
 import { arrivalsOf, spread, wordsIn } from "../../domain/arrivals";
 import { MOST, readNumber, written, type Count, type Separator } from "../../domain/count";
-import { barsFor, BLENDS, groupsOf, type Blend, type Layer, type LayerBar } from "../../domain/layers";
+import { barsFor, BLENDS, graphPlace, groupsOf, isGraph, type Blend, type Layer, type LayerBar } from "../../domain/layers";
 import { lostSays, momentsOn } from "../../domain/moments";
 import type { Frames, Id, Project, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
@@ -188,7 +188,7 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
   // A line of words: what it says comes first, as for a word. Anything else is a drawing, or has one in it.
   const line = !!bar.items?.every(isWords);
   const wordy = text || line;
-  const kind = line ? `${bar.items!.length} words` : bar.items ? `${bar.layers.length} layers` : count ? "Number" : whatMainly(bar.layers);
+  const kind = line ? `${bar.items!.length} words` : isGraph(bar.layers) ? "Graph" : bar.items ? `${bar.layers.length} layers` : count ? "Number" : whatMainly(bar.layers);
   /** A 3D scene and the like: no place or size of its own. */
   const full = one && filledReason(bar);
   /** What is set on it as a group of the project. */
@@ -196,6 +196,10 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
   const holds = full ? "In the scene" : "Poses";
   const lost = lostSays(seq.moments, [...bar.layers.flatMap(momentsOn), ...(own?.tied ?? []).map((t) => t.moment)]);
   const begins = one ? bar.layers.find((l) => l.start === bar.start)?.startsOn : undefined;
+  const ends = one ? bar.layers.find((l) => l.end === bar.end)?.endsOn : undefined;
+  // It ends there again once that is after its start; until then it is as long as it was.
+  const early = !!ends && seq.moments?.some((m) => m.id === ends.moment && m.at + ends.by <= bar.start);
+  const hangs = (on: { moment: Id; by: number }) => `${on.moment}${on.by ? `, ${seconds(Math.abs(on.by), seq.fps)} ${on.by > 0 ? "after" : "before"}` : ""}`;
   /** In a line, the word that came on last. */
   const on = useEditor((s) => (line ? bar.items!.filter((b) => b.start <= s.frame && s.frame < b.end).sort((a, b) => b.start - a.start)[0]?.key : undefined));
   /** Why a row can't change, once for all rows it is true of, and only where nothing above has said it. */
@@ -203,7 +207,8 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
 
   const groupRow = <GroupRow seq={seq} group={last.part === undefined ? undefined : last.group} member={{ name, layerIds: ids, group: bar.group }} disabled={!!blocked} />;
 
-  const positionRow = (
+  // A graph whose parts were moved apart has no place to tell.
+  const positionRow = (!isGraph(bar.layers) || graphPlace(bar.layers)) && (
     <PropertyRow label="Position" title={noMove ?? undefined} keys={<KeysMark bar={bar} property="position" label="Position" />}>
       {(["x", "y"] as const).map((axis) => (
         <Fragment key={axis}>
@@ -253,7 +258,7 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
 
   return (
     <>
-      <Head picture={line || !bar.items ? iconOf(bar, 18) : <Layers size={18} />} name={name} detail={`${kind}, ${tenths(bar.start, seq.fps)} to ${tenths(bar.end, seq.fps)}`}>
+      <Head picture={isGraph(bar.layers) ? <LayerIcon of={bar.layers} size={18} /> : line || !bar.items ? iconOf(bar, 18) : <Layers size={18} />} name={name} detail={`${kind}, ${tenths(bar.start, seq.fps)} to ${tenths(bar.end, seq.fps)}`}>
         <Switches name={name} bars={[bar]} group={parent} />
         <More name={name}>
           <MenuItem
@@ -393,7 +398,8 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
         )}
         <Fold id="time" title="Time" state={seconds(bar.end - bar.start, seq.fps)}>
           <Times start={bar.start} end={bar.end} fps={seq.fps} disabled={!!blocked} onTrim={trim}>
-            {begins && <Fact label="Starts on">{`${begins.moment}${begins.by ? `, ${seconds(Math.abs(begins.by), seq.fps)} ${begins.by > 0 ? "after" : "before"}` : ""}`}</Fact>}
+            {begins && <Fact label="Starts on">{hangs(begins)}</Fact>}
+            {ends && <Fact label="Ends on">{`${hangs(ends)}${early ? ", now before its start" : ""}`}</Fact>}
           </Times>
         </Fold>
       </Held>

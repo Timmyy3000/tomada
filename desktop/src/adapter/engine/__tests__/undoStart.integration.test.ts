@@ -125,7 +125,10 @@ describe.skipIf(!BIN)("undo and the project's opening (TOMADA_MCP)", { timeout: 
 
     // An undo by the agent is one to redo here, by the menu as by the key.
     await s().edit({ type: "delete", clipIds: ["later1"] }, "Deleted a tone", "Delete a tone");
-    await agent.callTool("edit_undo", { project: id, expected_revision: await head() });
+    // It says which: a plain undo by an agent leaves the person's edit alone.
+    const deleted = await head();
+    await expect(agent.callTool("edit_undo", { project: id, expected_revision: deleted })).rejects.toThrow("not by you");
+    await agent.callTool("edit_undo", { project: id, expected_revision: deleted, from: deleted });
     await s().openProject(id);
     expect(s().canRedo).toBe(true);
     expect(await s().redo()).toBe(true);

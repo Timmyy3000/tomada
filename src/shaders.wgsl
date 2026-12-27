@@ -78,6 +78,24 @@ fn fs_plate(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(mix(top, bot, f.y).rgb, cover * plate.look.y);
 }
 
+// The whole picture made smaller: each pixel is the mean of what it covers, by how much of that.
+@fragment
+fn fs_area(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let ratio = plate.sizes.xy / plate.sizes.zw;
+    let low = floor(pos.xy) * ratio;
+    let high = min(low + ratio, plate.sizes.xy);
+    var sum = vec3<f32>(0.0);
+    var all = 0.0;
+    for (var y = floor(low.y); y < high.y; y += 1.0) {
+        for (var x = floor(low.x); x < high.x; x += 1.0) {
+            let part = (min(high.x, x + 1.0) - max(low.x, x)) * (min(high.y, y + 1.0) - max(low.y, y));
+            sum += textureLoad(plate_tex, vec2<i32>(i32(x), i32(y)), 0).rgb * part;
+            all += part;
+        }
+    }
+    return vec4<f32>(sum / all, 1.0);
+}
+
 // The same for a picture with alpha, premultiplied: what effect files leave.
 // The pipeline blends it as premultiplied source-over.
 @fragment

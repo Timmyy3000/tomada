@@ -4,10 +4,12 @@
 //! What it was asked with stands in the file of the curve, so that asking again
 //! needs only what is to be otherwise.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::contract::{Code, Error, Layer, Op, Result, State, Time};
+use crate::contract::{Animated, Code, Error, Graph, Layer, Op, Result, State, Time};
 
 const FUNCTIONS: &str = "sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, exp, ln, log, sqrt, abs";
 /// Seconds in which the axes come, before the curve.
@@ -612,9 +614,16 @@ fn reach(f: &Sum, from: f64, to: f64, text: &str) -> Result<(f64, f64)> {
 /// The curve's file says what it was asked with here.
 const OPEN: &str = "<desc>plot ";
 const SHUT: &str = "</desc>";
+/// It says so at its beginning: within this many bytes.
+const HEAD: usize = 16 * 1024;
+/// Bytes of drawings that are read to find the graphs of a project, and letters of a formula that are told.
+const READ: usize = 64 * 1024 * 1024;
+const TOLD: usize = 120;
 
 fn before(svg: &[u8]) -> Option<Asked> {
-    let text = std::str::from_utf8(svg).ok()?;
+    let head = &svg[..svg.len().min(HEAD)];
+    // Cut in the middle of a letter, it is good up to there.
+    let text = std::str::from_utf8(head).or_else(|e| std::str::from_utf8(&head[..e.valid_up_to()])).ok()?;
     let from = text.find(OPEN)? + OPEN.len();
     let words = &text[from..from + text[from..].find(SHUT)?];
     serde_json::from_str(&words.replace("&lt;", "<").replace("&amp;", "&")).ok()
@@ -665,6 +674,77 @@ fn there(state: &State, group: &str, read: impl Fn(&str) -> Result<Vec<u8>>) -> 
         (f.x, f.y) = (f.x + v.x, f.y + v.y);
     }
     Ok(Some(There { name: name.to_string(), group: v.staging.group.clone(), asked, lead: curve.minus(start)? }))
+}
+
+/// The graphs of a state, in paint order. A graph is a group with a curve in it whose file says
+/// what it was asked with, as [`there`] finds it. `read` gives the beginning of an SVG of the
+/// project and the size of all of it. A file may be a stranger's: one that cannot be read, or
+/// says nothing that is a formula, is a drawing like any other.
+pub(crate) fn graphs(state: &State, mut read: impl FnMut(&str, usize) -> Option<(Vec<u8>, usize)>) -> Vec<Graph> {
+    let mut known: HashMap<&str, Option<(String, Option<Frame>)>> = HashMap::new();
+    let mut left = READ;
+    let mut found: Vec<(&crate::contract::Vector, &str, &str, String, Option<Frame>)> = Vec::new();
+    for l in &state.layers {
+        let Layer::Vector(v) = l else { continue };
+        let (Some(name), Some(group)) = (v.id.strip_suffix("-curve"), v.staging.group.as_deref()) else { continue };
+        if v.svg.is_empty() {
+            continue;
+        }
+        let y = known.entry(&v.svg).or_insert_with(|| {
+            let (head, all) = read(&v.svg, HEAD).filter(|_| left > 0)?;
+            left = left.saturating_sub(all);
+            let asked = before(&head)?;
+            Some((told(&asked.y?)?, asked.frame))
+        });
+        if let Some((y, frame)) = y {
+            found.push((v, name, group, y.clone(), *frame));
+        }
+    }
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let mut within: HashMap<&str, Vec<&Layer>> = HashMap::new();
+    for l in &state.layers {
+        if let Some(group) = l.staging().and_then(|s| s.group.as_deref()) {
+            within.entry(group).or_default().push(l);
+        }
+    }
+    let of = |(curve, name, group, y, frame): (&crate::contract::Vector, &str, &str, String, Option<Frame>)| {
+        let all = || within.get(group).into_iter().flatten().filter(|l| own(l.id(), name));
+        let axes = all().find_map(|l| if let Layer::Vector(v) = l { Some(v).filter(|v| v.id.ends_with("-axes")) } else { None });
+        let frame = frame.and_then(|f| lies(f, curve, axes));
+        let mut g = Graph { group: group.into(), y, frame, axes: None, curves: Vec::new(), points: Vec::new(), values: Vec::new(), formulas: Vec::new(), numbers: Vec::new() };
+        for id in all().map(|l| l.id()) {
+            match &id[name.len() + 1..] {
+                "axes" => g.axes = Some(id.to_string()),
+                "curve" => g.curves.push(id.to_string()),
+                "point" => g.points.push(id.to_string()),
+                "value" => g.values.push(id.to_string()),
+                "formula" => g.formulas.push(id.to_string()),
+                _ => g.numbers.push(id.to_string()),
+            }
+        }
+        g
+    };
+    found.into_iter().map(of).collect()
+}
+
+/// Where the frame a graph was asked with is now that its layers were moved. `None`: its axes and
+/// its curve do not lie together, or one of them has a size or a way of its own.
+fn lies(f: Frame, curve: &crate::contract::Vector, axes: Option<&crate::contract::Vector>) -> Option<Frame> {
+    let still = |v: &crate::contract::Vector| v.scale == 1.0 && !v.staging.keyframes.iter().any(|l| matches!(l.property, Animated::Position | Animated::Scale | Animated::Rotation));
+    let together = axes.is_none_or(|a| still(a) && (a.x - curve.x).abs() < 1.0e-6 && (a.y - curve.y).abs() < 1.0e-6);
+    let now = Frame { x: f.x + curve.x, y: f.y + curve.y, ..f };
+    // What the file says may be a stranger's.
+    let fine = [now.x, now.y].iter().all(|v| v.is_finite() && v.abs() <= 1.0e6) && [f.width, f.height].iter().all(|v| (20.0..=1.0e5).contains(v));
+    (still(curve) && together && fine).then_some(now)
+}
+
+/// A formula as it is told: one that can be read, on one line and not too long.
+fn told(y: &str) -> Option<String> {
+    formula(y).ok()?;
+    let y = y.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(if y.chars().count() > TOLD { format!("{}…", y.chars().take(TOLD - 1).collect::<String>()) } else { y })
 }
 
 /// A time a key may have: exact, or to the thousandth where that is too fine.
@@ -913,10 +993,17 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&st
         let same = gone.iter().find(|l| l.id() == *id);
         if let Some(s) = same.or_else(|| gone.iter().find(|l| l.id() == named("axes"))).and_then(|l| l.staging()) {
             let v = serde_json::to_value(s).map_err(|e| Error::new(Code::Corrupt, e.to_string()))?;
-            let what: &[&str] = if same.is_some() && asked.start.is_none() { &["hidden", "below_track", "blend", "start_on"] } else { &["hidden", "below_track", "blend"] };
-            let mut kept: serde_json::Map<String, Value> = what.iter().filter_map(|k| Some((k.to_string(), v.get(*k)?.clone()))).collect();
+            let hung = [("start_on", asked.start.is_none()), ("end_on", asked.duration.is_none())].into_iter().filter(|(_, left)| same.is_some() && *left).map(|(on, _)| on);
+            let mut kept: serde_json::Map<String, Value> = ["hidden", "below_track", "blend"].into_iter().chain(hung).filter_map(|k| Some((k.to_string(), v.get(k)?.clone()))).collect();
             if let Some(other) = s.group.as_ref().filter(|g| same.is_some() && Some(*g) != was_in.as_ref() && *g != group) {
                 kept.insert("group".into(), json!(other));
+            }
+            // As long as this one is, where its end hangs on a moment that came before its start.
+            // With another start it ends where it did.
+            if let (true, Some(d)) = (kept.contains_key("end_on"), s.duration) {
+                let from = asked.start.and_then(|_| serde_json::from_value::<Time>(all[0]["start"].clone()).ok()).unwrap_or(s.start);
+                let stays = s.start.plus(d)?.minus(from)?;
+                kept.insert("duration".into(), json!(if stays.is_positive() { stays } else { d }));
             }
             if !kept.is_empty() {
                 let mut op = json!({ "op": "set_layer", "layer": id });
