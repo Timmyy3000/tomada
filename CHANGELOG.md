@@ -1,8 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.9.2 (27 December 2026)
+
+Ask your agent for a graph of a formula, and the curve draws itself. Say "undo that", and it can take back everything it did for your last request. And change the videos and colours of a 3D scene yourself.
 
 - Say "undo that", and your agent can take back everything it did for a request at once, not only its last edit. Redo brings all of it back. If you edited in between, nothing is undone until you choose. An undo that leaves a gap in the picture says where.
+- Show a formula as a graph that draws itself: ask your agent. A point runs along the curve with its value beside it, and another formula later leaves the graph where you put it. See [graphs](docs/plots.md).
+- Swap the video on a surface of a 3D scene, or the colours of what is in it, by hand in **Properties**.
+- A 3D scene with the glowing table takes about a third less time on a computer without a graphics card.
 
 ## 0.9.1 (26 December 2026)
 
