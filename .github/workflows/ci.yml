@@ -253,6 +253,10 @@ jobs:
       - run: bunx vite build
         id: build
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+      # In the Chrome of GitHub's machine: what jsdom, which lays nothing out, can't tell.
+      - name: The top bar in a real window
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        run: node scripts/top-bar.mjs
       # Dev-only hooks (window.__tomadaClient for captures) must never ship in a release build.
       - name: no dev hooks in the build
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

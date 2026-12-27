@@ -2,6 +2,10 @@
 .button svg { color: var(--color-accent); }
 /* The percent changes its width no more than its digits. */
 .words { font-variant-numeric: tabular-nums; }
+/* While an export or a copy runs in a small window, its Cancel needs the room: the arrow stays, and the words for those who hear them. */
+@media (max-width: 1240px) {
+  :global(header:has([data-work])) .words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 .later { color: var(--color-text-dim); }
 .card:focus { outline: none; }
 .card { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-8); width: 300px; padding: 8px 10px 10px; }

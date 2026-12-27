@@ -1,6 +1,8 @@
 /* Beside the project's name: quiet on the main version, and plain to see on any other. */
 .slash { flex: none; margin: 0 2px 0 -4px; color: var(--color-text-off); font-size: var(--type-reading-size); }
-.trigger { position: relative; display: flex; align-items: center; gap: 6px; max-width: min(24vw, 260px); height: 32px; padding: 0 var(--space-8); border: 0; border-radius: var(--radius-control); background: color-mix(in srgb, var(--color-accent) 20%, transparent); color: var(--color-text); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); }
+/* What holds the button: it gives way to what else is in the bar, as the project's name does. */
+.slash + * { min-width: 72px; }
+.trigger { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; max-width: min(24vw, 260px); height: 32px; padding: 0 var(--space-8); border: 0; border-radius: var(--radius-control); background: color-mix(in srgb, var(--color-accent) 20%, transparent); color: var(--color-text); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); }
 .trigger[data-main] { background: transparent; color: var(--color-text-muted); font-weight: inherit; }
 .trigger:hover:not([aria-expanded="true"]), .trigger[data-main][aria-expanded="true"] { background: var(--color-hover); }
 .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
