@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When you rename a version of a film, the line at the top of the window that names it takes the new name at once.
 - The bar at the top no longer runs into itself in a small window. While a film is exported, how far it is and **Cancel** can always be seen and pressed: other words go first, and long names of a film and its version are cut.
 - Choose how sharp the preview is while a film plays or you scrub: **Auto**, **Full**, **Half** or **Quarter**, beside the sound under the picture. Auto starts at full and goes lower only where the film is too much for your computer. A paused picture is always sharp, and exports stay as they are.
 - A 4K film plays more smoothly in the preview, at full quality too.
