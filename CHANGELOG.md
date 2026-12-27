@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.3 (27 December 2026)
+
+Let a title leave on a word, and it stays on that word when you cut. See a long film as a quick draft first, and hear how long an export takes before it begins. And one slow frame no longer ruins a long export.
 
 - Your agent can hand Tomada edits that its own script made as a file, instead of typing them out. Long films go faster.
 - Look at a long film sooner: ask your agent for a draft, a smaller file that is ready much earlier where 3D scenes are drawn without a graphics card. See [drafts](docs/reference.md#a-smaller-quicker-draft).
