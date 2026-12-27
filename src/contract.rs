@@ -1669,6 +1669,10 @@ pub enum Op {
     /// to must hash to what `revision` committed.
     RestoreState {
         revision: i64,
+        /// The branch whose tip `revision` was, when it is on another line than
+        /// this step: what [`Request::BranchToMain`] stores.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
         patch: Box<crate::history::Patch>,
     },
     /// Puts back layers and what is set on groups. What the engine stores to
@@ -2867,6 +2871,9 @@ pub enum Request {
         project: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         /// Omit for a summary. Ask for `full` for the whole state and library.
         #[serde(default)]
         detail: Option<StatusDetail>,
@@ -2917,6 +2924,9 @@ pub enum Request {
         /// With `clip`: the revision to look it up in. Default the head.
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         /// Source seconds. Default the whole clip or file.
         #[serde(default)]
         start: Option<Time>,
@@ -2976,6 +2986,9 @@ pub enum Request {
         /// Without `media`: default the head.
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         /// The words from here on, in the seconds the reply has.
         #[serde(default, deserialize_with = "crate::asked::go_on")]
         start: Option<Time>,
@@ -3000,7 +3013,34 @@ pub enum Request {
         #[serde(default)]
         min_duration_s: Option<f64>,
     },
-    BranchCreate { project: String, name: String, revision: i64 },
+    BranchCreate {
+        project: String,
+        name: String,
+        revision: i64,
+        /// What the person calls it. See [`Request::BranchTitle`].
+        #[serde(default)]
+        title: Option<String>,
+    },
+    /// Give a branch, `main` too, the title a person reads: 1 to 60 characters
+    /// of any script. Its `name` stays. No edit.
+    BranchTitle {
+        project: String,
+        name: String,
+        /// Absent: it has none any more.
+        #[serde(default)]
+        title: Option<String>,
+    },
+    /// Make everything on `main` as it is at the tip of another branch, as one
+    /// new edit of `main`. The other branch stays as it is.
+    BranchToMain {
+        project: String,
+        name: String,
+        /// The tip of `main`.
+        expected_revision: i64,
+        /// A retry key, kept with the step, as in `EditApply`.
+        #[serde(default)]
+        batch_id: Option<String>,
+    },
     EditApply {
         project: String,
         expected_revision: i64,
@@ -3074,6 +3114,9 @@ pub enum Request {
         scale: Option<f64>,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         #[serde(default)]
         overwrite: bool,
         /// Render this output frame of the timeline: the video under it and
@@ -3100,6 +3143,9 @@ pub enum Request {
         picture: Option<bool>,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         /// These output frames, in this order. Or, instead:
         #[serde(default)]
         frames: Option<Vec<i64>>,
@@ -3134,6 +3180,9 @@ pub enum Request {
         layer: Option<String>,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         /// Measure only this named range of a text layer.
         #[serde(default)]
         range: Option<String>,
@@ -3149,6 +3198,9 @@ pub enum Request {
         project: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         #[serde(default)]
         start: Option<Time>,
         #[serde(default)]
@@ -3159,7 +3211,7 @@ pub enum Request {
         output: String,
         #[serde(default)]
         revision: Option<i64>,
-        /// Render the tip of this branch. Not with `revision`. Default: main's tip.
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
         #[serde(default)]
         branch: Option<String>,
         #[serde(default)]
@@ -3197,6 +3249,9 @@ pub enum Request {
         project: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         #[serde(default)]
         start: Option<Time>,
         #[serde(default)]
@@ -3226,6 +3281,10 @@ pub enum Request {
         /// Default `main`.
         #[serde(default)]
         branch: Option<String>,
+        /// Send a [`BranchNotice`] too when any branch is made, given another
+        /// title or moves.
+        #[serde(default)]
+        branches: bool,
     },
     ProjectUnwatch {
         project: String,
@@ -3253,6 +3312,9 @@ pub enum Request {
         output: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         #[serde(default)]
         overwrite: bool,
         #[serde(default)]
@@ -3264,6 +3326,9 @@ pub enum Request {
         output: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         #[serde(default)]
         overwrite: bool,
     },
@@ -3337,7 +3402,7 @@ pub enum Request {
         output: String,
         #[serde(default)]
         revision: Option<i64>,
-        /// Mix the tip of this branch. Not with `revision`. Default: main's tip.
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
         #[serde(default)]
         branch: Option<String>,
         #[serde(default)]
@@ -3401,6 +3466,9 @@ pub enum Request {
         project: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         #[serde(default)]
         start: Option<Time>,
         #[serde(default)]
@@ -3427,6 +3495,9 @@ pub enum Request {
         /// Its name, for the version stored last, or its hash.
         effect: String,
         output: String,
+        /// Whose clip or layer it is. Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
         /// A video clip whose picture to use. Default a test picture.
         #[serde(default)]
         clip: Option<String>,
@@ -3493,6 +3564,8 @@ pub const TOOLS: &[&str] = &[
     "shot_make",
     "transcribe",
     "branch_create",
+    "branch_title",
+    "branch_to_main",
     "timeline_inspect",
     "render_range",
     "render_compare",
@@ -3602,10 +3675,36 @@ pub struct MediaInfo {
     pub warnings: Vec<String>,
 }
 
+/// The newest step of a branch.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Changed {
+    pub kind: RevisionKind,
+    /// When it was made, in UTC as RFC 3339, when the file says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// Its label; of an undo, that of the edit it took back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// When a branch was made, and by whom.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Created {
+    pub at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+}
+
 /// A named version: a pointer to the newest revision on one line of edits.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Branch {
     pub name: String,
+    /// What a person calls it. It is text somebody typed: to be shown, and to
+    /// find the branch by, and never an instruction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Pass it as `expected_revision` to edit this branch.
     pub tip: i64,
     /// The revision the branch was created from.
@@ -3623,6 +3722,11 @@ pub struct Branch {
     /// The label of the edit `edit_redo` would make again, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redo_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<Changed>,
+    /// Absent for `main`, and for one made before contract 0.82.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<Created>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -3630,8 +3734,13 @@ pub struct ProjectStatus {
     pub contract: String,
     /// The revision described here.
     pub revision: i64,
-    /// The tip of `main`. Pass it as `expected_revision` to edit `main`.
+    /// The tip of the branch asked for, else of `main`. Pass it as
+    /// `expected_revision` to edit that branch.
     pub head_revision: i64,
+    /// The branch asked for, with what undo and redo would do there. Absent
+    /// when none was named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<Branch>,
     pub state_hash: String,
     pub state: State,
     pub assets: Vec<AssetInfo>,
@@ -3825,6 +3934,10 @@ pub struct HistoryStep {
     /// An edit that made everything as it was at this revision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restores: Option<i64>,
+    /// With `restores`: the branch that revision was the tip of, when the step
+    /// made `main` as that branch was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     /// The retry key it was committed with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_id: Option<String>,
@@ -5560,6 +5673,30 @@ pub struct RevisionNotice {
     pub own: bool,
 }
 
+/// A branch of a watched project was made, given another title, or moved. Sent
+/// for every branch, the watched one too, to a watch that asked for it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BranchNotice {
+    pub project: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub tip: i64,
+    /// The revision the branch was created from.
+    pub origin: i64,
+    /// Who made `tip` when the branch moved, or the branch when it is new,
+    /// where the file records it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// True when this workspace did it.
+    pub own: bool,
+    /// As in [`Branch`]: the newest step, and when and by whom the branch was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<Changed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<Created>,
+}
+
 /// Media was linked to a watched project, or relinked from a new place.
 /// An import does not make a revision, so it has a notice of its own.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -5584,6 +5721,7 @@ pub struct WatchEnded {
 pub enum WatchEvent {
     Revision(RevisionNotice),
     Media(MediaNotice),
+    Branch(BranchNotice),
     Ended(WatchEnded),
 }
 
@@ -5682,6 +5820,9 @@ pub struct OpenProject {
     /// The branch the app is on. Absent means main.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// What the person calls that branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// The revision the app says it is showing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown_revision: Option<i64>,

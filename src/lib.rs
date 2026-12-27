@@ -102,6 +102,8 @@ pub mod watch;
 pub mod watching;
 mod workspace;
 pub mod whole;
+pub mod yuv;
+mod yuv_pass;
 mod zoom;
 
 pub use contract::*;

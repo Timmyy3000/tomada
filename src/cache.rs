@@ -6,14 +6,14 @@
 //! An entry is found by its key alone, so the same picture is reused whatever
 //! revision, branch, range or output frame asks for it. A changed input gives
 //! a different key; nothing is ever invalidated in place. Entries carry the
-//! hash of their own pixels and are checked on every read: one that is
+//! hash of their own packed bytes and are checked on every read: one that is
 //! truncated, damaged or of the wrong size is deleted and drawn again.
 //!
 //! The directory never grows past its limit: the entries used longest ago go
 //! first. Writes are a new file renamed into place, so a reader never sees
 //! half an entry and two processes may share one directory.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use sha2::{Digest, Sha256};
 
@@ -35,7 +35,11 @@ pub const DEFAULT_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Name of the default cache directory inside a workspace root.
 pub const DEFAULT_DIR: &str = ".tomada-cache";
 
-const MAGIC: &[u8; 8] = b"TOMAFRM1";
+/// The first kind, `TOMAFRM1`, had the hash of the pixels, several times as
+/// many bytes. Another build's keys are never asked for, so those files stay
+/// until room is needed; one that is met under a key all the same is taken
+/// away and not read.
+const MAGIC: &[u8; 8] = b"TOMAFRM2";
 const HEADER: usize = 8 + 32 + 4 + 4 + 32;
 const EXTENSION: &str = "frame";
 /// Decoded sound: the same header with a count of floats where a frame has
@@ -48,6 +52,12 @@ const PEAKS_MAGIC: &[u8; 8] = b"TOMAPKS1";
 const PEAKS_EXTENSION: &str = "peaks";
 /// Eviction stops this far below the limit, so a full cache does not evict on every write.
 const LOW_WATER: (u64, u64) = (9, 10);
+/// When the frames of one render fill the cache, one in so many is still made an entry of, to see how large they are now.
+const TRY_ONE_IN: u32 = 16;
+/// One goes in for the largest when it is smaller than this part of it.
+const SMALLER: (u64, u64) = (4, 5);
+/// And the directory is read again at most this often, and for no more than a fiftieth of the time.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// A temporary file this old was left by a process that died.
 const STALE_TMP: Duration = Duration::from_secs(600);
 
@@ -94,14 +104,22 @@ pub struct FrameCache {
     /// Entries this process knows of, with their size on disk.
     known: HashMap<Key, u64>,
     bytes: u64,
-    /// Entries the render in progress plans to read. They are not evicted.
-    claimed: HashSet<Key>,
+    /// Entries the render in progress plans to read, or has stored. They are not evicted.
+    claimed: HashMap<Key, u64>,
+    /// The bytes of those.
+    own: u64,
+    /// Those it has stored, the largest first.
+    drawn: BinaryHeap<(u64, Key)>,
+    /// Set while its frames fill the cache: how many have been passed by since one was tried.
+    full: Option<u32>,
+    /// When the directory was last read because they do. Another engine may have made room.
+    looked: Option<(Instant, Duration)>,
     /// How many of the entries, and of the bytes, are decoded sound.
     sound: (u64, u64),
     /// Whether the directory has been read, so `bytes` is its whole size.
     read: bool,
     session: Session,
-    /// The frame stored last: its key, the hash of its pixels and its PNG.
+    /// The frame stored last: its key, the hash of its PNG and that PNG.
     last: Option<(Key, [u8; 32], Vec<u8>)>,
     /// Frames handed over by [`FrameCache::put_later`] and not in place yet.
     later: Option<Later>,
@@ -169,21 +187,21 @@ impl Drop for Later {
     }
 }
 
-/// The head of a frame's entry, the hash of its pixels and its body, the PNG
+/// The head of a frame's entry, the hash of its body and that body, the PNG
 /// `render_png` writes for this frame.
 fn entry(key: &Key, width: u32, height: u32, rgb: &[u8]) -> Option<(Vec<u8>, [u8; 32], Vec<u8>)> {
     let clock = crate::timing::start();
     let png = crate::image::encode_png(width, height, rgb, true).ok()?;
     let clock = crate::timing::add("cache: pack a frame", clock);
-    let pixels: [u8; 32] = Sha256::digest(rgb).into();
+    let sum: [u8; 32] = Sha256::digest(&png).into();
     crate::timing::add("cache: hash a frame", clock);
     let mut head = Vec::with_capacity(HEADER);
     head.extend(MAGIC);
     head.extend(key);
     head.extend(width.to_le_bytes());
     head.extend(height.to_le_bytes());
-    head.extend(pixels);
-    Some((head, pixels, png))
+    head.extend(sum);
+    Some((head, sum, png))
 }
 
 /// An entry written whole beside `path`, where it is to be renamed to.
@@ -243,7 +261,7 @@ impl FrameCache {
         // The directory is not read here: opening costs the same however full
         // it is. It is read, and brought under its limit, before the first
         // entry is stored and whenever its size is asked for.
-        Ok(FrameCache { dir, max_bytes, known: HashMap::new(), bytes: 0, claimed: HashSet::new(), sound: (0, 0), read: false, session: Session::default(), last: None, later: None })
+        Ok(FrameCache { dir, max_bytes, known: HashMap::new(), bytes: 0, claimed: HashMap::new(), own: 0, looked: None, drawn: BinaryHeap::new(), full: None, sound: (0, 0), read: false, session: Session::default(), last: None, later: None })
     }
 
     pub fn dir(&self) -> &Path {
@@ -296,7 +314,7 @@ impl FrameCache {
                 }
                 false
             };
-            found.retain(|(key, path, size, _)| total <= floor || new == Some(key) || self.claimed.contains(key) || remove(&mut total, path, *size));
+            found.retain(|(key, path, size, _)| total <= floor || new == Some(key) || self.claimed.contains_key(key) || remove(&mut total, path, *size));
             found.retain(|(key, path, size, _)| total <= self.max_bytes || new != Some(key) || remove(&mut total, path, *size));
         }
         self.read = true;
@@ -304,6 +322,10 @@ impl FrameCache {
         self.bytes = found.iter().map(|f| f.2).sum();
         let sound = || found.iter().filter(|f| f.1.extension().is_some_and(|e| e == SOUND_EXTENSION));
         self.sound = (sound().count() as u64, sound().map(|f| f.2).sum());
+        // What another engine took away is no longer this render's.
+        self.claimed.retain(|key, _| self.known.contains_key(key));
+        self.own = self.claimed.values().sum();
+        self.drawn.retain(|(_, key)| self.claimed.contains_key(key));
     }
 
     fn on_its_way(&self, key: &Key) -> Option<&Arc<Vec<u8>>> {
@@ -335,14 +357,42 @@ impl FrameCache {
         let found = self.has(key);
         if found {
             self.touch(key);
-            self.claimed.insert(*key);
+            let size = self.known.get(key).copied().unwrap_or(0);
+            self.own += size;
+            self.own -= self.claimed.insert(*key, size).unwrap_or(0);
+            // One it has stored itself and will read, as after a new start of the render, is not given up.
+            self.drawn.retain(|(_, k)| k != key);
         }
         found
     }
 
-    /// Let go of every claimed entry.
+    /// Let go of every claimed entry: the render is over.
     pub fn release(&mut self) {
         self.claimed.clear();
+        self.drawn.clear();
+        (self.own, self.full, self.looked) = (0, None, None);
+    }
+
+    /// Whether the render in progress may keep `size` bytes more. What it has kept is not given up
+    /// for more of the same: it would only be drawn again the next time instead of these. For
+    /// clearly smaller frames the largest go, so that more are kept.
+    fn room(&mut self, size: u64) -> bool {
+        while self.own + size > self.max_bytes {
+            let smaller = |largest: u64| size * SMALLER.1 < largest * SMALLER.0;
+            match self.drawn.peek().copied() {
+                Some((largest, key)) if smaller(largest) => {
+                    self.forget(&key);
+                    self.session.evicted += 1;
+                }
+                _ if self.looked.is_none_or(|(at, took)| at.elapsed() >= LOOK_AGAIN.max(took * 50)) => {
+                    let begun = Instant::now();
+                    self.evict(None);
+                    self.looked = Some((Instant::now(), begun.elapsed()));
+                }
+                _ => return false,
+            }
+        }
+        true
     }
 
     fn touch(&self, key: &Key) {
@@ -351,8 +401,11 @@ impl FrameCache {
 
     fn forget(&mut self, key: &Key) {
         remove(&self.path(key));
-        if let Some(size) = self.known.remove(key) {
-            self.bytes -= size.min(self.bytes);
+        let size = self.known.remove(key).unwrap_or(0);
+        self.bytes -= size.min(self.bytes);
+        if let Some(size) = self.claimed.remove(key) {
+            self.own -= size;
+            self.drawn.retain(|(_, k)| k != key);
         }
     }
 
@@ -385,11 +438,13 @@ impl FrameCache {
             if &head[..8] != MAGIC || head[8..40] != key[..] || (size(40), size(44)) != (width, height) {
                 return None;
             }
+            if Sha256::digest(&bytes[HEADER..])[..] != head[48..80] {
+                return None;
+            }
+            let clock = crate::timing::add("cache: check a frame", clock);
             let rgb = unpack(&bytes[HEADER..], width, height)?;
-            let clock = crate::timing::add("cache: unpack a frame", clock);
-            let sound = Sha256::digest(&rgb)[..] == head[48..80];
-            crate::timing::add("cache: check a frame", clock);
-            sound.then_some(rgb)
+            crate::timing::add("cache: unpack a frame", clock);
+            Some(rgb)
         };
         match sound() {
             Some(rgb) => {
@@ -411,22 +466,28 @@ impl FrameCache {
         if rgb.len() != width as usize * height as usize * 3 {
             return;
         }
-        let Some((head, pixels, png)) = entry(key, width, height, rgb) else { return };
+        let Some((head, sum, png)) = entry(key, width, height, rgb) else { return };
         if (HEADER + png.len()) as u64 > self.max_bytes {
             return;
         }
         let clock = crate::timing::start();
         self.store(key, self.path(key), &head, &png);
-        self.last = Some((*key, pixels, png));
+        self.last = Some((*key, sum, png));
         crate::timing::add("cache: write a frame", clock);
     }
 
-    /// Store a frame while the caller goes on: it is there from now on, and
-    /// on disk by the time [`FrameCache::settle`] returns.
+    /// Store a frame of a render while the caller goes on: it is there from now on, and
+    /// on disk by the time [`FrameCache::settle`] returns. Not when the frames of this render,
+    /// until [`FrameCache::release`], fill the cache already.
     pub fn put_later(&mut self, key: &Key, width: u32, height: u32, rgb: &Arc<Vec<u8>>) {
         if rgb.len() != width as usize * height as usize * 3 {
             return;
         }
+        if let Some(passed) = self.full.as_mut().filter(|passed| **passed + 1 < TRY_ONE_IN) {
+            *passed += 1;
+            return;
+        }
+        self.full = self.full.map(|_| 0);
         let job = Job { key: *key, width, height, rgb: rgb.clone(), path: self.path(key) };
         let later = self.later.get_or_insert_with(Later::start);
         if later.pending.insert(*key, rgb.clone()).is_some() {
@@ -455,10 +516,21 @@ impl FrameCache {
     /// Put an entry the threads made in its place, and make room for it.
     fn place(&mut self, (key, entry): (Key, Option<(PathBuf, u64)>)) {
         if let Some((tmp, size)) = entry {
-            if size > self.max_bytes || fs::rename(&tmp, self.path(&key)).is_err() {
+            // One that is there already is replaced.
+            if self.claimed.contains_key(&key) {
+                self.forget(&key);
+            }
+            let room = size <= self.max_bytes && self.room(size);
+            self.full = if room { None } else { self.full.or(Some(0)) };
+            if !room || fs::rename(&tmp, self.path(&key)).is_err() {
                 let _ = fs::remove_file(&tmp);
             } else {
                 self.stored(&key, size);
+                if self.known.contains_key(&key) {
+                    self.claimed.insert(key, size);
+                    self.drawn.push((size, key));
+                    self.own += size;
+                }
             }
         }
         if let Some(later) = self.later.as_mut() {
@@ -466,10 +538,10 @@ impl FrameCache {
         }
     }
 
-    /// The PNG of the frame stored last and the hash of its pixels, if that
+    /// The PNG of the frame stored last and the hash of it, if that
     /// was this one: a preview need not make them again.
     pub fn take_last(&mut self, key: &Key) -> Option<([u8; 32], Vec<u8>)> {
-        self.last.take().filter(|(of, ..)| of == key).map(|(_, pixels, png)| (pixels, png))
+        self.last.take().filter(|(of, ..)| of == key).map(|(_, sum, png)| (sum, png))
     }
 
     /// Write an entry as a new file renamed into place, and make room for it.
@@ -743,14 +815,14 @@ mod tests {
                 0 => bytes.truncate(middle),
                 1 => bytes[12] ^= 1, // the recorded key
                 2 => bytes[middle] ^= 0x40,
-                _ => bytes[50] ^= 1, // the recorded pixel hash
+                _ => bytes[50] ^= 1, // the recorded hash
             }
             fs::write(&path, &bytes).unwrap();
             assert!(cache.get(&key, 32, 16).is_none(), "damage {damage}");
             assert!(!path.exists(), "damage {damage}: the entry is deleted");
         }
         // Whatever byte is changed, what comes back is the frame or nothing:
-        // the pixels are checked against their own hash, whatever the container says.
+        // what is packed is checked against its hash before anything reads it.
         cache.put(&key, 32, 16, &rgb);
         let sound = fs::read(&path).unwrap();
         for at in (0..sound.len()).step_by(7).chain([sound.len() - 1]) {
@@ -762,6 +834,13 @@ mod tests {
                 assert_eq!(read, rgb, "byte {at}");
             }
         }
+        // One as earlier versions made them, with the hash of the pixels, is taken away and not read.
+        let mut old = sound.clone();
+        old[..8].copy_from_slice(b"TOMAFRM1");
+        old[48..80].copy_from_slice(&Sha256::digest(&rgb));
+        fs::write(&path, &old).unwrap();
+        cache.known.insert(key, old.len() as u64);
+        assert!(cache.get(&key, 32, 16).is_none() && !path.exists());
         cache.session.rejected = 5;
         // An entry copied under another name is not that frame.
         cache.put(&key, 32, 16, &rgb);
@@ -817,6 +896,72 @@ mod tests {
         let cleared = FrameCache::open(&dir, limit).unwrap().clear();
         assert_eq!((cleared.entries, cleared.bytes), (0, 0));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// What a render stores is not pushed out by what it stores later, unless that is much smaller.
+    #[test]
+    fn a_render_keeps_its_first_frames_and_small_ones_before_large_ones() {
+        let root = std::env::temp_dir().join(format!("tomada-cache-full-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (key, noise) = (|n: u8| [n; 32], |n: u8| Arc::new(frame(n)));
+        let plain = |n: u8| Arc::new(vec![n; 32 * 16 * 3]);
+        let size = |rgb: &[u8]| (HEADER + crate::image::encode_png(32, 16, rgb, true).unwrap().len()) as u64;
+        let (one, small) = (size(&noise(0)), size(&plain(200)));
+        assert!(small * 3 < one, "{small} {one}");
+        let limit = one * 20 + one / 2;
+        // As a range does it: one after another, each in place before the next.
+        let store = |cache: &mut FrameCache, n: u8, rgb: &Arc<Vec<u8>>| {
+            cache.put_later(&key(n), 32, 16, rgb);
+            cache.settle();
+        };
+        let mut cache = FrameCache::open(&root.join("a"), limit).unwrap();
+        // Of an earlier film: those go first.
+        (240..250u8).for_each(|n| store(&mut cache, n, &noise(n)));
+        cache.release();
+        std::thread::sleep(Duration::from_millis(15));
+        (0..100u8).for_each(|n| store(&mut cache, n, &noise(n)));
+        assert!((0..20u8).all(|n| cache.has(&key(n))) && !(20..100u8).chain(240..250).any(|n| cache.has(&key(n))), "the first are kept");
+        let packed = cache.session.stored;
+        assert_eq!((packed, cache.status().bytes <= limit), (30, true));
+        cache.release();
+        // The same again: what is there is read, and nothing is pushed out by the rest.
+        let there = (0..100u8).filter(|n| cache.claim(&key(*n))).count();
+        assert_eq!(there, 20);
+        (20..100u8).for_each(|n| store(&mut cache, n, &noise(n)));
+        assert!((0..20u8).all(|n| cache.get(&key(n), 32, 16).is_some()));
+        assert_eq!(cache.session.stored, packed);
+        // Another film: large frames, and then many small ones. The small ones go in for some of the large.
+        cache.release();
+        std::thread::sleep(Duration::from_millis(15));
+        (100..130u8).for_each(|n| store(&mut cache, n, &noise(n)));
+        (130..230u8).for_each(|n| store(&mut cache, n, &plain(n)));
+        let kept = |cache: &mut FrameCache, of: std::ops::Range<u8>| of.filter(|n| cache.has(&key(*n))).count() as u64;
+        let (large, plain_ones) = (kept(&mut cache, 100..130), kept(&mut cache, 130..230));
+        assert!(plain_ones >= 100 - TRY_ONE_IN as u64 || large == 0, "{large} large and {plain_ones} small ones");
+        assert!(large + plain_ones > limit / one, "{large} large and {plain_ones} small ones");
+        assert!(cache.status().bytes <= limit);
+        // One that is damaged gives its room back.
+        let own = cache.own;
+        let one_of = (130..230u8).find(|n| cache.has(&key(*n))).unwrap();
+        cache.purge(&key(one_of));
+        let adds_up = |cache: &FrameCache| cache.own == cache.claimed.values().sum::<u64>() && cache.own == cache.drawn.iter().map(|d| d.0).sum::<u64>();
+        assert!(cache.own < own && adds_up(&cache));
+        // Another engine empties the folder: there is room again, and it is used.
+        cache.release();
+        (0..40u8).for_each(|n| store(&mut cache, n, &noise(n)));
+        FrameCache::open(&root.join("a"), limit).unwrap().clear();
+        cache.looked = None;
+        (40..100u8).for_each(|n| store(&mut cache, n, &noise(n)));
+        assert_eq!(kept(&mut cache, 40..100), 20);
+        assert!(adds_up(&cache) && cache.status().bytes <= limit);
+        // Many on their way at once come to the same.
+        cache.clear();
+        cache.release();
+        (0..200u8).for_each(|n| cache.put_later(&key(n), 32, 16, &noise(n)));
+        cache.settle();
+        assert_eq!(kept(&mut cache, 0..200), 20);
+        assert!(kept(&mut cache, 0..20) == 20 && adds_up(&cache));
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Handed over, a frame is there at once, is the entry a direct store

@@ -205,7 +205,7 @@ fn summary_is_bounded_and_checks_history_on_a_large_timeline() {
         let ops: Vec<_> = (batch * 20..batch * 20 + 20).map(|i| clip(&format!("v{i}"), &media.hash, Stream::Video, Time::int(i), Time::int(1))).collect();
         ws.edit_apply(P, batch, &ops, None, None).unwrap();
     }
-    let status = || tomada::Request::ProjectStatus { project: P.into(), revision: None, detail: None };
+    let status = || tomada::Request::ProjectStatus { project: P.into(), revision: None, branch: None, detail: None };
     let summary = ws.execute(status()).unwrap();
     assert_eq!(summary["timeline"]["clip_count"], 200);
     assert_eq!(summary["counts"]["media"], 1);

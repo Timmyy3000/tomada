@@ -302,6 +302,56 @@ describe("the app's link to the agent host", () => {
     expect(c!["tomada/request"]).not.toBe(a!["tomada/request"]);
   });
 
+  /** The engine's list, where some tools can be told a version, and what each call was given. */
+  const engineOf = (ran: [string, unknown][], answer: (name: string) => object = () => ({ content: [], isError: false })) => async (method: string, params: unknown) => {
+    if (method === "tools/list") return { tools: [...["edit_apply", "render_sheet", "branch_create"].map((name) => ({ name, inputSchema: { properties: { project: {}, ...(name === "branch_create" ? {} : { branch: {} }) } } })), { name: "transcribe", inputSchema: { properties: { project: {} } } }] };
+    const call = params as { name: string; arguments: unknown };
+    ran.push([call.name, call.arguments]);
+    return answer(call.name);
+  };
+  const film = (branch: string, title: string) => ({ project: "cut.toma", branch, title, others: [{ name: "main", title: "Main version" }] });
+
+  it("makes a chat's calls for the version that was open when the person asked, and leaves those that say one", async () => {
+    const project = "cut.toma";
+    const { transport, sent } = hostMaking([
+      { name: "edit_apply", arguments: { project } },
+      { name: "edit_apply", arguments: { project, branch: "main" } },
+      { name: "render_sheet", arguments: { project, revision: 7 } },
+      { name: "transcribe", arguments: { project } },
+    ]);
+    const ran: [string, unknown][] = [];
+    const link = new AgentLink(async () => transport, engineOf(ran));
+    await link.send("c1", "C:/work/cut.toma", film("short", "Shorter opening"), message("Cut it"), { id: "codex:gpt-a" }, () => {});
+    expect(ran).toEqual([
+      ["edit_apply", { project, branch: "short" }],
+      ["edit_apply", { project, branch: "main" }],
+      ["render_sheet", { project, revision: 7 }],
+      ["transcribe", { project }],
+    ]);
+    const { text } = sent.find((c) => c.cmd === "send") as { text: string };
+    expect(text).toContain('The version open in the app is "Shorter opening" (branch "short")');
+    expect(text).toContain('There is also "Main version" (branch "main").');
+    // A film with one version says nothing of them.
+    expect(promptOf(message("Cut it"), project)).toBe('Cut it\n\n(Open project: "cut.toma", the `project` argument of the tomada tools.)');
+  });
+
+  it("goes on in a version it has made, and tells the app of it", async () => {
+    const project = "cut.toma";
+    const { transport, sent } = hostMaking([{ name: "branch_create", arguments: { project, name: "new-opening", revision: 4 } }]);
+    const ran: [string, unknown][] = [];
+    const link = new AgentLink(async () => transport, engineOf(ran, () => ({ content: [{ type: "text", text: '{"name":"new-opening","tip":4}' }], isError: false })));
+    const events: ProviderEvent[] = [];
+    await link.send("c1", "C:/work/cut.toma", project, message("A new version"), { id: "codex:gpt-a" }, (e) => {
+      events.push(e);
+      // The next call of the same turn.
+      if (e.type === "version.made") void (link as unknown as { forVersion(c: object): Promise<{ params: { arguments: unknown } }> }).forVersion({ chatId: "c1", method: "tools/call", params: { name: "edit_apply", arguments: { project } } }).then((c) => ran.push(["next", c.params.arguments]));
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(events).toContainEqual({ type: "version.made", turnId: "", name: "new-opening" });
+    expect(ran).toContainEqual(["next", { project, branch: "new-opening" }]);
+    expect(JSON.stringify(sent.find((c) => c.cmd === "mcp.result"))).toContain('are for \\"new-opening\\" from here on');
+  });
+
   it("tells the chat how far a running call is", async () => {
     const { transport } = hostMaking([{ name: "shot_make", arguments: { project: "cut.toma" } }]);
     const link = new AgentLink(async () => transport, async (_m, _params, _signal, _provider, onProgress) => (onProgress!({ percent: 42, stage: "drawing frames" }), { content: [], isError: false }));

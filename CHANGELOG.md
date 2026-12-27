@@ -4,8 +4,21 @@
 
 - Choose how sharp the preview is while a film plays or you scrub: **Auto**, **Full**, **Half** or **Quarter**, beside the sound under the picture. Auto starts at full and goes lower only where the film is too much for your computer. A paused picture is always sharp, and exports stay as they are.
 - A 4K film plays more smoothly in the preview, at full quality too.
+- Keep several versions of a film side by side: the menu beside the project's name shows which one is open, makes a new one, switches and renames. Ask in the chat for "a new version" and it opens. Undo and History are each version's own, and **Use as the main version** takes one over without losing the other. Once you have used one as the main version, Tomada 0.9.3 and older can't open the project any more.
+- Your agent can look at another version of your film the way it looks at the film itself: see frames, measure the sound, read the timeline and export it.
+- Your agent is told which version you have open in the app, so a change you ask for goes into the one you see.
+- A damaged or hostile project file can't make Tomada hang when it is opened. Such a file is refused.
+
+## 0.9.4 (27 December 2026)
+
+Exports of video are faster with a graphics card: on one computer, a 60-second film took 22 % less time at 1080p and 35 % less at 4K. And your agent can now make Blender shots on a Mac with Apple silicon.
+
+- **Exports of video are faster**, above all of 4K: the graphics card makes the colours of most footage, which FFmpeg did before. The card is first tried out on its own, and FFmpeg goes on doing it where the two are not alike. A long film also exports faster, as frames that don't fit into the cache are no longer packed for it. See [who makes the colours](docs/incremental-rendering.md#who-makes-the-colours).
+- The frame cache packs and reads its frames a little faster: an export made again is 3 to 6 % quicker in our measurements. Frames kept by an earlier version are drawn again once.
 - Your agent can make 3D shots on a Mac with Apple silicon too, the same as on Windows and Linux. Blender runs shut in, unable to open your files or reach the internet; on a Mac the walls were tried on macOS 15 and 26.
 - The desktop app now decides whether a project folder is allowed by where the folder really is, so a link inside your workspace can't lead the engine or the agent to a folder outside it. Thanks to @Chukwuebuka-2003 (#2).
+- When you update Tomada while your agent is running, the agent keeps the old engine until you close it and open it again. If it then can't open a project, it now says so, instead of only telling you to update. You'll see this from the next update on; for this one, close your agent and open it again yourself.
+- `shot_make` checks that FFmpeg is there before it asks to download Blender. Until now it found out after the whole shot was drawn.
 
 ## 0.9.3 (27 December 2026)
 

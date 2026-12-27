@@ -67,6 +67,28 @@ function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null
 }
 
 describe("projects anywhere", () => {
+  it("opens another version of a film with the engine that has its file, wherever that is", async () => {
+    const { client, base, opened, open, host } = setup();
+    const film = "E:\\jobs\\spot.toma";
+    const short = `${film}?version=short`;
+    expect(isElsewhere(short)).toBe(true);
+    expect((await client.openProject(film)).id).toBe(film);
+    client.showing!(film);
+    expect((await client.openProject(short)).id).toBe(short);
+    const there = opened.get("E:\\jobs")!;
+    expect(there.calls.filter(([n]) => n === "openProject").map(([, id]) => id)).toEqual(["spot.toma", "spot.toma?version=short"]);
+    client.showing!(short);
+    await client.applyEdit(short, {} as never);
+    expect(there.calls.at(-1)).toEqual(["applyEdit", "spot.toma?version=short", {}]);
+    // The native side is asked for the file, never for a version of it; and that once.
+    expect(vi.mocked(host.openChosenProject).mock.calls).toEqual([[film]]);
+    expect(open).toHaveBeenCalledTimes(1);
+    // Not on screen yet: the file is found first.
+    client.showing!(null);
+    expect((await client.openProject("here.toma?version=short")).id).toBe("here.toma?version=short");
+    expect(base.calls.filter(([n]) => n === "openProject").map(([, id]) => id)).toEqual(["here.toma", "here.toma?version=short"]);
+  });
+
   it("knows a project elsewhere by its full path", () => {
     expect(["D:\\a\\cut.toma", "\\\\server\\share\\a\\cut.toma", "/home/a/cut.TOMA"].every(isElsewhere)).toBe(true);
     expect(["cut.toma", "sub/cut.toma", "D:\\a\\cut.mp4", "chat-1", null].some(isElsewhere)).toBe(false);

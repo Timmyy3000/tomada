@@ -25,7 +25,7 @@ use crate::picture::Look;
 use crate::telling::{Reading, Telling};
 use crate::pictures::{Pictures, Wanted};
 use crate::watch::Watches;
-use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer, Scope, Side, Smaller};
+use crate::render::{GpuFault, Group, Image, Looks, Paint, Pixels, Plate, Renderer, Scope, Side, Smaller};
 use crate::shutter::Move;
 use crate::small::Small;
 use crate::solid::draw::Coarse;
@@ -33,7 +33,7 @@ use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
 use crate::sounds::shape::Chain;
-use crate::{cutout, groups, locks, mask, order, audio, export, image, media, limiter, listen, peaks, take::{Take, BLOCK}, resample, shape, stall, store, svg, text, timing, whole};
+use crate::{cutout, groups, locks, mask, order, audio, export, image, media, limiter, listen, peaks, take::{Take, BLOCK}, resample, shape, stall, store, svg, text, timing, whole, yuv, yuv_pass};
 
 mod brief;
 mod effects;
@@ -136,6 +136,12 @@ const FRAMES_AHEAD: usize = 3;
 /// while they are read ahead.
 const READ_AHEAD_BYTES: usize = 128 << 20;
 
+/// How many pixels of a file a range must draw for the file to be decoded as it is and the card to
+/// make its colours: 120 frames of 1080p. Below that, asking the file may cost more than it saves.
+const PLANES_WORTH: u64 = 120 * 1920 * 1080;
+/// The longest a render waits to be told whether a card and a file can do that.
+const FORM_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Samples of a file's sound in memory at once while it is resampled.
 const SOURCE_AT_ONCE: i64 = 1 << 20;
 
@@ -154,9 +160,12 @@ const APART: usize = 400;
 /// picture with it. Counted with them are the one last drawn, the one in the
 /// making and the one the decoder fills, each `pixels` large, and as many of
 /// its matte. Zero: too large to read ahead at all.
-fn frames_ahead(clips: usize, pixels: usize, matte: usize) -> usize {
+///
+/// `planes`: bytes of a frame that is kept as its decoder gives it.
+fn frames_ahead(clips: usize, pixels: usize, planes: Option<usize>, matte: usize) -> usize {
     // RGB8 as it is read, RGBA for the card; a matte is kept as its brightness.
-    let (waiting, held) = (pixels * 4 + matte, pixels * (3 + 4 + 4) + matte * (3 + 1 + 1));
+    let (kept, read) = planes.map_or((pixels * 4, pixels * 3), |bytes| (bytes, bytes));
+    let (waiting, held) = (kept + matte, read + kept * 2 + matte * (3 + 1 + 1));
     ((READ_AHEAD_BYTES / clips.max(1)).saturating_sub(held) / waiting.max(1)).min(FRAMES_AHEAD)
 }
 
@@ -170,25 +179,26 @@ fn backwards_at_once(room: usize, pixels: u64) -> usize {
 #[derive(Clone)]
 struct Taken {
     rgb: Option<Arc<Vec<u8>>>,
-    rgba: Option<Arc<image::Rgba>>,
+    drawn: Option<Pixels>,
 }
 
 impl Taken {
     /// As it is. Made from the other form when it was not expected to go out
     /// so, as when a frame counted on from the cache turns out damaged.
     fn whole(self) -> Result<Arc<Vec<u8>>> {
-        match (self.rgb, self.rgba) {
+        match (self.rgb, self.drawn) {
             (Some(rgb), _) => Ok(rgb),
-            (None, Some(rgba)) => Ok(Arc::new(rgba.data.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect())),
+            (None, Some(Pixels::Planes(yuv::Planes { shape, data }))) => Ok(Arc::new(shape.rgb(&data))),
+            (None, Some(Pixels::Rgba(rgba))) => Ok(Arc::new(rgba.data.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect())),
             (None, None) => Err(Error::new(Code::Render, "a source frame was read and not kept")),
         }
     }
 
     /// For the card, made from the other form likewise.
-    fn drawn(self, width: u32, height: u32) -> Result<Arc<image::Rgba>> {
-        match (self.rgba, self.rgb) {
-            (Some(rgba), _) => Ok(rgba),
-            (None, Some(rgb)) => Ok(Arc::new(image::Rgba { width, height, data: Arc::new(image::rgba_of(&rgb)) })),
+    fn drawn(self, width: u32, height: u32) -> Result<Pixels> {
+        match (self.drawn, self.rgb) {
+            (Some(drawn), _) => Ok(drawn),
+            (None, Some(rgb)) => Ok(Pixels::Rgba(Arc::new(image::Rgba { width, height, data: Arc::new(image::rgba_of(&rgb)) }))),
             (None, None) => Err(Error::new(Code::Render, "a source frame was read and not kept")),
         }
     }
@@ -1149,6 +1159,8 @@ pub struct Workspace {
     mixing: Option<Vec<(String, SoundReader)>>,
     /// Picture decoders started, for tests.
     frame_starts: u64,
+    /// Those of them that gave planes.
+    planes_starts: u64,
     /// Set while mixing for a player, which may start deep sound from a seek.
     seeking: bool,
     /// A player's play runs started from a seek, one per source.
@@ -1226,6 +1238,11 @@ pub struct Workspace {
     painted: mask::Painted,
     /// What files say of their colours, for media whose index does not hold it.
     matrices: HashMap<String, String>,
+    /// Which files' frames the card can make RGB8 of.
+    forms: media::Forms,
+    /// While a few frames are timed for the estimate of an export: the files whose colours the card makes in that,
+    /// however few frames of them are read now.
+    long: Option<HashSet<String>>,
     /// Set while a frame of a live preview is drawn: how large it is to come back.
     view: Option<(u32, u32)>,
     /// While a draft is drawn, the part of the canvas its 3D scenes are drawn at.
@@ -1319,6 +1336,8 @@ struct Told {
     keys: Vec<Option<Key>>,
     /// Asked for with an empty one: nothing is drawn, and this says what would be.
     plan: Option<Vec<forecast::Due>>,
+    /// With `plan`: the files whose colours the card would make, in the film as asked for and in a draft.
+    long: [HashSet<String>; 2],
 }
 
 /// What lies under the layers of one frame.
@@ -1351,7 +1370,7 @@ fn field(h: &mut Sha256, name: &str, bytes: &[u8]) {
 
 /// A decoded picture, how it lies on the canvas, what effect files do to it, its mask,
 /// its transition, and where it is while the shutter is open.
-type Picture = (Arc<image::Rgba>, Placed, Vec<Step>, Option<mask::Image>, Option<(Step, Side)>, Vec<Move>);
+type Picture = (Pixels, Placed, Vec<Step>, Option<mask::Image>, Option<(Step, Side)>, Vec<Move>);
 
 /// The layers that show in all of the frames `first .. end`, from the lowest up.
 fn through(state: &State, rate: Time, first: i64, end: i64) -> Vec<String> {
@@ -2448,7 +2467,9 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        let root = Root::new(root.as_ref())?;
+        OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2632,12 +2653,12 @@ impl Workspace {
             _ => path.clone(),
         };
         let branch = open.branch.clone().unwrap_or_else(|| "main".into());
-        let tip = self.open(&path).and_then(|conn| store::tip(&conn, &branch));
-        let (revision, note) = match tip {
-            Ok(revision) => (Some(revision), None),
-            Err(e) => (None, Some(e.message)),
+        let tip = self.open(&path).and_then(|conn| Ok((store::tip(&conn, &branch)?, store::branch_note(&conn, &branch).0)));
+        let (revision, title, note) = match tip {
+            Ok((revision, title)) => (Some(revision), title, None),
+            Err(e) => (None, None, Some(e.message)),
         };
-        OpenProject { path, project, branch: open.branch, shown_revision: open.revision, revision, note }
+        OpenProject { path, project, branch: open.branch, title, shown_revision: open.revision, revision, note }
     }
 
     fn open(&self, project: &str) -> Result<Connection> {
@@ -2673,16 +2694,18 @@ impl Workspace {
         Ok(status)
     }
 
-    fn status_summary(&mut self, project: &str, revision: Option<i64>) -> Result<serde_json::Value> {
+    fn status_summary(&mut self, project: &str, branch: Option<&str>, revision: Option<i64>) -> Result<serde_json::Value> {
         let conn = self.open(project)?;
         let read = store::HistoryRead::new(&conn)?;
+        let revision = branch.map(|b| store::on_branch(&read.tx, b, revision)).transpose()?.or(revision);
         let (revision, state, state_hash) = read.replay(revision)?;
         let branches = read.branches()?;
-        let head_revision = store::head(&read.tx)?;
+        let head_revision = store::tip(&read.tx, branch.unwrap_or(store::MAIN))?;
+        let asked = branch.and_then(|name| branches.iter().find(|b| b.name == name));
         let main = branches.iter().find(|b| b.name == store::MAIN).ok_or_else(|| Error::new(Code::Corrupt, "missing main branch"))?;
         let (assets, embedded_bytes, media) = read.library_counts()?;
         // Never send a partial state that a caller could mistake for a complete one.
-        Ok(serde_json::json!({
+        let mut out = serde_json::json!({
             "contract": CONTRACT_VERSION, "revision": revision, "state_hash": state_hash,
             "head_revision": head_revision, "name": state.name, "canvas": state.canvas,
             "main": { "can_undo": main.can_undo, "can_redo": main.can_redo },
@@ -2693,25 +2716,38 @@ impl Workspace {
                 "target_duration": t.target_duration, "clip_count": t.clips.len()
             })),
             "hint": "Call project_status with detail=full for state, branches, assets and media."
-        }))
+        });
+        if let Some(asked) = asked {
+            out["branch"] = serde_json::json!(asked);
+        }
+        Ok(out)
     }
 
     pub fn project_status(&mut self, project: &str, revision: Option<i64>) -> Result<ProjectStatus> {
+        self.project_status_on(project, None, revision)
+    }
+
+    /// The project as one of its branches has it: at its tip, or at a revision
+    /// in its history.
+    pub fn project_status_on(&mut self, project: &str, branch: Option<&str>, revision: Option<i64>) -> Result<ProjectStatus> {
         let conn = self.open(project)?;
         let read = store::HistoryRead::new(&conn)?;
         let conn = &read.tx;
+        let revision = branch.map(|b| store::on_branch(conn, b, revision)).transpose()?.or(revision);
         let (revision, state, state_hash) = read.replay(revision)?;
+        let branches = read.branches()?;
         let assets = store::assets(conn)?;
         let graphs = crate::plot::graphs(&state, |hash, most| store::svg_head(conn, hash, most));
         Ok(ProjectStatus {
             contract: CONTRACT_VERSION.into(),
             revision,
-            head_revision: store::head(conn)?,
+            head_revision: store::tip(conn, branch.unwrap_or(store::MAIN))?,
+            branch: branch.and_then(|name| branches.iter().find(|b| b.name == name).cloned()),
             state_hash,
             state,
             embedded_bytes: assets.iter().map(|a| a.bytes).sum(),
             assets,
-            branches: read.branches()?,
+            branches,
             notes: Vec::new(),
             graphs,
             media: {
@@ -2959,6 +2995,18 @@ impl Workspace {
     #[doc(hidden)]
     pub fn frame_decoders_started(&self) -> u64 {
         self.frame_starts
+    }
+
+    /// How many of those gave their frames as they are, for the card to make the colours. For tests.
+    #[doc(hidden)]
+    pub fn planes_decoders_started(&self) -> u64 {
+        self.planes_starts
+    }
+
+    /// How many of those went over to RGB8 on their way. For tests.
+    #[doc(hidden)]
+    pub fn planes_decoders_refused(&self) -> u64 {
+        self.forms.refused()
     }
 
     /// Start the GPU now on another thread, so the first frame that needs it
@@ -3511,8 +3559,17 @@ impl Workspace {
     /// workspace included. The server sends what [`Workspace::poll_watches`]
     /// finds as notifications; an SDK caller calls it itself.
     pub fn project_watch(&mut self, project: &str, branch: Option<&str>) -> Result<Watching> {
+        self.watch(project, branch, false)
+    }
+
+    /// [`Workspace::project_watch`] that tells of every branch as well: see [`BranchNotice`].
+    pub fn project_watch_branches(&mut self, project: &str, branch: Option<&str>) -> Result<Watching> {
+        self.watch(project, branch, true)
+    }
+
+    fn watch(&mut self, project: &str, branch: Option<&str>, branches: bool) -> Result<Watching> {
         let path = self.root.existing(project, "toma")?;
-        self.watches.add(project, &path, branch.unwrap_or(store::MAIN), self.root.path())
+        self.watches.add(project, &path, branch.unwrap_or(store::MAIN), branches, self.root.path())
     }
 
     pub fn project_unwatch(&mut self, project: &str) -> Result<Unwatched> {
@@ -3583,7 +3640,38 @@ impl Workspace {
 
     /// Start a named version at any saved revision. Existing branches are untouched.
     pub fn branch_create(&mut self, project: &str, name: &str, revision: i64) -> Result<Branch> {
-        store::branch_create(&mut self.open(project)?, name, revision)
+        self.branch_create_titled(project, name, revision, None)
+    }
+
+    /// [`Workspace::branch_create`] with the title a person reads.
+    pub fn branch_create_titled(&mut self, project: &str, name: &str, revision: i64, title: Option<&str>) -> Result<Branch> {
+        let author = self.author.clone();
+        self.naming(project, name, |conn| store::branch_create(conn, name, revision, title, author.as_deref()))
+    }
+
+    /// Give a branch another title, or none. See [`store::branch_title`].
+    pub fn branch_title(&mut self, project: &str, name: &str, title: Option<&str>) -> Result<Branch> {
+        self.naming(project, name, |conn| store::branch_title(conn, name, title))
+    }
+
+    /// Make `main` as another branch is, as one new edit. See [`store::branch_to_main`].
+    pub fn branch_to_main(&mut self, project: &str, name: &str, expected_revision: i64, batch_id: Option<&str>) -> Result<Restored> {
+        let (author, request) = self.by();
+        self.committing(project, |conn| store::branch_to_main(conn, name, expected_revision, batch_id, store::By { author: author.as_deref(), request: request.as_deref() }), |r| r.revision)
+    }
+
+    fn naming(&mut self, project: &str, name: &str, write: impl FnOnce(&mut Connection) -> Result<Branch>) -> Result<Branch> {
+        let path = self.root.existing(project, "toma")?;
+        let mut conn = store::open(&path)?;
+        // As in `committing`: marked before any watch can see it.
+        let watches = self.watches.clone();
+        let mut list = watches.lock();
+        let branch = write(&mut conn)?;
+        if list.made(&path, name) {
+            drop(list);
+            watches.wake();
+        }
+        Ok(branch)
     }
 
     pub fn branch_list(&mut self, project: &str) -> Result<Vec<Branch>> {
@@ -3622,7 +3710,7 @@ impl Workspace {
 
     /// Draw one frame on the GPU. After any failure the renderer is let go,
     /// which gives back the memory it held; the next use starts a new one.
-    fn launched(&mut self, width: u32, height: u32, background: Option<&image::Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Drawing> {
+    fn launched(&mut self, width: u32, height: u32, background: Option<Image>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Drawing> {
         let fault = match &mut self.gpu_fault {
             Some((0, GpuFault::NeverDone)) => Some(GpuFault::NeverDone),
             Some((0, _)) => self.gpu_fault.take().map(|(_, fault)| fault),
@@ -3652,7 +3740,7 @@ impl Workspace {
         }
     }
 
-    fn given_to_card(&mut self, width: u32, height: u32, background: Option<&image::Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Drawing> {
+    fn given_to_card(&mut self, width: u32, height: u32, background: Option<Image>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Drawing> {
         let renderer = self.renderer()?;
         let files = crate::render::files(crate::render::steps_of(plates, groups, scopes));
         if !files.is_empty() {
@@ -3668,7 +3756,7 @@ impl Workspace {
 
     /// One frame drawn and waited for.
     fn drawn(&mut self, width: u32, height: u32, background: Option<&image::Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
-        let drawing = self.launched(width, height, background, plates, groups, &[])?;
+        let drawing = self.launched(width, height, background.map(Image::Rgba), plates, groups, &[])?;
         self.landed(drawing)
     }
 
@@ -3849,13 +3937,13 @@ impl Workspace {
     /// without one, every layer is at rest. With a frame, the cues
     /// that show on it are drawn over everything. `seats` says how many
     /// pictures of `over` lie below each layer.
-    fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[Picture], seats: &[Option<usize>], frame: Option<i64>, plan: &whole::Plan) -> Result<Vec<u8>> {
+    fn composite(&mut self, scene: &Scene, picture: Option<Image>, over: &[Picture], seats: &[Option<usize>], frame: Option<i64>, plan: &whole::Plan) -> Result<Vec<u8>> {
         let drawing = self.composite_ahead(scene, picture, over, seats, frame, plan)?;
         self.landed(drawing)
     }
 
     /// [`Workspace::composite`], returning while the card draws.
-    fn composite_ahead(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[Picture], seats: &[Option<usize>], frame: Option<i64>, plan: &whole::Plan) -> Result<Drawing> {
+    fn composite_ahead(&mut self, scene: &Scene, picture: Option<Image>, over: &[Picture], seats: &[Option<usize>], frame: Option<i64>, plan: &whole::Plan) -> Result<Drawing> {
         let clock = timing::start();
         let made = scene.made(frame, &plan.lifted)?;
         for ((layer, made), _) in scene.layers.iter().zip(&made).zip(seats).filter(|(_, seat)| seat.is_some()) {
@@ -3885,9 +3973,9 @@ impl Workspace {
         }
         let plates: Vec<Plate> = over
             .iter()
-            .map(|(image, p, steps, mask, join, moves)| Plate { image, steps, moves, clear: p.clear, mixed: p.mixed, halved: p.still, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref().filter(|m| !m.edge.shows_all()), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur, held: 1.0 })
+            .map(|(image, p, steps, mask, join, moves)| Plate { image: image.image(), steps, moves, clear: p.clear, mixed: p.mixed, halved: p.still, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref().filter(|m| !m.edge.shows_all()), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur, held: 1.0 })
             .collect();
-        self.launched(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups, &scopes)
+        self.launched(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref().map(Image::Rgba)), &plates, &groups, &scopes)
     }
 
     fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
@@ -3998,9 +4086,9 @@ impl Workspace {
             let done = (next.get() - first) as usize;
             told.how.truncate(done);
             told.keys.truncate(done);
+            // What it has stored stays its own: the first part of the film.
             if let Some(cache) = self.cache.as_mut() {
                 cache.settle();
-                cache.release();
             }
             pass = self.frames_held(conn, state, library, next.get(), end, clean, one, these, &mut told, &mut in_turn);
             if pass.is_ok() {
@@ -4230,7 +4318,25 @@ impl Workspace {
         // A frame expected from the cache needs no decoding. Claiming it keeps
         // it there while this render stores the frames before it.
         let expected: Vec<bool> = keys.iter().zip(&passed).map(|(key, passed)| *passed || key.is_some_and(|key| self.cache.as_mut().is_some_and(|cache| cache.claim(&key)))).collect();
+        // How much is read of each file whose colours the card can make, those shown first first. Not of a
+        // clip with a frame that goes out as it is. `draft`: every frame is drawn there.
+        let suited = |draft: bool| -> Vec<(&Source, u64)> {
+            let drawn = |offset: usize| !passed[offset] && (draft || !expected[offset] && !direct[offset]);
+            let mixed: HashSet<usize> = stacks.iter().enumerate().filter(|(offset, _)| !draft && !expected[*offset] && direct[*offset]).flat_map(|(_, stack)| stack.iter().map(|(clip, _)| *clip)).collect();
+            let suits = |clip: usize| !stills.contains(&clip) && !mixed.contains(&clip) && !tl.clips[clip].backwards() && files[&clip].clear.is_none();
+            let mut read: Vec<(&Source, u64)> = Vec::new();
+            for (_, stack) in stacks.iter().enumerate().filter(|(offset, _)| drawn(*offset)) {
+                for of in stack.iter().filter(|(clip, _)| suits(*clip)).map(|(clip, _)| &files[clip]) {
+                    match read.iter_mut().find(|(known, _)| known.media == of.media) {
+                        Some((_, pixels)) => *pixels += of.pixels(),
+                        None => read.push((of, of.pixels())),
+                    }
+                }
+            }
+            read
+        };
         if let Some(plan) = told.plan.as_mut() {
+            told.long = [false, true].map(|draft| suited(draft).into_iter().filter(|(_, pixels)| *pixels >= PLANES_WORTH).map(|(of, _)| of.media.clone()).collect());
             let mut before = HashMap::new();
             for (offset, stack) in stacks.iter().enumerate() {
                 if offset % 256 == 0 {
@@ -4266,6 +4372,19 @@ impl Workspace {
             let shown = stacks.iter().zip(&expected).filter(|(_, expected)| !**expected).flat_map(|(stack, _)| stack.iter().map(|(clip, _)| *clip));
             let clips: HashSet<usize> = shown.collect();
             self.ask_matrices(library, clips.iter().flat_map(|clip| files.get(clip).into_iter().chain(mattes.get(clip))).chain(screens.iter().map(|s| &s.of)))?;
+        }
+        // Whether the card can make the colours of long stretches of video: not for the few frames
+        // of a sheet. Asked beside this, and waited for where the first of them is opened.
+        let mut colours = None;
+        // A draft is made smaller by the card at the very end, so its clips are read as the film's are.
+        let draft = matches!(self.coarse, Some(Coarse::Draft(_) | Coarse::Sample(_)));
+        if decodes && !preview && !one_by_one && these.is_none() && (self.view.is_none() || draft) && !self.warm.live {
+            let always = std::env::var("TOMADA_PLANES").is_ok_and(|v| v == "1");
+            let of_the_film = self.long.take();
+            let worth = |of: &Source, pixels: u64| of_the_film.as_ref().map_or(pixels >= PLANES_WORTH, |long| long.contains(&of.media));
+            let long = suited(false).into_iter().filter(|(of, pixels)| worth(of, *pixels) || always).map(|(of, _)| of);
+            let wait = if always || std::env::var("TOMADA_PLANES").is_ok_and(|v| v == "2") { FORM_WAIT * 60 } else { FORM_WAIT };
+            colours = self.ask_forms(library, long)?.map(|(trial, asking)| (trial, std::time::Instant::now() + wait, asking));
         }
         timing::add("prepare: ask files about their colours", clock);
         // What stands still from frame to frame is drawn once; for a clean render, in that render.
@@ -4554,16 +4673,48 @@ impl Workspace {
                     }
                     continue;
                 }
+                // The form its frames are read in, when the card makes RGB8 of them: only where every
+                // one of the stretch is drawn.
+                let planes = match &colours {
+                    Some((trial, until, _)) if files[&clip].clear.is_none() && !readers.contains_key(&clip) && !ahead.get(&clip).is_some_and(|a| a.reaches(source)) => {
+                        let mut shown = stacks[offset..].iter().enumerate().filter(|(i, _)| !passed[offset + i]).take_while(|(_, s)| s.iter().any(|(c, _)| *c == clip)).map(|(i, _)| offset + i);
+                        let drawn = shown.all(|at| (at != offset && expected[at]) || !direct[at]);
+                        let left = || until.saturating_duration_since(std::time::Instant::now());
+                        let clock = timing::start();
+                        let form = loop {
+                            if !drawn {
+                                break None;
+                            }
+                            job.check()?;
+                            let step = left().min(std::time::Duration::from_millis(50));
+                            match (self.forms.of(&files[&clip].media, step), trial.passed(step)) {
+                                (Some(None), _) | (_, Some(false)) => break None,
+                                (Some(form), Some(true)) => break form,
+                                _ if left().is_zero() => break None,
+                                _ => {}
+                            }
+                        };
+                        timing::add("prepare: wait for a file's form", clock);
+                        form
+                    }
+                    _ => None,
+                };
+                // How many frames wait for their turn, when they are kept in that form.
+                let ahead_of = |planes: Option<usize>| {
+                    // Four bytes to a pixel with transparency where there are three without.
+                    let pixels = |of: &Source| of.width as usize * of.height as usize * if of.clear.is_some() { 4 } else { 3 } / 3;
+                    let sharing = stacks[offset..].iter().zip(&passed[offset..]).filter(|(_, passed)| !**passed).map(|(s, _)| s).take_while(|s| s.iter().any(|(c, _)| *c == clip)).map(Vec::len).max().unwrap_or(1);
+                    frames_ahead(sharing, pixels(&files[&clip]), planes, mattes.get(&clip).map_or(0, pixels))
+                };
+                // Some forms are larger than RGB8. One that leaves no room to read ahead is not worth it.
+                let planes = planes.filter(|p| ahead_of(Some(p.bytes())) > 0 || ahead_of(None) == 0);
                 // Read on a thread beside this one, or here: a clip stays with what it began with.
                 let waiting = if preview || readers.contains_key(&clip) {
                     0
                 } else if ahead.get(&clip).is_some_and(|a| a.reaches(source)) {
                     1
                 } else {
-                    // Four bytes to a pixel with transparency where there are three without.
-                    let pixels = |of: &Source| of.width as usize * of.height as usize * if of.clear.is_some() { 4 } else { 3 } / 3;
-                    let sharing = stacks[offset..].iter().zip(&passed[offset..]).filter(|(_, passed)| !**passed).map(|(s, _)| s).take_while(|s| s.iter().any(|(c, _)| *c == clip)).map(Vec::len).max().unwrap_or(1);
-                    frames_ahead(sharing, pixels(&files[&clip]), mattes.get(&clip).map_or(0, pixels)).max(ahead.contains_key(&clip) as usize)
+                    ahead_of(planes.as_ref().map(|p| p.bytes())).max(ahead.contains_key(&clip) as usize)
                 };
                 // Of frames apart from each other only those are read, however large, on a thread that
                 // a cancel can end while it is still on its way to the next.
@@ -4588,13 +4739,27 @@ impl Workspace {
                             (of.0, of.1) = (of.0 || direct[offset + i], of.1 || !direct[offset + i]);
                         }
                         let frames = rising(uses.keys().copied().collect());
-                        let reader = self.reader(of, &library[&of.media], source, *frames.last().expect("the frame itself"), false, apart.then_some(&frames[..]))?;
+                        let last = *frames.last().expect("the frame itself");
+                        let among = apart.then_some(&frames[..]);
+                        let reader = match &planes {
+                            Some(shape) => self.planes_reader(of, &library[&of.media], shape, source, last, among)?,
+                            None => self.reader(of, &library[&of.media], source, last, false, among)?,
+                        };
                         ahead.remove(&clip);
+                        let (plain, forms) = (reader.plain(), self.forms.clone());
+                        let told = std::cell::Cell::new(false);
                         ahead.insert(clip, Ahead::new(reader, frames, waiting, move |frame, read| {
+                            let still = plain.as_ref().is_some_and(|still| still.load(std::sync::atomic::Ordering::SeqCst));
+                            if planes.is_some() && !still && !told.replace(true) {
+                                forms.refuse(&shape.media);
+                            }
+                            if let Some(shape) = planes.as_ref().filter(|_| still) {
+                                return Taken { rgb: None, drawn: Some(Pixels::Planes(yuv::Planes { shape: shape.clone(), data: Arc::new(read.to_vec()) })) };
+                            }
                             let (whole, drawn) = uses.get(&frame).copied().unwrap_or((true, true));
                             // One with transparency never goes out as it is.
                             let clear = shape.clear.is_some();
-                            Taken { rgb: (whole && !clear).then(|| Arc::new(read.to_vec())), rgba: (drawn || clear).then(|| Arc::new(shape.picture(read))) }
+                            Taken { rgb: (whole && !clear).then(|| Arc::new(read.to_vec())), drawn: (drawn || clear).then(|| Pixels::Rgba(Arc::new(shape.picture(read)))) }
                         }));
                     }
                     if let Some(first) = matte_of(clip, source, offset)? {
@@ -4627,7 +4792,7 @@ impl Workspace {
                 let (clip, source) = stack[0];
                 let clock = timing::start();
                 let rgb = &match ahead.get_mut(&clip) {
-                    _ if back.contains_key(&clip) => Taken { rgb: None, rgba: back[&clip].get(&source).cloned() }.whole()?,
+                    _ if back.contains_key(&clip) => Taken { rgb: None, drawn: back[&clip].get(&source).cloned().map(Pixels::Rgba) }.whole()?,
                     Some(ahead) => ahead.frame_unless(source, &|| job.check())?.whole()?,
                     None => Arc::new(readers.get_mut(&clip).expect("opened above").frame(source)?.to_vec()),
                 };
@@ -4666,12 +4831,12 @@ impl Workspace {
             };
             let mut picture = |clip: usize, source: i64| {
                 if let Some((_, made)) = pictured.get(&clip) {
-                    return Ok(made.clone());
+                    return Ok(Pixels::Rgba(made.clone()));
                 }
                 if let Some(made) = back.get(&clip).and_then(|b| b.get(&source)) {
-                    return Ok(made.clone());
+                    return Ok(Pixels::Rgba(made.clone()));
                 }
-                let Some(ahead) = ahead.get_mut(&clip) else { return take(&files[&clip], source, readers.get_mut(&clip)) };
+                let Some(ahead) = ahead.get_mut(&clip) else { return take(&files[&clip], source, readers.get_mut(&clip)).map(Pixels::Rgba) };
                 let clock = timing::start();
                 let made = ahead.frame_unless(source, &|| job.check())?.drawn(files[&clip].given().0, files[&clip].given().1)?;
                 timing::add("decode: wait for a source frame", clock);
@@ -4749,7 +4914,7 @@ impl Workspace {
             }
             self.show_films(&scene, library, &mut screens, offset, &expected, remember)?;
             // The card starts on this frame before the one before it is fetched.
-            let drawing = self.composite_ahead(&scene, under.as_deref(), &pictures, &seats[offset], at(k), &plan)?;
+            let drawing = self.composite_ahead(&scene, under.as_ref().map(Pixels::image), &pictures, &seats[offset], at(k), &plan)?;
             land!();
             flying = Some((k, key, drawing));
             if one_by_one {
@@ -4892,6 +5057,48 @@ impl Workspace {
         }
         self.matrices.extend(said);
         Ok(())
+    }
+
+    /// Ask for the forms of the frames of `sources`, and try the card out, each only
+    /// once and without waiting. Files are asked until what is returned is let
+    /// go. `None`: FFmpeg makes the colours of all.
+    fn ask_forms<'a>(&mut self, library: &Library, sources: impl Iterator<Item = &'a Source>) -> Result<Option<(yuv_pass::Trial, media::Asking)>> {
+        // For tests and for comparing: `0` never, `1` always, however short
+        // the film, whatever the card and however long it takes to say. `2`: as
+        // `1`, and of films that are long enough, as usual.
+        let said = std::env::var("TOMADA_PLANES").unwrap_or_default();
+        let forced = matches!(said.as_str(), "1" | "2");
+        let mut files = Vec::new();
+        for of in sources.filter(|_| said != "0") {
+            files.push(media::Askable { media: of.media.clone(), file: of.file.clone(), width: of.width, height: of.height, matrix: self.matrix(&library[&of.media])? });
+        }
+        if files.is_empty() {
+            return Ok(None);
+        }
+        // The note that a card is being tried is kept for all of the person's projects, or else beside
+        // the cache. Where there is no place for one it is not tried: a driver that takes the engine
+        // down would do so at every export.
+        let own = crate::session::local().map(|dir| dir.join("cards")).filter(|dir| std::fs::create_dir_all(dir).is_ok());
+        let marks: Vec<PathBuf> = own.into_iter().chain(self.cache.as_ref().map(|cache| cache.dir().to_path_buf())).collect();
+        // Forced it leaves no note.
+        let marks = (!forced).then_some(&marks[..]);
+        let renderer = self.renderer()?;
+        // A card that is the processor itself has nothing to give.
+        if renderer.adapter().software && !forced {
+            return Ok(None);
+        }
+        let trial = renderer.try_colours(!forced, marks);
+        Ok(Some((trial, self.forms.ask(files))))
+    }
+
+    /// A decoder of `of` that gives its frames as they are.
+    fn planes_reader(&mut self, of: &Source, media: &timeline::Media, shape: &Arc<yuv::Shape>, first: i64, last: i64, among: Option<&[i64]>) -> Result<FrameReader> {
+        let clock = timing::start();
+        self.frame_starts += 1;
+        self.planes_starts += 1;
+        let reader = FrameReader::open_planes(&of.file, shape, first, last, among, &media.index);
+        timing::add("decode: start a decoder for the card", clock);
+        reader
     }
 
     /// What a file says of its colours. An error where that decides how it is
@@ -5697,14 +5904,14 @@ impl Workspace {
         Ok((out, exact, fresh))
     }
 
-    /// The revision a render reads: the one given, or the tip of the branch
-    /// given, read once so the whole render comes from that one state
+    /// The revision a read of the film is of: the one given, which must be in
+    /// the history of the branch when that is given too, or the tip of the
+    /// branch, read once so the whole of a render comes from that one state
     /// however the branch moves meanwhile. Neither: main's tip.
     fn pinned(&mut self, project: &str, revision: Option<i64>, branch: Option<&str>) -> Result<Option<i64>> {
-        match (revision, branch) {
-            (Some(_), Some(_)) => Err(Error::new(Code::InvalidRequest, "give revision or branch, not both")),
-            (_, None) => Ok(revision),
-            (None, Some(branch)) => Ok(Some(store::tip(&self.open(project)?, branch)?)),
+        match branch {
+            None => Ok(revision),
+            Some(branch) => store::on_branch(&self.open(project)?, branch, revision).map(Some),
         }
     }
 
@@ -7069,14 +7276,14 @@ impl Workspace {
                         (m.png, m.pixels_sha256, m.file_sha256)
                     }
                     None => {
-                        // A frame drawn just now went into the cache as this very PNG, its pixels hashed.
+                        // A frame drawn just now went into the cache as this very PNG, which was hashed there.
                         let stored = key.and_then(|key| self.cache.as_mut()?.take_last(&key));
-                        let (pixels, png) = match stored {
-                            Some((pixels, png)) => (hex(&pixels), png),
-                            None => (sha256_hex(&rgb), image::encode_png(width, height, &rgb, frame.is_some())?),
+                        let (file, png) = match stored {
+                            Some((sum, png)) => (Some(hex(&sum)), png),
+                            None => (None, image::encode_png(width, height, &rgb, frame.is_some())?),
                         };
                         let clock = timing::add("output: encode the PNG", clock);
-                        let hashes = (pixels, sha256_hex(&png));
+                        let hashes = (sha256_hex(&rgb), file.unwrap_or_else(|| sha256_hex(&png)));
                         timing::add("output: hash pixels and file", clock);
                         (png, hashes.0, hashes.1)
                     }
@@ -7377,10 +7584,89 @@ impl Workspace {
         Ok(seen)
     }
 
+    /// Which other version of the film the person has before them, in words,
+    /// when a call that reads or edits the film named none and so meant `main`.
+    /// Nothing when an app shows `main`, or none that is followed has it open.
+    fn elsewhere(&self, request: &Request) -> Option<String> {
+        let project = match request {
+            Request::ProjectStatus { project, revision: None, branch: None, .. }
+            | Request::RenderPng { project, revision: None, branch: None, .. }
+            | Request::RenderSheet { project, revision: None, branch: None, .. }
+            | Request::LayerInspect { project, revision: None, branch: None, .. }
+            | Request::TimelineInspect { project, revision: None, branch: None, .. }
+            | Request::RenderRange { project, revision: None, branch: None, .. }
+            | Request::RenderVerify { project, revision: None, branch: None, .. }
+            | Request::TimelineExport { project, revision: None, branch: None, .. }
+            | Request::CaptionsExport { project, revision: None, branch: None, .. }
+            | Request::RenderAudio { project, revision: None, branch: None, .. }
+            | Request::AudioMeasure { project, revision: None, branch: None, .. }
+            | Request::MatteMake { project, media: None, revision: None, branch: None, .. }
+            | Request::Transcribe { project, media: None, revision: None, branch: None, .. }
+            | Request::EffectTest { project, branch: None, clip: Some(_), .. }
+            | Request::EffectTest { project, branch: None, layer: Some(_), .. }
+            | Request::EditApply { project, branch: None, .. }
+            | Request::EditUndo { project, branch: None, .. }
+            | Request::EditRedo { project, branch: None, .. }
+            | Request::HistoryList { project, branch: None, .. }
+            | Request::CaptionsMake { project, branch: None, .. }
+            | Request::SpeechTighten { project, branch: None, .. } => project,
+            _ => return None,
+        };
+        let home = self.root.app()?;
+        let file = std::fs::canonicalize(self.root.existing(project, "toma").ok()?).ok()?;
+        let open = crate::session::sessions(home).into_iter().flat_map(|app| app.projects);
+        let mut shown: Vec<String> = open.filter(|o| std::fs::canonicalize(&o.path).is_ok_and(|p| p == file)).map(|o| o.branch.unwrap_or_else(|| store::MAIN.into())).collect();
+        if shown.iter().any(|b| b == store::MAIN) {
+            return None;
+        }
+        let name = shown.pop().filter(|name| store::is_branch_name(name))?;
+        let conn = store::open(&file).ok()?;
+        store::tip(&conn, &name).ok()?;
+        let called = store::branch_note(&conn, &name).0.map(|t| format!("titled {t:?}, ")).unwrap_or_default();
+        Some(format!("this was main, and the person has another version of the film open in the Tomada app: {called}branch {name:?}. If they mean what they see, give branch {name:?}"))
+    }
+
     /// Run any contract request. This is the single entry point the MCP service uses.
     pub fn execute(&mut self, request: Request) -> Result<serde_json::Value> {
+        let elsewhere = self.elsewhere(&request);
+        let answer = self.answer(request);
+        let Some(note) = elsewhere else { return answer };
+        match answer {
+            Ok(mut reply) => {
+                if let Some(o) = reply.as_object_mut() {
+                    if let Some(notes) = o.entry("notes").or_insert_with(|| serde_json::json!([])).as_array_mut() {
+                        notes.push(note.into());
+                    }
+                }
+                Ok(reply)
+            }
+            Err(mut e) => {
+                e.message = format!("{}. Note: {note}", e.message.trim_end_matches('.'));
+                Err(e)
+            }
+        }
+    }
+
+    fn answer(&mut self, request: Request) -> Result<serde_json::Value> {
         fn out<T: serde::Serialize>(v: T) -> Result<serde_json::Value> {
             Ok(serde_json::to_value(v).expect("results serialise"))
+        }
+        let mut request = request;
+        // What reads the film reads one revision of it: here a branch becomes that.
+        if let Request::MatteMake { project, revision, branch, .. }
+        | Request::Transcribe { project, revision, branch, .. }
+        | Request::RenderPng { project, revision, branch, .. }
+        | Request::RenderSheet { project, revision, branch, .. }
+        | Request::LayerInspect { project, revision, branch, .. }
+        | Request::TimelineInspect { project, revision, branch, .. }
+        | Request::RenderRange { project, revision, branch, .. }
+        | Request::RenderVerify { project, revision, branch, .. }
+        | Request::TimelineExport { project, revision, branch, .. }
+        | Request::CaptionsExport { project, revision, branch, .. }
+        | Request::RenderAudio { project, revision, branch, .. }
+        | Request::AudioMeasure { project, revision, branch, .. } = &mut request
+        {
+            *revision = self.pinned(project, *revision, branch.as_deref())?;
         }
         match request {
             Request::ProjectCreate { project, width, height, frame_rate, audio_rate } => match frame_rate {
@@ -7388,17 +7674,17 @@ impl Workspace {
                 None if audio_rate.is_some() => Err(Error::new(Code::InvalidRequest, "audio_rate needs frame_rate")),
                 None => out(self.project_create(&project, width, height)?),
             },
-            Request::ProjectStatus { project, revision, detail: Some(StatusDetail::Full) } => out(self.project_status(&project, revision)?),
-            Request::ProjectStatus { project, revision, detail: Some(StatusDetail::Start) } => self.status_to_start(&project, revision),
-            Request::ProjectStatus { project, revision, detail: None } => self.status_summary(&project, revision),
+            Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Full) } => out(self.project_status_on(&project, branch.as_deref(), revision)?),
+            Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Start) } => self.status_to_start(&project, branch.as_deref(), revision),
+            Request::ProjectStatus { project, revision, branch, detail: None } => self.status_summary(&project, branch.as_deref(), revision),
             Request::AssetImport { project, path, kind } => out(self.asset_import(&project, &path, kind)?),
             Request::MediaImport { project, path } => out(self.media_import(&project, &path)?),
             Request::MediaImportMany { project, paths } => out(self.media_import_many(&project, &paths)?),
             Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),
             Request::MediaPeaks { project, media, start_s, end_s, columns, format } => out(self.media_peaks(&project, &media, start_s, end_s, columns, format)?),
             Request::ShotMake { project, name, script, settings, seconds, quality, minutes, download } => out(self.shot_make(&project, &ShotOrder { name, script, settings, seconds, quality, minutes, download })?),
-            Request::MatteMake { project, clip, media, revision, start, end, person, points, download } => out(self.matte_make(&project, &MatteOrder { clip, media, revision, start, end, person, points, download })?),
-            Request::Transcribe { project, media, clip, revision, start, end, download } => out(self.transcribe(&project, &SpeechOrder { media, clip, revision, start, end, download })?),
+            Request::MatteMake { project, clip, media, revision, branch: _, start, end, person, points, download } => out(self.matte_make(&project, &MatteOrder { clip, media, revision, start, end, person, points, download })?),
+            Request::Transcribe { project, media, clip, revision, branch: _, start, end, download } => out(self.transcribe(&project, &SpeechOrder { media, clip, revision, start, end, download })?),
             Request::CaptionsMake { project, expected_revision, branch, clip, start, end, line, words, replace } => {
                 out(self.captions_make_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &CaptionOrder { clip, start, end, line, words, replace })?)
             }
@@ -7406,7 +7692,9 @@ impl Workspace {
                 out(self.speech_tighten_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &TightenOrder { clip, start, end, pause, fillers, words, keep, list })?)
             }
             Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
-            Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
+            Request::BranchCreate { project, name, revision, title } => out(self.branch_create_titled(&project, &name, revision, title.as_deref())?),
+            Request::BranchTitle { project, name, title } => out(self.branch_title(&project, &name, title.as_deref())?),
+            Request::BranchToMain { project, name, expected_revision, batch_id } => out(self.branch_to_main(&project, &name, expected_revision, batch_id.as_deref())?),
             Request::EditApply { project, expected_revision, ops, ops_file, batch_id, label, branch } => {
                 let ops = match ops_file {
                     Some(_) if !ops.is_empty() => return Err(Error::new(Code::InvalidRequest, "give ops or ops_file, not both")),
@@ -7433,13 +7721,12 @@ impl Workspace {
             Request::EditRedo { project, expected_revision, branch } => out(self.edit_redo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
             Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
             Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
-            Request::TimelineInspect { project, revision, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
-            Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, scale, minutes } => {
-                let revision = self.pinned(&project, revision, branch.as_deref())?;
+            Request::TimelineInspect { project, revision, branch: _, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
+            Request::RenderRange { project, output, revision, branch: _, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, scale, minutes } => {
                 out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, scale, minutes: Some(minutes.unwrap_or(forecast::MINUTES)), ..MixOptions::default() })?)
             }
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
-            Request::RenderVerify { project, revision, start, end } => out(self.render_verify(&project, revision, start, end)?),
+            Request::RenderVerify { project, revision, branch: _, start, end } => out(self.render_verify(&project, revision, start, end)?),
             Request::CacheStatus {} => out(self.cache_status()),
             Request::Guide { topic } => out(crate::guide::read(topic.as_deref())?),
             Request::Feedback { kind, text, model } => match &mut self.telemetry {
@@ -7451,22 +7738,22 @@ impl Workspace {
                 None => Err(Error::new(Code::Unsupported, "this engine has no feedback and no usage counts")),
             },
             Request::AppSession {} => out(self.app_session()),
-            Request::ProjectWatch { project, branch } => out(self.project_watch(&project, branch.as_deref())?),
+            Request::ProjectWatch { project, branch, branches } => out(self.watch(&project, branch.as_deref(), branches)?),
             Request::ProjectUnwatch { project } => out(self.project_unwatch(&project)?),
             Request::TimelineDiff { project, from_revision, to_revision } => out(self.timeline_diff(&project, from_revision, to_revision)?),
             Request::CacheClear {} => out(self.cache_clear()),
-            Request::TimelineExport { project, output, revision, overwrite, absolute_media_paths } => out(self.timeline_export(&project, &output, revision, overwrite, absolute_media_paths)?),
+            Request::TimelineExport { project, output, revision, branch: _, overwrite, absolute_media_paths } => out(self.timeline_export(&project, &output, revision, overwrite, absolute_media_paths)?),
             Request::ProjectExport { project, output } => out(self.project_export(&project, &output)?),
-            Request::CaptionsExport { project, output, revision, overwrite } => out(self.captions_export(&project, &output, revision, overwrite)?),
+            Request::CaptionsExport { project, output, revision, branch: _, overwrite } => out(self.captions_export(&project, &output, revision, overwrite)?),
             Request::RenderPng { only: Some(only), .. } if only.is_empty() => Err(Error::new(Code::InvalidRequest, "only names nothing: give at least one layer or clip, or leave it out for the whole frame")),
             Request::RenderPng { only: Some(_), without, .. } if !without.is_empty() => Err(Error::new(Code::InvalidRequest, "give only or without, not both: two calls make two pictures")),
             Request::RenderSheet { output: None, picture: Some(false), .. } | Request::RenderPng { output: None, picture: Some(false), .. } => Err(Error::new(Code::InvalidRequest, "give output for a file, or leave picture out to have the picture in the reply")),
-            Request::RenderSheet { project, output, picture, revision, frames, start, end, every, moments, of, region, overwrite, clean } => {
+            Request::RenderSheet { project, output, picture, revision, branch: _, frames, start, end, every, moments, of, region, overwrite, clean } => {
                 let look = picture.unwrap_or(output.is_none());
                 out(self.render_sheet(&project, output.as_deref(), look, revision, &Moments { frames, start, end, every, of_kind: moments, of }, region, overwrite, clean)?)
             }
             Request::RenderPng { only: Some(_), region: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "only is cut to what shows of its items already: leave region out")),
-            Request::RenderPng { project, output, picture, region, scale, revision, overwrite, frame, only, without, clean } => {
+            Request::RenderPng { project, output, picture, region, scale, revision, branch: _, overwrite, frame, only, without, clean } => {
                 let look = picture.unwrap_or(output.is_none() || region.is_some() || scale.is_some()).then_some(Look { region, scale });
                 let (output, look) = (output.as_deref(), look.as_ref());
                 match only {
@@ -7477,10 +7764,9 @@ impl Workspace {
             Request::LayerInspect { layer: None, range, path, .. } if range.is_some() || path.is_some() => Err(Error::new(Code::InvalidRequest, "range and path are parts of one layer: name it with layer")),
             Request::LayerInspect { project, layer: None, revision, frame, .. } => out(self.boxes(&project, revision, frame)?),
             Request::AssetRead { project, asset } => out(self.asset_read(&project, &asset)?),
-            Request::LayerInspect { project, layer: Some(layer), revision, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
+            Request::LayerInspect { project, layer: Some(layer), revision, branch: _, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
-            Request::RenderAudio { project, output, revision, branch, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
-                let revision = self.pinned(&project, revision, branch.as_deref())?;
+            Request::RenderAudio { project, output, revision, branch: _, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
                 out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, quality: None, scale: None, minutes: None })?)
             }
             Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean } => {
@@ -7488,19 +7774,26 @@ impl Workspace {
             }
             Request::AudioPrewarm { project, revision, start_sample, n_samples, tracks } => out(self.audio_prewarm(&project, revision, start_sample, n_samples, tracks.as_deref())?),
             Request::EffectCreate { project, source, path } => out(self.effect_create(&project, source.as_deref(), path.as_deref())?),
-            Request::EffectTest { project, effect, output, clip, layer, overwrite } => out(self.effect_test_on(&project, &effect, &output, clip.as_deref(), layer.as_deref(), overwrite)?),
+            Request::EffectTest { project, effect, output, branch, clip, layer, overwrite } => out(self.effect_test_in(&project, branch.as_deref(), &effect, &output, clip.as_deref(), layer.as_deref(), overwrite)?),
             Request::EffectList { project } => out(self.effect_list(project.as_deref())?),
             Request::EffectRead { effect, project } => out(self.effect_read(&effect, project.as_deref())?),
             Request::EffectAllow { project, effect } => out(self.effect_allow(&project, effect.as_deref())?),
-            Request::AudioMeasure { project, revision, start, end, tracks, master_gain_db, clean } => {
+            Request::AudioMeasure { project, revision, branch: _, start, end, tracks, master_gain_db, clean } => {
                 out(self.audio_measure(&project, &MixOptions { revision, start, end, tracks, master_gain_db, clean, ..MixOptions::default() })?)
             }
         }
     }
 }
 
+/// How many workspaces this process has.
+static OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 impl Drop for Workspace {
     fn drop(&mut self) {
+        // A program that has no other and ends now has not crashed over a card.
+        if OPEN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            crate::render::leaving();
+        }
         // Let a GPU still starting finish: a process that ends while the
         // driver is part-way through starting it can crash on the way out.
         if let Some(starting) = self.gpu_starting.take() {
@@ -7562,14 +7855,19 @@ mod ahead_tests {
     #[test]
     fn reading_ahead_counts_every_frame_it_holds() {
         let (hd, uhd) = (1920 * 1080, 3840 * 2160);
-        assert_eq!((frames_ahead(1, hd, 0), frames_ahead(1, uhd, 0)), (3, 1));
-        assert_eq!((frames_ahead(2, uhd, 0), frames_ahead(30, uhd, 0)), (0, 0), "too large together: read as they are drawn");
+        assert_eq!((frames_ahead(1, hd, None, 0), frames_ahead(1, uhd, None, 0)), (3, 1));
+        assert_eq!((frames_ahead(2, uhd, None, 0), frames_ahead(30, uhd, None, 0)), (0, 0), "too large together: read as they are drawn");
         for pixels in [160 * 90, 1280 * 720, hd, uhd] {
             for matte in [0, pixels] {
                 for clips in 1..70 {
-                    let waiting = frames_ahead(clips, pixels, matte);
+                    let waiting = frames_ahead(clips, pixels, None, matte);
                     let held = clips * (pixels * (7 + 4 * (waiting + 1)) + matte * (4 + waiting + 1));
                     assert!(waiting == 0 || held <= READ_AHEAD_BYTES, "{clips} clips of {pixels} pixels hold {held} bytes");
+                    for bytes in [pixels * 3 / 2, pixels * 4] {
+                        let waiting = frames_ahead(clips, pixels, Some(bytes), matte);
+                        let held = clips * (bytes * (3 + waiting) + matte * (5 + waiting));
+                        assert!(waiting == 0 || held <= READ_AHEAD_BYTES, "{clips} clips of {bytes} bytes a frame hold {held} bytes");
+                    }
                 }
             }
         }

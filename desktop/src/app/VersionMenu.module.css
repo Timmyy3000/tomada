@@ -1,0 +1,29 @@
+/* Beside the project's name: quiet on the main version, and plain to see on any other. */
+.slash { flex: none; margin: 0 2px 0 -4px; color: var(--color-text-off); font-size: var(--type-reading-size); }
+.trigger { position: relative; display: flex; align-items: center; gap: 6px; max-width: min(24vw, 260px); height: 32px; padding: 0 var(--space-8); border: 0; border-radius: var(--radius-control); background: color-mix(in srgb, var(--color-accent) 20%, transparent); color: var(--color-text); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); }
+.trigger[data-main] { background: transparent; color: var(--color-text-muted); font-weight: inherit; }
+.trigger:hover:not([aria-expanded="true"]), .trigger[data-main][aria-expanded="true"] { background: var(--color-hover); }
+.name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chevron { flex: none; color: var(--color-text-dim); }
+.dot { position: absolute; top: 5px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--color-accent); }
+
+.menu { width: 312px; }
+.list { display: flex; flex-direction: column; max-height: min(52vh, 420px); overflow-y: auto; }
+.row { position: relative; display: flex; flex: none; align-items: center; border-radius: var(--radius-small); }
+.row:is(:hover, :focus-within) { background: var(--color-hover); }
+.version { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; min-height: 48px; padding: 6px 40px 6px 10px; border: 0; border-radius: var(--radius-small); background: transparent; color: var(--color-text); text-align: start; --focus-ring-offset: calc(-1 * var(--stroke-focus)); }
+.check { display: inline-flex; flex: none; width: 16px; color: var(--color-text); }
+.words { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.title { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); white-space: nowrap; text-overflow: ellipsis; }
+.row[data-open] .title { font-weight: var(--weight-semibold); }
+.last { overflow: hidden; color: var(--color-text-muted); font-size: var(--type-small-size); line-height: var(--type-small-leading); white-space: nowrap; text-overflow: ellipsis; }
+.new { flex: none; padding: 0 6px; border-radius: 999px; background: var(--color-accent); color: var(--color-on-accent); font-size: 11px; line-height: 16px; font-weight: var(--weight-semibold); }
+/* Seen when it is meant, and always there for the keyboard. */
+.rename { position: absolute; right: 6px; opacity: 0; }
+.row:is(:hover, :focus-within) .rename { opacity: 1; }
+
+.naming { display: flex; flex-direction: column; gap: 10px; width: 300px; padding: 6px; }
+.label { margin: 0; color: var(--color-text-muted); font-size: var(--type-small-size); line-height: var(--type-small-leading); }
+.field { flex: none; }
+.buttons { display: flex; margin-top: 2px; justify-content: flex-end; gap: 8px; }
+.says { margin: 0; color: var(--color-text-muted); font-size: var(--type-ui-size); line-height: 1.5; }

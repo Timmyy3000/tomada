@@ -15,6 +15,9 @@ import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ExportProgress, ExportQuality, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
 import { assetOf } from "../domain/clips";
+import { fileOf, MAIN, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
+import { whoName, whoOf } from "../domain/history";
+import { handsOff } from "./handsOff";
 import { audioStamp, captionTrack, cuesFromWords } from "../domain/captions";
 import { follow, type Layer } from "../domain/layers";
 import { ROLE_LABEL } from "../features/timeline/trackStyle";
@@ -72,6 +75,8 @@ const save = (key: string, value: string) => {
   }
 };
 const ROW_KEY = "tomada.rows.";
+/** The version of each film that was open last. */
+export const VERSION_KEY = "tomada.version.";
 const savedRows = (project: Id) => {
   const scale = Number(saved(ROW_KEY + project));
   return scale >= ROW_SCALE.min && scale <= ROW_SCALE.max ? scale : 1;
@@ -173,6 +178,8 @@ export interface Toast {
   undoable: boolean;
   /** Offer Redo (after an undo that took a lot away), or to bring back what waited for Redo when this edit was made. */
   offer?: "redo" | "bringBack";
+  /** Offer to open this version of the film (the engine's name for it), while `projectId` is open. */
+  version?: string;
   /** The project the status's Undo, or its offer, acts on: it is there only while that project is open. */
   projectId?: Id;
   /** More text behind a Details disclosure: the engine's own words for a refusal, or where an export went. */
@@ -248,6 +255,10 @@ export interface EditorState {
   selectedPart: string | null;
   /** The part that is open: what is in it is selected and moved by itself. */
   openedPart: string | null;
+  /** Every version of the open film, main first (domain/versions.ts). Empty where there are none to choose from. */
+  versions: FilmVersion[];
+  /** Those with something in them that the person hasn't seen, by the engine's names. */
+  newsIn: Readonly<Record<string, "new" | "changed">>;
   /** Counts revealSelection. */
   reveals: number;
   /** The film before and after the newest change from elsewhere, and its steps, as far as known. Set just before the film shows it. */
@@ -349,6 +360,16 @@ export interface EditorActions {
   lookAt(provider: AgentProviderId): Promise<ChatProgram | null>;
   /** The chat was set up with this provider: it is used from here on, by the open film's chat too. */
   chatIsReady(provider: AgentProviderId, again?: boolean): void;
+  /**
+   * Show another version of the open film (domain/versions.ts), once what was begun in this one is saved. `auto`: not by
+   * the person's own hand, so what they are doing goes first. False when it didn't open.
+   */
+  openVersion(name: string, auto?: boolean): Promise<boolean>;
+  /** Make a version that begins as this one is, and open it. Null, or why not. */
+  newVersion(title: string): Promise<string | null>;
+  renameVersion(name: string, title: string): Promise<string | null>;
+  /** Make the main version like the open one, as one step that Undo takes back, and show it. */
+  useAsMain(): Promise<boolean>;
   /** Start the stopped engine again and reopen the project shown at its head (or refresh Home). */
   restartEngine(): Promise<void>;
   closeSettings(): void;
@@ -650,6 +671,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     let copyToast: Toast | null = null;
     /** The status of what runs in the background, a video export or a project copy (never both), or null. */
     const workToast = () => (get().exporting ? exportToast : get().projectCopy?.status === "running" ? copyToast : null);
+    /** What a film is called where it isn't the one on screen: with its version, unless that is main. */
+    const filmName = (p: Project) => {
+      const name = versionOf(p.id);
+      return name === MAIN ? p.name : `${p.name}, “${titleOf(name, get().versions.find((v) => v.name === name)?.title)}”`;
+    };
     /** The project on screen, or null on Home. */
     const shownId = () => (get().screen === "editor" ? (get().project?.id ?? null) : null);
     /** A status as it reads at project `at` (null: Home). */
@@ -752,7 +778,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     const runEdit = async (asked: EditOp, label: string, undoLabel?: string, tell?: (why: string) => void, of?: Id): Promise<boolean> => {
       const p = get().project;
       if (!p || (of !== undefined && of !== p.id)) {
-        tell?.("Its project was closed first.");
+        if (p && of !== undefined && fileOf(of) === fileOf(p.id)) {
+          const why = "You opened another version first, so that change wasn’t made.";
+          if (tell) tell(why);
+          else set({ toast: { id: ++toastId, text: why, undoable: false } });
+        } else tell?.("Its project was closed first.");
         return false;
       }
       // Picking is never an edit; ignore stray edit requests until it ends.
@@ -1040,6 +1070,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       queue = run.catch(() => {});
       return run;
     };
+    /** A step for the version on screen as it is asked for: not made in another one opened before its turn. */
+    const here = <T,>(instead: T, step: () => Promise<T>): Promise<T> => {
+      const id = get().project?.id;
+      return serial(async () => (get().project?.id === id ? step() : instead));
+    };
 
     /**
      * The Agent panel of every project opened this session but the one shown, by project: its chats and drafts, the chat
@@ -1049,9 +1084,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     const rooms = new Map<Id, AgentRoom>();
     /** Changes a project's chats, shown or not: a turn goes on in its own project whichever one is open. */
     const inRoom = (projectId: Id, fn: (chats: Chat[]) => Chat[]) => {
-      if (get().project?.id === projectId) return set((s) => ({ chats: fn(s.chats) }));
-      const room = rooms.get(projectId);
-      if (room) rooms.set(projectId, { ...room, chats: fn(room.chats) });
+      // The chats are the film's, whichever version is open.
+      const file = fileOf(projectId);
+      const open = get().project;
+      if (open && fileOf(open.id) === file) return set((s) => ({ chats: fn(s.chats) }));
+      const room = rooms.get(file);
+      if (room) rooms.set(file, { ...room, chats: fn(room.chats) });
     };
 
     /** What Undo and Redo can do is known fully only once the history is read: after the project shows, not before. */
@@ -1063,6 +1101,35 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         (h) => sameSession(mine, p.id) && set({ canUndo: h.canUndo, canRedo: h.canRedo, undoLabel: h.undoLabel ?? null }),
         () => {},
       );
+    };
+
+    let stopNews = () => {};
+    /** The versions there are, and what happens to them from here on. */
+    const followVersions = (id: Id) => {
+      stopNews();
+      stopNews = client.watchVersions?.(id, (news) => get().project?.id === id && heardOf(news)) ?? (() => {});
+      set({ versions: client.versions?.(id) ?? [] });
+    };
+    /** Who changed main last while another version was open, and when: said once, not at each of their edits. */
+    let told = { name: "", who: "", at: 0 };
+    const heardOf = (news: VersionNews) => {
+      const p = get().project;
+      if (!p) return;
+      set({ versions: client.versions?.(p.id) ?? [] });
+      const { version, what } = news;
+      const here = versionOf(p.id);
+      if (news.own || version.name === here || what === "renamed") return;
+      set((s) => ({ newsIn: { ...s.newsIn, [version.name]: s.newsIn[version.name] ?? (what === "made" ? "new" : "changed") } }));
+      const who = whoOf(news.author) === "you" ? "Someone" : whoName(news);
+      // This app's chat says itself what it made, and opens it.
+      if (what === "made" && news.author?.startsWith("tomada-desktop-agent")) return;
+      const now = Date.now();
+      const again = told.name === version.name && told.who === who && now - told.at < 60_000;
+      told = { name: version.name, who, at: now };
+      if (what === "changed" && again) return;
+      const which = version.name === MAIN ? "the main version" : `\u201c${version.title}\u201d`;
+      const text = what === "made" ? `${who} made a new version, ${which}.` : `${who} is changing ${which}, not this one.`;
+      set((s) => (s.toast?.startedAt !== undefined || s.toast?.outcome ? {} : { toast: { id: ++toastId, text, undoable: false, keep: true, version: version.name, projectId: p.id } }));
     };
 
     /** `created`: a new project, which starts with no chats even where an earlier one at its path had some. */
@@ -1077,15 +1144,18 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const history = await client.historyState(project.id);
       if (mine !== session) return;
       const left = get();
-      if (left.project) rooms.set(left.project.id, { chats: left.chats, activeChatId: left.activeChatId, modelId: left.modelId, effort: left.effort });
+      const file = fileOf(project.id);
+      /** Another version of the film that is on screen: the person stays where they are in it. */
+      const beside = left.screen === "editor" && !!left.project && left.project.id !== project.id && fileOf(left.project.id) === file;
+      if (left.project) rooms.set(fileOf(left.project.id), { chats: left.chats, activeChatId: left.activeChatId, modelId: left.modelId, effort: left.effort });
       if (created) {
-        for (const c of rooms.get(project.id)?.chats ?? []) if (agentWorking(c.messages)) client.stopAgent?.(c.id);
-        rooms.delete(project.id);
+        for (const c of rooms.get(file)?.chats ?? []) if (agentWorking(c.messages)) client.stopAgent?.(c.id);
+        rooms.delete(file);
       }
       const chat = blankChat(1);
-      const room: AgentRoom = rooms.get(project.id) ?? { chats: [chat], activeChatId: chat.id, modelId: null, effort: null };
+      const room: AgentRoom = rooms.get(file) ?? { chats: [chat], activeChatId: chat.id, modelId: null, effort: null };
       // Shown from here on: the store has it.
-      rooms.delete(project.id);
+      rooms.delete(file);
       hand.clear();
       solid.clear();
       set({
@@ -1118,12 +1188,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         selectedKey: null,
         selectedAssetId: null,
         playTarget: "timeline",
-        frame: 0,
+        frame: beside ? Math.min(Math.round((left.frame * project.sequence.fps) / left.project!.sequence.fps), sequenceDuration(project.sequence)) : 0,
         playing: false,
         source: null,
-        expanded: false,
-        zoom: 1,
-        rowScale: savedRows(project.id),
+        expanded: beside && left.expanded,
+        zoom: beside ? left.zoom : 1,
+        rowScale: beside ? left.rowScale : savedRows(file),
+        newsIn: beside ? Object.fromEntries(Object.entries(left.newsIn).filter(([n]) => n !== versionOf(project.id))) : {},
+        landed: null,
         ...room,
         homeError: null,
         picking: null,
@@ -1132,6 +1204,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // Rejections are listed in the Media panel, so make sure it's the one showing.
         ...(lastImport && lastImport.rejected.length > 0 ? { railTool: "media" as const } : {}),
       });
+      save(VERSION_KEY + file, versionOf(project.id));
+      followVersions(project.id);
       // As the last project had it until this one's says; nothing for the first.
       showAgents(get().agentProviders, "any");
       void agents.then((all) => {
@@ -1172,6 +1246,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       selectedPart: null,
       openedPart: null,
       reveals: 0,
+      versions: [],
+      newsIn: {},
       landed: null,
       exportProgress: null,
       exportOpen: false,
@@ -1310,7 +1386,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (get().busy) return;
         set({ busy: "Opening project…", homeError: null });
         try {
-          await enterProject(await client.openProject(id, { quick: true }));
+          // Back in the version it was left in. That one gone or unreadable, the film opens on main, and says so.
+          const last = versionOf(id) === MAIN && client.versions ? saved(VERSION_KEY + id) : null;
+          let lost: string | null = null;
+          const there = last && last !== MAIN ? await client.openProject(versionId(id, last), { quick: true }).catch((e: unknown) => ((lost = plainError(e).text), null)) : null;
+          await enterProject(there ?? (await client.openProject(id, { quick: true })));
+          if (lost) set({ toast: { id: ++toastId, text: `“${titleOf(last!)}”, the version you had open, didn’t open. This is the main version.`, undoable: false, keep: true, detail: lost, detailLabel: "Why:" } });
           // The timeline is up; now what of its media is there.
           void get().lookAgain();
         } catch (e) {
@@ -1325,12 +1406,101 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const p = get().project;
         if (!p) return;
         try {
-          await enterProject(await client.openProject(p.id, { quick: true }));
+          let lost: string | null = null;
+          const project = await client.openProject(p.id, { quick: true }).catch((e: unknown) => {
+            if (versionOf(p.id) === MAIN) throw e;
+            // The film is there still, if not this version of it.
+            lost = plainError(e).text;
+            return client.openProject(versionId(p.id, MAIN), { quick: true });
+          });
+          const title = titleOf(versionOf(p.id), get().versions.find((v) => v.name === versionOf(p.id))?.title);
+          await enterProject(project);
+          if (lost) set({ toast: { id: ++toastId, text: `“${title}” didn’t open again. This is the main version.`, undoable: false, keep: true, detail: lost, detailLabel: "Why:" } });
           void get().lookAgain();
         } catch (e) {
           get().goHome();
           set({ homeError: `${p.name} didn’t open again. ${plainError(e).text}` });
         }
+      },
+      openVersion: async (name, auto = false) => {
+        const from = get().project;
+        if (!from) return false;
+        const to = versionId(from.id, name);
+        if (to === from.id) return true;
+        if (get().picking) {
+          if (!auto) get().notify("Finish or cancel picking for the chat first.");
+          return false;
+        }
+        // Nothing that was begun in this version may be left to end in the other: a drag, a typed value, an edit on its way.
+        if (auto) await handsOff();
+        const unsaved = await get().settle();
+        if (unsaved) {
+          get().notify(unsaved);
+          return false;
+        }
+        return serial(async () => {
+          // Another of them opened meanwhile by the person: the one they asked for last. The chat's own only where it was asked for.
+          const now = get().project;
+          if (!now || (auto ? now.id !== from.id : fileOf(now.id) !== fileOf(from.id))) return false;
+          if (now.id === to) return true;
+          try {
+            await enterProject(await client.openProject(to, { quick: true }));
+            void get().lookAgain();
+            return get().project?.id === to;
+          } catch (e) {
+            get().notify(`That version didn’t open. ${plainError(e).text}`);
+            return false;
+          }
+        });
+      },
+      newVersion: async (title) => {
+        const p = get().project;
+        if (!p || !client.createVersion) return "This Tomada’s engine can’t make versions.";
+        const unsaved = await get().settle();
+        if (unsaved) return unsaved;
+        try {
+          const id = await here(null, () => client.createVersion!(p.id, title));
+          if (!id) return "Another project is open now.";
+          set({ versions: client.versions?.(p.id) ?? [] });
+          if (await get().openVersion(versionOf(id))) set({ toast: { id: ++toastId, text: `This is “${title}”. The version you had stays as it is.`, undoable: false } });
+          return null;
+        } catch (e) {
+          return plainError(e).text;
+        }
+      },
+      renameVersion: async (name, title) => {
+        const p = get().project;
+        if (!p || !client.renameVersion) return "This Tomada’s engine can’t rename versions.";
+        try {
+          await client.renameVersion(versionId(p.id, name), title);
+          if (get().project && fileOf(get().project!.id) === fileOf(p.id)) set({ versions: client.versions?.(p.id) ?? [] });
+          return null;
+        } catch (e) {
+          return plainError(e).text;
+        }
+      },
+      useAsMain: async () => {
+        const p = get().project;
+        if (!p || !client.useVersion || versionOf(p.id) === MAIN) return false;
+        const name = versionOf(p.id);
+        const title = titleOf(name, get().versions.find((v) => v.name === name)?.title);
+        // On main itself, as an edit there: so one Undo takes it back.
+        if (!(await get().openVersion(MAIN))) return false;
+        return here(false, async () => {
+          const main = get().project!;
+          const mine = session;
+          let r: EditResult | null;
+          try {
+            r = await client.useVersion!(main.id, name);
+          } catch (e) {
+            if (sameSession(mine, main.id)) await failed(main.id, e);
+            return false;
+          }
+          if (!sameSession(mine, main.id)) return false;
+          if (!r) set({ toast: { id: ++toastId, text: `The main version is like “${title}” already.`, undoable: false } });
+          else applyResult(r, { saveState: { kind: "saved", at: Date.now() }, toast: { id: ++toastId, text: `The main version is now like “${title}”`, undoable: true, projectId: main.id } });
+          return true;
+        });
       },
       createProject: async (name, folder, settings) => {
         // Errors propagate so the dialog can show them inline and keep the input. One at a time, like
@@ -1482,8 +1652,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         return result && mergeImport(p.id, result);
       },
 
-      edit: (op, label, undoLabel, project) => ((waiting++), serial(() => runEdit(op, label, undoLabel, undefined, project)).finally(() => waiting--)),
-      tryEdit: async (op, label, undoLabel, project) => {
+      // For the version on screen as it is asked for: by the time its turn comes, another may be.
+      edit: (op, label, undoLabel, project = get().project?.id) => ((waiting++), serial(() => runEdit(op, label, undoLabel, undefined, project)).finally(() => waiting--)),
+      tryEdit: async (op, label, undoLabel, project = get().project?.id) => {
         waiting++;
         let why: string | null = null;
         await serial(() => runEdit(op, label, undoLabel, (said) => (why = said), project)).finally(() => waiting--);
@@ -1555,7 +1726,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           });
         });
       },
-      placeAssets: (assetIds, start, target) => serial(() => runPlace(assetIds, start, target)),
+      placeAssets: (assetIds, start, target) => here(null, () => runPlace(assetIds, start, target)),
       dropFilesOnTimeline: async (paths, start, target) => {
         const p = get().project;
         if (!p) return null;
@@ -1595,11 +1766,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           refreshHistory();
           return true;
         }),
-      undo: () => serial(runUndo),
-      redo: () => serial(runRedo),
-      bringBack: (keep) => serial(() => runBringBack(keep)),
-      goTo: (step, name) => serial(() => runGoTo(step, name)),
-      insertMedia: (assetId, at) => serial(() => runInsert(assetId, at)),
+      undo: () => here(false, runUndo),
+      redo: () => here(false, runRedo),
+      bringBack: (keep) => here(false, () => runBringBack(keep)),
+      goTo: (step, name) => here(false, () => runGoTo(step, name)),
+      insertMedia: (assetId, at) => here(false, () => runInsert(assetId, at)),
       insertAtPlayhead: async (assetId) => {
         const added = await get().insertMedia(assetId, { start: get().frame });
         // Show the timeline the clip landed on; timeline playback, if running, carries on.
@@ -1635,8 +1806,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const abort = apart ? new AbortController() : null;
         exportAbort = abort;
         exportToast = apart
-          ? { id: ++toastId, text: "Later edits won’t be included.", undoable: false, startedAt: Date.now(), cancellable: true, from: p.id, elsewhere: `Exporting ${p.name}.` }
-          : { id: ++toastId, text: `Exporting ${p.name}… Edits wait until it’s done.`, undoable: false, startedAt: Date.now() };
+          ? { id: ++toastId, text: "Later edits won’t be included.", undoable: false, startedAt: Date.now(), cancellable: true, from: p.id, elsewhere: `Exporting ${filmName(p)}.` }
+          : { id: ++toastId, text: `Exporting ${filmName(p)}… Edits wait until it’s done.`, undoable: false, startedAt: Date.now() };
         set({ exporting: true, exportProgress: null, exportStartedAt: null, lastExport: null, toast: exportToast });
         try {
           const onProgress = (progress: ExportProgress) =>
@@ -1840,7 +2011,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const rowScale = Math.min(Math.max(scale, ROW_SCALE.min), ROW_SCALE.max);
         set({ rowScale });
         const id = get().project?.id;
-        if (id) save(ROW_KEY + id, String(rowScale));
+        if (id) save(ROW_KEY + fileOf(id), String(rowScale));
       },
       setZoom: (zoom) => set({ zoom: Math.min(Math.max(zoom, 1), 64) }),
       toggleSnapping: () => set((s) => ({ snapping: !s.snapping })),
@@ -1962,6 +2133,17 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             return;
           }
           release();
+          if (e.type === "version.made") {
+            const p = get().project;
+            const at = p && fileOf(p.id) === fileOf(projectId) ? p : null;
+            if (!at) return;
+            set({ versions: client.versions?.(at.id) ?? [] });
+            const title = titleOf(e.name, get().versions.find((v) => v.name === e.name)?.title);
+            const offer = () => set((s) => ({ newsIn: { ...s.newsIn, [e.name]: "new" }, toast: { id: ++toastId, text: `The chat made a new version, “${title}”.`, undoable: false, keep: true, version: e.name, projectId: get().project!.id } }));
+            // They asked for it here, and are still where they asked. Gone elsewhere since, it waits for them.
+            if (at.id !== projectId || !shownId()) return offer();
+            return void get().openVersion(e.name, true).then((opened) => (opened ? set({ toast: { id: ++toastId, text: `This is the new version, “${title}”. The one you had stays as it is.`, undoable: false, keep: true } }) : offer()));
+          }
           apply(e);
           if (e.type !== "turn.done") return;
           if (e.models && e.status === "completed") client.modelsUsed?.(e.models);

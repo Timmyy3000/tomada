@@ -22,6 +22,9 @@ ax() { limited 40 "$RUNNER_TEMP/ax" tomada-desktop "$@"; }
 begin() { limited 60 env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/open "$@"; for _ in $(seq 40); do running | grep -q desktop && break; sleep 0.5; done; sleep 10; }
 quit() { keys 'keystroke "q" using command down'; for _ in $(seq 20); do running > /dev/null || break; sleep 0.5; done; }
 
+# The app gets a bare environment, without the CI that keeps usage counts off, and a release would count this Mac as a user.
+echo "127.0.0.1 usage.tomada.video" | sudo tee -a /etc/hosts > /dev/null; sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder
+python3 -c 'import socket, sys; sys.exit({a[4][0] for a in socket.getaddrinfo("usage.tomada.video", 443)} != {"127.0.0.1"})' || { echo "the server that counts can be reached, so nothing is started"; exit 1; }
 echo "== this Mac"; sw_vers; spctl --status
 brew install --quiet displayplacer > /dev/null 2>&1; displayplacer list | grep -E 'Persistent|Resolution|current|res:1(440|920)' | head -20
 id=$(displayplacer list | sed -n 's/^Persistent screen id: //p' | head -1); for res in 1920x1080 1680x1050 1440x900; do displayplacer "id:$id res:$res" > /dev/null 2>&1 && break; done; sleep 2

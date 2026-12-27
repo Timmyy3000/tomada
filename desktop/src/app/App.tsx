@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from "react";
+import { fileOf } from "../domain/versions";
 import { ClientContext, type TomadaClient } from "../adapter";
 import { createEditorStore, StoreContext, useEditor, useEditorApi, type EditorState } from "../state/store";
 import { answerWatch, isTauri, onClosing, onProjectFromSystem, type Watch } from "../adapter/host/host";
@@ -77,7 +78,7 @@ function ProjectsFromSystem() {
         const { shown, says } = await watchFilm(api, id, watch).catch((e: unknown) => ({ shown: false, says: `Tomada couldn’t show it. ${e instanceof Error ? e.message : String(e)}` }));
         return void answerWatch(watch.ask, shown, says).catch((e: unknown) => console.error("Answering who asked for the film failed", e));
       }
-      if (stop.signal.aborted || id === null || (screen === "editor" && project?.id === id)) return;
+      if (stop.signal.aborted || id === null || (screen === "editor" && project && fileOf(project.id) === id)) return;
       await openProject(id);
       // Home shows why it didn't open; in the editor the project there stays, and the reason is said.
       const { homeError, screen: now, notify } = api.getState();

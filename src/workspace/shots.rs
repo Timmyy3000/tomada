@@ -139,6 +139,10 @@ impl Workspace {
             }
         }
 
+        // The film is made of the frames at the very end. Before anybody agrees to a download, or waits for hours.
+        if shots::available() {
+            media::at_hand()?;
+        }
         let mut stages = self.job.clone();
         let job = self.job.clone();
         stages.stage(0.0, 0.2);

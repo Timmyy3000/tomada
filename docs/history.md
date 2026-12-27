@@ -67,6 +67,20 @@ It is one new edit. Nothing that came after that revision is lost, undo takes th
 4. **Say what it does.** Everything becomes as it was at that revision, so an edit made after the undo, such as a track muted in between, is not in the result. It stays in the history, and one undo brings it back. Making a usual edit again keeps such changes; this does not.
 5. **Take "this changes nothing" for done.** The call is refused with `invalid_op` when everything is as it was at that revision already. No step is made.
 
+## Making another version the main one
+
+`branch_to_main` makes everything on `main` as it is at the tip of another branch. New in contract 0.82.0:
+
+```json
+{"name":"branch_to_main","arguments":{"project":"film.toma","name":"short-cut","expected_revision":1014}}
+```
+
+`expected_revision` is the tip of `main`; when that has moved, the call is refused with `stale_revision`. It is one new edit of `main`, and one undo takes it back. The other branch and the history of `main` stay as they are, and no name changes places, so somebody at work on `main` stays on `main`. Nothing is merged: what was changed on `main` since the two parted is not in the result. It stays in the history. The reply is that of `edit_undo` with `to`, and `batch_id` is a retry key in the same way. When both are alike already there is no new revision, and a note says so.
+
+In the paged list such a step has `restores`, the revision it took, and `branch`, where that was the tip. To go back to it after other edits, call `edit_undo` with `to` the step's own `revision`: `restores` is not in the history of `main`.
+
+Stored is what differs, and it must lead to the state hash which that tip committed, whenever the history is replayed. **A project with such a step answers `newer_format` in an engine older than contract 0.82.0, and undoing the step doesn't change that, as it stays in the history.** One made from a branch that `main` has behind it is stored as going back to a step, which engines from 0.45.0 read.
+
 ## Undoing a whole request
 
 An agent often needs several edits for one thing a person asks. These belong together when they are undone.

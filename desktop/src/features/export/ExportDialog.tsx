@@ -14,6 +14,7 @@ import { sequenceDuration } from "../../domain/edits";
 import { formatCompact, SEP } from "../../domain/time";
 import type { Project } from "../../domain/types";
 import { SYSTEM } from "../../platform";
+import { MAIN, titleOf, versionOf } from "../../domain/versions";
 import { useEditor, useEditorApi } from "../../state/store";
 import { posterUrl } from "../media/posters";
 import { formatBytes, missingOriginals, presetOf, presets, QUALITIES, safeName, timeLeft, videoBytes, type PresetId } from "./exportMath";
@@ -51,7 +52,12 @@ export function ExportDialog({ project }: { project: Project }) {
   const copying = useEditor((s) => s.projectCopy?.status === "running");
   const [tab, setTab] = useState<"video" | "project">(copy ? "project" : "video");
   const [view, setView] = useState<View>("form");
-  const [name, setName] = useState(safeName(project.name) || "Export");
+  // Each version's export has a name of its own, so that nobody mistakes one for the other.
+  const [name, setName] = useState(() => {
+    const at = versionOf(project.id);
+    const version = at === MAIN ? "" : ` - ${titleOf(at, api.getState().versions.find((v) => v.name === at)?.title)}`;
+    return safeName(project.name + version) || "Export";
+  });
   const [folderName, setFolderName] = useState(safeName(project.name) || "Project");
   const [settings, setSettings] = useState<ExportSettings>(() => presets(project)[0]!.settings);
   const [quality, setQuality] = useState<ExportQuality>("standard");
