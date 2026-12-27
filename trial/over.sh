@@ -21,6 +21,7 @@ download() { # <dmg>: as a browser leaves it, opened by a double-click
   rm -f ~/Downloads/Tomada.dmg; cp "$1" ~/Downloads/Tomada.dmg; xattr -w com.apple.quarantine "$(mark 0083)" ~/Downloads/Tomada.dmg
   open ~/Downloads/Tomada.dmg; sleep 8
 }
+front() { osascript -e 'tell application "System Events" to set frontmost of process "tomada-desktop" to true' > /dev/null; sleep 1; }
 finder_says() { finder dump | grep -iE "already|replace|in use|open|can.t|newer|older|keep both|stop|skip" | grep -vE "^AXMenu" | sort -u | head -12; }
 
 echo "== nothing of this reaches the server that counts"
@@ -36,7 +37,7 @@ echo "app: old $OLD_APP, new $NEW_APP; engine: old $OLD_ENGINE, new $NEW_ENGINE"
 check "the two versions differ" "[ $OLD_APP != $NEW_APP ] && [ $OLD_ENGINE != $NEW_ENGINE ]"
 
 echo "== 1. the public version, with a project and settings"
-download "$old"; drag 0; [ -d "$app" ] || drag 30
+download "$old"; drag 30; [ -d "$app" ] || drag 0
 [ -d "$app" ] || { echo "the drag didn't work, so Finder copies it"; osascript -e 'tell application "Finder" to duplicate item "Tomada.app" of disk "Tomada" to folder "Applications" of startup disk'; }
 check "the old one is in Applications" "[ \"\$(which_one)\" = old ]"; [ "$(which_one)" = old ] || { shot nothing-installed; exit 1; }
 xattr -dr com.apple.quarantine "$app"
@@ -50,9 +51,9 @@ quit; python3 "$repo/trial/agent.py" save "$app/Contents/MacOS" "$shots/before.j
 echo "== 2. an agent's own engine, started from the old app, stays all the time"
 cmds="$RUNNER_TEMP/cmds" replies="$RUNNER_TEMP/replies"; : > "$cmds"; : > "$replies"
 (cd "$films" && tail -n +1 -f "$cmds" | TOMADA_FFMPEG="$app/Contents/MacOS/ffmpeg" TOMADA_FFPROBE="$app/Contents/MacOS/ffprobe" "$app/Contents/MacOS/tomada-mcp" --no-app --root . > "$replies" 2> "$shots/old-engine-errors.txt") &
-k=0
+echo 0 > "$RUNNER_TEMP/k"
 say() { # <method> <params>: one call to that old engine, and its answer
-  k=$((k + 1)); echo "{\"jsonrpc\":\"2.0\",\"id\":$k,\"method\":\"$1\",\"params\":$2}" >> "$cmds"
+  local k=$(($(cat "$RUNNER_TEMP/k") + 1)); echo $k > "$RUNNER_TEMP/k"; echo "{\"jsonrpc\":\"2.0\",\"id\":$k,\"method\":\"$1\",\"params\":$2}" >> "$cmds"
   for _ in $(seq 60); do grep -q "\"id\":$k[,}]" "$replies" && { grep "\"id\":$k[,}]" "$replies" | cut -c1-"${3:-400}"; return; }; sleep 0.5; done; echo "no answer"; return 1
 }
 tool() { say tools/call "{\"name\":\"$1\",\"arguments\":$2}" "${3:-400}"; }
@@ -63,26 +64,26 @@ agent="$(pgrep -f "tomada-mcp --no-app --root ." | head -1)"; echo "the agent's 
 revision() { tool project_status '{"project":"First film.toma"}' 4000 | grep -oE 'head_revision\\?":[0-9]+' | head -1 | grep -oE '[0-9]+$'; }
 
 echo "== 3. dragged over it while the app is open"
-begin "$films/First film.toma"; download "$new"; drag 0; sleep 2; shot open-dragged; echo "Finder says:"; finder_says | tee "$shots/finder-open.txt"
+begin "$films/First film.toma"; download "$new"; drag 30; sleep 2; shot open-dragged; echo "Finder says:"; finder_says | tee "$shots/finder-open.txt"
 if [ -s "$shots/finder-open.txt" ]; then finder press Replace || finder press OK; sleep 8; shot open-answered; echo "then:"; finder_says; finder press OK > /dev/null; finder press Stop > /dev/null; fi
 echo "in Applications now: the $(which_one) one; what runs:"; running
 answered="$(which_one)"; shot open-after
 if [ "$answered" = new ]; then
   echo "NOTE Finder replaced it while it ran. What the open app does now:"
-  keys 'keystroke space'; sleep 2; shot open-still-plays; keys 'keystroke space'
+  front; keys 'keystroke space'; sleep 2; shot open-still-plays; keys 'keystroke space'
   ax press Export; sleep 2; ax press "Export video"; sleep 25; shot open-exports; ax dump | grep -iE "export|couldn|fail|error" | head
 fi
-quit; keys 'key code 53'; sleep 1
+front; quit
 check "the app and what it started end" "! pgrep -fl 'tomada-desktop|tomada-agent'"
 
 echo "== 4. dragged over it with the app closed, the agent's engine still there"
 if [ "$answered" != new ]; then
-  download "$new"; drag 0; sleep 2; shot closed-dragged; echo "Finder says:"; finder_says | tee "$shots/finder-closed.txt"
+  download "$new"; drag 30; sleep 2; shot closed-dragged; echo "Finder says:"; finder_says | tee "$shots/finder-closed.txt"
   finder press Replace; sleep 10; shot closed-answered; echo "then:"; finder_says
 fi
 check "the new one is in Applications, by dragging and Replace" "[ \"\$(which_one)\" = new ]"
 if [ "$(which_one)" != new ]; then
-  echo "Finder replaces it without the mouse"; osascript -e 'tell application "Finder" to duplicate item "Tomada.app" of disk "Tomada" to folder "Applications" of startup disk with replacing'; sleep 5
+  echo "NOTE replaced without the mouse"; finder press Cancel > /dev/null; mv "$app" ~/.Trash/ && ditto /Volumes/Tomada/Tomada.app "$app" && xattr -r -w com.apple.quarantine "$(mark 0083)" "$app"
   check "the new one is in Applications" "[ \"\$(which_one)\" = new ]"
 fi
 ls /Applications | grep -i tomada; ls ~/.Trash 2> /dev/null | grep -i tomada
