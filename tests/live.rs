@@ -215,6 +215,60 @@ fn a_live_frame_is_the_engines_own_still() {
     assert_eq!(names, ["film.toma", "one.mp4", "two.mp4"]);
 }
 
+/// A file that is gone, or is another one now, is noticed at the very next place that is asked for, at any quality, and so is its
+/// return.
+#[test]
+fn a_file_that_changes_under_a_scrubbing_hand_is_noticed_at_once() {
+    let root = Root::new("changes");
+    let (plain, _) = build(&root);
+    let still = |frame: i64| Workspace::without_cache(&root.0).unwrap().render_frame_pixels_clean(P, Some(plain), frame).unwrap().1;
+    let right: Vec<Vec<u8>> = (0..30).map(still).collect();
+    let (file, away) = (root.0.join("one.mp4"), root.0.join("away.mp4"));
+    let mut live = Live::start(&root);
+    live.open(1);
+    let mut id = 1;
+    let mut frame = 0;
+    let mut show = |live: &mut Live, quality: f64| {
+        (id, frame) = (id + 1, frame + 1);
+        live.say(json!({ "do": "show", "id": id, "frame": frame, "revision": plain, "width": W, "height": H, "quality": quality }));
+        (id, frame)
+    };
+    for quality in [1.0, 0.5] {
+        let shown = |live: &mut Live, (id, frame): (i32, i32), when: &str| {
+            let mut got = live.any_frame();
+            while got.1 {
+                assert_eq!(got.0.request, id, "{when}");
+                got = live.any_frame();
+            }
+            assert!((got.0.request, got.0.frame) == (id, frame) && rgb(&got.0.pixels) == right[frame as usize], "{when}, at quality {quality}");
+        };
+        let refused = |live: &mut Live, (id, _): (i32, i32), when: &str| {
+            let said = live.hear();
+            assert!(said["id"] == json!(id) && said["failed"]["code"].is_string(), "{when}, at quality {quality}: {said}");
+            eprintln!("{when}, at quality {quality}: {}", said["failed"]);
+        };
+        // A hand that has been going on for a while: decoders are open and pictures are in memory.
+        for _ in 0..3 {
+            let asked = show(&mut live, quality);
+            shown(&mut live, asked, "as it was imported");
+        }
+        std::fs::rename(&file, &away).unwrap();
+        let asked = show(&mut live, quality);
+        refused(&mut live, asked, "gone");
+        std::fs::rename(&away, &file).unwrap();
+        let asked = show(&mut live, quality);
+        shown(&mut live, asked, "back again");
+        std::fs::rename(&file, &away).unwrap();
+        std::fs::copy(root.0.join("two.mp4"), &file).unwrap();
+        let asked = show(&mut live, quality);
+        refused(&mut live, asked, "another file in its place");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::rename(&away, &file).unwrap();
+        let asked = show(&mut live, quality);
+        shown(&mut live, asked, "the right one again");
+    }
+}
+
 /// At half its size while it plays and at the first look; the sharp picture of a place is whole at any quality.
 #[test]
 fn a_quality_is_for_pictures_that_are_seen_for_a_moment() {
