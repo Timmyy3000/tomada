@@ -983,7 +983,8 @@ fn replay_failed(conn: &Connection, e: Error) -> Error {
 fn restores<R: Borrow<Revision>>(ops: &[Op], hash: &str, revision: i64, parent: Option<i64>, all: &[R]) -> Result<()> {
     let Some(of) = goes_back_to(ops) else { return Ok(()) };
     let behind = match from_branch(ops) {
-        Some(_) => (0..revision).contains(&of),
+        // Always an earlier one, as every parent is: nothing goes round in a circle.
+        Some(name) => is_branch_name(name) && name != MAIN && (0..revision).contains(&of),
         None => std::iter::successors(parent, |id| all.get(*id as usize)?.borrow().parent).any(|id| id == of),
     };
     if ops.len() == 1 && behind && all.get(of as usize).is_some_and(|r| r.borrow().state_hash == hash) {
