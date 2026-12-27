@@ -231,3 +231,25 @@ it("opens the version that was asked for last, however fast the choices come", a
   expect(await Promise.all([s().openVersion("short"), s().openVersion("long")])).toEqual([true, true]);
   expect(s().project!.id).toBe(versionId(FILM, "long"));
 });
+
+it("stays on Home, and says why, when the whole file is damaged, and leaves the open version alone when only another one is", async () => {
+  const { client, s } = await opened();
+  await s().newVersion("Short");
+  const open = client.openProject.bind(client);
+  const damaged = Object.assign(new Error("branch \"a b\" has a name that no branch can have"), { code: "corrupt" });
+  client.openProject = async () => Promise.reject(damaged);
+  // In the editor: the version on screen stays, with a word on it.
+  expect(await s().openVersion("main")).toBe(false);
+  expect(s()).toMatchObject({ screen: "editor", project: { id: SHORT } });
+  expect(s().toast?.text).toMatch(/^That version didn’t open\. ./);
+  // From Home, where it was left in another version: neither opens.
+  s().goHome();
+  await s().openProject("Film.toma");
+  expect(s()).toMatchObject({ screen: "home", busy: null, homeError: expect.stringMatching(/^Tomada can’t read Film\.toma\./) });
+  await s().openProject(FILM);
+  expect(s()).toMatchObject({ screen: "home", busy: null, homeError: expect.stringMatching(/^Tomada can’t read /) });
+  // Mended since, it opens where it was left.
+  client.openProject = open;
+  await s().openProject(FILM);
+  expect(s().project!.id).toBe(SHORT);
+});
