@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Look at a long film sooner: ask your agent for a draft, a smaller file that is ready much earlier where 3D scenes are drawn without a graphics card. See [drafts](docs/reference.md#a-smaller-quicker-draft).
 - A frame that takes longer than a minute to draw, on a computer without a graphics card, is waited for to its end. Such a frame could come out unfinished, in a film too, and nothing said so.
 - See a [graph from a formula](docs/plots.md) on the timeline for what it is: its curve, point and axes by name, and the numbers along the axes on one line that opens. **Position** says where the graph is.
 - Your agent's undo leaves an edit you made yourself alone, unless you say so.

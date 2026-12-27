@@ -377,3 +377,94 @@ fn loops_held_ends_and_covered_scenes_play_live() {
     }
     assert_eq!(ws.frame_decoders_started(), 1, "that of the clip alone");
 }
+
+#[test]
+fn a_draft_is_the_same_film_smaller_and_changes_nothing_of_the_full_one() {
+    let mut s = Studio::new("draft");
+    s.edit(json!([
+        { "op": "set_scene", "layer": "a", "scene": { "camera": { "eye": [0, 0.8, 4], "at": [0, 0.5, 0] }, "ground": { "kind": "table" }, "parts": { "box": { "shape": "box", "size": [0.8, 0.8, 0.8], "color": "#e02020" }, "ball": { "shape": "ball", "size": [0.5, 0.5, 0.5], "at": [0.9, 0, 0], "color": "#2020e0" } } } },
+        { "op": "set_keyframes", "layer": "a", "property": "scene", "param": "box.turn", "keys": [{ "at": 0, "value": [0, 0, 0] }, { "at": 2, "value": [0, 90, 0] }] },
+        { "op": "set_shutter", "layer": "a", "shutter": 180 },
+        { "op": "add_text", "id": "t", "text": "DRAFT", "font": "DM Sans Bold", "size_px": 24, "x": 10, "y": 30, "color": "#ffffff" }
+    ]));
+    let range = |s: &mut Studio, output: &str, more: Value| {
+        let mut args = json!({ "start": 0, "end": "2/5", "output": output, "frame_hashes": true, "overwrite": true, "clean": true });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        s.call("render_range", args).unwrap()
+    };
+    let pixels = |s: &Studio, file: &str, size: &str| ffmpeg(&s.root, &["-i", file, "-vf", &format!("scale={size}:flags=area"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+    let full = range(&mut s, "full.mkv", json!({}));
+    let draft = range(&mut s, "draft.mkv", json!({ "scale": 0.33 }));
+    assert_eq!((&draft["width"], &draft["height"], &draft["end_frame"], &draft["audio_sha256"]), (&json!(64), &json!(36), &full["end_frame"], &full["audio_sha256"]));
+    assert!(draft["draft"].as_str().unwrap().contains("the film is 192x108") && full["draft"].is_null(), "{draft}");
+    // Frame for frame the film, but for what is coarser in the scene.
+    let (large, small) = (pixels(&s, "full.mkv", "64:36"), pixels(&s, "draft.mkv", "64:36"));
+    assert_eq!(large.len(), small.len());
+    let off: u64 = large.iter().zip(&small).map(|(a, b)| a.abs_diff(*b) as u64).sum();
+    assert!(off < 4 * large.len() as u64, "{} on average", off as f64 / large.len() as f64);
+    assert_ne!(draft["frame_hashes"][0], draft["frame_hashes"][3], "it moves");
+
+    // A scene that is moved and made smaller as a layer, in a group, beside another and with an effect file, is where it is in the film.
+    s.edit(json!([
+        { "op": "set_scene", "layer": "a", "scene": { "ground": { "kind": "none" }, "parts": { "ball": null } } },
+        { "op": "set_keyframes", "layer": "a", "property": "position", "keys": [{ "at": 0, "value": { "x": 50, "y": -20 } }, { "at": 1, "value": { "x": 20, "y": 10 } }] },
+        { "op": "set_keyframes", "layer": "a", "property": "scale", "keys": [{ "at": 0, "value": 0.6 }] },
+        { "op": "add_effect", "layer": "a", "effect": "colour_adjust", "params": { "temperature": 0.1 } },
+        { "op": "set_layer", "layer": "a", "group": "both" },
+        { "op": "set_group", "group": "both", "keyframes": [{ "property": "position", "keys": [{ "at": 0, "value": { "x": -14, "y": 6 } }] }, { "property": "scale", "keys": [{ "at": 0, "value": 1.2 }] }] },
+        { "op": "set_scene", "layer": "b", "scene": { "camera": { "eye": [0, 0.5, 4], "at": [0, 0.5, 0] }, "parts": { "ball": { "shape": "ball", "size": [0.4, 0.4, 0.4], "color": "#2020e0", "at": [-0.9, 0, 0] } } } }
+    ]));
+    let boxed = |px: &[u8], k: usize, wanted: fn(&[u8]) -> bool| {
+        let frame = &px[k * 64 * 36 * 3..][..64 * 36 * 3];
+        let at: Vec<(usize, usize)> = frame.chunks_exact(3).enumerate().filter(|(_, p)| wanted(p)).map(|(i, _)| (i % 64, i / 64)).collect();
+        assert!(at.len() > 8, "it is there: {} pixels", at.len());
+        [at.iter().map(|p| p.0).min(), at.iter().map(|p| p.0).max(), at.iter().map(|p| p.1).min(), at.iter().map(|p| p.1).max()].map(Option::unwrap)
+    };
+    let film = range(&mut s, "moved.mkv", json!({}));
+    for (file, more) in [("moved-draft.mkv", json!({ "scale": 0.33 })), ("moved-draft.mp4", json!({ "scale": 0.33, "quality": "high" }))] {
+        range(&mut s, file, more);
+        let (large, small) = (pixels(&s, "moved.mkv", "64:36"), pixels(&s, file, "64:36"));
+        for k in [0, 3] {
+            let red: fn(&[u8]) -> bool = |p| p[0] > 110 && p[1] < 90 && p[2] < 90;
+            let blue: fn(&[u8]) -> bool = |p| p[2] > 110 && p[0] < 90 && p[1] < 90;
+            for wanted in [red, blue] {
+                let (a, b) = (boxed(&large, k, wanted), boxed(&small, k, wanted));
+                assert!(a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= 1), "{file}, frame {k}: {a:?} in the film, {b:?} in the draft");
+            }
+        }
+    }
+    let full = film;
+
+    // The same engine draws the full film as before, also with the cache.
+    assert_eq!(range(&mut s, "again.mkv", json!({}))["frame_hashes"], full["frame_hashes"]);
+    assert_eq!(range(&mut s, "again.mkv", json!({ "scale": 1 }))["frame_hashes"], full["frame_hashes"]);
+    range(&mut s, "draft.mp4", json!({ "scale": 0.5, "clean": false }));
+    assert_eq!(range(&mut s, "again.mkv", json!({ "clean": false }))["frame_hashes"], full["frame_hashes"]);
+    for wrong in [0.0, 0.05, 1.5, -1.0] {
+        let e = s.call("render_range", json!({ "output": "no.mp4", "scale": wrong })).unwrap_err();
+        assert!(e.message.contains("scale is from 0.1 to 1"), "{e}");
+    }
+}
+
+#[test]
+fn every_pixel_of_the_film_counts_in_a_draft() {
+    let mut s = Studio::new("lines");
+    // Lines one pixel wide, across and down, at distances that meet every place of a smaller grid.
+    let path: String = (0..26).map(|i| format!("M{} 0h1v108h-1z", 3 + i * 7)).chain((0..9).map(|i| format!("M0 {}h192v1h-192z", 5 + i * 11))).collect();
+    s.edit(json!([{ "op": "add_vector", "id": "back", "path": "M0 0H192V108H0Z", "fill": "#000000" }, { "op": "add_vector", "id": "lines", "path": path, "fill": "#ffffff" }]));
+    let full = s.frame(0).1;
+    for scale in [0.52, 0.36, 0.2, 0.1] {
+        let made = s.call("render_range", json!({ "start": 0, "end": "1/10", "output": "lines.mkv", "overwrite": true, "scale": scale })).unwrap();
+        let (w, h) = (made["width"].as_u64().unwrap() as usize, made["height"].as_u64().unwrap() as usize);
+        let draft = ffmpeg(&s.root, &["-i", "lines.mkv", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+        assert_eq!(draft.len(), w * h * 3);
+        // How much of pixel `k` of the film lies under pixel `i` of the draft.
+        let under = |i: usize, k: usize, ratio: f64| (((i + 1) as f64 * ratio).min((k + 1) as f64) - (i as f64 * ratio).max(k as f64)).max(0.0);
+        let (across, down) = (W as f64 / w as f64, H as f64 / h as f64);
+        for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+            let mean: f64 = (0..H).flat_map(|b| (0..W).map(move |a| (a, b))).filter(|(a, b)| under(x, *a, across) > 0.0 && under(y, *b, down) > 0.0).map(|(a, b)| under(x, a, across) * under(y, b, down) * at(&full, a, b)[0] as f64).sum::<f64>() / (across * down);
+            let got = draft[(y * w + x) * 3] as f64;
+            assert!((got - mean).abs() <= 1.5, "scale {scale} at {x}, {y}: {got}, and the film has {mean} there");
+        }
+    }
+}
