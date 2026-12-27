@@ -410,6 +410,8 @@ fn a_draft_is_the_same_film_smaller_and_changes_nothing_of_the_full_one() {
         { "op": "set_keyframes", "layer": "a", "property": "position", "keys": [{ "at": 0, "value": { "x": 50, "y": -20 } }, { "at": 1, "value": { "x": 20, "y": 10 } }] },
         { "op": "set_keyframes", "layer": "a", "property": "scale", "keys": [{ "at": 0, "value": 0.6 }] },
         { "op": "add_effect", "layer": "a", "effect": "colour_adjust", "params": { "temperature": 0.1 } },
+        { "op": "set_layer", "layer": "a", "group": "both" },
+        { "op": "set_group", "group": "both", "keyframes": [{ "property": "position", "keys": [{ "at": 0, "value": { "x": -14, "y": 6 } }] }, { "property": "scale", "keys": [{ "at": 0, "value": 1.2 }] }] },
         { "op": "set_scene", "layer": "b", "scene": { "camera": { "eye": [0, 0.5, 4], "at": [0, 0.5, 0] }, "parts": { "ball": { "shape": "ball", "size": [0.4, 0.4, 0.4], "color": "#2020e0", "at": [-0.9, 0, 0] } } } }
     ]));
     let boxed = |px: &[u8], k: usize, wanted: fn(&[u8]) -> bool| {
@@ -441,5 +443,28 @@ fn a_draft_is_the_same_film_smaller_and_changes_nothing_of_the_full_one() {
     for wrong in [0.0, 0.05, 1.5, -1.0] {
         let e = s.call("render_range", json!({ "output": "no.mp4", "scale": wrong })).unwrap_err();
         assert!(e.message.contains("scale is from 0.1 to 1"), "{e}");
+    }
+}
+
+#[test]
+fn every_pixel_of_the_film_counts_in_a_draft() {
+    let mut s = Studio::new("lines");
+    // Lines one pixel wide, across and down, at distances that meet every place of a smaller grid.
+    let path: String = (0..26).map(|i| format!("M{} 0h1v108h-1z", 3 + i * 7)).chain((0..9).map(|i| format!("M0 {}h192v1h-192z", 5 + i * 11))).collect();
+    s.edit(json!([{ "op": "add_vector", "id": "back", "path": "M0 0H192V108H0Z", "fill": "#000000" }, { "op": "add_vector", "id": "lines", "path": path, "fill": "#ffffff" }]));
+    let full = s.frame(0).1;
+    for scale in [0.52, 0.36, 0.2, 0.1] {
+        let made = s.call("render_range", json!({ "start": 0, "end": "1/10", "output": "lines.mkv", "overwrite": true, "scale": scale })).unwrap();
+        let (w, h) = (made["width"].as_u64().unwrap() as usize, made["height"].as_u64().unwrap() as usize);
+        let draft = ffmpeg(&s.root, &["-i", "lines.mkv", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+        assert_eq!(draft.len(), w * h * 3);
+        // How much of pixel `k` of the film lies under pixel `i` of the draft.
+        let under = |i: usize, k: usize, ratio: f64| (((i + 1) as f64 * ratio).min((k + 1) as f64) - (i as f64 * ratio).max(k as f64)).max(0.0);
+        let (across, down) = (W as f64 / w as f64, H as f64 / h as f64);
+        for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+            let mean: f64 = (0..H).flat_map(|b| (0..W).map(move |a| (a, b))).filter(|(a, b)| under(x, *a, across) > 0.0 && under(y, *b, down) > 0.0).map(|(a, b)| under(x, a, across) * under(y, b, down) * at(&full, a, b)[0] as f64).sum::<f64>() / (across * down);
+            let got = draft[(y * w + x) * 3] as f64;
+            assert!((got - mean).abs() <= 1.5, "scale {scale} at {x}, {y}: {got}, and the film has {mean} there");
+        }
     }
 }

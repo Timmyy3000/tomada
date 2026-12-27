@@ -3536,11 +3536,11 @@ impl Workspace {
             None => None,
         };
         // A viewer takes what is quick; a draft is a file to look at.
-        let (view, halving) = (self.view, self.coarse.is_some());
+        let (view, shrinking) = (self.view, self.coarse.is_some());
         let renderer = self.renderer()?;
         stall::stage("giving the frame to the graphics card");
         renderer.view = view;
-        renderer.halving = halving;
+        renderer.shrinking = shrinking;
         if let Some(fault) = fault {
             renderer.fail_next(fault);
         }

@@ -646,8 +646,9 @@ pub struct Renderer {
     pools: Vec<Pool>,
     /// Hand frames over this large, as RGBA: for a live preview or a draft.
     pub(crate) view: Option<(u32, u32)>,
-    /// Made smaller by halves first, so that every pixel counts and thin lines stay whole.
-    pub(crate) halving: bool,
+    /// Each of its pixels is the mean of all it covers, so that thin lines stay whole: for a draft.
+    pub(crate) shrinking: bool,
+    shrink: Option<wgpu::RenderPipeline>,
     faults: Faults,
     injected: Option<GpuFault>,
     /// Frames given to the card and not fetched since.
@@ -940,7 +941,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { deep: None, solid: None, asked: Asked::default(), pools: Vec::new(), view: None, halving: false, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), blend_pipes: Default::default(), compiled: Default::default(), masks })
+        Ok(Renderer { deep: None, solid: None, asked: Asked::default(), pools: Vec::new(), view: None, shrinking: false, shrink: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), blend_pipes: Default::default(), compiled: Default::default(), masks })
     }
 
     /// For tiles painted with gradients, onto the picture or a `float` layer.
@@ -989,6 +990,21 @@ impl Renderer {
         self.land(flight)
     }
 
+    fn area_pipe(&self) -> wgpu::RenderPipeline {
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shrink"), bind_group_layouts: &[&self.tex_layout], push_constant_ranges: &[] });
+        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shrink"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState { module: &self.shader, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState { module: &self.shader, entry_point: Some("fs_area"), compilation_options: Default::default(), targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())] }),
+            multiview: None,
+            cache: None,
+        })
+    }
+
     /// Give a frame to the card and return while it is drawn; [`Renderer::land`]
     /// waits for its pixels. The next frame can be launched before this one lands.
     pub fn launch(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Flight> {
@@ -999,6 +1015,9 @@ impl Renderer {
             self.compile(effects::files(steps_of(plates, groups, scopes)))?;
             if self.deep.is_none() && (!scopes.is_empty() || groups.iter().any(|g| g.solid.is_some()) || groups.iter().flat_map(|g| &g.paints).any(|p| !p.folds.is_empty())) {
                 self.deep = Some(deep::Pipes::new(&self.device, &self.tex_layout, &self.masks));
+            }
+            if self.shrinking && self.shrink.is_none() {
+                self.shrink = Some(self.area_pipe());
             }
             self.draw(width, height, background, plates, groups, scopes)
         });
@@ -2103,25 +2122,17 @@ impl Renderer {
         let (out_tex, w, h) = match self.view.filter(|view| *view != (w, h)) {
             None => (out_tex, w, h),
             Some((vw, vh)) => {
-                let mut laid_on = |from: &wgpu::TextureView, (w, h): (u32, u32), (vw, vh): (u32, u32)| {
-                    let small = tex("view", vw, vh, F::Rgba8Unorm, U::RENDER_ATTACHMENT | U::COPY_SRC | U::TEXTURE_BINDING);
-                    let [w, h, dw, dh] = [w, h, vw, vh].map(|v| v as f32);
-                    let data = [1.0, 0.0, 0.0, 1.0, dw / 2.0, dh / 2.0, dw / 2.0, dh / 2.0, w, h, dw, dh, 1.0, 1.0, 0.0, 0.0];
-                    let laid = bind("view", &self.tex_layout, &buffer("view", bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM), Some(from));
-                    let view = small.create_view(&Default::default());
-                    let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("view"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], ..Default::default() });
-                    p.set_pipeline(&self.plate_pipe);
-                    p.set_bind_group(0, &laid, &[]);
-                    p.draw(0..3, 0..1);
-                    drop(p);
-                    (small, view)
-                };
-                let (mut size, mut from) = ((w, h), out_view.clone());
-                while self.halving && size.0 > 2 * vw && size.1 > 2 * vh {
-                    let half = (size.0.div_ceil(2), size.1.div_ceil(2));
-                    (size, from) = (half, laid_on(&from, size, half).1);
-                }
-                (laid_on(&from, size, (vw, vh)).0, vw, vh)
+                let small = tex("view", vw, vh, F::Rgba8Unorm, U::RENDER_ATTACHMENT | U::COPY_SRC);
+                let [w, h, dw, dh] = [w, h, vw, vh].map(|v| v as f32);
+                let data = [1.0, 0.0, 0.0, 1.0, dw / 2.0, dh / 2.0, dw / 2.0, dh / 2.0, w, h, dw, dh, 1.0, 1.0, 0.0, 0.0];
+                let laid = bind("view", &self.tex_layout, &buffer("view", bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM), Some(&out_view));
+                let view = small.create_view(&Default::default());
+                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("view"), color_attachments: &[attach(&view, wgpu::LoadOp::Clear(wgpu::Color::BLACK))], ..Default::default() });
+                p.set_pipeline(self.shrink.as_ref().filter(|_| self.shrinking).unwrap_or(&self.plate_pipe));
+                p.set_bind_group(0, &laid, &[]);
+                p.draw(0..3, 0..1);
+                drop(p);
+                (small, vw, vh)
             }
         };
         // Rows in the readback buffer are padded to wgpu's 256-byte alignment.
