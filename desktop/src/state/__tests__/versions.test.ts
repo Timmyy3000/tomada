@@ -65,10 +65,12 @@ it("saves what is under way before it switches, and makes nothing in the other v
   await slow;
   // Asked for while the other version is on its way in: for the one still on screen, so for neither.
   const open = client.openProject.bind(client);
-  client.openProject = async (...a) => (await new Promise((r) => setTimeout(r, 30)), open(...a));
-  await vi.waitFor(() => expect(landed).toHaveLength(2));
-  await new Promise((r) => setTimeout(r, 10));
+  let comes = () => {};
+  const asked = vi.fn();
+  client.openProject = async (...a) => (asked(), await new Promise<void>((r) => (comes = r)), open(...a));
+  await vi.waitFor(() => expect(asked).toHaveBeenCalled());
   const late = drop("c-interview-b");
+  comes();
   expect(await switching).toBe(true);
   expect(await late).toBe(false);
   free();
