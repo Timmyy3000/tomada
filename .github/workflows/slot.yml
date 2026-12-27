@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [setup, first, connected]
-        build: [52124659305]
+        build: [52160068841]
     defaults:
       run:
         shell: pwsh
