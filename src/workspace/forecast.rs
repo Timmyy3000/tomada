@@ -208,6 +208,13 @@ impl Workspace {
         if tried.is_empty() {
             return None;
         }
+        if timing::on() {
+            for t in &tried {
+                let k = &kinds[t.kind];
+                eprintln!("[tomada] estimate: of {:?} in the film, {:?} in a draft: {:.3} s a frame without scenes, a look {:.3} s", k.film, k.draft, t.base, t.look.unwrap_or(0.0));
+            }
+            eprintln!("[tomada] estimate: {} kinds, {} tried, {:.1} s", kinds.len(), tried.len(), begun.elapsed().as_secs_f64());
+        }
         let looks = |scale: Option<f64>| scale.map_or(LOOKS as f64, |s| Coarse::Draft(s).cost());
         let (seconds, draft) = (total(&kinds, &tried, cost, looks(scale), !software), total(&kinds, &tried, |k| k.draft, looks(Some(DRAFT)), !software));
         // One place may have an effect at its height. Before it is refused for that, another is looked at.
