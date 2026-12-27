@@ -219,20 +219,20 @@ if (part === "small") {
 }
 if (part === "pictures") {
   globalThis.as = "tomada-desktop"; // The film as its owner made it.
-  const button = () => p.getByRole("button", { name: /^Version: / }), title = (text, size, y) => ({ op: "add_text", id: "title", text, font: "DM Sans 700", size_px: size, x: 960, y, align: "center", color: "#ffffff", start: "1/2", duration: 5 });
+  const button = () => p.getByRole("button", { name: /^Version: / }), title = (text, size, y) => ({ op: "add_text", id: "title", text, font: "DM Sans 700", size_px: size, x: 1190, y, align: "center", color: "#ffffff", start: "1/2", duration: 5 });
   const tip = async (branch) => (await outside(["project_status", { project: P, ...(branch ? { branch } : {}) }]))[0].head_revision, edit = async (branch, label, ops) => { const r = await tip(branch); await outside(["edit_apply", { project: P, ...(branch ? { branch } : {}), expected_revision: r, label, ops }]); };
   await step("pictures", async () => {
     await edit(null, "Title", [title("A day by the sea", 150, 560)]); const r = await tip();
     for (const [name, t] of [["shorter", "Shorter opening"], ["evening", "Evening at the start"]]) await outside(["branch_create", { project: P, name, revision: r, title: t }]);
     const s = (await outside(["project_status", { project: P, detail: "full" }]))[0].state.timeline.clips, of = (n) => s.filter((c) => c.stream === "video")[n];
-    await edit("shorter", "Shorter", [{ op: "remove_layer", id: "title" }, title("Low tide", 260, 600)]); await edit("evening", "Evening", [{ op: "remove_layer", id: "title" }, title("Until the sun goes down", 130, 560)]);
+    await edit("shorter", "Shorter", [{ op: "remove_layer", id: "title" }, title("Low tide", 230, 590)]); await edit("evening", "Evening", [{ op: "remove_layer", id: "title" }, title("Until the sun goes down", 130, 560)]);
     console.log("PAGE clips", JSON.stringify(s.map((c) => [c.id, c.start])).slice(0, 300));
     await sleep(3000); await at(2); await p.getByRole("tab", { name: "Properties" }).first().click(); const news = p.getByRole("button", { name: /^Version: / }); await sleep(1500);
     // What only came in while the film was open says "New": opened once each, as their owner has.
     for (const n of [/^Shorter opening/, /^Evening at the start/]) { await news.click(); await p.getByRole("menuitemradio", { name: n }).first().click(); await sleep(2500); }
-    const Shorter = async () => { await gone(/^Sunset\.mp4, V1/); }, gone = async (n) => { await p.getByRole("button", { name: n }).first().click(); await p.keyboard.press("Delete"); await sleep(2500); };
-    await button().click(); await p.getByRole("menuitemradio", { name: /^Shorter opening/ }).first().click(); await sleep(2500); await gone(/^Waves\.mp4, V1/); await at(2); await drawn("the shorter one"); await sleep(17000); await p.mouse.move(1000, 880); await shot("shorter");
-    await button().click(); await p.getByRole("menuitemradio", { name: /^Main version/ }).first().click(); await sleep(2500); await at(2); await drawn("main"); await sleep(17000); await button().click(); await sleep(600); await p.mouse.move(1000, 880); await sleep(300); await shot("menu");
+    const Shorter = async () => { await gone(/^Sunset\.mp4, V1/); }, gone = async (n) => { await p.getByRole("button", { name: n }).first().click(); await p.keyboard.press("Shift+Delete"); await sleep(2500); };
+    await button().click(); await p.getByRole("menuitemradio", { name: /^Shorter opening/ }).first().click(); await sleep(2500); await gone(/^Waves\.mp4, V1/); await at(2); await drawn("the shorter one"); await sleep(17000); await p.mouse.move(600, 860); await shot("shorter");
+    await button().click(); await p.getByRole("menuitemradio", { name: /^Main version/ }).first().click(); await sleep(2500); await at(2); await drawn("main"); await sleep(17000); await button().click(); await sleep(600); await p.mouse.move(600, 860); await sleep(300); await shot("menu");
   });
 }
 if (part === "undo") {
