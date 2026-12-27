@@ -73,12 +73,14 @@ impl Workspace {
     }
 
     /// How large the preview is shown, in pixels, and at what part of that it is drawn while it plays and while
-    /// somebody scrubs: 1 is all of it. Gives the size of those pictures. A clip shown small there loses nothing by a small copy.
-    pub fn live_view(&mut self, view: (u32, u32), part: f64) -> (u32, u32) {
-        let small = |side: u32| if part < 1.0 { (((f64::from(side) * part / 2.0).round() as u32) * 2).max(2).min(side) } else { side };
-        let small = (small(view.0), small(view.1));
-        (self.live_view, self.live_part) = (Some(small), part);
-        small
+    /// somebody scrubs: 1 is all of it. From the next [`Workspace::live_film`] on.
+    pub fn live_view(&mut self, view: (u32, u32), part: f64) {
+        (self.live_asked, self.live_part) = (Some(view), part);
+    }
+
+    /// The size of such a picture. A clip shown small there loses nothing by a small copy.
+    pub fn live_size(&self) -> Option<(u32, u32)> {
+        self.live_view
     }
 
     /// `of` as it is read for `frame`.
@@ -297,6 +299,9 @@ impl Workspace {
             let some = timeline::of(&state)?.clips.iter().any(|c| c.still);
             self.warm.most = decoders - if some { pictures as u64 } else { 0 };
         }
+        let (full, whole) = ((state.canvas.width, state.canvas.height), self.live_part >= 1.0);
+        let small = u64::from(full.0) * u64::from(full.1) > FULL_HD || !whole;
+        self.live_view = self.live_asked.map(|view| if small { Smaller::size(full, view, self.live_part) } else { view });
         let (plan, small, halved) = self.live_plan(&state, &library)?;
         self.halved = halved;
         self.warm.plan = plan;
@@ -565,6 +570,12 @@ impl Workspace {
         self.warm.starting()
     }
 
+    /// The film played here a moment ago and only its size or quality is another: small copies stand in for
+    /// decoders that are still to be opened, rather than that the first picture is waited for.
+    pub fn live_goes_on(&mut self) {
+        self.warm.arriving = false;
+    }
+
     /// Whether the clock has come to the frame that is drawn next. Then a clip whose decoder has no
     /// picture yet shows its small copy, if there is one, instead of being waited for.
     pub fn live_hurry(&mut self, late: bool) {
@@ -602,7 +613,13 @@ impl Workspace {
         let read = if self.warm.playing { ReadAs::There } else { ReadAs::Small };
         let soon = self.live_shown(film, frame + 1, Self::live_until(film, frame)?, false, read)?;
         let wants = self.live_wants(&soon, frame + 1);
-        self.warm.only(&[], &wants);
+        // Paused, the decoders of the sharp picture stay for a step to the next, unless those to play from have no room beside them.
+        let steps = if self.warm.playing { Vec::new() } else { self.live_shown(film, frame + 1, (frame + 2).min(film.frames), false, ReadAs::Whole)? };
+        self.warm.only(&self.live_wants(&steps, frame + 1), &wants);
+        let missing: Vec<(&Source, i64)> = soon.iter().zip(self.warm.have(&wants)).filter(|((.., first), have)| !have && *first <= frame + 1).map(|((of, source, _), _)| (of, *source)).collect();
+        if !steps.is_empty() && !missing.is_empty() && !self.warm.room_for(&missing) {
+            self.warm.only(&[], &wants);
+        }
         let have = self.warm.have(&wants);
         // Whether the clip that comes in next is open.
         let mut next = soon.iter().zip(&have).any(|((.., first), have)| *have && *first > frame + 1);
@@ -775,7 +792,7 @@ impl Workspace {
     /// [`Workspace::live_frame`] at once, from small copies: the same frame with
     /// softer footage. None when a copy is missing, and when the sharp one is as
     /// quick: its footage is in memory, or a decoder has it next. With a part of the viewer's size asked for it is
-    /// drawn at that, which is quicker, and from the decoders of a film that was just playing where they have it next.
+    /// drawn at that, from whatever is quickest, and there always is one.
     pub fn live_soft(&mut self, film: &Film, frame: i64, view: (u32, u32)) -> Result<Option<Arc<Vec<u8>>>> {
         if !(0..film.frames).contains(&frame) {
             return Ok(None);
@@ -796,7 +813,14 @@ impl Workspace {
         }
         let mut soft = HashMap::new();
         for (of, source, _) in shown {
-            let Some(picture) = self.small.get(&of.copies(), source) else { return Ok(None) };
+            let Some(picture) = self.small.get(&of.copies(), source) else {
+                if self.live_part >= 1.0 {
+                    return Ok(None);
+                }
+                // Read small, which is less than the sharp one takes. Its decoder is the one that playing on from here needs.
+                self.passing = true;
+                return self.live_frame(film, frame, view).map(Some);
+            };
             soft.insert((of.name(), source), Arc::new(picture));
         }
         self.soft = Some(soft);

@@ -364,6 +364,8 @@ struct Opened {
     most: (u32, u32),
     /// The revision whose effect files are compiled.
     compiled: Option<i64>,
+    /// Where it played last, at which revision, and when that was.
+    played: Option<(i64, i32, Instant)>,
 }
 
 impl Opened {
@@ -500,7 +502,7 @@ fn open(ws: &mut Workspace, desk: &Arc<Desk>, project: String, most: (u32, u32),
         }
         None => (Way::Stream(None), Some(listen(desk.clone(), opens)?)),
     };
-    Ok((Opened { project, way, most, compiled: None }, Say::Opened { frames: film.frames, frame_rate: film.frame_rate, stream }, film))
+    Ok((Opened { project, way, most, compiled: None, played: None }, Say::Opened { frames: film.frames, frame_rate: film.frame_rate, stream }, film))
 }
 
 /// Draw one frame, or with `play` those from it on, until something else is
@@ -547,8 +549,9 @@ impl Answered {
     fn new(ws: &mut Workspace, project: &str, id: i32, revision: i64, (view, quality): Asks, heard: f64) -> Result<Answered> {
         stall::stage("reading the project");
         let begun = now();
-        let small = ws.live_view(view, quality);
+        ws.live_view(view, quality);
         let film = ws.live_film(project, Some(revision))?;
+        let small = ws.live_size().unwrap_or(view);
         Ok(Answered { film, id, view, small, heard, begun, read: now() })
     }
 
@@ -577,6 +580,7 @@ impl Answered {
 /// One frame, and then what is needed to play on from it.
 #[allow(clippy::too_many_arguments)]
 fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32, revision: i64, view: Asks, heard: f64) -> Result<()> {
+    opened.played = None;
     let to = Answered::new(ws, &opened.project, id, revision, view, heard)?;
     ws.live_arrive(&to.film, i64::from(frame))?;
     if desk.past(id) {
@@ -609,6 +613,8 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i
 fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32, revision: i64, view: Asks, heard: f64) -> Result<bool> {
     let to = Answered::new(ws, &opened.project, id, revision, view, heard)?;
     let second = to.film.frame_rate.as_f64().ceil().max(1.0) as i32;
+    // It played here just now, and is asked for at another size or quality.
+    let mut goes_on = opened.played.take().is_some_and(|(of, at, when)| of == revision && at.abs_diff(frame) <= second as u32 && when.elapsed() < Duration::from_secs(1));
     // Whether the picture is still to come at the place playing starts from.
     let mut start = true;
     let mut k = frame;
@@ -687,9 +693,13 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
         if start {
             ws.live_arrive(&to.film, i64::from(k))?;
             let _ = ws.live_copies(&to.film, i64::from(k));
-            match to.soft(ws, &mut opened.way, desk, k)? {
-                Some(at) => soft_at = at,
-                None => return Ok(false),
+            if goes_on {
+                ws.live_goes_on();
+            } else {
+                match to.soft(ws, &mut opened.way, desk, k)? {
+                    Some(at) => soft_at = at,
+                    None => return Ok(false),
+                }
             }
             // Now rather than in the middle. Most often it is done.
             opened.compile(ws, &to.film, || desk.past(id));
@@ -699,7 +709,7 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             stall::stage("the first frame of a decoder");
             std::thread::sleep(Duration::from_millis(2));
         }
-        ws.live_hurry(!start && opened.way.at(desk) >= k);
+        ws.live_hurry(if start { std::mem::take(&mut goes_on) } else { opened.way.at(desk) >= k });
         let pixels = one(ws, desk, &to, k, to.small)?;
         if !opened.way.put(desk, &to.head(k, 1, to.small), &pixels, furthest.saturating_sub(BACK))? {
             // Something else was asked, or the clock went back: the start of the loop knows.
@@ -708,17 +718,19 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
         if std::mem::take(&mut start) {
             to.time(k, soft_at);
         }
+        opened.played = Some((revision, k, Instant::now()));
         // Counted from the last look, not in whole tens: frames are left out when it is late.
         if leap.is_none() && looked.is_none_or(|last| k - last >= LOOK_EVERY) {
             stall::stage("opening clips ahead");
-            // A clip that cannot be opened is told by the frame that needs it.
-            let _ = ws.live_ahead(&to.film, i64::from(k), || desk.past(id));
-            let _ = ws.live_copies(&to.film, i64::from(k));
             // Asked for at another size just now: the decoders of before go on until the others are there.
             let place = k + 2 * second;
             if ws.live_resize(&to.film, i64::from(k), i64::from(place)).unwrap_or(false) {
                 leap = Some(place);
+            } else {
+                // A clip that cannot be opened is told by the frame that needs it.
+                let _ = ws.live_ahead(&to.film, i64::from(k), || desk.past(id));
             }
+            let _ = ws.live_copies(&to.film, i64::from(k));
             looked = Some(k);
         }
         k += 1;

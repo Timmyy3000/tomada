@@ -226,7 +226,7 @@ fn a_quality_is_for_pictures_that_are_seen_for_a_moment() {
     live.say(json!({ "do": "play", "id": 2, "frame": 10, "revision": words, "width": W, "height": H, "quality": 0.5 }));
     for frame in 10..60 {
         let got = live.frame();
-        assert_eq!((got.request, got.frame, got.size), (2, frame, (80, 46)));
+        assert_eq!((got.request, got.frame, got.size), (2, frame, (80, 45)));
     }
     assert_eq!(live.hear(), json!({ "id": 2, "ended": {} }));
     for (id, frame) in [(3, 20), (4, 59), (5, 20)] {

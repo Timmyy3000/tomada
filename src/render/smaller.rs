@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::{Group, Looks, Paint, Plate, Scope};
+use super::{Group, Looks, Paint, Plate, Scope, MAX_BLUR};
 use crate::contract::Rect;
 use crate::effects::look::Place;
 use crate::solid::draw;
@@ -21,12 +21,23 @@ pub struct Smaller {
 }
 
 impl Smaller {
-    /// Middle on middle. Sides are whole pixels: what is over at one of them, never as much as a pixel, is cut off,
-    /// for a line of black there would be seen.
+    /// Middle on middle. [`Smaller::size`] gives a size of the canvas's own shape; where there is none quite so, what is over
+    /// at a side is cut off, for a line of black there would be seen.
     pub fn new(full: (u32, u32), to: (u32, u32)) -> Smaller {
         let part = (f64::from(to.0) / f64::from(full.0)).max(f64::from(to.1) / f64::from(full.1));
         let over = |to: u32, full: u32| (f64::from(to) - f64::from(full) * part) / 2.0;
         Smaller { full, part, map: [part, 0.0, 0.0, part, over(to.0, full.0), over(to.1, full.1)] }
+    }
+
+    /// The size nearest to `part` of the `view` in which the whole canvas has the very shape it has: sides are whole
+    /// pixels, and a size that is only rounded would shift the picture when it turns sharp. Never larger than the view.
+    pub fn size(full: (u32, u32), view: (u32, u32), part: f64) -> (u32, u32) {
+        let (wide, high) = (f64::from(view.0) * part, f64::from(full.1) / f64::from(full.0));
+        let most = if part < 1.0 { (wide * 1.06) as u32 } else { view.0 };
+        let sizes = (((wide * 0.94).ceil() as u32).max(1)..=most.min(view.0)).map(|w| (w, (f64::from(w) * high).round() as u32)).filter(|(_, h)| (1..=view.1).contains(h));
+        // To a sixty-fourth of a pixel: what is nearer than that is nobody's to see, and then the nearer size counts.
+        let off = |(w, h): &(u32, u32)| (((f64::from(*w) * high - f64::from(*h)).abs() * 64.0) as u32, (f64::from(*w) - wide).abs() as u32);
+        sizes.min_by_key(off).unwrap_or(((wide.round() as u32).clamp(1, view.0), ((f64::from(view.1) * part).round() as u32).clamp(1, view.1)))
     }
 
     /// Where the whole canvas lies, for an effect: it counts in the film's pixels.
@@ -66,7 +77,7 @@ impl Smaller {
             .zip(&shapes)
             .map(|(g, shapes)| Group {
                 paints: g.paints.iter().zip(shapes).map(|(p, shapes)| Paint { shapes: shapes.iter().collect(), color: p.color, even_odd: p.even_odd, brush: p.brush.as_ref().map(|b| b.moved(self.map)), folds: p.folds.clone() }).collect(),
-                blur: g.blur * k,
+                blur: g.blur.min(MAX_BLUR) * k,
                 over: g.over,
                 looks: g.looks.as_ref().map(|l| Looks { place: Place { there: compose(self.map, l.place.there), ..l.place }, ..l.clone() }),
                 smear: g.smear.iter().map(|m| self.within(*m)).collect(),
@@ -75,5 +86,29 @@ impl Smaller {
             .collect();
         let scopes: Vec<Scope> = scopes.iter().map(|s| Scope { smear: s.smear.iter().map(|m| self.within(*m)).collect(), ..s.clone() }).collect();
         then(&plates, &groups, &scopes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_smaller_picture_has_the_films_own_shape() {
+        let hd = (1920, 1080);
+        assert_eq!([Smaller::size(hd, (1600, 900), 0.5), Smaller::size(hd, (1280, 720), 0.25), Smaller::size((3840, 2160), (1600, 900), 1.0)], [(800, 450), (320, 180), (1600, 900)]);
+        // Whatever the viewer's size, nothing is shifted by as much as a quarter of one of its pixels.
+        for (full, most) in [(hd, 0.25), ((3840, 2160), 0.25), ((1080, 1920), 0.25), ((1080, 1350), 0.25), ((1234, 777), 0.25)] {
+            for wide in 300..1300u32 {
+                let view = (wide, (f64::from(wide) * f64::from(full.1) / f64::from(full.0)).round() as u32);
+                for part in [1.0, 0.5, 0.25] {
+                    let to = Smaller::size(full, view, part);
+                    assert!(to.0 <= view.0 && to.1 <= view.1 && (f64::from(to.0) / f64::from(view.0) - part).abs() < 0.065 * part + 0.002, "{full:?} in {view:?} at {part}: {to:?}");
+                    let map = Smaller::new(full, to).map;
+                    let shift = (map[4].abs() / f64::from(to.0) * f64::from(view.0)).max(map[5].abs() / f64::from(to.1) * f64::from(view.1));
+                    assert!(shift < most, "{full:?} in {view:?} at {part}: {to:?} is shifted by {shift:.2}");
+                }
+            }
+        }
     }
 }

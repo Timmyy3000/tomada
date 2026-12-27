@@ -1432,15 +1432,26 @@ impl Renderer {
                 // The framed picture is held at most as large as a texture may be;
                 // past that it is held smaller, and blurred less by as much.
                 let (fw, fh): (u32, u32) = [plate.width, plate.height].map(|side| ((side * plate.held).round() as u32).clamp(1, MAX_FRAMED)).into();
-                let sigma = plate.blur * (fw as f64 / plate.width.max(1.0)).min(fh as f64 / plate.height.max(1.0)).min(1.0);
+                let blur = if self.smaller.is_some() { plate.blur.min(MAX_BLUR) } else { plate.blur };
+                let sigma = blur * (fw as f64 / plate.width.max(1.0)).min(fh as f64 / plate.height.max(1.0)).min(1.0);
                 let radius = blur_radius(sigma);
                 let mut part = Lies::of(plate);
+                let make = effects::Make { tex: &scratch, done: &done, buffer: &buffer, bind: &bind, files: &files };
+                // On a smaller canvas a picture that was read whole has many pixels for one: all of them count. Not where
+                // the edge of a cutout is worked out of them, nor before a blur, which takes them all by itself.
+                let mut source = (src.create_view(&Default::default()), (img.width, img.height));
+                if self.smaller.is_some() && plate.mask.is_none_or(|m| m.edge.clean <= 0.0) && (radius == 0 || !plate.steps.is_empty()) {
+                    let largest = plate.moves.iter().map(|m| m.scale).fold(plate.scale, f64::max);
+                    let shown = if plate.steps.is_empty() { largest } else { plate.held };
+                    let times = effects::thinned(source.1, (plate.width * shown / f64::from(img.width)).max(plate.height * shown / f64::from(img.height)));
+                    source = self.halved(source.0, source.1, times, &make, &mut runs);
+                }
                 let (src, (sw, sh)) = if !plate.steps.is_empty() {
-                    let (made, held, lies) = self.steps(plate, &src.create_view(&Default::default()), (fw, fh), (w, h), &effects::Make { tex: &scratch, done: &done, buffer: &buffer, bind: &bind, files: &files }, &mut runs);
+                    let (made, held, lies) = self.steps(plate, &source.0, source.1, (fw, fh), (w, h), &make, &mut runs);
                     part = lies;
                     (made, (held.0 as f64, held.1 as f64))
                 } else if radius == 0 {
-                    (src.create_view(&Default::default()), (img.width as f64, img.height as f64))
+                    (source.0, (f64::from(source.1.0), f64::from(source.1.1)))
                 } else {
                     let target = |label: &str, format| tex(label, fw, fh, format, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING).create_view(&Default::default());
                     let (framed, across, blurred) = (target("framed", F::Rgba8Unorm), target("framed blurred across", F::Rgba16Float), target("framed blurred", F::Rgba16Float));
@@ -1458,7 +1469,7 @@ impl Renderer {
                     let blur_down = bind("plate blur down", &self.tex_layout, &uniform("plate blur down", [0.0, 1.0]), Some(&across));
                     let view = blurred.clone();
                     prepared.push(Prepared { framed, framing, clear: plate.clear, across, blur_across, blurred, blur_down });
-                    let (view, (sw, sh)) = self.halve(plate, view, (fw, fh), &effects::Make { tex: &scratch, done: &done, buffer: &buffer, bind: &bind, files: &files }, &mut runs);
+                    let (view, (sw, sh)) = self.halve(plate, view, (fw, fh), &make, &mut runs);
                     (view, (sw as f64, sh as f64))
                 };
                 // A canvas pixel goes back into the picture by the opposite turn and scale.
@@ -1488,7 +1499,7 @@ impl Renderer {
                     let source = self.masks.upload(mask, &lent);
                     let grid = [mask.fit.width as f64 / plate.width, mask.fit.height as f64 / plate.height, mask.fit.margin as f64, mask.invert as u8 as f64].map(|v| v as f32);
                     let edge = mask.edge;
-                    let soft = edge.background.map(|s| s * (fw as f64 / plate.width.max(1.0)).min(1.0));
+                    let soft = edge.background.map(|s| if self.smaller.is_some() { s.min(MAX_BLUR) } else { s }).map(|s| s * (fw as f64 / plate.width.max(1.0)).min(1.0));
                     // From nothing to a pixel and a half the soft background comes in, so a focus pull starts at the picture itself.
                     let behind = [soft.map_or(0.0, |s| (s / 1.5).min(1.0)), edge.background_only as u8 as f64, 0.0, 0.0].map(|v| v as f32);
                     let mut own = src.clone();

@@ -210,13 +210,10 @@
   .total, .uses { display: none; }
 }
 @container viewer (max-width: 480px) {
+  .end { gap: 0; }
   .quality { width: var(--size-target-compact); padding: 0; }
   .quality > * { display: none; }
   .quality > .gauge { display: block; }
-}
-/* The narrowest (LIMITS.viewer.minWidth): a picture so small is drawn quickly at any quality. */
-@container viewer (max-width: 420px) {
-  .quality { display: none; }
 }
 .rail, .played { position: absolute; top: 6.5px; left: 0; height: 3px; border-radius: 2px; }
 .rail { right: 0; background: var(--color-well-raised); }

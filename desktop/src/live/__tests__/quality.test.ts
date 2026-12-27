@@ -28,9 +28,9 @@ describe("Auto", () => {
     expect(pace.quality).toBe("full");
   });
 
-  it("goes down at once where it is far behind, and after two seconds where it is a little", () => {
+  it("goes down after two seconds in which it was behind, step by step", () => {
     const far = fresh();
-    play(far, 0, 3, () => 0.2);
+    expect(play(far, 0, 3, () => 0.2)).toEqual([3]);
     expect(far.quality).toBe("half");
     play(far, 3000, 3, () => 0.2);
     expect(far.quality).toBe("quarter");
@@ -40,11 +40,14 @@ describe("Auto", () => {
     expect(play(little, 0, 5, (q) => (q === "full" ? 0.8 : 1))).toEqual([3]);
   });
 
-  it("does not mind one bad second, nor the first pictures after a start", () => {
+  it("does not mind one bad second, a hitch at a cut, nor the first pictures after a start", () => {
     const pace = fresh();
     play(pace, 0, 3, () => 1);
     play(pace, 3000, 1, () => 0.8);
-    expect(play(pace, 4000, 5, () => 1)).toEqual([]);
+    expect(play(pace, 4000, 3, () => 1)).toEqual([]);
+    // Nothing at all for 0.7 s.
+    expect(play(pace, 7000, 0.7, () => 0)).toEqual([]);
+    expect(play(pace, 7700, 1.3, () => 1)).toEqual([]);
     pace.begins(9000);
     expect(play(pace, 9000, 0.7, () => 0)).toEqual([]);
     expect(play(pace, 9700, 5, () => 1)).toEqual([]);

@@ -44,6 +44,7 @@ function PreviewQuality() {
   const quality = usePreviewQuality();
   const used = useUsedQuality();
   const [open, setOpen] = useState(false);
+  const button = useRef<HTMLSpanElement>(null);
   if (!live || !on) return null;
   const uses = quality === "auto" && used !== "full" ? ` (${QUALITY_NAMES[used]})` : "";
   const now = QUALITY_NAMES[quality] + uses;
@@ -55,7 +56,7 @@ function PreviewQuality() {
       label="Preview quality"
       trigger={
         <Button variant="quiet" className={styles.quality} data-popover-trigger aria-haspopup="menu" aria-expanded={open} aria-label={`Preview quality: ${now}`} title="Preview quality: lower plays and scrubs faster. A paused picture is always sharp." onClick={() => setOpen(!open)}>
-          <span>
+          <span ref={button}>
             {QUALITY_NAMES[quality]}
             {uses && <span className={styles.uses}>{uses}</span>}
           </span>
@@ -73,6 +74,8 @@ function PreviewQuality() {
             onClick={() => {
               setPreviewQuality(q);
               setOpen(false);
+              // The item that had the focus is gone.
+              button.current?.closest("button")?.focus();
             }}
           >
             {q === quality ? now : QUALITY_NAMES[q]}

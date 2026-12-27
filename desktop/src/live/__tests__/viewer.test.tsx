@@ -225,6 +225,7 @@ it("plays at the quality that is picked beside the controls, and keeps the choic
   expect(v.live()).toBe("covers");
   expect(v.store.getState().playing).toBe(true);
   expect(screen.queryByRole("menu")).toBeNull();
+  expect(screen.getByRole("button", { name: "Preview quality: Half" })).toHaveFocus();
   expect(localStorage.getItem("tomada.previewQuality")).toBe("half");
   expect(screen.getByRole("button", { name: "Preview quality: Half" })).toBeInTheDocument();
   // There is nothing to pick where the live preview draws nothing.

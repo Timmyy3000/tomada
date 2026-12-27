@@ -68,7 +68,6 @@ const BEGINS_MS = 800;
 /** Of the pictures due so many come in time where it keeps up, and where nobody could say that it does. */
 const KEEPS_UP = 0.95;
 const BEHIND = 0.85;
-const FAR_BEHIND = 0.5;
 /** How long it has to keep up before a larger picture is tried, at first and at most (ms). Each try that fails doubles it. */
 const TRY_MS = 10_000;
 const MOST_TRY_MS = 320_000;
@@ -111,7 +110,8 @@ export class Pace {
     [this.from, this.due, this.shown] = [now, 0, 0];
     this.late = kept < BEHIND ? this.late + 1 : 0;
     this.good = kept >= KEEPS_UP ? this.good + took : 0;
-    if (kept < FAR_BEHIND || this.late > 1) return this.go(1, now);
+    // Two in a row: one alone may be a single hitch, as at a cut.
+    if (this.late > 1) return this.go(1, now);
     if (this.good < this.patience) return false;
     // It has kept up for as long as before a try: the last one held, and the next need not wait longer.
     if (this.trying) [this.trying, this.patience] = [false, TRY_MS];

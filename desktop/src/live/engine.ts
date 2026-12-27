@@ -65,7 +65,7 @@ export function sizes(film: LivePlace["film"], view: LivePlace["view"]) {
 }
 
 type Said = { id: number; opened?: { stream?: string }; ended?: object; closed?: object; failed?: { code: string; message: string } };
-type Request = { id: number; key: string; play: boolean; frame: number; since: number; answered: boolean; late?: boolean; /** The engine can't go on from here: "soon" while frames it drew before still wait. */ failed?: "soon" | "now"; /** Its code for that. */ why?: string };
+type Request = { id: number; key: string; /** The same without the quality. */ sharp: string; play: boolean; frame: number; since: number; answered: boolean; late?: boolean; /** The engine can't go on from here: "soon" while frames it drew before still wait. */ failed?: "soon" | "now"; /** Its code for that. */ why?: string };
 
 export class LiveEngine {
   /** The frame on screen, of the open project. Null before the first. */
@@ -309,14 +309,17 @@ export class LiveEngine {
     // Without a canvas to draw on nothing is asked for: its return asks.
     if (!this.opened.ready || !this.source || !this.view?.works) return;
     const quality = PART[this.draws];
-    const key = `${w.revision} ${asked.width}x${asked.height} ${quality}`;
+    const sharp = `${w.revision} ${asked.width}x${asked.height}`;
+    const key = `${sharp} ${quality}`;
     const last = this.asked;
+    // The sharp picture of this place is on screen: another quality is for the next one that is only seen for a moment.
+    if (last && !w.playing && !last.play && last.frame === w.frame && last.sharp === sharp && this.shown?.request === last.id && this.shown.part === 1) return;
     if (last && last.key === key && last.play === w.playing) {
       if (w.playing ? w.frame >= last.frame && w.frame <= last.frame + w.fps : w.frame === last.frame) return;
       if (!w.playing && !last.answered && this.now() - last.since < PATIENCE_MS) return;
     }
     const id = ++ids;
-    this.asked = { id, key, play: w.playing, frame: w.frame, since: this.now(), answered: false };
+    this.asked = { id, key, sharp, play: w.playing, frame: w.frame, since: this.now(), answered: false };
     this.source.ask(id, w.frame);
     this.wake();
     this.send({ do: w.playing ? "play" : "show", id, frame: w.frame, revision: w.revision, ...asked, ...(quality < 1 && { quality }) });

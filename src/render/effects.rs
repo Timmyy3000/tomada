@@ -768,6 +768,7 @@ impl Renderer {
         &self,
         plate: &Plate,
         picture: &wgpu::TextureView,
+        source: (u32, u32),
         (width, height): (u32, u32),
         canvas: (u32, u32),
         make: &Make,
@@ -787,8 +788,8 @@ impl Renderer {
             h / 2.0,
             w / 2.0,
             h / 2.0,
-            plate.image.width as f32,
-            plate.image.height as f32,
+            source.0 as f32,
+            source.1 as f32,
             w,
             h,
             1.0,
@@ -903,10 +904,15 @@ impl Renderer {
     /// as often as [`halvings`] says: each pixel the mean of four. Gives the
     /// last one's target and its size.
     pub(super) fn halve(&self, plate: &Plate, view: wgpu::TextureView, held: (u32, u32), make: &Make, runs: &mut Vec<Run>) -> (wgpu::TextureView, (u32, u32)) {
+        let framed = [plate.width, plate.height].map(|side| (side * plate.held).round().clamp(1.0, MAX_FRAMED as f64));
+        self.halved(view, held, halvings(plate, framed.into()), make, runs)
+    }
+
+    /// The passes that halve so many `times` a picture of a size.
+    pub(super) fn halved(&self, view: wgpu::TextureView, size: (u32, u32), times: u32, make: &Make, runs: &mut Vec<Run>) -> (wgpu::TextureView, (u32, u32)) {
         use wgpu::TextureUsages as U;
-        let framed = (plate.width.round().clamp(1.0, MAX_FRAMED as f64), plate.height.round().clamp(1.0, MAX_FRAMED as f64));
-        let (mut view, (mut w, mut h)) = (view, held);
-        for _ in 0..halvings(plate, framed) {
+        let (mut view, (mut w, mut h)) = (view, size);
+        for _ in 0..times {
             let (to_w, to_h) = (w.div_ceil(2), h.div_ceil(2));
             let to = (make.tex)("halved", to_w, to_h, wgpu::TextureFormat::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING).create_view(&Default::default());
             let (x, y) = (to_w as f32 / 2.0, to_h as f32 / 2.0);
@@ -926,6 +932,12 @@ impl Renderer {
         (view, (w, h))
     }
 
+    /// The width of a blur that is drawn `scale` times as wide. The most there is of it is counted in the film's
+    /// pixels: on a smaller canvas it is cut off at the same place in the picture.
+    fn sigma(&self, asked: f64, scale: f64) -> f64 {
+        self.smaller.map_or(asked * scale, |s| (asked * scale / s.part).min(super::MAX_BLUR) * s.part)
+    }
+
     /// The passes that draw `steps` one after another over what `turn` holds,
     /// each only in its area. Blurs are drawn `scale` times as wide.
     #[allow(clippy::too_many_arguments)]
@@ -933,7 +945,7 @@ impl Renderer {
         for (step, area) in steps.iter().zip(areas) {
             match step {
                 Step::Blur(sigma) => {
-                    let sigma = sigma * scale;
+                    let sigma = self.sigma(*sigma, scale);
                     // Across, every row the pass down will read.
                     let (r, height) = (blur_radius(sigma), turn.size.1);
                     let top = area[1].saturating_sub(r);
@@ -943,7 +955,7 @@ impl Renderer {
                 Step::Look(look) => {
                     let soft = look
                         .soft()
-                        .map(|radius| self.softened(radius / 3.0 * scale, look.reach_in(place), place.open, *area, turn, make, runs));
+                        .map(|radius| self.softened(self.sigma(radius / 3.0, scale), look.reach_in(place), place.open, *area, turn, make, runs));
                     let from = turn.last().create_view(&Default::default());
                     let second = soft.as_ref().map(|t| t.create_view(&Default::default()));
                     let to = turn.next(make);
@@ -1316,6 +1328,12 @@ fn premultiplied(picture: &Rgba) -> std::borrow::Cow<'_, [u8]> {
         .flat_map(|px| [times(px[0], px[3]), times(px[1], px[3]), times(px[2], px[3]), px[3]])
         .collect::<Vec<u8>>()
         .into()
+}
+
+/// How often a picture has to be halved so that none of its pixels is passed over where one of them
+/// takes only `shown` of a pixel.
+pub(super) fn thinned((width, height): (u32, u32), shown: f64) -> u32 {
+    (0..).take_while(|n| shown * f64::from(2u32 << n) <= 1.0 && width.min(height) >= 2 << n).count() as u32
 }
 
 /// How often a plate held at `framed` pixels is halved before it is laid down.
