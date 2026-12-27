@@ -39,9 +39,11 @@ use crate::text::Shape;
 
 mod deep;
 mod effects;
+mod smaller;
 mod window;
 use window::Area;
 pub use effects::{apart, files, Ended, Frame, Looks, Raw, Side};
+pub use smaller::Smaller;
 
 const SEG_FLOATS: usize = 10;
 const TILE_FLOATS: usize = 12;
@@ -158,6 +160,9 @@ pub struct Plate<'a> {
     pub rotation: f64,
     pub opacity: f64,
     pub blur: f64,
+    /// How much smaller than its framed size it is held while effects are drawn on it: 1, or less
+    /// on a canvas that is smaller than the film's. They count in the film's pixels all the same.
+    pub held: f64,
     /// Which part of the picture shows, on its framed size.
     pub mask: Option<&'a crate::mask::Image>,
     pub steps: &'a [Step],
@@ -708,6 +713,8 @@ pub struct Renderer {
     /// Each of its pixels is the mean of all it covers, so that thin lines stay whole: for a draft.
     pub(crate) shrinking: bool,
     shrink: Option<wgpu::RenderPipeline>,
+    /// The canvas is a smaller one than the film's.
+    pub(crate) smaller: Option<Smaller>,
     faults: Faults,
     injected: Option<GpuFault>,
     /// The next wait is to be as one that took too long: a test's fault.
@@ -1039,7 +1046,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { yuv_pipe: Default::default(), card, deep: None, solid: None, asked: Asked::default(), pools: Vec::new(), view: None, shrinking: false, shrink: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, late: Cell::new(false), flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), clock: Default::default(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), blend_pipes: Default::default(), compiled: Default::default(), masks })
+        Ok(Renderer { yuv_pipe: Default::default(), card, deep: None, solid: None, asked: Asked::default(), pools: Vec::new(), view: None, shrinking: false, shrink: None, smaller: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, late: Cell::new(false), flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), clock: Default::default(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), blend_pipes: Default::default(), compiled: Default::default(), masks })
     }
 
     /// For tiles painted with gradients, onto the picture or a `float` layer.
@@ -1111,6 +1118,11 @@ impl Renderer {
             multiview: None,
             cache: None,
         })
+    }
+
+    /// Where the whole canvas lies, for an effect that is drawn on all of it.
+    fn canvas(&self, width: u32, height: u32) -> crate::effects::look::Place {
+        self.smaller.map_or_else(|| crate::effects::look::Place::whole(width, height), |s| s.place())
     }
 
     /// Give a frame to the card and return while it is drawn; [`Renderer::land`]
@@ -1520,16 +1532,27 @@ impl Renderer {
                 let src = upload("plate", img);
                 // The framed picture is held at most as large as a texture may be;
                 // past that it is held smaller, and blurred less by as much.
-                let (fw, fh) = ((plate.width.round() as u32).clamp(1, MAX_FRAMED), (plate.height.round() as u32).clamp(1, MAX_FRAMED));
-                let sigma = plate.blur * (fw as f64 / plate.width.max(1.0)).min(fh as f64 / plate.height.max(1.0)).min(1.0);
+                let (fw, fh): (u32, u32) = [plate.width, plate.height].map(|side| ((side * plate.held).round() as u32).clamp(1, MAX_FRAMED)).into();
+                let blur = if self.smaller.is_some() { plate.blur.min(MAX_BLUR) } else { plate.blur };
+                let sigma = blur * (fw as f64 / plate.width.max(1.0)).min(fh as f64 / plate.height.max(1.0)).min(1.0);
                 let radius = blur_radius(sigma);
                 let mut part = Lies::of(plate);
+                let make = effects::Make { tex: &scratch, done: &done, buffer: &buffer, bind: &bind, files: &files };
+                // On a smaller canvas a picture that was read whole has many pixels for one: all of them count. Not where
+                // the edge of a cutout is worked out of them, nor before a blur, which takes them all by itself.
+                let mut source = (src.create_view(&Default::default()), (img.width(), img.height()));
+                if self.smaller.is_some() && plate.mask.is_none_or(|m| m.edge.clean <= 0.0) && (radius == 0 || !plate.steps.is_empty()) {
+                    let largest = plate.moves.iter().map(|m| m.scale).fold(plate.scale, f64::max);
+                    let shown = if plate.steps.is_empty() { largest } else { plate.held };
+                    let times = effects::thinned(source.1, (plate.width * shown / f64::from(source.1.0)).max(plate.height * shown / f64::from(source.1.1)));
+                    source = self.halved(source.0, source.1, times, &make, &mut runs);
+                }
                 let (src, (sw, sh)) = if !plate.steps.is_empty() {
-                    let (made, held, lies) = self.steps(plate, &src.create_view(&Default::default()), (fw, fh), (w, h), &effects::Make { tex: &scratch, done: &done, buffer: &buffer, bind: &bind, files: &files }, &mut runs);
+                    let (made, held, lies) = self.steps(plate, &source.0, source.1, (fw, fh), (w, h), &make, &mut runs);
                     part = lies;
                     (made, (held.0 as f64, held.1 as f64))
                 } else if radius == 0 {
-                    (src.create_view(&Default::default()), (img.width() as f64, img.height() as f64))
+                    (source.0, (f64::from(source.1.0), f64::from(source.1.1)))
                 } else {
                     let target = |label: &str, format| tex(label, fw, fh, format, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING).create_view(&Default::default());
                     let (framed, across, blurred) = (target("framed", F::Rgba8Unorm), target("framed blurred across", F::Rgba16Float), target("framed blurred", F::Rgba16Float));
@@ -1547,7 +1570,7 @@ impl Renderer {
                     let blur_down = bind("plate blur down", &self.tex_layout, &uniform("plate blur down", [0.0, 1.0]), Some(&across));
                     let view = blurred.clone();
                     prepared.push(Prepared { framed, framing, clear: plate.clear, across, blur_across, blurred, blur_down });
-                    let (view, (sw, sh)) = self.halve(plate, view, (fw, fh), &effects::Make { tex: &scratch, done: &done, buffer: &buffer, bind: &bind, files: &files }, &mut runs);
+                    let (view, (sw, sh)) = self.halve(plate, view, (fw, fh), &make, &mut runs);
                     (view, (sw as f64, sh as f64))
                 };
                 // A canvas pixel goes back into the picture by the opposite turn and scale.
@@ -1577,7 +1600,7 @@ impl Renderer {
                     let source = self.masks.upload(mask, &lent);
                     let grid = [mask.fit.width as f64 / plate.width, mask.fit.height as f64 / plate.height, mask.fit.margin as f64, mask.invert as u8 as f64].map(|v| v as f32);
                     let edge = mask.edge;
-                    let soft = edge.background.map(|s| s * (fw as f64 / plate.width.max(1.0)).min(1.0));
+                    let soft = edge.background.map(|s| if self.smaller.is_some() { s.min(MAX_BLUR) } else { s }).map(|s| s * (fw as f64 / plate.width.max(1.0)).min(1.0));
                     // From nothing to a pixel and a half the soft background comes in, so a focus pull starts at the picture itself.
                     let behind = [soft.map_or(0.0, |s| (s / 1.5).min(1.0)), edge.background_only as u8 as f64, 0.0, 0.0].map(|v| v as f32);
                     let mut own = src.clone();
@@ -1631,7 +1654,7 @@ impl Renderer {
                 let (from, to) = ((view(&before), from), (view(&after), to));
                 let mut run = Vec::new();
                 let make = effects::Make { tex: &scratch, done: &done, buffer: &buffer, bind: &bind, files: &files };
-                self.look(look, &crate::effects::look::Place::whole(cw, ch).from(area.x0, area.y0), [0, 0, w, h], (&from.0, Some(&to.0)), &made, &make, &mut run);
+                self.look(look, &self.canvas(cw, ch).from(area.x0, area.y0), [0, 0, w, h], (&from.0, Some(&to.0)), &made, &make, &mut run);
                 done(before);
                 done(after);
                 let whole = buffer("paste", bytemuck::cast_slice(&[0.0f32, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
@@ -1920,7 +1943,7 @@ impl Renderer {
             let make = effects::Make { tex: &scratch, done: &done, buffer: &buffer, bind: &bind, files: &files };
             let mut turn = effects::Turn::new((w, h), first.clone());
             let mut steps = Vec::new();
-            self.chain(&scope.steps, &vec![[0, 0, w, h]; scope.steps.len()], &crate::effects::look::Place::whole(canvas.x1 as u32, canvas.y1 as u32).from(area.x0, area.y0), 1.0, &mut turn, &make, &mut steps);
+            self.chain(&scope.steps, &vec![[0, 0, w, h]; scope.steps.len()], &self.canvas(canvas.x1 as u32, canvas.y1 as u32).from(area.x0, area.y0), self.smaller.map_or(1.0, |s| s.part), &mut turn, &make, &mut steps);
             let held = turn.last();
             let smears = !scope.smear.is_empty();
             let uniform = match smears {
@@ -2427,7 +2450,7 @@ mod tests {
     }
 
     fn plate(image: &Rgba, blur: f64) -> Plate<'_> {
-        Plate { image: image.into(), width: image.width as f64, height: image.height as f64, x: 5.0, y: -3.0, scale: 0.6, rotation: 20.0, opacity: 0.7, blur, mask: None, steps: &[], join: None, clear: false, mixed: false, halved: false, moves: &[] }
+        Plate { image: image.into(), width: image.width as f64, height: image.height as f64, x: 5.0, y: -3.0, scale: 0.6, rotation: 20.0, held: 1.0, opacity: 0.7, blur, mask: None, steps: &[], join: None, clear: false, mixed: false, halved: false, moves: &[] }
     }
 
     fn square(at: f64, side: f64) -> Shape {
@@ -2642,7 +2665,7 @@ mod tests {
         let mut renderer = Renderer::new().unwrap();
         for i in 0..60u32 {
             let f = |k: u32| ((i * k) % 97) as f64;
-            let plate = Plate { image: (&white).into(), width: 3.0 + f(13), height: 2.0 + f(29), x: f(31) - 48.3, y: f(17) - 40.7, scale: 0.2 + f(7) / 60.0, rotation: f(41) * 3.7, opacity: 1.0, blur: 0.0, mask: None, steps: &[], join: None, clear: false, mixed: false, halved: false, moves: &[] };
+            let plate = Plate { image: (&white).into(), width: 3.0 + f(13), height: 2.0 + f(29), x: f(31) - 48.3, y: f(17) - 40.7, scale: 0.2 + f(7) / 60.0, rotation: f(41) * 3.7, held: 1.0, opacity: 1.0, blur: 0.0, mask: None, steps: &[], join: None, clear: false, mixed: false, halved: false, moves: &[] };
             let [x, y, w, h] = plate.reach(Lies::of(&plate), 96, 64).unwrap_or([0; 4]);
             let rgb = renderer.render(96, 64, None, std::slice::from_ref(&plate), &[]).unwrap();
             let ink = |px: u32, py: u32| rgb[((py * 96 + px) * 3) as usize] > 0;

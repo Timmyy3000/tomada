@@ -56,6 +56,11 @@ impl Frames {
         Some(picture.clone())
     }
 
+    /// Whether it is kept. Nothing is used by asking.
+    pub fn has(&self, media: &str, frame: i64) -> bool {
+        self.kept.contains_key(&(media.to_string(), frame))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.kept.is_empty()
     }

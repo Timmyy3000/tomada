@@ -215,6 +215,51 @@ fn a_live_frame_is_the_engines_own_still() {
     assert_eq!(names, ["film.toma", "one.mp4", "two.mp4"]);
 }
 
+/// At half its size while it plays and at the first look; the sharp picture of a place is whole at any quality.
+#[test]
+fn a_quality_is_for_pictures_that_are_seen_for_a_moment() {
+    let root = Root::new("quality");
+    let (_, words) = build(&root);
+    let still = |frame: i64| Workspace::without_cache(&root.0).unwrap().render_frame_pixels_clean(P, Some(words), frame).unwrap().1;
+    let mut live = Live::start(&root);
+    live.open(1);
+    live.say(json!({ "do": "play", "id": 2, "frame": 10, "revision": words, "width": W, "height": H, "quality": 0.5 }));
+    for frame in 10..60 {
+        let got = live.frame();
+        assert_eq!((got.request, got.frame, got.size), (2, frame, (80, 45)));
+    }
+    assert_eq!(live.hear(), json!({ "id": 2, "ended": {} }));
+    // Changed as it plays: it goes on, no frame twice and none before the clock, to the end.
+    live.say(json!({ "do": "play", "id": 13, "frame": 0, "revision": words, "width": W, "height": H }));
+    let last = (0..5).map(|_| live.frame().frame).last().unwrap();
+    live.say(json!({ "do": "play", "id": 14, "frame": last, "revision": words, "width": W, "height": H, "quality": 0.5 }));
+    let mut got = live.any_frame().0;
+    while got.request == 13 {
+        got = live.any_frame().0;
+    }
+    assert!(got.request == 14 && got.size == (80, 45) && (last..=last + 60).contains(&got.frame), "{} after {last}", got.frame);
+    while got.frame < 59 {
+        let next = live.any_frame().0;
+        assert_eq!((next.request, next.frame, next.size), (14, got.frame + 1, (80, 45)));
+        got = next;
+    }
+    assert_eq!(live.hear(), json!({ "id": 14, "ended": {} }));
+    for (id, frame) in [(23, 20), (24, 59), (25, 20)] {
+        live.say(json!({ "do": "show", "id": id, "frame": frame, "revision": words, "width": W, "height": H, "quality": 0.5 }));
+        let (mut got, soft) = live.any_frame();
+        if soft {
+            assert_eq!((got.request, got.frame, got.size.0), (id, frame, W as i32 / 2));
+            got = live.any_frame().0;
+        }
+        assert_eq!((got.request, got.frame, got.size), (id, frame, (W as i32, H as i32)));
+        assert!(rgb(&got.pixels) == still(i64::from(frame)), "frame {frame} is sharp at rest");
+    }
+    for (id, quality) in [(26, 0.0), (27, 1.5)] {
+        live.say(json!({ "do": "show", "id": id, "frame": 20, "revision": words, "width": W, "height": H, "quality": quality }));
+        assert_eq!(live.hear()["failed"]["code"], json!("invalid_request"));
+    }
+}
+
 #[test]
 fn only_the_newest_request_counts() {
     let root = Root::new("newest");

@@ -21,7 +21,7 @@ Frames come through memory shared with the page on Windows, and through a local 
 | 8 | i32 | `frame`: its number in the film |
 | 12 | i32 | `revision` of the project it was drawn from |
 | 16, 20 | i32 | `width`, `height` in pixels |
-| 24 | i32 | `part`: 1 is the sharp frame. More is a first look at the same frame, softer or smaller, and the sharp one follows. Of the same frame show the lowest |
+| 24 | i32 | `part`: 1 is the frame as it was asked for. More is a first look at the same frame, softer or smaller, and the sharp one follows. Of the same frame show the lowest |
 | 32 | f64 | When it was ready, in milliseconds since 1970 |
 | 40 | f64 | When the engine heard of the request, likewise |
 
@@ -71,6 +71,22 @@ The app and the engine speak in JSON, one object to a line, over the engine's st
 | `at` | `{"do":"at","frame":130}`, only for a local connection |
 | `close` | The project is left. The engine lets go of all that was its own, answers `closed`, and stays, with the card ready, for the next `open` |
 | `rest` | Nothing is watched. The engine lets go of its open clips and of the card's memory |
+
+### Quality
+
+```json
+{"do":"play","id":6,"frame":120,"revision":41,"width":960,"height":540,"quality":0.5}
+```
+
+`show` and `play` take a `quality` (contract 0.83.0), from 0.1 to 1: the part of `width` and `height` at which a frame is drawn that is seen for a moment. Those are all frames of a `play`, and the first look of a `show`; its sharp frame has the full size at any quality. Left out it is 1. The frame's head says how large it is.
+
+- **The whole frame is drawn that small,** not only made smaller at the end: clips, words, masks, effects and 3D scenes, these with 8 looks in place of 32, as in a [draft](reference.md#a-smaller-quicker-draft). An effect goes on counting in the film's own pixels, so a blur or a glow is as wide in the picture as ever. [src/render/smaller.rs](../src/render/smaller.rs) puts everything in its place.
+- **Footage is read no larger than it is shown.** FFmpeg halves each side up to three times on the way out, which spares most of what a frame of a large file costs. The first look of a `show` below quality 1 is read so too where there is no small copy. At quality 1 only files larger than 1080p are read so, and only a canvas larger than that is drawn smaller: any other film plays exactly as it is exported. A clip with a matte or with transparency, and one that goes backwards, is read whole.
+- **At rest** the decoder of the sharp picture stays open for a step to the next one, beside the one that playing will read. Where memory has no room for both, as with 4K, it makes place after two seconds without a step.
+- **Small copies** are played from wherever they are all there and lose nothing at that size, as at a quarter of a viewer 1600 wide.
+- **Another quality while it plays** is a new `play` at the frame the clock is at. The decoders of before go on until those of the new size have come to a place two seconds further on. Where memory has no room for both, as with a file of 4K, or where a clip played from small copies until then, small copies stand in while a decoder starts; a clip that has none waits for it, about half a second.
+
+The app's **Auto** goes by how many of the due frames come in time: [quality.ts](../desktop/src/live/quality.ts).
 
 When a shown frame has rested for a moment, the engine opens the clips that come in within the next two seconds, so `show` the place where the playhead rests, also right after `open`. It opens clips ahead up to 8 in all, the nearest first. While the film plays every clip in the picture has a decoder that stays open to the end of its file, as far as there is memory for them. A clip beyond that is read once and stands still until there is room for a decoder of its own: the others play on.
 

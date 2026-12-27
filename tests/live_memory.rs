@@ -85,7 +85,7 @@ fn a_decoder_takes_no_more_than_is_reckoned() {
         let file = root.footage(size, 3);
         let (_, index) = media::probe(&file, "hash", "a.mp4", "a.mp4", 0).unwrap();
         for threads in budget::THREADS {
-            let mut reader = FrameReader::open_live(&file, width, height, 10, 89, index.seek(10, 89), None, "hash", threads, None).unwrap();
+            let mut reader = FrameReader::open_live(&file, width, height, 10, 89, index.seek(10, 89), None, "hash", threads, None, None).unwrap();
             reader.frame(40).unwrap();
             // Until it has filled all it fills.
             std::thread::sleep(Duration::from_millis(1500));
@@ -117,7 +117,7 @@ fn a_decoder_with_transparency_takes_no_more_than_is_reckoned() {
     assert_eq!(info.video.unwrap().clear, Some(true));
     let mut wrong = Vec::new();
     for threads in budget::THREADS {
-        let mut reader = FrameReader::open_live(&file, width, height, 10, 59, index.seek(10, 59), None, "hash", threads, Some("prores")).unwrap();
+        let mut reader = FrameReader::open_live(&file, width, height, 10, 59, index.seek(10, 59), None, "hash", threads, Some("prores"), None).unwrap();
         reader.frame(40).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
         let pixels = u64::from(width) * u64::from(height);

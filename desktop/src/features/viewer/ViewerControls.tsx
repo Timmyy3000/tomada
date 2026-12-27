@@ -1,8 +1,12 @@
 import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { Film, Maximize, Minimize, Music, Pause, PictureInPicture2, Play, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react";
+import { ChevronDown, Film, Gauge, Maximize, Minimize, Music, Pause, PictureInPicture2, Play, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
+import { Menu, MenuItem } from "../../components/Menu";
+import { Popover } from "../../components/Popover";
 import { formatCompact, formatTimecode } from "../../domain/time";
 import type { Frames, MediaAsset } from "../../domain/types";
+import { QUALITIES, setPreviewQuality, usePreviewQuality, useUsedQuality, type Quality } from "../../live/quality";
+import { useLivePreviewOn } from "../../live/setting";
 import { useEditor, useEditorApi, type SourcePreview } from "../../state/store";
 import { formatSeconds } from "../timeline/editMath";
 import { sourceRange } from "./playback";
@@ -28,6 +32,57 @@ export function SourceHeader({ name, frame, fps }: { name: string; frame: Frames
         Back to the film
       </button>
     </div>
+  );
+}
+
+const QUALITY_NAMES: Record<Quality, string> = { auto: "Auto", full: "Full", half: "Half", quarter: "Quarter" };
+
+/** How sharp the film is while it plays. Only where the live preview draws it: anything else has one size. */
+function PreviewQuality() {
+  const live = useEditor((s) => !!s.client.liveEngine);
+  const on = useLivePreviewOn();
+  const quality = usePreviewQuality();
+  const used = useUsedQuality();
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLSpanElement>(null);
+  if (!live || !on) return null;
+  const uses = quality === "auto" && used !== "full" ? ` (${QUALITY_NAMES[used]})` : "";
+  const now = QUALITY_NAMES[quality] + uses;
+  return (
+    <Popover
+      open={open}
+      onClose={() => setOpen(false)}
+      align="end"
+      label="Preview quality"
+      trigger={
+        <Button variant="quiet" className={styles.quality} data-popover-trigger aria-haspopup="menu" aria-expanded={open} aria-label={`Preview quality: ${now}`} title="Preview quality: lower plays and scrubs faster. A paused picture is always sharp." onClick={() => setOpen(!open)}>
+          <span ref={button}>
+            {QUALITY_NAMES[quality]}
+            {uses && <span className={styles.uses}>{uses}</span>}
+          </span>
+          <ChevronDown size={14} aria-hidden />
+          <Gauge size={17} aria-hidden className={styles.gauge} />
+        </Button>
+      }
+    >
+      <Menu label="Preview quality">
+        {(["auto", ...QUALITIES] as const).map((q) => (
+          <MenuItem
+            key={q}
+            radio
+            checked={quality === q}
+            onClick={() => {
+              setPreviewQuality(q);
+              setOpen(false);
+              // The item that had the focus is gone.
+              button.current?.closest("button")?.focus();
+            }}
+          >
+            {q === quality ? now : QUALITY_NAMES[q]}
+          </MenuItem>
+        ))}
+      </Menu>
+    </Popover>
   );
 }
 
@@ -106,6 +161,7 @@ export function ControlBar({
           </IconButton>
         </div>
         <div className={styles.end}>
+          {!source && <PreviewQuality />}
           <IconButton label="Mute preview" aria-pressed={muted} onClick={onMute}>
             {muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
           </IconButton>

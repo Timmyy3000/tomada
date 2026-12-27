@@ -466,4 +466,51 @@ describe("the live preview's engine", () => {
     e.live.close();
     expect(e.transport.close).toHaveBeenCalled();
   });
+
+  it("goes down by itself where the film is too much while it plays, and is sharp again at rest", async () => {
+    const e = await open({ ...place, playing: true });
+    e.live.prefer("auto");
+    const first = e.last();
+    expect(first).toMatchObject({ do: "play" });
+    expect(first).not.toHaveProperty("quality");
+    let frame = 10;
+    // Every fifth frame comes in time.
+    const plays = (n: number, every: number) => {
+      for (const until = frame + n; frame < until; frame++) {
+        if (frame % every === 0) e.draw(frame);
+        e.wait(1000 / 30);
+        e.live.tick(frame);
+      }
+    };
+    plays(95, 5);
+    expect(e.live.draws).toBe("half");
+    expect(e.last()).toMatchObject({ do: "play", quality: 0.5, width: first.width, height: first.height });
+    // The last picture stays till the next is there.
+    expect(e.live.covers).toBe(true);
+    // It keeps up at that: nothing more is asked for.
+    const asked = e.lines.length;
+    plays(150, 1);
+    expect(e.lines.length).toBe(asked);
+    e.live.show({ ...place, frame });
+    expect(e.last()).toMatchObject({ do: "show", quality: 0.5, width: first.width });
+    // Another film begins at full again.
+    e.live.show({ ...place, project: "other.toma" });
+    expect(e.live.draws).toBe("full");
+  });
+
+  it("leaves a sharp picture alone when another quality is picked, and uses it from the next one on", async () => {
+    const e = await open();
+    e.draw(10);
+    e.live.tick(10);
+    const asked = e.lines.length;
+    e.live.prefer("quarter");
+    expect(e.lines.length).toBe(asked);
+    e.live.show({ ...place, frame: 40 });
+    expect(e.last()).toMatchObject({ do: "show", frame: 40, quality: 0.25 });
+    // Not sharp yet: the choice counts at once.
+    e.live.prefer("half");
+    e.wait(2000);
+    e.live.tick(40);
+    expect(e.last()).toMatchObject({ do: "show", frame: 40, quality: 0.5 });
+  });
 });

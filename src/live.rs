@@ -177,16 +177,21 @@ impl Ring {
 pub enum Ask {
     /// Open a project, for frames up to a size. Answered with `opened`, or `failed`, unless a newer one came first. With `root`, in that folder from now on.
     Open { id: i32, project: String, width: u32, height: u32, #[serde(default)] shared: Option<Shared>, #[serde(default)] root: Option<PathBuf> },
-    /// One frame, sharp as soon as it can be; a smaller one may come before.
-    Show { id: i32, frame: i32, revision: i64, width: u32, height: u32 },
-    /// Frames from here on, each once, until something else is asked.
-    Play { id: i32, frame: i32, revision: i64, width: u32, height: u32 },
+    /// One frame, sharp as soon as it can be; a smaller one may come before. That one is drawn at `quality`, a part
+    /// of the width and height from 0.1 to 1.
+    Show { id: i32, frame: i32, revision: i64, width: u32, height: u32, #[serde(default = "whole")] quality: f64 },
+    /// Frames from here on, each once, until something else is asked, all of them at `quality`.
+    Play { id: i32, frame: i32, revision: i64, width: u32, height: u32, #[serde(default = "whole")] quality: f64 },
     /// Where the page's clock is. Only for a stream: a ring holds it itself.
     At { frame: i32 },
     /// Nothing is watched: let go of the clips and of the card's memory.
     Rest { id: i32 },
     /// The project is left: let go of everything that is its own. The card stays ready for the next.
     Close { id: i32 },
+}
+
+fn whole() -> f64 {
+    1.0
 }
 
 /// Memory the app made and gave this process access to.
@@ -319,7 +324,7 @@ mod tests {
             ask(r#"{"do":"open","id":1,"project":"film.toma","width":1280,"height":720,"shared":{"handle":812,"bytes":29491776}}"#),
             Ask::Open { id: 1, project: "film.toma".into(), width: 1280, height: 720, shared: Some(Shared { handle: 812, bytes: 29_491_776 }), root: None }
         );
-        assert_eq!(ask(r#"{"do":"play","id":2,"frame":120,"revision":41,"width":960,"height":540}"#), Ask::Play { id: 2, frame: 120, revision: 41, width: 960, height: 540 });
+        assert_eq!(ask(r#"{"do":"play","id":2,"frame":120,"revision":41,"width":960,"height":540}"#), Ask::Play { id: 2, frame: 120, revision: 41, width: 960, height: 540, quality: 1.0 });
         assert_eq!(ask(r#"{"do":"at","frame":130}"#), Ask::At { frame: 130 });
         assert_eq!(ask(r#"{"do":"rest","id":3}"#), Ask::Rest { id: 3 });
         assert_eq!(ask(r#"{"do":"close","id":4}"#), Ask::Close { id: 4 });

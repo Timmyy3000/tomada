@@ -25,7 +25,7 @@ use crate::picture::Look;
 use crate::telling::{Reading, Telling};
 use crate::pictures::{Pictures, Wanted};
 use crate::watch::Watches;
-use crate::render::{GpuFault, Group, Image, Looks, Paint, Pixels, Plate, Renderer, Scope, Side};
+use crate::render::{GpuFault, Group, Image, Looks, Paint, Pixels, Plate, Renderer, Scope, Side, Smaller};
 use crate::shutter::Move;
 use crate::small::Small;
 use crate::solid::draw::Coarse;
@@ -51,6 +51,7 @@ mod tightening;
 pub use sheet::Moments;
 
 pub use live::Film;
+use live::ReadAs;
 
 /// Longest range one render or comparison accepts.
 const MAX_RANGE_FRAMES: i64 = 216_000;
@@ -243,6 +244,8 @@ struct Source {
     height: u32,
     /// The codec of a video that is drawn with its transparency.
     clear: Option<String>,
+    /// How often each side is halved as it is read, for a live preview that shows it no larger. Its size above stays the file's.
+    halved: u32,
 }
 
 enum Waiting {
@@ -256,6 +259,16 @@ impl Source {
         u64::from(self.width) * u64::from(self.height)
     }
 
+    /// How large its pictures are as they are read.
+    fn given(&self) -> (u32, u32) {
+        (self.width.div_ceil(1 << self.halved), self.height.div_ceil(1 << self.halved))
+    }
+
+    /// The same for a decoder, which is only told of another size than the file's.
+    fn to(&self) -> Option<(u32, u32)> {
+        (self.halved > 0).then(|| self.given())
+    }
+
     /// The pixels its decoder is reckoned by.
     fn weight(&self) -> u64 {
         budget::weight(self.pixels(), self.clear.is_some())
@@ -264,12 +277,22 @@ impl Source {
     /// What its frames are kept in memory under: apart from those of the same
     /// media as a whole rectangle.
     fn name(&self) -> String {
-        if self.clear.is_some() { format!("{} clear", self.media) } else { self.media.clone() }
+        match (self.clear.is_some(), self.halved) {
+            (true, _) => format!("{} clear", self.media),
+            (false, 0) => self.media.clone(),
+            (false, halved) => format!("{} halved {halved}", self.media),
+        }
+    }
+
+    /// What its small copies are kept under: there is one size of them.
+    fn copies(&self) -> String {
+        Source { halved: 0, ..self.clone() }.name()
     }
 
     /// One of its frames as decoded, for the card.
     fn picture(&self, frame: &[u8]) -> image::Rgba {
-        image::Rgba { width: self.width, height: self.height, data: Arc::new(image::drawn(frame, self.clear.is_some())) }
+        let (width, height) = self.given();
+        image::Rgba { width, height, data: Arc::new(image::drawn(frame, self.clear.is_some())) }
     }
 }
 
@@ -295,6 +318,9 @@ impl Waiting {
         }
     }
 }
+
+/// How often a source may be halved as it is read. Of 4K a small copy's size is left then.
+const MOST_HALVED: u32 = 3;
 
 /// How many frames before its first one a decoder opened ahead may stand.
 const READY: i64 = 4;
@@ -361,6 +387,24 @@ impl Warm {
     /// Whether a decoder that is behind is read on, however far that is.
     fn reads_on(&self) -> bool {
         self.playing && !self.arriving
+    }
+
+    /// Of the sizes a source is read at, the one a kept decoder gives `frame` at: its own if there is one,
+    /// otherwise the largest.
+    fn size_there(&self, of: &Source, frame: i64) -> Option<u32> {
+        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let near = |halved: &u32| {
+            let key = Source { halved: *halved, ..of.clone() };
+            kept.iter().any(|(k, _)| k.away(&key, frame).is_some_and(|n| n <= self.reach(&key)))
+        };
+        std::iter::once(of.halved).chain(0..=MOST_HALVED).find(near)
+    }
+
+    /// Let go of the decoders that give the pictures of `key` at another size.
+    fn drop_other_sizes(&mut self, key: &Source) {
+        let other = |k: &Waiting| matches!(k, Waiting::Frames(of, _) if of.halved != key.halved && Source { halved: key.halved, ..of.clone() } == *key);
+        let gone = self.kept.lock().unwrap_or_else(|e| e.into_inner()).extract_if(.., |(k, _)| other(k)).collect();
+        self.let_go(gone);
     }
 
     /// Whether one of the kept picture decoders has none yet.
@@ -1178,6 +1222,14 @@ pub struct Workspace {
     begun_with: Frames,
     /// How large the live preview is shown.
     live_view: Option<(u32, u32)>,
+    /// The size of the viewer itself.
+    live_asked: Option<(u32, u32)>,
+    /// While it plays or is scrubbed, a live preview is drawn at so much of the viewer's width and height.
+    live_part: f64,
+    /// By media, how often each side of it is halved as it is read then: see [`Source::halved`].
+    halved: HashMap<String, u32>,
+    /// The frame being drawn is such a one, and not the sharp one of a place that is rested at.
+    passing: bool,
     /// The clock has come to what the live preview draws next.
     hurried: bool,
     /// Pictures that stand still in a playing live preview: there is no room for a decoder of their clips.
@@ -1328,7 +1380,7 @@ fn through(state: &State, rate: Time, first: i64, end: i64) -> Vec<String> {
 
 /// How a video that a 3D scene shows is read: with its transparency, if it has any.
 fn film_source(info: &MediaInfo, video: &VideoInfo, file: PathBuf) -> Source {
-    Source { media: info.hash.clone(), file, width: video.width, height: video.height, clear: (video.clear == Some(true)).then(|| video.codec.clone()) }
+    Source { media: info.hash.clone(), file, width: video.width, height: video.height, clear: (video.clear == Some(true)).then(|| video.codec.clone()), halved: 0 }
 }
 
 /// A video on a part of a 3D scene, over a range of output frames.
@@ -2417,7 +2469,7 @@ impl Workspace {
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
         let root = Root::new(root.as_ref())?;
         OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3670,13 +3722,26 @@ impl Workspace {
         };
         // A viewer takes what is quick; a draft is a file to look at.
         let (view, shrinking) = (self.view, matches!(self.coarse, Some(Coarse::Draft(_) | Coarse::Sample(_))));
+        // All of it is drawn as large as a passing picture is, not only what comes back from the card. In the viewer's
+        // full size only where the canvas is larger than that ever is.
+        let large = u64::from(width) * u64::from(height) > live::FULL_HD;
+        let small = view.filter(|to| self.passing && (self.live_part < 1.0 || large) && *to != (width, height));
         let renderer = self.renderer()?;
         stall::stage("giving the frame to the graphics card");
         renderer.view = view;
         renderer.shrinking = shrinking;
+        renderer.smaller = small.map(|to| Smaller::new((width, height), to));
         if let Some(fault) = fault {
             renderer.fail_next(fault);
         }
+        match (renderer.smaller, small) {
+            (Some(smaller), Some((width, height))) => smaller.with(plates, groups, scopes, |plates, groups, scopes| self.given_to_card(width, height, background, plates, groups, scopes)),
+            _ => self.given_to_card(width, height, background, plates, groups, scopes),
+        }
+    }
+
+    fn given_to_card(&mut self, width: u32, height: u32, background: Option<Image>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Drawing> {
+        let renderer = self.renderer()?;
         let files = crate::render::files(crate::render::steps_of(plates, groups, scopes));
         if !files.is_empty() {
             // A frame still on the card is not these files' doing, nor is the time it takes.
@@ -3908,7 +3973,7 @@ impl Workspace {
         }
         let plates: Vec<Plate> = over
             .iter()
-            .map(|(image, p, steps, mask, join, moves)| Plate { image: image.image(), steps, moves, clear: p.clear, mixed: p.mixed, halved: p.still, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref().filter(|m| !m.edge.shows_all()), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
+            .map(|(image, p, steps, mask, join, moves)| Plate { image: image.image(), steps, moves, clear: p.clear, mixed: p.mixed, halved: p.still, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref().filter(|m| !m.edge.shows_all()), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur, held: 1.0 })
             .collect();
         self.launched(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref().map(Image::Rgba)), &plates, &groups, &scopes)
     }
@@ -4091,7 +4156,13 @@ impl Workspace {
                 let (width, height) = size_of(*clip)?;
                 let media = &tl.clips[*clip].media;
                 let clear = library[media].info.video.as_ref().and_then(|v| clear_of(&tl.clips[*clip], v));
-                files.insert(*clip, Source { media: media.clone(), file: self.locate_in(&library[media].info, &mut folders)?, width, height, clear });
+                files.insert(*clip, Source { media: media.clone(), file: self.locate_in(&library[media].info, &mut folders)?, width, height, clear, halved: 0 });
+            }
+        }
+        if self.passing {
+            for (clip, source) in stacks.iter().flatten().filter(|(clip, _)| !tl.clips[*clip].still) {
+                let of = self.at_size(&files[clip], *source, ReadAs::There);
+                files.insert(*clip, of);
             }
         }
         let clock = timing::add("prepare: check the media files", clock);
@@ -4106,7 +4177,7 @@ impl Workspace {
             if let Some(hash) = &m.matte {
                 let info = &library.get(hash).ok_or_else(|| Error::new(Code::NotFound, format!("the matte of clip {:?}, media {hash}, is not imported in this project", tl.clips[clip].id)))?.info;
                 let video = info.video.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no video index", info.hash)))?;
-                mattes.insert(clip, Source { media: hash.clone(), file: self.locate_in(info, &mut folders)?, width: video.width, height: video.height, clear: None });
+                mattes.insert(clip, Source { media: hash.clone(), file: self.locate_in(info, &mut folders)?, width: video.width, height: video.height, clear: None, halved: 0 });
             } else if let Some(laid) = mask::Laid::new(m, |hash| store::asset_bytes(conn, hash))? {
                 scene.masks.insert(clip, laid);
             }
@@ -4481,12 +4552,12 @@ impl Workspace {
                         let key = (c.id.clone(), is_matte);
                         if live_back && self.warm.playing && !c.backwards() && self.from_small.contains(&key) {
                             // Asked before it is looked for, as the last one comes just before the piece is done.
-                            let can = self.small.coming(&of.name(), frame);
+                            let can = self.small.coming(&of.copies(), frame);
                             let coming = can && !self.warm.arriving;
-                            let mut copy = self.small.get(&of.name(), frame);
+                            let mut copy = self.small.get(&of.copies(), frame);
                             if copy.is_none() && coming {
                                 let shot = within[&(of.name(), frame)];
-                                copy = self.small.nearest(&of.name(), frame, shot).or_else(|| self.begun_with.nearest(&of.name(), frame, shot).map(|made| image::Rgba::clone(&made)));
+                                copy = self.small.nearest(&of.copies(), frame, shot).or_else(|| self.begun_with.nearest(&of.copies(), frame, shot).map(|made| image::Rgba::clone(&made)));
                             }
                             // One that could not be made: from now on this clip is read from its file.
                             if copy.is_none() && !can {
@@ -4505,7 +4576,7 @@ impl Workspace {
                             }
                         }
                         if live_back && c.backwards() {
-                            if let Some(copy) = self.warm.playing.then(|| self.small.get_soon(&of.name(), frame, COPY_WAIT)).flatten() {
+                            if let Some(copy) = self.warm.playing.then(|| self.small.get_soon(&of.copies(), frame, COPY_WAIT)).flatten() {
                                 copied.insert((of.name(), frame), Arc::new(copy));
                                 continue;
                             }
@@ -4528,7 +4599,7 @@ impl Workspace {
                         if shows.next() == Some(true) || self.sources.get(&of.name(), *frame).is_some() {
                             return true;
                         }
-                        let Some(copy) = self.small.get(&of.name(), *frame) else { return true };
+                        let Some(copy) = self.small.get(&of.copies(), *frame) else { return true };
                         copied.insert((of.name(), *frame), Arc::new(copy));
                         false
                     });
@@ -4767,7 +4838,7 @@ impl Workspace {
                 }
                 let Some(ahead) = ahead.get_mut(&clip) else { return take(&files[&clip], source, readers.get_mut(&clip)).map(Pixels::Rgba) };
                 let clock = timing::start();
-                let made = ahead.frame_unless(source, &|| job.check())?.drawn(files[&clip].width, files[&clip].height)?;
+                let made = ahead.frame_unless(source, &|| job.check())?.drawn(files[&clip].given().0, files[&clip].given().1)?;
                 timing::add("decode: wait for a source frame", clock);
                 Ok(made)
             };
@@ -4837,7 +4908,7 @@ impl Workspace {
                         let (w, h) = crate::small::size(made.width, made.height);
                         let whole = PixelRect { x0: 0, y0: 0, x1: made.width, y1: made.height };
                         let data = crate::picture::sized(made.width, &made.data, 4, whole, (w, h));
-                        self.begun_with.put(&named.0, frame, &Arc::new(image::Rgba { width: w, height: h, data: Arc::new(data) }));
+                        self.begun_with.put(&of.copies(), frame, &Arc::new(image::Rgba { width: w, height: h, data: Arc::new(data) }));
                     }
                 }
             }
@@ -5117,13 +5188,14 @@ impl Workspace {
         let mut asked = Vec::new();
         for (of, frame) in &missing {
             let media = &library[&of.media];
-            asked.push(media::Wanted { file: of.file.clone(), width: of.width, height: of.height, frame: *frame, seek: media.index.seek(*frame, *frame), matrix: self.matrix(media)?, media: of.media.clone(), clear: of.clear.clone() });
+            asked.push(media::Wanted { to: of.to(), file: of.file.clone(), width: of.width, height: of.height, frame: *frame, seek: media.index.seek(*frame, *frame), matrix: self.matrix(media)?, media: of.media.clone(), clear: of.clear.clone() });
         }
         let (made, started) = media::frames_at_once(&asked, self.warm.live)?;
         self.frame_starts += started;
         timing::add("decode: many clips at once", clock);
         for ((of, frame), data) in missing.into_iter().zip(made) {
-            let picture = Arc::new(image::Rgba { width: of.width, height: of.height, data: Arc::new(data) });
+            let (width, height) = of.given();
+            let picture = Arc::new(image::Rgba { width, height, data: Arc::new(data) });
             if remember {
                 self.sources.put(&of.name(), frame, &picture);
             }
@@ -5181,7 +5253,7 @@ impl Workspace {
         if let Some(wanted) = among {
             let clock = timing::start();
             self.frame_starts += 1;
-            let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref(), of.clear.as_deref(), self.warm.live.then(|| self.warm.threads_for(of, wanted[0])));
+            let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref(), of.clear.as_deref(), self.warm.live.then(|| self.warm.threads_for(of, wanted[0])), of.to());
             timing::add("decode: start a decoder", clock);
             return reader;
         }
@@ -5212,7 +5284,7 @@ impl Workspace {
         self.frame_starts += 1;
         if self.warm.live {
             stall::stage("starting a decoder");
-            return FrameReader::open_live(&of.file, of.width, of.height, first, last, seek, matrix.as_deref(), &of.media, self.warm.threads_for(of, first), of.clear.as_deref());
+            return FrameReader::open_live(&of.file, of.width, of.height, first, last, seek, matrix.as_deref(), &of.media, self.warm.threads_for(of, first), of.clear.as_deref(), of.to());
         }
         let reader = FrameReader::open(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref(), of.clear.as_deref());
         timing::add("decode: start a decoder", clock);
@@ -7025,7 +7097,7 @@ impl Workspace {
         let (matte, sheet) = (self.root.short(&folder.join(format!("{name}.mkv"))), self.root.short(&folder.join(format!("{name}.png"))));
         let kept = self.kept_of(&conn, project, &library);
 
-        let source = Source { media: info.hash.clone(), file: self.locate(&info)?, width: video.width, height: video.height, clear: None };
+        let source = Source { media: info.hash.clone(), file: self.locate(&info)?, width: video.width, height: video.height, clear: None, halved: 0 };
         self.ask_matrices(&library, std::iter::once(&source))?;
         let index = &media::Index { matrix: self.matrix(&library[&info.hash])?, ..(**index).clone() };
         let job = self.job.clone();
