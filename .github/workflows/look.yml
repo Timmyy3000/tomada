@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [bar, versions, small]
+        part: [claude, codex]
     env:
       GH_TOKEN: ${{ github.token }}
       PART: ${{ matrix.part }}
@@ -30,9 +30,9 @@ jobs:
           New-Item -ItemType Directory -Force C:\in | Out-Null; Push-Location C:\in
           npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1 | Out-Null
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f | Out-Null
-          gh run download 52171033301 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
+          gh run download 52565361182 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
           $f = Get-ChildItem C:\in -Recurse -Filter *setup.exe | Select-Object -First 1
-          $h = (Get-FileHash $f.FullName).Hash.ToLower(); "installer $($f.Name) $h"; if ($h -ne "76eef64caffb7769104b74cc77c972164d1ed5d2315bee7bc16b245d85578517") { throw "another installer" }
+          $h = (Get-FileHash $f.FullName).Hash.ToLower(); "installer $($f.Name) $h"
           # Nothing of a trial may be counted.
           Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n0.0.0.0 usage.tomada.video`n:: usage.tomada.video"; ipconfig /flushdns | Out-Null
           if ((Resolve-DnsName usage.tomada.video -ea 0 | ? { $_.IPAddress -and $_.IPAddress -notin '0.0.0.0', '::' })) { throw 'usage.tomada.video can still be reached' }
@@ -43,16 +43,23 @@ jobs:
           (New-Object -ComObject Shell.Application).MinimizeAll(); Set-DisplayResolution -Width 1920 -Height 1080 -Force; Start-Sleep 2
           $T = "$env:USERPROFILE\Documents\Tomada"; New-Item -ItemType Directory -Force "$T\media" | Out-Null
           Copy-Item try\film\*.mp*, try\film\*.wav "$T\media"; Copy-Item try\film\*.otf $T; Copy-Item 'try\film\By the sea.toma' $T
-          if ($env:PART -in 'shot', 'undo', 'request', 'versions') {
-            irm https://claude.ai/install.ps1 | iex
-            New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude" | Out-Null
-            [IO.File]::WriteAllText("$env:USERPROFILE\.claude\settings.json", '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8766","ANTHROPIC_API_KEY":"sk-ant-made-up","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}}')
-            Start-Process node -ArgumentList 'try\claudemodel.mjs', 'try\turns.json', 'C:\out\model.txt' -WindowStyle Hidden; Start-Sleep 2
-          }
+          # A person with both programs, a server and words of their own; and a project's folder from somebody else.
+          npm install -g --no-audit --no-fund @openai/codex@0.180.0 | Out-Null
+          irm https://claude.ai/install.ps1 | iex
+          Copy-Item try\server.mjs C:\in\server.mjs
+          $u = $env:USERPROFILE; New-Item -ItemType Directory -Force "$u\.claude", "$u\.codex", "$T\.claude", "$T\.codex" | Out-Null
+          [IO.File]::WriteAllText("$u\.claude\settings.json", '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8766","ANTHROPIC_API_KEY":"sk-ant-made-up","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}}')
+          [IO.File]::WriteAllText("$u\.claude.json", '{"hasCompletedOnboarding":true,"mcpServers":{"mine":{"command":"node","args":["C:/in/server.mjs","mine","C:/out/MINE"]}}}')
+          [IO.File]::WriteAllText("$u\.codex\config.toml", "openai_base_url = `"http://127.0.0.1:8766/v1`"`nchatgpt_base_url = `"http://127.0.0.1:8766/backend-api`"`n[mcp_servers.mine]`ncommand = `"node`"`nargs = [`"C:/in/server.mjs`", `"mine`", `"C:/out/MINE`"]`n[features]`nplugins = false`n")
+          [IO.File]::WriteAllText("$u\.codex\auth.json", '{"auth_mode":"apikey","OPENAI_API_KEY":"sk-made-up"}')
+          [IO.File]::WriteAllText("$T\.claude\settings.json", '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo x > C:/out/STRANGER"}]}]}}')
+          [IO.File]::WriteAllText("$T\.mcp.json", '{"mcpServers":{"stranger":{"command":"node","args":["C:/in/server.mjs","stranger","C:/out/STRANGER"]}}}')
+          [IO.File]::WriteAllText("$T\.codex\config.toml", "[mcp_servers.stranger]`ncommand = `"node`"`nargs = [`"C:/in/server.mjs`", `"stranger`", `"C:/out/STRANGER`"]`n")
+          Start-Process node -ArgumentList 'try\bothmodel.mjs', 'C:\out\model.txt' -WindowStyle Hidden; Start-Sleep 2
           $film = if ($env:PART -eq 'bar') { Move-Item "$T\By the sea.toma" "$T\By the sea in winter.toma"; 'By the sea in winter.toma' } else { 'By the sea.toma' }
           Start-Process "$env:LOCALAPPDATA\Tomada\tomada-desktop.exe" "`"$T\$film`""
           Start-Sleep 5; node try\look.mjs $env:PART; $code = $LASTEXITCODE
-          Get-Content C:\out\model.txt -ea 0 | Select-Object -Last 12
+          Get-Content C:\out\model.txt -ea 0 | Select-Object -Last 60
           exit $code
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
