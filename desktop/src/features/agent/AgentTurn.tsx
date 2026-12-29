@@ -3,10 +3,12 @@ import { Check, ChevronDown, ChevronRight, CircleAlert, CircleStop, LoaderCircle
 import { ThinkingOrb } from "thinking-orbs";
 import { Button } from "../../components/Button";
 import type { AgentActivity, AgentStep, ChatMessage } from "../../domain/types";
-import { useEditorApi } from "../../state/store";
+import { providerOf, useEditor, useEditorApi } from "../../state/store";
 import { formatCompact } from "../../domain/time";
 import { Answer } from "./Answer";
 import { readable } from "./markdown";
+import { SandboxOffer } from "./ChatAccess";
+import { Questions } from "./Questions";
 import { useChanged } from "./changed";
 import styles from "./AgentPanel.module.css";
 
@@ -90,8 +92,10 @@ const cutNothing = (s: AgentStep) => s.does === "list" || (s.tool === "speech_ti
 export const changedNothing = (a: AgentActivity) => a.edits === 0 && a.steps.every((s) => (LOOKS.has(s.tool) || cutNothing(s)) && (!s.server || s.server === "tomada"));
 
 /** A tool missing from the map: its own name, in sentence case. */
-const knownLabel = (s: AgentStep) => (s.does ? DOES_LABEL[s.does] : STEP_LABEL[s.tool]);
-const stepLabel = (s: AgentStep) => knownLabel(s) ?? s.tool.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+/** Codex names a page it opened only by its address, and as a search. */
+const isPage = (s: AgentStep) => s.tool === "web search" && !!s.what && /^https?:\/\//.test(s.what);
+const knownLabel = (s: AgentStep) => (s.does ? DOES_LABEL[s.does] : isPage(s) ? STEP_LABEL.WebFetch : STEP_LABEL[s.tool]);
+const stepLabel = (s: AgentStep) => knownLabel(s) ?? (s.server && s.server !== "tomada" ? `Use ${s.tool} of ${s.server}` : s.tool.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()));
 
 /** The same step while it runs: "Render a frame" becomes "Rendering a frame", "Cut out a person" "Cutting out a person". */
 const running = (label: string) => label.replace(/^(\w+)( .*)$/, (_, verb: string, rest: string) => `${verb.replace(/e$/, "").replace(/^(Cut|Run|Stop)$/, (v) => v + v.at(-1))}ing${rest}`);
@@ -129,9 +133,61 @@ const fewerAnimations = () => !!window.matchMedia?.("(prefers-reduced-motion: re
 
 const count = (n: number) => (n === 1 ? "1 edit" : `${n} edits`);
 
+/** Tools whose step says with what: a command, an address, a file. Its words are set as such. */
+const CODE = new Set(["Bash", "PowerShell", "shell"]);
+
+/** One step. What it was done with stands beside it; with that and what came out of it, whole, when it is opened. */
+function Step({ step: s, waiting }: { step: AgentStep; waiting: boolean }) {
+  const line = (
+    <>
+      <span className={styles.stepIcon}>
+        {s.state === "failed" ? <CircleAlert size={14} aria-label="Failed" /> : s.state === "done" ? <Check size={13} aria-label="Done" /> : <LoaderCircle size={14} className={styles.spin} data-paused={waiting || undefined} aria-label="Running" />}
+      </span>
+      <span className={styles.stepName}>{stepLabel(s)}</span>
+      {s.what && (
+        <span className={styles.stepWhat} data-code={CODE.has(s.tool) || undefined} title={readable(s.what)}>
+          {readable(s.what)}
+        </span>
+      )}
+      {s.at && <span className={styles.time}>{[s.at.stage, `${s.at.percent}%`].filter(Boolean).join(", ")}</span>}
+      {s.error && !s.what && (
+        <span className={styles.stepError} title={said(s.error)}>
+          {said(s.error)}
+        </span>
+      )}
+    </>
+  );
+  const result = s.output ?? (s.what && s.error ? said(s.error) : undefined);
+  if (!s.what && !result)
+    return (
+      <li className={styles.step} data-state={s.state}>
+        {line}
+      </li>
+    );
+  return (
+    <li>
+      <details className={styles.opens}>
+        <summary className={styles.step} data-state={s.state}>
+          {line}
+        </summary>
+        <div className={styles.inside}>
+          {s.what && <pre>{readable(s.what)}</pre>}
+          {result && (
+            <pre className={styles.result} tabIndex={0} aria-label="Result">
+              {readable(result)}
+            </pre>
+          )}
+          {!result && s.state !== "running" && <p>It gave nothing back.</p>}
+        </div>
+      </details>
+    </li>
+  );
+}
+
 /** One agent turn: its text as it streams, its questions, and one line for what it does or did. Built only from real events. */
 export function AgentTurn({ message, onRetry, onSignIn }: { message: ChatMessage & { activity: AgentActivity }; onRetry?: (() => void) | undefined; onSignIn?: (() => void) | undefined }) {
   const api = useEditorApi();
+  const codex = useEditor((s) => providerOf(s.modelId) === "codex");
   const [open, setOpen] = useState(false);
   const a = message.activity;
   const working = a.status === "working";
@@ -139,7 +195,8 @@ export function AgentTurn({ message, onRetry, onSignIn }: { message: ChatMessage
   const landed = a.status === "done" && a.edits > 0;
   const says = open && !waiting ? "Working" : workingLabel(a, message.text !== "");
   const again = useChanged(a);
-  const at = waiting ? undefined : a.steps.findLast((s) => s.state === "running")?.at;
+  const now = waiting ? undefined : a.steps.findLast((s) => s.state === "running");
+  const at = now?.at;
   const line = (
     <>
       {working ? <ThinkingOrb state="composing" size={20} paused={waiting || fewerAnimations()} aria-hidden /> : landed && <Check size={15} aria-hidden />}
@@ -156,29 +213,41 @@ export function AgentTurn({ message, onRetry, onSignIn }: { message: ChatMessage
   );
   return (
     <article className={styles.agentTurn} aria-busy={working}>
+      {message.own && <p className={styles.own}>Something it left running has ended, so it went on.</p>}
       {message.text.trim() && <Answer text={message.text.trimEnd()} live={working} />}
       {a.asks.map((q) => (
         <div key={q.id} className={styles.ask} data-answer={q.answer} role="group" aria-label={q.title}>
           {q.answer && (
             <span className={styles.askAnswer}>
               {q.answer === "declined" ? <X size={15} aria-hidden /> : <Check size={15} aria-hidden />}
-              {(q.folder ? { allowed: "In use", always: "In use", declined: "Left out" } : { allowed: "Allowed", always: q.more?.for === "chat" ? "Allowed in this chat" : "Always allowed", declined: "Not allowed" })[q.answer]}
+              {(q.questions ? { allowed: "Answered", always: "Answered", declined: "Skipped" } : q.folder ? { allowed: "In use", always: "In use", declined: "Left out" } : { allowed: "Allowed", always: q.more?.for === "chat" ? "Allowed in this chat" : "Always allowed", declined: "Not allowed" })[q.answer]}
             </span>
           )}
-          <p className={styles.askTitle}>{readable(q.title)}</p>
+          {q.questions && !q.answer ? (
+            <Questions questions={q.questions} onAnswer={(answers) => api.getState().answerQuestions(q.id, answers)} onSkip={() => api.getState().answerAgent(q.id, "no")} />
+          ) : (
+            <p className={styles.askTitle}>{readable(q.title)}</p>
+          )}
+          {q.chose && <p className={styles.askDetail}>{Object.values(q.chose).map((c, i) => (q.questions?.[i]?.secret ? "(hidden)" : readable(c.join(", ")))).join("\n")}</p>}
           {/* Scrolls when it is long: what is asked about is never cut off without a word. */}
           {q.detail && (
             <p className={styles.askDetail} tabIndex={0}>
               {readable(q.detail)}
             </p>
           )}
-          {!q.answer && (
+          {/* It can be much more than the one thing above. */}
+          {!q.answer && q.more && (
+            <p id={`${q.id}-more`} className={styles.askMore}>
+              <strong>{q.more.for === "always" ? "Always allow" : "Allow in this chat"}</strong> is for {readable(q.more.what)}.
+            </p>
+          )}
+          {!q.answer && !q.questions && (
             <div className={styles.askActions}>
               <Button variant="primary" onClick={() => api.getState().answerAgent(q.id, "once")}>
                 {q.folder ? "Use it" : "Allow"}
               </Button>
               {q.more && (
-                <Button title={`${q.more.for === "always" ? "Don’t ask again" : "Don’t ask again in this chat"}: ${q.more.what}`} onClick={() => api.getState().answerAgent(q.id, "always")}>
+                <Button aria-describedby={`${q.id}-more`} onClick={() => api.getState().answerAgent(q.id, "always")}>
                   {q.more.for === "always" ? "Always allow" : "Allow in this chat"}
                 </Button>
               )}
@@ -187,6 +256,7 @@ export function AgentTurn({ message, onRetry, onSignIn }: { message: ChatMessage
               </Button>
             </div>
           )}
+          {!q.answer && codex && q.title === "Run a command" && <SandboxOffer asked />}
         </div>
       ))}
       {a.steps.length > 0 ? (
@@ -203,18 +273,7 @@ export function AgentTurn({ message, onRetry, onSignIn }: { message: ChatMessage
           </summary>
           <ul>
             {a.steps.map((s) => (
-              <li key={s.id} className={styles.step} data-state={s.state}>
-                <span className={styles.stepIcon}>
-                  {s.state === "failed" ? <CircleAlert size={14} aria-label="Failed" /> : s.state === "done" ? <Check size={13} aria-label="Done" /> : <LoaderCircle size={14} className={styles.spin} data-paused={waiting || undefined} aria-label="Running" />}
-                </span>
-                <span className={styles.stepName}>{stepLabel(s)}</span>
-                {s.at && <span className={styles.time}>{[s.at.stage, `${s.at.percent}%`].filter(Boolean).join(", ")}</span>}
-                {s.error && (
-                  <span className={styles.stepError} title={said(s.error)}>
-                    {said(s.error)}
-                  </span>
-                )}
-              </li>
+              <Step key={s.id} step={s} waiting={waiting} />
             ))}
           </ul>
         </details>
@@ -226,6 +285,12 @@ export function AgentTurn({ message, onRetry, onSignIn }: { message: ChatMessage
             {working && <Elapsed since={message.at} />}
           </div>
         )
+      )}
+      {/* What runs just now, without opening the list for it. */}
+      {!open && now?.what && (
+        <p className={styles.now} data-code={CODE.has(now.tool) || undefined} title={readable(now.what)}>
+          {readable(now.what)}
+        </p>
       )}
       {a.status === "failed" && (
         <TurnEnd failed onRetry={onRetry} onSignIn={onSignIn}>

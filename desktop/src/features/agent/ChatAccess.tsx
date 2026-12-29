@@ -1,15 +1,16 @@
-import { useCallback, useState } from "react";
-import { Hand, LockOpen, X } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Check, Hand, LockOpen, X } from "lucide-react";
 import type { Access } from "../../../agent-host/events";
 import { setAccess, takeBack, useChatRights } from "../../adapter/chatRights";
 import { Button, IconButton } from "../../components/Button";
 import { Menu, MenuItem } from "../../components/Menu";
 import { Popover } from "../../components/Popover";
 import { Tabs } from "../../components/Tabs";
+import { useEditor, useEditorApi } from "../../state/store";
 import styles from "./ChatAccess.module.css";
 
 const ACCESS: Record<Access, { label: string; says: string }> = {
-  ask: { label: "Ask first", says: "The chat asks before it does something on your computer or opens a new website. It never asks to edit your film." },
+  ask: { label: "Ask first", says: "The chat works freely in this project’s folder. It asks before other commands, before it writes elsewhere, and before a new website." },
   full: { label: "Full access", says: "The chat never asks." },
 };
 /** Said once, before the first time. */
@@ -95,17 +96,58 @@ export function AccessButton({ className }: { className?: string | undefined }) 
   );
 }
 
+/**
+ * Codex on Windows asks before every command until its own sandbox is set up, which it does itself. Offered where that is
+ * felt: at such a question, and in the settings.
+ */
+export function SandboxOffer({ asked }: { /** At a question: that one still has to be answered. */ asked?: true }) {
+  const api = useEditorApi();
+  const sandbox = useEditor((s) => s.codexSandbox);
+  const [here, setHere] = useState(false);
+  useEffect(() => void api.getState().lookAtSandbox(), [api]);
+  if (!sandbox || sandbox.state === "none" || (sandbox.state === "ready" && !here)) return null;
+  if (sandbox.state === "ready")
+    return (
+      <p className={styles.offer} role="status">
+        <Check size={15} aria-hidden /> Codex’s sandbox is set up. It counts from your next request on.{asked && " This question still needs your answer."}
+      </p>
+    );
+  const busy = sandbox.state === "settingUp";
+  return (
+    <div className={styles.offer} role="group" aria-label="Codex’s sandbox">
+      <p>Codex asks before every command, because its sandbox isn’t set up on this computer. To set it up, Codex adds two Windows accounts in which its commands run shut in, and Windows asks you to allow that.</p>
+      {sandbox.state === "failed" && (
+        <p role="alert">
+          That didn’t work. {sandbox.error} You can also run <code>codex</code> in a terminal, which offers the same.
+        </p>
+      )}
+      <Button
+        disabled={busy}
+        onClick={() => {
+          setHere(true);
+          void api.getState().setUpSandbox();
+        }}
+      >
+        {busy ? "Setting it up…" : sandbox.state === "failed" ? "Try again" : "Set up Codex’s sandbox"}
+      </Button>
+    </div>
+  );
+}
+
 /** The last two parts of a path say which folder it is. */
 const nameOf = (folder: string) => folder.split(/[\\/]/).filter(Boolean).slice(-2).join(" › ");
 
 /** Settings > Chat: the same choice, and every answer that holds from now on, to be taken back. */
 export function AccessSettings() {
   const folders = useChatRights((s) => s.folders);
+  const access = useChatRights((s) => s.access);
+  const codex = useEditor((s) => s.agentProviders.codex.connected && !!s.project);
   const kept = Object.entries(folders).sort(([a], [b]) => (a < b ? -1 : 1));
   return (
     <section className={styles.settings} aria-label="What the chat may do">
       <h3 className={styles.heading}>What the chat may do</h3>
       <Choices page />
+      {codex && access === "ask" && <SandboxOffer />}
       {kept.length > 0 && (
         <>
           <h3 className={styles.heading}>What it no longer asks about</h3>

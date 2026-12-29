@@ -1,4 +1,4 @@
-import type { ProviderEvent, ProviderId, ProviderModel, Reply } from "../../agent-host/events";
+import type { Answers, ProviderEvent, ProviderId, ProviderModel, Reply, Sandbox } from "../../agent-host/events";
 import type { BridgeCall } from "../../agent-host/bridge";
 import type { HostCommand, HostOutput } from "../../agent-host/host";
 import { modelName } from "../../agent-host/modelName";
@@ -25,7 +25,7 @@ const sameProject = (a: string, b: string) => {
   return norm(a) === norm(b);
 };
 
-export type { ProviderEvent, Reply };
+export type { Answers, ProviderEvent, Reply };
 
 /** The providers as Tomada names them (founder, 2026-12-21). */
 export const PROVIDER_LABEL: Record<ProviderId, string> = { claude: "Claude Code", codex: "Codex" };
@@ -89,12 +89,16 @@ const NOT_KEPT = /no rollout found|no conversation found/i;
 
 const STOPPED = "The chat stopped unexpectedly. Send the request again to restart it.";
 
+/** Whether Codex's own sandbox is there, or why it couldn't be set up. */
+export type SandboxAnswer = { state: Sandbox | "failed"; error?: string };
+
 /** A running host and what waits on it. */
 interface HostRun {
   folder: string;
   transport: Promise<LineTransport>;
   statusWaiters: ((installed: Record<ProviderId, boolean>) => void)[];
   modelWaiters: { provider: ProviderId; done: (models: ProviderModel[] | null) => void }[];
+  sandboxWaiters: ((s: SandboxAnswer) => void)[];
   /** Tomada calls running or queued, by call id: the ids are the host's own, so two hosts can use the same one. */
   calls: Map<string, { chatId: string; stop: AbortController }>;
   /** Chats with a request on its way or a turn running here. */
@@ -133,6 +137,8 @@ export class AgentLink {
     private readonly spawn: (project: string) => Promise<LineTransport>,
     /** Runs a Tomada tool call the agent made: the engine's MCP result, unchanged. `signal` stops it. */
     private readonly tools: (method: BridgeCall["method"], params: unknown, signal: AbortSignal, provider?: ProviderId, onProgress?: (p: Progress) => void) => Promise<unknown> = () => Promise.reject(new Error("Tomada's engine isn't available to the agent.")),
+    /** Hears what a chat's agent does outside a request: a turn it begins by itself, and what it left running. */
+    private readonly outside: (chatId: string, e: ProviderEvent) => void = () => {},
   ) {}
 
   /** Which providers are installed, each with its own default to run; `models` asks for the rest. `project` is the open project's file. */
@@ -172,6 +178,22 @@ export class AgentLink {
       return list && list.map((m) => offered(provider, m));
     } catch {
       return null;
+    }
+  }
+
+  /** Codex's own sandbox on Windows. Once it is set up, every chat on Codex opens again for its next request: it counts for one started since. */
+  async sandbox(project: string, setUp: boolean): Promise<SandboxAnswer> {
+    try {
+      const h = this.start(project);
+      const t = await h.transport;
+      const answer = await new Promise<SandboxAnswer>((done) => {
+        h.sandboxWaiters.push(done);
+        this.write(t, { cmd: "sandbox", setUp });
+      });
+      if (setUp && answer.state === "ready") this.signedInAnew("codex");
+      return answer;
+    } catch (e) {
+      return { state: "failed", error: e instanceof Error ? e.message : String(e) };
     }
   }
 
@@ -239,7 +261,7 @@ export class AgentLink {
       chatId,
       () => this.write(t, { cmd: "send", chatId, text: promptOf(message, film) }),
       (o) => {
-        if (o.type === "error" || o.type === "gone" || o.type === "opened" || o.type === "status" || o.type === "models" || o.type === "mcp.call" || o.type === "mcp.cancel") return o.type === "error" || o.type === "gone";
+        if (o.type === "error" || o.type === "gone" || o.type === "opened" || o.type === "status" || o.type === "models" || o.type === "sandbox" || o.type === "mcp.call" || o.type === "mcp.cancel") return o.type === "error" || o.type === "gone";
         const { chatId: _, ...event } = o;
         // Claude says so only when it is asked something; the person hears of it only if there is no way on.
         if (event.type === "turn.done" && event.status === "failed" && before && more && NOT_KEPT.test(event.error ?? "")) return !(kept = false);
@@ -280,6 +302,15 @@ export class AgentLink {
     this.tell(chatId, { cmd: "approve", chatId, approvalId, reply });
   }
 
+  answer(chatId: string, approvalId: string, answers: Answers): void {
+    this.tell(chatId, { cmd: "answer", chatId, approvalId, answers });
+  }
+
+  /** Ends one thing the chat's agent left running. */
+  end(chatId: string, taskId: string): void {
+    this.tell(chatId, { cmd: "end", chatId, taskId });
+  }
+
   /** Stops the chat's turn, whichever project is open: its host's if it has it, and a request still on its way is held back. */
   interrupt(chatId: string): void {
     this.stopped.add(chatId);
@@ -307,7 +338,7 @@ export class AgentLink {
     this.closeIdle();
     const running = this.hosts.get(folder);
     if (running) return running;
-    const h: HostRun = { folder, transport: this.spawn(project), statusWaiters: [], modelWaiters: [], calls: new Map(), busy: new Set() };
+    const h: HostRun = { folder, transport: this.spawn(project), statusWaiters: [], modelWaiters: [], sandboxWaiters: [], calls: new Map(), busy: new Set() };
     this.hosts.set(folder, h);
     h.transport.then(
       (t) => {
@@ -337,9 +368,16 @@ export class AgentLink {
   private forget(h: HostRun): void {
     if (this.hosts.get(h.folder) === h) this.hosts.delete(h.folder);
     stopCalls(h);
-    for (const [chatId, o] of this.opened) if (o.host === h) this.opened.delete(chatId);
+    for (const [chatId, o] of this.opened) {
+      if (o.host !== h) continue;
+      this.opened.delete(chatId);
+      // What it left running ended with it, and so did a turn of its own.
+      if (h.busy.has(chatId) && !this.listeners.has(chatId)) this.outside(chatId, { type: "turn.done", turnId: "", status: "interrupted" });
+      this.outside(chatId, { type: "background", tasks: [] });
+    }
     for (const w of h.statusWaiters.splice(0)) w({ claude: false, codex: false });
     answerModels(h, null);
+    for (const w of h.sandboxWaiters.splice(0)) w({ state: "failed", error: "The chat stopped." });
   }
 
   private write(t: LineTransport, c: HostCommand): void {
@@ -373,10 +411,34 @@ export class AgentLink {
       return;
     }
     if (o.type === "models") return answerModels(h, o.models, o.provider);
+    if (o.type === "sandbox") {
+      for (const w of h.sandboxWaiters.splice(0)) w({ state: o.state, ...(o.error ? { error: o.error } : {}) });
+      return;
+    }
     if (o.type === "mcp.call") return void this.runTool(h, o);
     if (o.type === "mcp.cancel") return h.calls.get(o.callId)?.stop.abort();
+    if ("outside" in o && o.outside) {
+      const { chatId, outside: _, ...event } = o;
+      return this.hearOutside(h, chatId, event);
+    }
     const l = this.listeners.get(o.chatId);
     if (l?.host === h) l.hear(o);
+  }
+
+  private hearOutside(h: HostRun, chatId: string, e: ProviderEvent): void {
+    // Its host stays as long as it works, as with a request.
+    if (e.type === "turn.started") h.busy.add(chatId);
+    if (e.type === "turn.done") h.busy.delete(chatId);
+    if (e.type === "rules.added") addRules(h.folder, e.rules);
+    this.outside(chatId, e);
+    if (e.type === "turn.done") this.closeIdle();
+  }
+
+  /** What the app itself says of a chat's turn: to the request that waits, or of a turn the agent began by itself. */
+  private sayOf(h: HostRun, chatId: string, e: ProviderEvent): void {
+    const l = this.listeners.get(chatId);
+    if (l) return l.host === h ? l.hear({ ...e, chatId }) : undefined;
+    if (h.busy.has(chatId)) this.outside(chatId, e);
   }
 
   /** A call with the message it is made for, beside whatever its program sends along. */
@@ -423,8 +485,7 @@ export class AgentLink {
     }
     if (typeof name !== "string") return result;
     this.branches.set(c.chatId, name);
-    const l = this.listeners.get(c.chatId);
-    if (l?.host === h) l.hear({ type: "version.made", chatId: c.chatId, turnId: "", name });
+    this.sayOf(h, c.chatId, { type: "version.made", turnId: "", name });
     const note = `Your calls without \`branch\` or \`revision\` are for ${JSON.stringify(name)} from here on.`;
     return { ...r, content: [...(r.content ?? []), { type: "text", text: note }] };
   }
@@ -444,8 +505,7 @@ export class AgentLink {
       const name = String((c.params as { name?: unknown } | null)?.name);
       const far = (p: Progress) => {
         // A stopped call can say something yet: by then the chat may be at its next turn.
-        const l = stop.signal.aborted ? undefined : this.listeners.get(c.chatId);
-        if (l?.host === h) l.hear({ type: "tool.progress", chatId: c.chatId, turnId: "", name, ...p });
+        if (!stop.signal.aborted) this.sayOf(h, c.chatId, { type: "tool.progress", turnId: "", name, ...p });
       };
       try {
         const meant = this.forVersion(c);

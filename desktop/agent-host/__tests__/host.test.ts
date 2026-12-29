@@ -119,6 +119,30 @@ describe("agent host over a fake provider", () => {
     expect(out.filter((o) => o.type === "approval.needed")).toHaveLength(3);
   });
 
+  it("passes on what an agent does outside a request, and takes no request while it does", async () => {
+    const { host, out, claude } = setup([[{ questions: [{ id: "q", question: "Which?", options: [{ label: "A" }] }], answered: [{ text: "A it is" }] }]]);
+    await host.handle({ cmd: "open", chatId: "c1", provider: "claude", options });
+    claude.own[0]!({ type: "background", tasks: [{ id: "b", what: "x" }] });
+    claude.own[0]!({ type: "turn.started", turnId: "t9", own: true });
+    expect(out.slice(-2)).toEqual([{ type: "background", tasks: [{ id: "b", what: "x" }], chatId: "c1", outside: true }, { type: "turn.started", turnId: "t9", own: true, chatId: "c1", outside: true }]);
+    await host.handle({ cmd: "send", chatId: "c1", text: "go" });
+    expect(out.at(-1)).toMatchObject({ type: "error", message: "The agent is still working on the last request." });
+    await host.handle({ cmd: "end", chatId: "c1", taskId: "b" });
+    expect(claude.ended).toEqual(["b"]);
+    claude.own[0]!({ type: "turn.done", turnId: "t9", status: "completed" });
+    const sent = host.handle({ cmd: "send", chatId: "c1", text: "go" });
+    await Promise.resolve();
+    await host.handle({ cmd: "answer", chatId: "c1", approvalId: "t1-a0", answers: { q: ["A"] } });
+    await sent;
+    expect(claude.answers).toEqual([{ q: ["A"] }]);
+    expect(out.at(-1)).toMatchObject({ type: "turn.done", status: "completed" });
+    // A session that was closed has nothing more to say.
+    await host.handle({ cmd: "open", chatId: "c1", provider: "claude", options });
+    const before = out.length;
+    claude.own[0]!({ type: "background", tasks: [] });
+    expect(out).toHaveLength(before);
+  });
+
   it("reports a failed turn", async () => {
     const { host, out } = setup([[{ text: "trying" }, { fail: "Claude isn't signed in." }]]);
     await host.handle({ cmd: "open", chatId: "c1", provider: "claude", options });

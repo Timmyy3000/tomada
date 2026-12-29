@@ -106,7 +106,7 @@ The chat runs the person's own Claude Code or Codex with all it can do in a term
 - **What a project's folder brings** (`.claude`, `.codex`, `.agents`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, also in the folders above) can start programs, and may come from somebody else. Neither program asks about it when another one runs it, and Codex even writes the folder down as trusted. So Tomada asks once, and again when something changes there that can start a program (`folder.ts`).
 - **Stop** ends a running command with its children. Codex leaves it running by itself, so Tomada asks it to clean up.
 
-The **New Claude Code and Codex** job tries the newest of both each day on Windows, macOS and Linux, with a made-up model and no account. A line with `FAIL` says what no longer holds. To try one here: `bun desktop/scripts/check-agents.mjs claude <claude program>`, or `codex` with the Codex program. A part's name behind it runs that part alone.
+The **New Claude Code and Codex** job tries the newest of both each day on Windows, macOS and Linux, with a made-up model and no account. A line with `FAIL` says what no longer holds. To try one here: `bun desktop/scripts/check-agents.mjs claude <claude program>`, or `codex` with the Codex program. A part's name behind it runs that part alone. `bun desktop/scripts/chat.mjs claude film.toma "Cut the first second"` is a whole chat without the app's window, with your own account.
 
 ## Fixtures and licences
 

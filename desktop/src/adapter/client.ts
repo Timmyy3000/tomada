@@ -5,7 +5,7 @@ import type { HistoryPage } from "../domain/history";
 import type { LiveTransport } from "../live/engine";
 import type { EnginePicture } from "./engine/engineClient";
 import type { PreviewAudio, PreviewPin } from "./engine/previewAudio";
-import type { ProviderEvent, Reply } from "../../agent-host/events";
+import type { Answers, ProviderEvent, Reply } from "../../agent-host/events";
 import type { AgentConnection, AgentModel, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../domain/types";
 import type { FilmVersion, VersionNews } from "../domain/versions";
 
@@ -376,10 +376,18 @@ export interface TomadaClient {
   agentModels?(projectId: Id, provider: "claude" | "codex"): Promise<AgentModel[] | null>;
   /** One agent turn: its events stream to `onEvent` until `turn.done`, and it resolves after. Not delivered: no events. */
   sendAgentMessage(projectId: Id, chatId: Id, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult>;
+  /** Codex's own sandbox on Windows: whether it is there, or `setUp`, which Windows asks the person about. */
+  codexSandbox?(projectId: Id, setUp: boolean): Promise<{ state: "none" | "needed" | "ready" | "failed"; error?: string }>;
   /** The person signed in to it, maybe with another account: open chats use that from their next request on. */
   signedInAnew?(provider: "claude" | "codex"): void;
   /** Answers an agent's `approval.needed`. */
   approveAgent?(chatId: Id, approvalId: string, reply: Reply): void;
+  /** Answers an agent's `question.needed`. */
+  answerAgent?(chatId: Id, approvalId: string, answers: Answers): void;
+  /** Ends one thing the chat's agent left running (`background`). */
+  endForAgent?(chatId: Id, taskId: string): void;
+  /** Hears what agents do outside a request: a turn one begins by itself, and what it left running. */
+  hearAgent?(heard: (chatId: Id, e: ProviderEvent) => void): void;
   /** Stops the chat's turn; it ends with `turn.done` interrupted. */
   stopAgent?(chatId: Id): void;
 }

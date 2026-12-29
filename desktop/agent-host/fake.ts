@@ -1,4 +1,4 @@
-import type { AgentProvider, AgentSession, ProviderEvent, ProviderId, ProviderModel, Reply, SessionOptions } from "./events";
+import type { AgentProvider, AgentSession, ProviderEvent, ProviderId, ProviderModel, Question, Reply, SessionOptions } from "./events";
 
 /*
  * A provider that plays a script: for tests of everything above the provider layer, and the panel without a
@@ -10,6 +10,7 @@ export type FakeStep =
   | { text: string }
   | { tool: string; server?: string; input?: unknown; ok?: boolean; revision?: number }
   | { ask: string; detail?: string; more?: { for: "always" | "chat"; what: string }; /** Kept when the answer is "always". */ rules?: string[]; allowed: FakeStep[]; declined: FakeStep[] }
+  | { questions: Question[]; answered: FakeStep[] }
   | { fail: string }
   /** Its program stops in the middle of the turn, or once the turn has ended. */
   | { die: "now" | "after" };
@@ -17,6 +18,12 @@ export type FakeStep =
 export class FakeProvider implements AgentProvider {
   /** Options each session was opened with. */
   readonly opened: SessionOptions[] = [];
+  sandbox: NonNullable<AgentProvider["sandbox"]> = async () => "none";
+  /** What it was answered, and told to end. */
+  readonly answers: unknown[] = [];
+  readonly ended: string[] = [];
+  /** Lets a session say something outside a request, by the order they were opened. */
+  readonly own: ((e: ProviderEvent) => void)[] = [];
   constructor(
     readonly id: ProviderId,
     private readonly turns: FakeStep[][],
@@ -29,8 +36,9 @@ export class FakeProvider implements AgentProvider {
     return this.list;
   }
 
-  async open(options: SessionOptions): Promise<AgentSession> {
+  async open(options: SessionOptions, own: (e: ProviderEvent) => void = () => {}): Promise<AgentSession> {
     this.opened.push(options);
+    this.own.push(own);
     const turns = [...this.turns];
     let n = 0;
     let died: string | null = null;
@@ -62,6 +70,14 @@ export class FakeProvider implements AgentProvider {
               emit({ type: "tool.started", turnId, toolId, name: s.tool, ...(s.server ? { server: s.server } : {}), ...(s.input !== undefined ? { input: s.input } : {}) });
               emit({ type: "tool.finished", turnId, toolId, ok, ...(ok ? {} : { error: `${s.tool} failed.` }) } as ProviderEvent);
               if (ok && s.revision !== undefined) emit({ type: "edit.landed", turnId, toolId, tool: s.tool, revision: s.revision });
+            } else if ("questions" in s) {
+              const reply = await new Promise<Reply>((resolve) => {
+                waiting = resolve;
+                emit({ type: "question.needed", turnId, approvalId: `${turnId}-a${i}`, questions: s.questions });
+              });
+              waiting = null;
+              const r = await play(reply === "no" ? [] : s.answered);
+              if (r !== "") return r;
             } else {
               const reply = await new Promise<Reply>((resolve) => {
                 waiting = resolve;
@@ -82,6 +98,8 @@ export class FakeProvider implements AgentProvider {
         else emit({ type: "turn.done", turnId, status: "completed" });
       },
       approve: (_id, reply) => waiting?.(reply),
+      answer: (_id, answers) => (this.answers.push(answers), waiting?.("once")),
+      end: (taskId) => void this.ended.push(taskId),
       interrupt: async () => stop?.(),
       close: () => stop?.(),
       get dead() {

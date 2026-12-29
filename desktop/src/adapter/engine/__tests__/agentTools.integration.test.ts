@@ -44,7 +44,7 @@ function scriptedAgent(project: string, media: string, log: string[]): AgentProv
         log.push(`edit:${added.result?.isError === false ? added.result.structuredContent?.revision : JSON.stringify(added)}`);
         emit({ type: "turn.done", turnId: "t1", status: "completed" });
       },
-      approve: () => {},
+      approve: () => {}, answer: () => {}, end: () => {},
       interrupt: async () => {},
       close: () => {},
     };

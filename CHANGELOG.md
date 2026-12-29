@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- The chat can do what your Claude Code or Codex can do: run commands, open web pages, fetch or make a picture and put it in your film, and use your own MCP servers, skills and instructions. It asks first, and you answer **Allow**, **Always allow** or **Don't allow**. Or choose **Full access** beside the model, and it never asks. See [what the chat may do](docs/install.md#what-the-chat-may-do).
+- The chat can do what your Claude Code or Codex can do: run commands, open web pages, fetch or make a picture and put it in your film, and use your own MCP servers, skills and instructions. It works freely in your project's folder, and asks before other commands, before it writes elsewhere and before a new website. Or choose **Full access** beside the model, and it never asks. See [what the chat may do](docs/install.md#what-the-chat-may-do).
+- See in the chat which command runs, which page is open, and what came out of each step. The chat can ask you questions with choices. What it leaves running is shown, and you can stop it.
 - The chat works with any version of Codex. A new one no longer has to wait until we have checked it.
 - If a project's folder brings its own settings for Claude Code or Codex, the chat asks once before it uses them.
 - Your agent knows where to look before it plans a new film: styles taken from real films, at [directory.tomada.video](https://directory.tomada.video). And in a new film it goes through every place where one shot becomes the next, and chooses how, without being asked. In a film you already have, it does that only for the cuts it makes itself. It only reads those pages and is told to send nothing about your film; [what the site sees](docs/telemetry.md#what-happens-to-it) is your internet address.

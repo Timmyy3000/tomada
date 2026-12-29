@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import type { CanUseTool, McpServerConfig, ModelInfo, Options, PermissionUpdate, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { failure, INTRODUCTION, landedRevision, PROVIDER_WAITS_MS, resultText, TOMADA_SERVER, unlessAborted, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type ProviderModel, type Reply, type SessionOptions } from "./events";
+import type { CanUseTool, McpServerConfig, ModelInfo, Options, PermissionResult, PermissionUpdate, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { failure, INTRODUCTION, landedRevision, outputOf, PROVIDER_WAITS_MS, resultText, TOMADA_SERVER, unlessAborted, type AgentProvider, type AgentSession, type Answers, type McpEndpoint, type ProviderEvent, type ProviderModel, type Question, type Reply, type SessionOptions } from "./events";
 
 /*
  * Claude through the Claude Agent SDK, running the user's installed Claude under its existing sign-in. One streaming
@@ -70,17 +70,29 @@ export function splitToolName(name: string): { server?: string; name: string } {
 /** A rule as Claude Code writes it: "Bash(git status)", with brackets inside it marked. */
 const ruleText = (r: { toolName: string; ruleContent?: string }) => (r.ruleContent === undefined ? r.toolName : `${r.toolName}(${r.ruleContent.replace(/[\\()]/g, "\\$&")})`);
 
+/** What a rule lets through, in the chat's words. `command`: what is asked about just now. */
+function lets(r: { toolName: string; ruleContent?: string }, command: unknown): string {
+  const { server, name } = splitToolName(r.toolName);
+  const of = r.ruleContent;
+  if (server) return `${name} of ${server}, whatever it is given`;
+  if (name === "Bash" || name === "PowerShell") return of === undefined ? "every command" : of === command ? "this command" : /[: ]\*$/.test(of) ? `commands that begin with ${of.slice(0, -2)}` : `the command ${of}`;
+  if (name === "WebFetch") return of?.startsWith("domain:") ? `pages on ${of.slice(7)}` : "every page";
+  if (name === "WebSearch") return "every web search";
+  if (name === "Read" && of) return `reading in ${of.replace(/^\/(?=\/)/, "").replace(/\/\*\*$/, "")}`;
+  return ruleText(r);
+}
+
 /**
  * What Claude Code suggests so that it needn't ask for this again, as far as "always" means that: more rules and folders,
  * never another mode. They hold for this session; the rules it would have written into the folder's settings go to Tomada,
  * as nothing of one person's should lie in a folder that people pass on.
  */
-export function alwaysOf(suggestions: PermissionUpdate[] = []): { updates: PermissionUpdate[]; rules: string[]; what: string } | null {
+export function alwaysOf(suggestions: PermissionUpdate[] = [], command?: unknown): { updates: PermissionUpdate[]; rules: string[]; what: string } | null {
   const updates = suggestions.filter((s) => (s.type === "addRules" && s.behavior === "allow") || s.type === "addDirectories");
   if (!updates.length) return null;
   const texts = (all: PermissionUpdate[]) => all.flatMap((s) => (s.type === "addRules" ? s.rules.map(ruleText) : []));
   const folders = updates.flatMap((s) => (s.type === "addDirectories" ? s.directories : []));
-  return { updates: updates.map((s) => ({ ...s, destination: "session" as const })), rules: texts(updates.filter((s) => s.destination !== "session")), what: [...texts(updates), ...folders].join(", ") };
+  return { updates: updates.map((s) => ({ ...s, destination: "session" as const })), rules: texts(updates.filter((s) => s.destination !== "session")), what: [...updates.flatMap((s) => (s.type === "addRules" ? s.rules.map((r) => lets(r, command)) : [])), ...folders.map((f) => `everything in ${f}`)].join(", and ") };
 }
 
 /** Whole, however long it is: what is left out here is what nobody was asked about. */
@@ -122,6 +134,12 @@ export function questionOf(tool: string, input: Record<string, unknown>, cwd: st
   }
 }
 
+/** The questions Claude asks with its own tool for that, as the chat shows them. Its answers go by the question's words. */
+function questionsOf(input: Record<string, unknown>): Question[] {
+  const asked = Array.isArray(input.questions) ? (input.questions as { question: string; header?: string; options?: { label: string; description?: string }[]; multiSelect?: boolean }[]) : [];
+  return asked.map((q) => ({ id: q.question, question: q.question, ...(q.header ? { header: q.header } : {}), options: (q.options ?? []).map((o) => ({ label: o.label, ...(o.description ? { description: o.description } : {}) })), ...(q.multiSelect ? { several: true as const } : {}) }));
+}
+
 /** User messages for a streaming query, pushed one per turn. */
 class Inbox implements AsyncIterable<SDKUserMessage> {
   private queue: SDKUserMessage[] = [];
@@ -150,6 +168,8 @@ interface Turn {
   emit: (e: ProviderEvent) => void;
   done: () => void;
   interrupted: boolean;
+  /** Claude began it by itself. */
+  own?: true;
   /** The interrupt was sent again once Claude was seen working on the turn, in case the first came too early. */
   reinterrupted?: boolean;
 }
@@ -164,6 +184,7 @@ class ClaudeSession implements AgentSession {
   /** Tool calls in flight, by tool_use id: what started, for the result. */
   private readonly tools = new Map<string, { server?: string; name: string }>();
   private readonly approvals = new Map<string, (reply: Reply) => void>();
+  private readonly questions = new Map<string, (answers: Answers) => void>();
   private nextApproval = 1;
   /** Why the query ended, once it has: every later turn fails with it rather than wait on a query that won't answer. */
   dead: string | null = null;
@@ -172,7 +193,13 @@ class ClaudeSession implements AgentSession {
   /** The models of this turn's answers, a subagent's too. */
   private readonly answered = new Set<string>();
 
-  constructor(run: QueryFn, options: SessionOptions, executable: string | undefined, env: Record<string, string | undefined>) {
+  constructor(
+    run: QueryFn,
+    options: SessionOptions,
+    executable: string | undefined,
+    env: Record<string, string | undefined>,
+    private readonly own: (e: ProviderEvent) => void,
+  ) {
     this.keyed = claudeKeyed(env);
     this.model = options.model;
     const canUseTool: CanUseTool = (toolName, input, { signal, displayName, suggestions }) =>
@@ -180,7 +207,16 @@ class ClaudeSession implements AgentSession {
         const turn = this.turn;
         if (!turn || turn.interrupted) return resolve({ behavior: "deny", message: turn ? "The user stopped the request." : "No turn is running." });
         const approvalId = `a${this.nextApproval++}`;
-        const always = alwaysOf(suggestions);
+        const questions = toolName === "AskUserQuestion" ? questionsOf(input) : [];
+        if (questions.length) {
+          const done = (result: PermissionResult) => (this.approvals.delete(approvalId), this.questions.delete(approvalId), resolve(result));
+          const left = () => done({ behavior: "deny", message: "The user didn't answer. Go on with what seems best to you, or stop there if you can't." });
+          this.approvals.set(approvalId, left);
+          this.questions.set(approvalId, (answers) => done({ behavior: "allow", updatedInput: { ...input, answers: Object.fromEntries(Object.entries(answers).map(([q, a]) => [q, a.join(", ")])) } }));
+          signal.addEventListener("abort", left, { once: true });
+          return turn.emit({ type: "question.needed", turnId: turn.id, approvalId, questions });
+        }
+        const always = alwaysOf(suggestions, input.command);
         const answer = (reply: Reply) => {
           if (!this.approvals.delete(approvalId)) return;
           if (reply === "no") return resolve({ behavior: "deny", message: "The user declined." });
@@ -201,15 +237,14 @@ class ClaudeSession implements AgentSession {
         ...(options.effort ? { effort: options.effort as NonNullable<Options["effort"]> } : {}),
         ...(options.resume ? { resume: options.resume } : {}),
         ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
-        // What it leaves running wakes it later, in a turn nobody asked for: the chat can't show one yet.
-        env: { ...env, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" },
+        env,
         includePartialMessages: true,
         // Its own modes: files in the project's folder are written without asking, and it asks before a command that does
-        // something, a new website, another server's tools and whatever is outside the folder. Or it never asks.
-        ...(full ? { permissionMode: "bypassPermissions" as const, allowDangerouslySkipPermissions: true } : { permissionMode: "acceptEdits" as const, canUseTool }),
+        // something, a new website, another server's tools and whatever is outside the folder. Or it never asks, but for
+        // what it wants to know from the user, which comes the same way.
+        ...(full ? { permissionMode: "bypassPermissions" as const, allowDangerouslySkipPermissions: true } : { permissionMode: "acceptEdits" as const }),
+        canUseTool,
         allowedTools: [`mcp__${TOMADA_SERVER}`],
-        // It has no way to show its choices here yet: Claude asks in words.
-        disallowedTools: ["AskUserQuestion"],
         // The folder's own (project, local) can start programs before anything is asked.
         settingSources: options.folder ? ["user", "project", "local"] : ["user"],
         mcpServers: mcpServers(options.mcp),
@@ -234,6 +269,14 @@ class ClaudeSession implements AgentSession {
 
   approve(approvalId: string, reply: Reply): void {
     this.approvals.get(approvalId)?.(reply);
+  }
+
+  answer(approvalId: string, answers: Answers): void {
+    this.questions.get(approvalId)?.(answers);
+  }
+
+  end(taskId: string): void {
+    void this.query.stopTask(taskId).catch(() => {});
   }
 
   async interrupt(): Promise<void> {
@@ -284,6 +327,12 @@ class ClaudeSession implements AgentSession {
       if (this.turn && !this.sessionSent) this.sendSession(this.turn);
       return;
     }
+    if (m.type === "system" && m.subtype === "background_tasks_changed") return this.own({ type: "background", tasks: m.tasks.filter((t) => !t.ambient).map((t) => ({ id: t.task_id, what: t.description })) });
+    // It says something and nobody asked: what it left running has ended, and it goes on by itself.
+    if (!this.turn && ((m.type === "stream_event" && m.parent_tool_use_id === null && m.event.type === "message_start") || (m.type === "assistant" && m.parent_tool_use_id === null))) {
+      this.turn = { id: `t${++this.turns}`, emit: this.own, done: () => {}, interrupted: false, own: true };
+      this.own({ type: "turn.started", turnId: this.turn.id, own: true });
+    }
     const turn = this.turn;
     if (!turn) return;
     // Stop can arrive before Claude has picked the message up, when the interrupt does nothing: send it again.
@@ -317,13 +366,15 @@ class ClaudeSession implements AgentSession {
           this.tools.delete(block.tool_use_id);
           const text = resultText(block.content);
           const ok = !block.is_error;
-          turn.emit({ type: "tool.finished", turnId: turn.id, toolId: block.tool_use_id, ok, ...(ok ? {} : { error: text }) });
+          turn.emit({ type: "tool.finished", turnId: turn.id, toolId: block.tool_use_id, ok, ...(ok ? {} : { error: text }), ...(ok && tool?.server !== TOMADA_SERVER ? outputOf(text) : {}) });
           const landed = ok && tool ? landedRevision(tool.server, tool.name, text) : null;
           if (landed && tool) turn.emit({ type: "edit.landed", turnId: turn.id, toolId: block.tool_use_id, tool: tool.name, ...landed });
         }
         return;
       }
       case "result":
+        // The end of what it began by itself, which a request came in on: that one still goes on.
+        if (m.origin?.kind === "task-notification" && !turn.own) return;
         if (turn.interrupted) this.finish(turn, "interrupted");
         // A success can still be an error, as when Claude is signed out: its result is then the error's text.
         else if (m.subtype === "success" && m.is_error) this.finish(turn, "failed", m.result || "Claude Code couldn't answer.");
@@ -378,8 +429,8 @@ export class ClaudeProvider implements AgentProvider {
     }
   }
 
-  async open(options: SessionOptions): Promise<AgentSession> {
+  async open(options: SessionOptions, own: (e: ProviderEvent) => void = () => {}): Promise<AgentSession> {
     // Never the SDK's bundled Claude: Tomada uses the user's own install and sign-in, or none.
-    return new ClaudeSession(this.run, options, this.startable(), this.env());
+    return new ClaudeSession(this.run, options, this.startable(), this.env(), own);
   }
 }

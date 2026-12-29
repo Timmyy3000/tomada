@@ -1,6 +1,6 @@
 import type { AgentConnection, AgentModel, ChatMessage, MediaAsset, RecentProject } from "../domain/types";
 import { fileOf, titleOf, versionOf } from "../domain/versions";
-import { AgentLink, type ProviderEvent, type Reply } from "./agent";
+import { AgentLink, type Answers, type ProviderEvent, type Reply, type SandboxAnswer } from "./agent";
 import type { AgentSendResult, ChatProgram, ExportProgress, ExportQuality, ExportResult, ImportResult, ProjectCopyResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
 import { EngineError } from "./engine/mcp";
@@ -63,7 +63,7 @@ export class DesktopEngineClient extends EngineClient {
     this.backgroundExport = !!exportEngine;
     this.startLive = liveEngine;
     this.liveEngine = liveEngine && (() => LIVE_ENGINES.take(liveEngine, workspace));
-    this.agent = new AgentLink(agentHost, (...call) => this.agentTools(...call));
+    this.agent = new AgentLink(agentHost, (...call) => this.agentTools(...call), (chatId, e) => this.outside?.(chatId, e));
   }
 
   readonly liveEngine: ((projectId: string) => Promise<LiveTransport>) | undefined;
@@ -101,12 +101,29 @@ export class DesktopEngineClient extends EngineClient {
     return this.agent.send(chatId, this.projectFile(projectId), film, message, model, onEvent);
   }
 
+  codexSandbox(projectId: string, setUp: boolean): Promise<SandboxAnswer> {
+    return this.agent.sandbox(this.projectFile(projectId), setUp);
+  }
+
   signedInAnew(provider: "claude" | "codex"): void {
     this.agent.signedInAnew(provider);
   }
 
   approveAgent(chatId: string, approvalId: string, reply: Reply): void {
     this.agent.approve(chatId, approvalId, reply);
+  }
+
+  answerAgent(chatId: string, approvalId: string, answers: Answers): void {
+    this.agent.answer(chatId, approvalId, answers);
+  }
+
+  endForAgent(chatId: string, taskId: string): void {
+    this.agent.end(chatId, taskId);
+  }
+
+  private outside: ((chatId: string, e: ProviderEvent) => void) | null = null;
+  hearAgent(heard: (chatId: string, e: ProviderEvent) => void): void {
+    this.outside = heard;
   }
 
   stopAgent(chatId: string): void {
