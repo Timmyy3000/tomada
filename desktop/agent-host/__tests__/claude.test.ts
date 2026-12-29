@@ -192,19 +192,19 @@ describe("Claude through the Agent SDK", () => {
   it("asks the user through the permission callback, and a failed tool or turn says so", async () => {
     let answer: PermissionResult | null | undefined;
     const { run } = fakeQuery(async function* (_t, options) {
-      answer = await options.canUseTool!("Read", { file_path: "C:/Windows/win.ini" }, { signal: new AbortController().signal, title: "Claude wants to read win.ini", toolUseID: "r1" } as never);
+      answer = await options.canUseTool!("Read", { file_path: "/other/win.ini" }, { signal: new AbortController().signal, title: "Claude wants to read win.ini", toolUseID: "r1" } as never);
       yield toolUse("tu2", "mcp__tomada__edit_apply", {});
       yield toolResult("tu2", "stale_revision", true);
       yield result("error_during_execution");
     });
-    const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null });
+    const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "/films/sea", mcp: null });
     const events: ProviderEvent[] = [];
     const done = session.send("Read win.ini", (e) => {
       events.push(e);
       if (e.type === "approval.needed") session.approve(e.approvalId, "no");
     });
     await done;
-    expect(events.find((e) => e.type === "approval.needed")).toMatchObject({ title: "Read outside this project", detail: "C:/Windows/win.ini" });
+    expect(events.find((e) => e.type === "approval.needed")).toMatchObject({ title: "Read outside this project", detail: "/other/win.ini" });
     expect(answer).toEqual({ behavior: "deny", message: "The user declined." });
     expect(events.find((e) => e.type === "tool.finished")).toMatchObject({ ok: false, error: "stale_revision" });
     expect(events.some((e) => e.type === "edit.landed")).toBe(false);
