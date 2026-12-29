@@ -8,7 +8,7 @@ permissions:
 env:
   GH_TOKEN: ${{ github.token }}
   R: ${{ github.repository }}
-  WIN_RUN: "52171033301"
+  WIN_RUN: "52581949088"
   MAC_RUN: "52034406054"
 jobs:
   windows:
@@ -31,10 +31,10 @@ jobs:
           New-Item -ItemType Directory -Force C:\in, C:\out, C:\Films | Out-Null
           Copy-Item in\* C:\in -Recurse
           gh run download $env:WIN_RUN -R $env:R -n tomada-windows-installer -D new
-          gh run download 52124659305 -R $env:R -n tomada-windows-installer -D old
+          gh run download 52171033301 -R $env:R -n tomada-windows-installer -D old
           Copy-Item (Get-Item new\*setup.exe) C:\in\new-setup.exe; Copy-Item (Get-Item old\*setup.exe) C:\in\old-setup.exe
           "new $((Get-FileHash C:\in\new-setup.exe).Hash.ToLower())"
-          if ((Get-FileHash C:\in\old-setup.exe).Hash.ToLower() -ne "b007cad0518d905918f683421b025428c3cde48c09227b4f4fa377a8de9b442a") { throw "not 0.9.4" }
+          if ((Get-FileHash C:\in\old-setup.exe).Hash.ToLower() -ne "76eef64caffb7769104b74cc77c972164d1ed5d2315bee7bc16b245d85578517") { throw "not 0.9.5" }
           7z x -y -bso0 -bsp0 -oC:\new C:\in\new-setup.exe; 7z x -y -bso0 -bsp0 -oC:\old C:\in\old-setup.exe
       - name: Tools
         run: |
@@ -48,7 +48,7 @@ jobs:
           New-Item -ItemType Directory -Force C:\in\codex\bin | Out-Null; Copy-Item "$($c.Directory.FullName)\*" C:\in\codex\bin -Recurse
           C:\in\codex\bin\codex.exe --version
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f
-      - name: Films of 0.9.4
+      - name: Films of 0.9.5
         run: python in/installfilms.py C:\old C:\old "$env:USERPROFILE\Documents\Tomada" C:\Films
       - name: 0.8.0, an agent beside it, then the new one over both
         if: matrix.part == 'update'
@@ -56,7 +56,7 @@ jobs:
           $D = "$env:USERPROFILE\Documents\Tomada"; $P = "$D\From-060.toma".Replace("\", "/"); $A = "$env:LOCALAPPDATA\Tomada"; $films = $D, "C:\Films", "C:\Films\real"
           $sand = { param($l) C:\in\node.exe C:\in\sand.mjs $l @args; Get-Content "C:\out\$l.txt" }
           powershell -NoProfile -ExecutionPolicy Bypass -File C:/in/s1.ps1 C:/in/old-setup.exe old; Get-Content C:\out\install-old.txt
-          & $sand a-old start "file=$P" trace muted newer=0.9.5 export outside close
+          & $sand a-old start "file=$P" trace muted newer=0.9.6 export outside close
           python in/agent.py save C:\old C:\out\before.json @films
           $i = Start-Process C:\in\new-setup.exe -ArgumentList "/P /UPDATE" -Wait -PassThru; "UPDATE exit $($i.ExitCode)"
           foreach ($f in "tomada-desktop.exe", "tomada-mcp.exe", "tomada-agent.exe", "ffmpeg.exe") { $is = (Get-FileHash "$A\$f").Hash; "HASH $f is the new one: $($is -eq (Get-FileHash C:\new\$f).Hash), was the same before: $((Get-FileHash C:\old\$f).Hash -eq $is)" }
@@ -125,15 +125,15 @@ jobs:
           persist-credentials: false
       - name: Both apps
         run: |
-          gh run download "$MAC_RUN" -R "$R" -n tomada-mac -D new; gh run download 52124659321 -R "$R" -n tomada-mac -D old
-          echo "49440708bfe21788ca423c7498d54af3dab9e11e970bbde98824754bc5bd2640  $(ls old/*.dmg)" | shasum -a 256 --check
+          gh run download "$MAC_RUN" -R "$R" -n tomada-mac -D new; gh run download 52171033275 -R "$R" -n tomada-mac -D old
+          echo "307da70ebdca97f6fa935afc02fbfe3bb0e64fb51f4e05806b4db6dfb25fba34  $(ls old/*.dmg)" | shasum -a 256 --check
           mkdir -p ~/old
           for w in old new; do hdiutil attach -nobrowse -mountpoint /tmp/$w "$(find $w -name '*.dmg' | head -1)" > /dev/null; done
           ditto /tmp/old/Tomada.app ~/old/Tomada.app; ditto /tmp/new/Tomada.app /Applications/Tomada.app; xattr -dr com.apple.quarantine /Applications/Tomada.app ~/old/Tomada.app || true
-      - name: Films of 0.9.4, by both engines
+      - name: Films of 0.9.5, by both engines
         run: |
           O=~/old/Tomada.app/Contents/MacOS N=/Applications/Tomada.app/Contents/MacOS F=~/Documents/Tomada/films; mkdir -p ~/Documents/Tomada out
-          git clone -q --depth 1 --branch v0.9.4 "https://github.com/$R" src || git clone -q --depth 1 "https://x-access-token:$GH_TOKEN@github.com/$R" src
+          git clone -q --depth 1 --branch v0.9.5 "https://github.com/$R" src || git clone -q --depth 1 "https://x-access-token:$GH_TOKEN@github.com/$R" src
           python3 src/desktop/scripts/mac-film.py ~/old/Tomada.app "$F"
           python3 in/agent.py save "$O" out/before.json "$F"; python3 in/agent.py save "$N" out/after.json "$F"; python3 in/agent.py diff out/before.json out/after.json
       - name: The app open, an agent beside it
