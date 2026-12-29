@@ -70,7 +70,6 @@ describe("Claude through the Agent SDK", () => {
     const open = (more: object) => new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null, ...more });
     await open({ access: "full", folder: true });
     expect(seen.options).toMatchObject({ permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true, settingSources: ["user", "project", "local"] });
-    expect(seen.options).not.toHaveProperty("canUseTool");
     await open({ rules: ["Bash(git status)"] });
     expect(seen.options).toMatchObject({ permissionMode: "acceptEdits", settingSources: ["user"] });
     expect(seen.flags).toEqual({ permissions: { allow: ["Bash(git status)"] } });
@@ -209,6 +208,55 @@ describe("Claude through the Agent SDK", () => {
     expect(events.find((e) => e.type === "tool.finished")).toMatchObject({ ok: false, error: "stale_revision" });
     expect(events.some((e) => e.type === "edit.landed")).toBe(false);
     expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "failed", error: "It stopped." });
+  });
+
+  it("asks the user its questions with their choices, with full access too, and says so when they leave one", async () => {
+    const got: (PermissionResult | null)[] = [];
+    const input = { questions: [{ question: "Which colour?", header: "Colour", options: [{ label: "Red", description: "Warm" }, { label: "Blue" }] }, { question: "Which sizes?", multiSelect: true, options: [{ label: "S" }, { label: "L" }] }] };
+    const { run } = fakeQuery(async function* (_t, options) {
+      for (let i = 0; i < 2; i++) got.push(await options.canUseTool!("AskUserQuestion", input, { signal: new AbortController().signal } as never));
+      yield result();
+    });
+    const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "/films/sea", mcp: null, access: "full" });
+    const events: ProviderEvent[] = [];
+    await session.send("go", (e) => {
+      events.push(e);
+      if (e.type !== "question.needed") return;
+      if (events.filter((x) => x.type === "question.needed").length === 1) session.answer(e.approvalId, { "Which colour?": ["Red"], "Which sizes?": ["S", "XL"] });
+      else session.approve(e.approvalId, "no");
+    });
+    expect(events.find((e) => e.type === "question.needed")).toMatchObject({ questions: [{ id: "Which colour?", question: "Which colour?", header: "Colour", options: [{ label: "Red", description: "Warm" }, { label: "Blue" }] }, { id: "Which sizes?", several: true }] });
+    expect(got[0]).toEqual({ behavior: "allow", updatedInput: { ...input, answers: { "Which colour?": "Red", "Which sizes?": "S, XL" } } });
+    expect(got[1]).toMatchObject({ behavior: "deny", message: expect.stringContaining("didn't answer") });
+  });
+
+  it("says what it left running, and shows the turn it begins by itself once that has ended", async () => {
+    const task = (tasks: object[]) => ({ type: "system", subtype: "background_tasks_changed", tasks }) as unknown as SDKMessage;
+    const starts = { type: "stream_event", parent_tool_use_id: null, event: { type: "message_start" } } as unknown as SDKMessage;
+    const itsEnd = { type: "result", subtype: "success", origin: { kind: "task-notification" } } as unknown as SDKMessage;
+    const { run } = fakeQuery(async function* (t) {
+      if (t === "one") yield* [task([{ task_id: "b1", description: "npm run dev" }, { task_id: "w", description: "watching", ambient: true }]), result(), task([]), starts, text("It is ready."), toolUse("x", "Bash", { command: "ls" }), toolResult("x", "a.txt\n"), itsEnd];
+      // A request that came in on it: its end isn't the request's.
+      else yield* [itsEnd, text("Yours."), result()];
+    });
+    const own: ProviderEvent[] = [];
+    const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "/films/sea", mcp: null }, (e) => own.push(e));
+    const heard: ProviderEvent[] = [];
+    await session.send("one", (e) => heard.push(e));
+    await vi.waitFor(() => expect(own.at(-1)).toMatchObject({ type: "turn.done" }));
+    expect(own).toEqual([
+      { type: "background", tasks: [{ id: "b1", what: "npm run dev" }] },
+      { type: "background", tasks: [] },
+      { type: "turn.started", turnId: "t2", own: true },
+      { type: "text.delta", turnId: "t2", text: "It is ready." },
+      { type: "tool.started", turnId: "t2", toolId: "x", name: "Bash", input: { command: "ls" } },
+      { type: "tool.finished", turnId: "t2", toolId: "x", ok: true, output: "a.txt" },
+      { type: "turn.done", turnId: "t2", status: "completed" },
+    ]);
+    expect(heard.map((e) => e.type)).toEqual(["turn.started", "session", "turn.done"]);
+    const two: ProviderEvent[] = [];
+    await session.send("two", (e) => two.push(e));
+    expect(two.map((e) => e.type)).toEqual(["turn.started", "text.delta", "turn.done"]);
   });
 
   it("interrupts: what waits is declined and the turn ends interrupted", async () => {

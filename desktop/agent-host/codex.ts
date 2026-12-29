@@ -1,4 +1,4 @@
-import { failure, INTRODUCTION, landedRevision, PROVIDER_WAITS_MS, resultText, TOMADA_SERVER, unlessAborted, type Access, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type ProviderModel, type Reply, type SessionOptions } from "./events";
+import { failure, INTRODUCTION, landedRevision, outputOf, PROVIDER_WAITS_MS, resultText, TOMADA_SERVER, unlessAborted, type Access, type AgentProvider, type AgentSession, type Answers, type McpEndpoint, type ProviderEvent, type ProviderModel, type Reply, type SessionOptions } from "./events";
 import { RpcPeer, type LineIO } from "./jsonRpc";
 import { version as VERSION } from "../package.json";
 
@@ -90,6 +90,8 @@ interface Turn {
   done: () => void;
   /** Stop was asked for, maybe before Codex gave the turn an id: turn/interrupt goes out once it has one. */
   stop: boolean;
+  /** Codex began it by itself. */
+  own?: true;
 }
 
 type Item = {
@@ -100,6 +102,8 @@ type Item = {
   arguments?: unknown;
   command?: string;
   query?: string;
+  action?: { type: string; url?: string | null; queries?: string[] | null } | null;
+  aggregatedOutput?: string | null;
   path?: string;
   prompt?: string | null;
   changes?: { path: string }[];
@@ -121,7 +125,8 @@ function toolOf(item: Item): { name: string; server?: string; input?: unknown } 
     case "dynamicToolCall":
       return { name: item.tool ?? "tool", input: item.arguments };
     case "webSearch":
-      return { name: "web search", input: item.query };
+      // What it was shows only at the end: a search, or a page it opened.
+      return item.action?.url ? { name: "web page", input: item.action.url } : { name: "web search", input: item.query || item.action?.queries?.join(", ") };
     case "imageView":
       return { name: "image view", input: item.path };
     case "imageGeneration":
@@ -164,8 +169,9 @@ class CodexSession implements AgentSession {
   /** Turns that run in threads of its sub-agents, and every thread that ran a command: Stop ends those too. */
   private readonly others = new Map<string, string>();
   private readonly ran = new Set<string>();
-  /** A turn Codex began by itself, and that was stopped: the chat has nowhere to show it yet, and nothing should happen unseen. The next request waits for its end. */
-  private stray: { id: string; ended: Promise<void>; end: () => void } | null = null;
+  private readonly questions = new Map<string, (answers: Answers | null) => void>();
+  /** The thread each command that still runs is in. */
+  private readonly left = new Map<string, string>();
 
   constructor(
     private readonly peer: RpcPeer,
@@ -175,6 +181,7 @@ class CodexSession implements AgentSession {
     private readonly threadId: string,
     private readonly keyed: boolean,
     private readonly answers: string | undefined,
+    private readonly own: (e: ProviderEvent) => void,
   ) {}
 
   send(text: string, emit: (e: ProviderEvent) => void): Promise<void> {
@@ -190,13 +197,10 @@ class CodexSession implements AgentSession {
         input: [{ type: "text", text, text_elements: [] }],
         ...(this.options.effort ? { effort: this.options.effort } : {}),
       };
-      const start = () =>
-        this.peer.request<{ turn: { id: string } }>("turn/start", params).then(
-          (r) => this.started(turn, r.turn.id),
-          (e: Error) => this.finish(turn, "failed", e.message),
-        );
-      if (this.stray) void this.stray.ended.then(() => (this.turn === turn ? start() : undefined));
-      else void start();
+      this.peer.request<{ turn: { id: string } }>("turn/start", params).then(
+        (r) => this.started(turn, r.turn.id),
+        (e: Error) => this.finish(turn, "failed", e.message),
+      );
     });
   }
 
@@ -213,13 +217,40 @@ class CodexSession implements AgentSession {
 
   approve(approvalId: string, reply: Reply): void {
     const answer = this.approvals.get(approvalId);
-    if (!answer) return;
+    if (!answer) return this.questions.has(approvalId) && reply === "no" ? this.answer(approvalId, null) : undefined;
     this.approvals.delete(approvalId);
     answer(reply);
   }
 
+  answer(approvalId: string, answers: Answers | null): void {
+    const answered = this.questions.get(approvalId);
+    this.questions.delete(approvalId);
+    answered?.(answers);
+  }
+
   private declineAll(): void {
     for (const id of [...this.approvals.keys()]) this.approve(id, "no");
+    for (const id of [...this.questions.keys()]) this.answer(id, null);
+  }
+
+  end(taskId: string): void {
+    const threadId = this.left.get(taskId);
+    if (threadId) void this.peer.request("thread/backgroundTerminals/terminate", { threadId, processId: taskId }).then(() => this.look(), () => {});
+  }
+
+  /** What it left running: asked after each turn, and when a command ends outside one. */
+  private async look(): Promise<void> {
+    if (!this.ran.size) return;
+    const tasks: { id: string; what: string }[] = [];
+    this.left.clear();
+    for (const threadId of this.ran) {
+      const r = await this.peer.request<{ data: { processId: string; command: string }[] }>("thread/backgroundTerminals/list", { threadId }).catch(() => ({ data: [] }));
+      for (const t of r.data) {
+        this.left.set(t.processId, threadId);
+        tasks.push({ id: t.processId, what: t.command });
+      }
+    }
+    this.own({ type: "background", tasks });
   }
 
   async interrupt(): Promise<void> {
@@ -229,8 +260,6 @@ class CodexSession implements AgentSession {
     // Waiting approvals are declined: the turn is going.
     this.declineAll();
     if (turn.id) await this.stopAll(turn.id);
-    // Nothing went out yet, and nothing will.
-    else if (this.stray) this.finish(turn, "interrupted");
   }
 
   private sendInterrupt(turnId: string, threadId = this.threadId): Promise<void> {
@@ -246,16 +275,18 @@ class CodexSession implements AgentSession {
    */
   private async stopAll(turnId: string): Promise<void> {
     await Promise.all([this.sendInterrupt(turnId), ...[...this.others].map(([thread, turn]) => this.sendInterrupt(turn, thread))]);
-    const ran = [...this.ran];
-    this.ran.clear();
-    await Promise.all(ran.map((threadId) => this.peer.request("thread/backgroundTerminals/clean", { threadId }))).catch(() => this.proc.kill());
+    if (!this.ran.size) return;
+    await Promise.all([...this.ran].map((threadId) => this.peer.request("thread/backgroundTerminals/clean", { threadId }))).then(
+      () => void this.look(),
+      () => this.proc.kill(),
+    );
   }
 
   /** Codex gave the turn its id: say it started, and stop it now if Stop came first. */
   private started(turn: Turn, id: string): void {
     if (turn.id !== null) return;
     turn.id = id;
-    turn.emit({ type: "turn.started", turnId: id });
+    turn.emit({ type: "turn.started", turnId: id, ...(turn.own ? { own: true as const } : {}) });
     if (turn.stop) void this.stopAll(id);
   }
 
@@ -270,7 +301,7 @@ class CodexSession implements AgentSession {
   /** The other side went away. */
   lost(reason: string): void {
     this.dead = reason;
-    this.stray?.end();
+    if (this.left.size) this.own({ type: "background", tasks: [] });
     if (this.turn) this.finish(this.turn, this.turn.stop ? "interrupted" : "failed", this.turn.stop ? undefined : reason);
   }
 
@@ -280,10 +311,10 @@ class CodexSession implements AgentSession {
     this.turn = null;
     turn.emit({ type: "turn.done", turnId: turn.id ?? "", status, ...(this.answers && status === "completed" ? { models: [...new Set([this.answers, ...turn.models])] } : {}), ...(error ? failure("codex", error, this.keyed, this.options.model, noModel) : {}) });
     turn.done();
+    void this.look();
   }
 
   notification(method: string, params: Record<string, unknown>): void {
-    const turn = this.turn;
     const threadId = String(params.threadId);
     const of = (params.turnId as string | undefined) ?? (params.turn as { id?: string } | undefined)?.id;
     if (method === "item/started" && (params.item as Item).type === "commandExecution") this.ran.add(threadId);
@@ -292,19 +323,9 @@ class CodexSession implements AgentSession {
       if (method === "turn/completed") this.others.delete(threadId);
       return;
     }
-    if (this.stray && of === this.stray.id) {
-      if (method !== "turn/completed") return;
-      this.stray.end();
-      this.stray = null;
-      return;
-    }
-    if (!turn) {
-      if (method !== "turn/started" || !of) return;
-      let end = () => {};
-      this.stray = { id: of, ended: new Promise((r) => (end = r)), end: () => end() };
-      void this.stopAll(of);
-      return;
-    }
+    if (!this.turn && method === "turn/started") this.turn = { id: null, models: [], emit: this.own, done: () => {}, stop: false, own: true };
+    const turn = this.turn;
+    if (!turn) return void (method === "item/completed" && (params.item as Item).type === "commandExecution" && this.look());
     const turnId = of ?? turn.id ?? "";
     if (turnId) this.started(turn, turnId);
     switch (method) {
@@ -327,8 +348,9 @@ class CodexSession implements AgentSession {
         if (!tool) return;
         // Some, as a search, have no status: they are done.
         const ok = (item.status ?? "completed") === "completed" && !item.error && (item.exitCode ?? 0) === 0;
+        const said = item.type === "commandExecution" ? (item.aggregatedOutput ?? "") : item.type === "mcpToolCall" && item.server !== TOMADA_SERVER ? resultText(item.result?.content) : "";
         const error = item.error?.message ?? (ok ? undefined : item.status === "declined" ? "You didn’t allow it." : `The ${tool.name} didn't finish.`);
-        turn.emit({ type: "tool.finished", turnId, toolId: item.id, ok, ...(error ? { error } : {}) });
+        turn.emit({ type: "tool.finished", turnId, toolId: item.id, ok, ...(error ? { error } : {}), ...outputOf(said), ...(item.type === "webSearch" && tool.input ? { input: tool.input } : {}) });
         const landed = ok ? landedRevision(item.server, item.tool ?? "", resultText(item.result?.content)) : null;
         if (landed) turn.emit({ type: "edit.landed", turnId, toolId: item.id, tool: item.tool ?? "", ...landed });
         return;
@@ -385,9 +407,17 @@ class CodexSession implements AgentSession {
         const persist = reply === "always" && keeps.length ? (keeps.includes("always") ? "always" : "session") : null;
         return { action: reply === "no" ? "decline" : "accept", content: reply === "no" ? null : {}, _meta: persist ? { persist } : null };
       }
-      // Its choices can't be shown here yet: with no answer it asks in words.
-      case "item/tool/requestUserInput":
-        return { answers: {} };
+      case "item/tool/requestUserInput": {
+        const turn = this.turn;
+        if (!turn || turn.stop) return { answers: {} };
+        const asked = params.questions as { id: string; header?: string; question: string; isSecret?: boolean; options?: { label: string; description?: string }[] | null }[];
+        const answers = await new Promise<Answers | null>((resolve) => {
+          const approvalId = `a${this.nextApproval++}`;
+          this.questions.set(approvalId, resolve);
+          turn.emit({ type: "question.needed", turnId, approvalId, questions: asked.map((q) => ({ id: q.id, question: q.question, ...(q.header ? { header: q.header } : {}), options: q.options ?? [], ...(q.isSecret ? { secret: true as const } : {}) })) });
+        });
+        return { answers: Object.fromEntries(Object.entries(answers ?? {}).map(([id, a]) => [id, { answers: a }])) };
+      }
       default:
         throw new Error(`Tomada doesn't handle ${method}.`);
     }
@@ -444,7 +474,7 @@ export class CodexProvider implements AgentProvider {
     return codexOwn(config) ? models.map((m) => ({ ...m, ownKey: true })) : models;
   }
 
-  async open(options: SessionOptions): Promise<AgentSession> {
+  async open(options: SessionOptions, own: (e: ProviderEvent) => void = () => {}): Promise<AgentSession> {
     if (!this.installed) throw new Error("Codex isn't installed (not found on PATH).");
     const proc = this.start();
     let session: CodexSession | null = null;
@@ -465,7 +495,7 @@ export class CodexProvider implements AgentProvider {
         config: sessionConfig(options.mcp, options.cwd, options.folder === true),
       };
       const r = await (options.resume ? peer.request<ThreadStarted>("thread/resume", { threadId: options.resume, ...params }) : peer.request<ThreadStarted>("thread/start", params));
-      return (session = new CodexSession(peer, proc, options, r.thread.id, codexKeyed(config), r.model));
+      return (session = new CodexSession(peer, proc, options, r.thread.id, codexKeyed(config), r.model, own));
     } catch (e) {
       proc.kill();
       throw e;

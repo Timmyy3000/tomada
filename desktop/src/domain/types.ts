@@ -1,3 +1,4 @@
+import type { Answers, Question } from "../../agent-host/events";
 import type { Layer, LayerGroup } from "./layers";
 import type { Hangs, Moment } from "./moments";
 import type { ClipLevels, TrackDuck } from "./mix";
@@ -404,6 +405,8 @@ export interface ChatMessage {
   delivery?: "sent" | "not-sent";
   /** An agent turn: what it did and how it ended. Its text streams into `text`. */
   activity?: AgentActivity;
+  /** Nobody asked for this turn: something the agent left running ended, and it went on with that. */
+  own?: true;
 }
 
 /** One agent turn as the panel shows it, built only from the provider's real events. */
@@ -428,6 +431,10 @@ export interface AgentStep {
   server?: string;
   /** What this call of the tool is for, where the tool alone doesn't say: only a list of what would go, or stretches taken out of the film. */
   does?: "list" | "take_out";
+  /** What it does it with: the command, the address, the words it looks for, the file. */
+  what?: string;
+  /** What came out of it. */
+  output?: string;
   state: "running" | "done" | "failed";
   /** How far it is while it runs, where the engine says so. */
   at?: { percent: number; stage: string };
@@ -442,6 +449,9 @@ export interface AgentAsk {
   more?: { for: "always" | "chat"; what: string };
   /** Not about a step: whether to use what the project's folder brings for the agent. */
   folder?: true;
+  /** It asks with choices (agent-host/events.ts); `chose` is what the user answered. */
+  questions?: Question[];
+  chose?: Answers;
   answer?: "allowed" | "always" | "declined";
 }
 
@@ -452,6 +462,8 @@ export interface Chat {
   messages: ChatMessage[];
   draft: string;
   draftReferences: ContextReference[];
+  /** What the agent left running, and that still runs. */
+  running?: { id: string; what: string }[];
 }
 
 export interface AgentModel {

@@ -1,5 +1,5 @@
 import type { BridgeCall, BridgeCancel, BridgeResult } from "./bridge";
-import type { Access, AgentEvent, AgentProvider, AgentSession, FolderSettings, McpEndpoint, ProviderEvent, ProviderId, ProviderModel, Reply, SessionOptions } from "./events";
+import type { Access, AgentEvent, AgentProvider, AgentSession, Answers, FolderSettings, McpEndpoint, ProviderEvent, ProviderId, ProviderModel, Reply, SessionOptions } from "./events";
 
 /*
  * The agent host: one session per chat, on the provider the chat uses. The app sends commands and gets back the one
@@ -28,12 +28,16 @@ export type HostCommand =
   | { cmd: "open"; chatId: string; provider: ProviderId; options: OpenOptions }
   | { cmd: "send"; chatId: string; text: string }
   | { cmd: "approve"; chatId: string; approvalId: string; reply: Reply }
+  | { cmd: "answer"; chatId: string; approvalId: string; answers: Answers }
+  /** Ends one thing the agent left running. */
+  | { cmd: "end"; chatId: string; taskId: string }
   | { cmd: "interrupt"; chatId: string }
   | { cmd: "close"; chatId: string }
   | BridgeResult;
 
 export type HostOutput =
-  | AgentEvent
+  /** `outside`: it belongs to no request. */
+  | (AgentEvent & { outside?: true })
   | { type: "status"; installed: Record<ProviderId, boolean> }
   /** The models a provider offers; null when it couldn't say. */
   | { type: "models"; provider: ProviderId; models: ProviderModel[] | null }
@@ -87,6 +91,14 @@ class AskingSession implements AgentSession {
       if (this.stopped) return emit({ type: "turn.done", turnId: "", status: "interrupted" });
     }
     return this.session.send(text, emit);
+  }
+
+  answer(approvalId: string, answers: Answers): void {
+    this.session?.answer(approvalId, answers);
+  }
+
+  end(taskId: string): void {
+    this.session?.end(taskId);
   }
 
   approve(approvalId: string, reply: Reply): void {
@@ -144,8 +156,16 @@ export class AgentHost {
           const options: SessionOptions = { ...this.fixed, mcp, access: c.options?.access === "full" ? "full" : "ask", ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(resume ? { resume } : {}), ...(rules.length ? { rules } : {}) };
           const [theirs, said] = [this.theirs(), c.options?.folder];
           const asks = theirs !== null && said?.mark !== theirs.mark;
-          const session = asks ? new AskingSession(theirs, (folder) => provider.open({ ...options, folder })) : await provider.open({ ...options, folder: theirs !== null && said?.use === true });
-          this.sessions.set(c.chatId, { session, busy: false });
+          const entry = { session: null as AgentSession | null, busy: false };
+          // One turn at a time, also with those it begins by itself.
+          const own = (e: ProviderEvent) => {
+            if (entry.session && this.sessions.get(c.chatId) !== entry) return;
+            if (e.type === "turn.started") entry.busy = true;
+            if (e.type === "turn.done") entry.busy = false;
+            this.out({ ...e, chatId: c.chatId, outside: true });
+          };
+          entry.session = asks ? new AskingSession(theirs, (folder) => provider.open({ ...options, folder }, own)) : await provider.open({ ...options, folder: theirs !== null && said?.use === true }, own);
+          this.sessions.set(c.chatId, entry as { session: AgentSession; busy: boolean });
           this.out({ type: "opened", chatId: c.chatId });
         } catch (e) {
           fail(e instanceof Error ? e.message : String(e));
@@ -171,6 +191,12 @@ export class AgentHost {
       }
       case "approve":
         open?.session.approve(c.approvalId, c.reply === "once" || c.reply === "always" ? c.reply : "no");
+        return;
+      case "answer":
+        open?.session.answer(c.approvalId, c.answers);
+        return;
+      case "end":
+        open?.session.end(c.taskId);
         return;
       case "interrupt":
         // A Tomada call in flight or queued stops too: an edit queued behind a slow call must not land after Stop.

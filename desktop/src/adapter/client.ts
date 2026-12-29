@@ -5,7 +5,7 @@ import type { HistoryPage } from "../domain/history";
 import type { LiveTransport } from "../live/engine";
 import type { EnginePicture } from "./engine/engineClient";
 import type { PreviewAudio, PreviewPin } from "./engine/previewAudio";
-import type { ProviderEvent, Reply } from "../../agent-host/events";
+import type { Answers, ProviderEvent, Reply } from "../../agent-host/events";
 import type { AgentConnection, AgentModel, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../domain/types";
 import type { FilmVersion, VersionNews } from "../domain/versions";
 
@@ -380,6 +380,12 @@ export interface TomadaClient {
   signedInAnew?(provider: "claude" | "codex"): void;
   /** Answers an agent's `approval.needed`. */
   approveAgent?(chatId: Id, approvalId: string, reply: Reply): void;
+  /** Answers an agent's `question.needed`. */
+  answerAgent?(chatId: Id, approvalId: string, answers: Answers): void;
+  /** Ends one thing the chat's agent left running (`background`). */
+  endForAgent?(chatId: Id, taskId: string): void;
+  /** Hears what agents do outside a request: a turn one begins by itself, and what it left running. */
+  hearAgent?(heard: (chatId: Id, e: ProviderEvent) => void): void;
   /** Stops the chat's turn; it ends with `turn.done` interrupted. */
   stopAgent?(chatId: Id): void;
 }

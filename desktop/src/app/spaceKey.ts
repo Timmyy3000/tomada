@@ -22,12 +22,12 @@ export function leaveField(e: { target: EventTarget | null }): void {
 /**
  * Whether the focused element sits in a popup that uses Space itself: an open
  * menu (Space checks a radio item) or a popover dialog (Space presses its
- * buttons). Both are short-lived and opened on purpose, so they keep the
- * platform behaviour. Listboxes are not exempt: the Media list selects on
+ * buttons), or among choices to answer a question with (data-own-space).
+ * All are there for a moment and on purpose, so they keep the platform behaviour. Listboxes are not exempt: the Media list selects on
  * focus and previews on Enter or click, so Space is free to play there.
  */
 export function ownsSpace(el: EventTarget | null): boolean {
-  return el instanceof Element && !!el.closest('[role="menu"], [role="menubar"], [role="dialog"]');
+  return el instanceof Element && !!el.closest('[role="menu"], [role="menubar"], [role="dialog"], [data-own-space]');
 }
 
 /** An unmodified Space that the editor takes for play/pause, rather than the focused control or field. */

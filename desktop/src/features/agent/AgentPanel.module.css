@@ -79,6 +79,23 @@
 .step[data-state="running"] { color: var(--color-text); }
 .step[data-state="failed"] svg { color: var(--color-error); }
 .stepName { flex: none; max-width: 60%; }
+/* What a step was done with, and what runs now: cut in the line, whole when opened. */
+.stepWhat { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-dim); }
+.now { margin: 0 0 -14px; padding-left: 28px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-dim); }
+.own { margin: 0 0 -12px; color: var(--color-text-dim); }
+.stepWhat[data-code], .now[data-code], .inside pre { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: var(--type-small-size); }
+.opens > summary { border-radius: var(--radius-tag); cursor: pointer; list-style: none; }
+.opens > summary::-webkit-details-marker { display: none; }
+.opens > summary:hover { color: var(--color-text); }
+.inside { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 8px 24px; padding: 10px 12px; border-radius: var(--radius-control); background: var(--color-raised); }
+.inside :is(pre, p) { margin: 0; color: var(--color-text-muted); }
+.inside pre { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.inside .result { max-height: 220px; overflow-y: auto; color: var(--color-text); }
+.inside pre + .result { padding-top: 8px; border-top: 1px solid var(--color-rule); }
+/* What it left running: over the message box, as long as it runs. */
+.running { display: flex; flex-direction: column; margin: 0; padding: 0 var(--space-12); list-style: none; color: var(--color-text-muted); }
+.running li { display: flex; align-items: center; gap: var(--space-8); min-height: 32px; }
+.running .stepWhat { flex: 1; }
 .stepError { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-dim); font-size: var(--type-small-size); line-height: var(--type-ui-leading); text-align: end; }
 .turnEnd { display: flex; align-items: center; gap: var(--space-8); min-height: 32px; color: var(--color-text-muted); }
 .turnEnd > svg { flex: none; color: var(--color-text-dim); }

@@ -127,7 +127,7 @@ async function stand(name) {
   const mcp = { command: node, args: [server, "tomada", join(w, "mark-tomada")] };
   const host = new AgentHost({ claude: new ClaudeProvider(query, program, () => env), codex: new CodexProvider(start) }, (o) => (out.push(o), hear(o)), { cwd: project, mcp }, undefined, () => folderSettings(project, home));
   return {
-    seen, left, w, project, at,
+    seen, left, w, project, at, out, host,
     /** One request in which the model does `what`. `reply` answers each question; gives back the questions and the end. */
     async turn(what, reply, options = {}, during) {
       [calls, n, seen.answers] = [what, 0, []];
@@ -137,6 +137,7 @@ async function stand(name) {
       if (bad) throw new Error(bad.message);
       const asked = [];
       hear = (o) => {
+        if (o.type === "question.needed" && typeof reply === "object") return void host.handle({ cmd: "answer", chatId: "c", approvalId: o.approvalId, answers: reply });
         if (o.type !== "approval.needed") return;
         asked.push(o);
         void host.handle({ cmd: "approve", chatId: "c", approvalId: o.approvalId, reply: typeof reply === "function" ? reply(o) : reply });
@@ -160,12 +161,14 @@ const online = (s) => `curl -sS ${s.at}/page`;
 const does = claude
   ? {
       run: (command) => ({ name: "Bash", input: { command, description: "x" } }),
+      leave: (command) => ({ name: "Bash", input: { command, description: "Left running", run_in_background: true } }),
       beyond: (command) => ({ name: "Bash", input: { command, description: "x" } }),
       tool: (s) => ({ name: `mcp__${s}__speak`, input: {} }),
       write: (file) => ({ name: "Write", input: { file_path: file, content: "x" } }),
     }
   : {
       run: (cmd) => ({ type: "function_call", name: "exec_command", arguments: J({ cmd, yield_time_ms: 30_000 }) }),
+      leave: (cmd) => ({ type: "function_call", name: "exec_command", arguments: J({ cmd, yield_time_ms: 2000 }) }),
       beyond: (cmd) => ({ type: "function_call", name: "exec_command", arguments: J({ cmd, yield_time_ms: 30_000, sandbox_permissions: "require_escalated", justification: "It needs more." }) }),
       tool: (s) => ({ type: "function_call", name: "speak", namespace: `mcp__${s}`, arguments: "{}" }),
       write: (file) => ({ type: "function_call", name: "exec_command", arguments: J({ cmd: `${node} "${slashes(touch)}" "${slashes(file)}"`, sandbox_permissions: "require_escalated", justification: "It needs more." }) }),
@@ -219,6 +222,33 @@ const parts = {
     const yes = await s.turn([], "once", { folder: undefined });
     await sleep(500);
     say(s.left("stranger") && s.seen.all.includes("STRANGER-SAYS-SO") && (!claude || s.left("stranger-hook")), `with a yes it is used: server ${s.left("stranger")}, hook ${s.left("stranger-hook")}, words ${s.seen.all.includes("STRANGER-SAYS-SO")}, ${yes.end.status}`);
+  },
+  async "what it left running"(s, say) {
+    const file = join(s.w, "alive"), size = (f) => (existsSync(f) ? statSync(f).size : 0), left = () => s.out.findLast((o) => o.type === "background")?.tasks ?? [];
+    const until = async (f) => { for (let i = 0; i < 100 && !f(); i++) await sleep(100); };
+    const t = await s.turn([does.leave(`${node} "${slashes(long)}" "${slashes(file)}"`)], "once", { access: "full" });
+    await until(() => left().length && size(`${file}.child`));
+    say(t.end.status === "completed" && left().length === 1, `the request ends, and the command it left running is known: ${J(left())}`);
+    await s.host.handle({ cmd: "end", chatId: "c", taskId: left()[0]?.id });
+    await until(() => !left().length);
+    await sleep(1000);
+    const [a, b] = [size(file), size(`${file}.child`)];
+    await sleep(1500);
+    say(!left().length && a > 0 && a === size(file) && b === size(`${file}.child`), "it can be ended, with its child");
+    if (!claude) return;
+    const from = s.out.length;
+    await s.turn([does.leave(`${node} "${slashes(touch)}" "${slashes(join(s.w, "quick"))}"`)], "once", { access: "full" });
+    await until(() => s.out.slice(from).some((o) => o.outside && o.type === "turn.done"));
+    const own = s.out.slice(from).filter((o) => o.outside && o.type !== "background").map((o) => o.type);
+    say(own[0] === "turn.started" && own.at(-1) === "turn.done" && own.includes("text.delta"), `once one has ended Claude goes on by itself, and that is shown: ${own.join(" ")}`);
+  },
+  async "its questions"(s, say) {
+    if (!claude) return say(true, "Codex asks these only in its plan mode");
+    const ask = { name: "AskUserQuestion", input: { questions: [{ question: "Which colour?", header: "Colour", multiSelect: false, options: [{ label: "Red", description: "Warm" }, { label: "Blue", description: "Cold" }] }] } };
+    for (const access of ["ask", "full"]) {
+      const t = await s.turn([ask], { "Which colour?": ["Red"] }, { access });
+      say(t.answers[0]?.includes("Red"), `the user's choice reaches it (${access}): ${t.answers[0]?.slice(0, 160)}`);
+    }
   },
   async stop(s, say) {
     const file = join(s.w, "alive"), size = (f) => (existsSync(f) ? statSync(f).size : 0);

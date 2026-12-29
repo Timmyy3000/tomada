@@ -16,6 +16,8 @@ function fakeCodex(config: Record<string, unknown> = {}, pages: Record<string, u
     "turn/start": { turn: { id: "tu-1" } },
     "turn/interrupt": {},
     "thread/backgroundTerminals/clean": {},
+    "thread/backgroundTerminals/terminate": {},
+    "thread/backgroundTerminals/list": { data: [] },
     ...more,
   };
   const proc: CodexProcess = {
@@ -137,12 +139,14 @@ describe("Codex through codex app-server", () => {
     void session.send("Go", (e) => events.push(e));
     await flush();
     const on = { threadId: "th-1", turnId: "tu-1" };
-    for (const [type, item] of [["started", { type: "commandExecution", id: "c", command: "dir" }], ["completed", { type: "commandExecution", id: "c", command: "dir", status: "declined" }], ["started", { type: "webSearch", id: "w", query: "boats" }], ["completed", { type: "webSearch", id: "w", query: "boats" }], ["started", { type: "collabAgentToolCall", id: "h", tool: "spawnAgent", prompt: "Look" }], ["started", { type: "collabAgentToolCall", id: "h2", tool: "wait" }]] as const) codex.notify(`item/${type}`, { ...on, item });
+    for (const [type, item] of [["started", { type: "commandExecution", id: "c", command: "dir" }], ["completed", { type: "commandExecution", id: "c", command: "dir", status: "declined" }], ["started", { type: "commandExecution", id: "e", command: "ls" }], ["completed", { type: "commandExecution", id: "e", command: "ls", status: "completed", exitCode: 0, aggregatedOutput: "a.txt\n" }], ["started", { type: "webSearch", id: "w", query: "boats" }], ["completed", { type: "webSearch", id: "w", query: "boats", action: { type: "openPage", url: "https://x.org" } }], ["started", { type: "collabAgentToolCall", id: "h", tool: "spawnAgent", prompt: "Look" }], ["started", { type: "collabAgentToolCall", id: "h2", tool: "wait" }]] as const) codex.notify(`item/${type}`, { ...on, item });
     expect(events.slice(2)).toEqual([
       { type: "tool.started", turnId: "tu-1", toolId: "c", name: "shell", input: "dir" },
       { type: "tool.finished", turnId: "tu-1", toolId: "c", ok: false, error: "You didn’t allow it." },
+      { type: "tool.started", turnId: "tu-1", toolId: "e", name: "shell", input: "ls" },
+      { type: "tool.finished", turnId: "tu-1", toolId: "e", ok: true, output: "a.txt" },
       { type: "tool.started", turnId: "tu-1", toolId: "w", name: "web search", input: "boats" },
-      { type: "tool.finished", turnId: "tu-1", toolId: "w", ok: true },
+      { type: "tool.finished", turnId: "tu-1", toolId: "w", ok: true, input: "https://x.org" },
       { type: "tool.started", turnId: "tu-1", toolId: "h", name: "helper", input: "Look" },
     ]);
   });
@@ -170,25 +174,51 @@ describe("Codex through codex app-server", () => {
     }
   });
 
-  it("stops what it begins by itself between turns, and the next turn goes on", async () => {
+  it("shows a turn it begins by itself, and what it left running, which can be ended", async () => {
+    let left = [{ processId: "7", command: "npm run dev" }];
+    const codex = fakeCodex();
+    const write = codex.proc.write;
+    codex.proc.write = (line) => {
+      const m = JSON.parse(line);
+      if (m.method !== "thread/backgroundTerminals/list") return write(line);
+      codex.sent.push(m);
+      codex.reply(m.id, { data: left });
+    };
+    const own: ProviderEvent[] = [];
+    const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null }, (e) => own.push(e));
+    void session.send("Go", () => {});
+    await flush();
+    codex.notify("item/started", { threadId: "th-1", turnId: "tu-1", item: { type: "commandExecution", id: "c", command: "npm run dev" } });
+    codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "completed", error: null } });
+    await flush();
+    expect(own).toEqual([{ type: "background", tasks: [{ id: "7", what: "npm run dev" }] }]);
+    left = [];
+    session.end("7");
+    await flush();
+    expect(codex.sent.find((m) => m.method === "thread/backgroundTerminals/terminate")!.params).toEqual({ threadId: "th-1", processId: "7" });
+    expect(own.at(-1)).toEqual({ type: "background", tasks: [] });
+    own.length = 0;
+    codex.notify("turn/started", { threadId: "th-1", turn: { id: "tu-own" } });
+    codex.notify("item/agentMessage/delta", { threadId: "th-1", turnId: "tu-own", itemId: "m", delta: "Going on." });
+    codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-own", status: "completed", error: null } });
+    expect(own).toEqual([{ type: "turn.started", turnId: "tu-own", own: true }, { type: "text.delta", turnId: "tu-own", text: "Going on." }, { type: "turn.done", turnId: "tu-own", status: "completed" }]);
+  });
+
+  it("asks the user its questions, and gives no answer to one they leave", async () => {
     const codex = fakeCodex();
     const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
-    codex.notify("turn/started", { threadId: "th-1", turn: { id: "tu-own" } });
-    await flush();
-    expect(codex.sent.at(-1)).toMatchObject({ method: "turn/interrupt", params: { threadId: "th-1", turnId: "tu-own" } });
     const events: ProviderEvent[] = [];
-    const done = session.send("Go", (e) => events.push(e));
+    void session.send("Go", (e) => events.push(e));
     await flush();
-    // The next request waits for that one's end, and hears nothing of it.
-    codex.notify("item/agentMessage/delta", { threadId: "th-1", turnId: "tu-own", itemId: "m", delta: "Mine" });
-    expect(codex.sent.some((m) => m.method === "turn/start")).toBe(false);
-    codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-own", status: "interrupted", error: null } });
-    await flush();
-    expect(codex.sent.at(-1)).toMatchObject({ method: "turn/start" });
-    codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "completed", error: null } });
-    await done;
-    expect(events.map((e) => e.type)).toEqual(["session", "turn.started", "turn.done"]);
-    expect(events.at(-1)).toMatchObject({ status: "completed" });
+    for (const [id, reply] of [[70, true], [71, false]] as const) {
+      codex.ask(id, "item/tool/requestUserInput", { threadId: "th-1", turnId: "tu-1", questions: [{ id: "q1", header: "Colour", question: "Which?", isSecret: true, options: [{ label: "Red", description: "Warm" }] }] });
+      const asked = events.at(-1) as Extract<ProviderEvent, { type: "question.needed" }>;
+      expect(asked).toMatchObject({ type: "question.needed", questions: [{ id: "q1", header: "Colour", question: "Which?", secret: true, options: [{ label: "Red", description: "Warm" }] }] });
+      if (reply) session.answer(asked.approvalId, { q1: ["Red"] });
+      else session.approve(asked.approvalId, "no");
+      await flush();
+      expect(codex.sent.find((m) => m.id === id)).toEqual({ id, result: { answers: reply ? { q1: { answers: ["Red"] } } : {} } });
+    }
   });
 
   it("says that a turn was stopped, not that it crashed, when Codex ends after Stop", async () => {

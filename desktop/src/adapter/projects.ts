@@ -1,4 +1,4 @@
-import type { Reply } from "../../agent-host/events";
+import type { Answers, ProviderEvent, Reply } from "../../agent-host/events";
 import type { Frames, Id, Project, RecentProject } from "../domain/types";
 import { fileOf, MAIN, versionId, versionOf } from "../domain/versions";
 import type { FolderProblem, NewProject, TomadaClient } from "./client";
@@ -82,6 +82,7 @@ class Projects {
     const started = this.open(path).then((client) => {
       const f: Folder = { client, busy: 0, used: ++this.uses };
       this.live.set(key, f);
+      if (this.heard) client.hearAgent(this.heard);
       client.onEngineExit(() => {
         // Only the project on screen has something to say; any other starts again when it is next opened.
         if (this.shown && isElsewhere(this.shown) && this.at(this.shown)?.folder === f) {
@@ -268,6 +269,17 @@ class Projects {
   // A chat's id names no project: its own client knows it, and the others do nothing with it.
   approveAgent(chatId: Id, approvalId: string, reply: Reply): void {
     for (const c of this.all()) c.approveAgent(chatId, approvalId, reply);
+  }
+  answerAgent(chatId: Id, approvalId: string, answers: Answers): void {
+    for (const c of this.all()) c.answerAgent(chatId, approvalId, answers);
+  }
+  endForAgent(chatId: Id, taskId: string): void {
+    for (const c of this.all()) c.endForAgent(chatId, taskId);
+  }
+  private heard: ((chatId: Id, e: ProviderEvent) => void) | null = null;
+  hearAgent(heard: (chatId: Id, e: ProviderEvent) => void): void {
+    this.heard = heard;
+    for (const c of this.all()) c.hearAgent(heard);
   }
   stopAgent(chatId: Id): void {
     for (const c of this.all()) c.stopAgent(chatId);

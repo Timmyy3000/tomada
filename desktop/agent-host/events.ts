@@ -16,15 +16,39 @@ export const LONGEST_CALL_MS = 4 * 3600_000;
  */
 export const PROVIDER_WAITS_MS = LONGEST_CALL_MS + 60_000;
 
+/** One question with its choices. The user can also write something else. */
+export interface Question {
+  id: string;
+  question: string;
+  /** A word or two on what it is about. */
+  header?: string;
+  options: { label: string; description?: string }[];
+  /** More than one can be chosen. */
+  several?: true;
+  /** What is written stays hidden, as a password. */
+  secret?: true;
+}
+/** What the user chose or wrote, by the question's id. */
+export type Answers = Record<string, string[]>;
+
+/** More of a tool's output than this isn't handed on: its end, where a command says how it went. */
+const OUTPUT_MOST = 20_000;
+export const outputOf = (text: string): { output?: string } => {
+  const t = text.trimEnd();
+  return t ? { output: t.length > OUTPUT_MOST ? `…\n${t.slice(-OUTPUT_MOST)}` : t } : {};
+};
+
 /** What a provider emits for one session. The host adds the chat it belongs to. */
 export type ProviderEvent =
   /** The provider's own id for this conversation, to resume it later (Claude session, Codex thread). */
   | { type: "session"; sessionId: string }
-  | { type: "turn.started"; turnId: string }
+  /** `own`: nobody asked for it. Something it left running has ended, and it goes on with that. */
+  | { type: "turn.started"; turnId: string; own?: true }
   | { type: "text.delta"; turnId: string; text: string }
   /** `server` is the MCP server for an MCP tool ("tomada" for Tomada's own), absent for a built-in tool. */
   | { type: "tool.started"; turnId: string; toolId: string; name: string; server?: string; input?: unknown }
-  | { type: "tool.finished"; turnId: string; toolId: string; ok: boolean; error?: string }
+  /** `output`: what it said, of any tool but Tomada's own. `input`: where only the end tells what it was, as a page Codex opened. */
+  | { type: "tool.finished"; turnId: string; toolId: string; ok: boolean; error?: string; output?: string; input?: unknown }
   /** How far a running call of Tomada's tools is. The app says so itself: it makes those calls, and the providers don't pass it on. */
   | { type: "tool.progress"; turnId: string; name: string; percent: number; stage: string }
   /** The agent made a new version of the film, by the engine's name for it. From the app too, for the same reason. */
@@ -35,6 +59,10 @@ export type ProviderEvent =
    * the project's folder brings (folder.ts); the answer is for this mark of it.
    */
   | { type: "approval.needed"; turnId: string; approvalId: string; title: string; detail?: string; more?: { for: "always" | "chat"; what: string }; folder?: string }
+  /** The agent asks the user something with choices: answer with the host's `answer` command, or `approve` with a "no" to leave it. */
+  | { type: "question.needed"; turnId: string; approvalId: string; questions: Question[] }
+  /** All that the agent left running and that still runs, whenever that changes. Each can be ended with the host's `end` command. */
+  | { type: "background"; tasks: { id: string; what: string }[] }
   /** An "always" that Claude Code leaves to Tomada to keep: its own rules, handed back to it from then on (SessionOptions.rules). */
   | { type: "rules.added"; turnId: string; rules: string[] }
   /** A Tomada edit committed a new revision: the timeline shows it. */
@@ -149,6 +177,10 @@ export interface AgentSession {
   send(text: string, emit: (e: ProviderEvent) => void): Promise<void>;
   /** Answers an `approval.needed`. Unknown or answered ids are ignored. */
   approve(approvalId: string, reply: Reply): void;
+  /** Answers a `question.needed`. */
+  answer(approvalId: string, answers: Answers): void;
+  /** Ends one thing it left running (`background`). */
+  end(taskId: string): void;
   /** Stops the turn in progress; it ends with `turn.done` interrupted. */
   interrupt(): Promise<void>;
   close(): void;
@@ -193,7 +225,8 @@ export interface AgentProvider {
   models(cwd: string, signal: AbortSignal): Promise<ProviderModel[]>;
   /** Whether the user's own install was found. Tomada never offers a provider that isn't installed. */
   readonly installed: boolean;
-  open(options: SessionOptions): Promise<AgentSession>;
+  /** `own` hears what happens outside a request: a turn the agent begins by itself, and what still runs. */
+  open(options: SessionOptions, own: (e: ProviderEvent) => void): Promise<AgentSession>;
 }
 
 /**

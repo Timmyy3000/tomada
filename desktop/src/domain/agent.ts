@@ -16,6 +16,15 @@ function does(tool: string, input: unknown): AgentStep["does"] {
   return undefined;
 }
 
+/** The part of a step's input that says what it is about. Tomada's own tools say it by their name. */
+function whatOf(input: unknown): string | undefined {
+  if (typeof input === "string") return input || undefined;
+  if (Array.isArray(input)) return input.filter((x) => typeof x === "string").join(", ") || undefined;
+  const i = (input ?? {}) as Record<string, unknown>;
+  for (const key of ["command", "url", "query", "file_path", "notebook_path", "pattern", "path", "skill", "description", "prompt"]) if (typeof i[key] === "string" && i[key]) return i[key];
+  return undefined;
+}
+
 /** One provider event applied to the reply it belongs to. `by`: whose turn it is. */
 export function applyAgentEvent(m: ChatMessage, e: ProviderEvent, by?: ProviderId | null): ChatMessage {
   const a = m.activity;
@@ -28,7 +37,7 @@ export function applyAgentEvent(m: ChatMessage, e: ProviderEvent, by?: ProviderI
       const what = e.server === "tomada" ? does(e.name, e.input) : undefined;
       // Text after a tool starts a new paragraph: progress before it doesn't run into the answer.
       return {
-        ...activity({ steps: [...a.steps, { id: e.toolId, tool: e.name, ...(e.server ? { server: e.server } : {}), ...(what ? { does: what } : {}), state: "running" }] }),
+        ...activity({ steps: [...a.steps, { id: e.toolId, tool: e.name, ...(e.server ? { server: e.server } : {}), ...(what ? { does: what } : {}), ...(e.server !== "tomada" && whatOf(e.input) ? { what: whatOf(e.input)! } : {}), state: "running" }] }),
         text: m.text && !m.text.endsWith("\n\n") ? `${m.text.trimEnd()}\n\n` : m.text,
       };
     }
@@ -39,9 +48,11 @@ export function applyAgentEvent(m: ChatMessage, e: ProviderEvent, by?: ProviderI
       return activity({ steps: a.steps.map((s) => (s === step ? { ...s, at: { percent: e.percent, stage: e.stage } } : s)) });
     }
     case "tool.finished":
-      return activity({ steps: a.steps.map(({ at, ...s }) => (s.id !== e.toolId ? { ...s, ...(at ? { at } : {}) } : { ...s, state: e.ok ? "done" : "failed", ...(e.error ? { error: e.error } : {}) })) });
+      return activity({ steps: a.steps.map(({ at, ...s }) => (s.id !== e.toolId ? { ...s, ...(at ? { at } : {}) } : { ...s, state: e.ok ? "done" : "failed", ...(e.error ? { error: e.error } : {}), ...(e.output ? { output: e.output } : {}), ...(whatOf(e.input) ? { what: whatOf(e.input)! } : {}) })) });
     case "approval.needed":
       return activity({ asks: [...a.asks, { id: e.approvalId, title: e.title, ...(e.detail ? { detail: e.detail } : {}), ...(e.more ? { more: e.more } : {}), ...(e.folder ? { folder: true as const } : {}) }] });
+    case "question.needed":
+      return activity({ asks: [...a.asks, { id: e.approvalId, title: e.questions.map((q) => q.question).join(" "), questions: e.questions }] });
     case "edit.landed":
       return activity({ edits: a.edits + 1, ...(e.revision === undefined ? {} : { landed: [...(a.landed ?? []), e.revision] }) });
     case "turn.done":

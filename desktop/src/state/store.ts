@@ -7,7 +7,7 @@ import { createContext, useContext } from "react";
 import { isPalette, type Palette } from "../features/settings/palettes";
 import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
-import type { ProviderEvent, Reply } from "../../agent-host/events";
+import type { Answers, ProviderEvent, Reply } from "../../agent-host/events";
 import { modelName } from "../../agent-host/modelName";
 import { ownDefault } from "../adapter/agent";
 import type { BroughtStep, ChatProgram, TomadaClient } from "../adapter/client";
@@ -556,6 +556,10 @@ export interface EditorActions {
   send(): Promise<void>;
   /** Answers the active chat's agent question. */
   answerAgent(approvalId: string, reply: Reply): void;
+  /** Answers a question with choices that the active chat's agent asked. */
+  answerQuestions(approvalId: string, answers: Answers): void;
+  /** Ends one thing the active chat's agent left running. */
+  endForAgent(taskId: string): void;
   /** Stops the active chat's agent turn. */
   stopAgent(): void;
   startPick(): void;
@@ -1093,6 +1097,64 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const room = rooms.get(file);
       if (room) rooms.set(file, { ...room, chats: fn(room.chats) });
     };
+
+    /**
+     * What an agent says, shown. Text comes in many small pieces: the first shows at once, those that follow together.
+     * Whatever else happens shows what is held first, so that nothing is lost or out of order.
+     */
+    const inPieces = (show: (e: ProviderEvent) => void) => {
+      let held: Extract<ProviderEvent, { type: "text.delta" }> | null = null;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const release = () => {
+        clearTimeout(timer);
+        timer = undefined;
+        const e = held;
+        held = null;
+        if (e) show(e);
+      };
+      const gather = () => {
+        const more = held !== null;
+        release();
+        if (more) timer = setTimeout(gather, AGENT_TEXT_MS);
+      };
+      const hear = (e: ProviderEvent): void => {
+        if (e.type !== "text.delta") return release(), show(e);
+        held = held ? { ...held, text: held.text + e.text } : e;
+        if (timer === undefined) gather();
+      };
+      return { hear, release };
+    };
+    /** The chat made a version: it opens where the person asked for it and still is; else it is offered. */
+    const versionMade = (projectId: Id, name: string, asked: boolean) => {
+      const p = get().project;
+      const at = p && fileOf(p.id) === fileOf(projectId) ? p : null;
+      if (!at) return;
+      showVersions(at.id);
+      const title = titleOf(name, get().versions.find((v) => v.name === name)?.title);
+      const offer = () => set((s) => ({ newsIn: { ...s.newsIn, [name]: "new" }, toast: { id: ++toastId, text: `The chat made a new version, “${title}”.`, undoable: false, keep: true, version: name, projectId: get().project!.id } }));
+      // They asked for it here, and are still where they asked. Gone elsewhere since, it waits for them.
+      if (!asked || at.id !== projectId || !shownId()) return offer();
+      void get().openVersion(name, true).then((opened) => (opened ? set({ toast: { id: ++toastId, text: `This is the new version, “${title}”. The one you had stays as it is.`, undoable: false, keep: true, names: name } }) : offer()));
+    };
+    /** Outside a request: a turn that a chat's agent begins by itself, and what it left running. By chat, the reply it writes. */
+    const ownTurns = new Map<Id, { hear: (e: ProviderEvent) => void }>();
+    client.hearAgent?.((chatId, e) => {
+      const open = get().project;
+      const file = get().chats.some((c) => c.id === chatId) ? open && fileOf(open.id) : [...rooms].find(([, r]) => r.chats.some((c) => c.id === chatId))?.[0];
+      if (!file) return;
+      const change = (fn: (c: Chat) => Chat) => inRoom(file, (chats) => chats.map((c) => (c.id === chatId ? fn(c) : c)));
+      if (e.type === "background") return change((c) => ({ ...c, running: e.tasks }));
+      if (e.type === "turn.started") {
+        const reply = { ...agentReply(uid("msg"), Date.now()), own: true as const };
+        change((c) => ({ ...c, messages: [...c.messages, reply] }));
+        const show = (x: ProviderEvent) => (x.type === "version.made" ? versionMade(file, x.name, false) : change((c) => ({ ...c, messages: c.messages.map((m) => (m.id === reply.id ? applyAgentEvent(m, x) : m)) })));
+        ownTurns.set(chatId, inPieces(show));
+      }
+      ownTurns.get(chatId)?.hear(e);
+      if (e.type !== "turn.done") return;
+      ownTurns.delete(chatId);
+      if (e.models && e.status === "completed") client.modelsUsed?.(e.models);
+    });
 
     /** What Undo and Redo can do is known fully only once the history is read: after the project shows, not before. */
     const refreshHistory = () => {
@@ -2120,40 +2182,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const projectId = s.project.id;
         const inChat = (fn: (messages: ChatMessage[]) => ChatMessage[]) => inRoom(projectId, (chats) => chats.map((c) => (c.id === chat.id ? { ...c, messages: fn(c.messages) } : c)));
         const apply = (e: ProviderEvent) => inChat((ms) => ms.map((m) => (m.id === message.id && !m.delivery ? { ...m, delivery: "sent" as const } : m.id === reply.id ? applyAgentEvent(m, e, provider) : m)));
-        // Text comes in many small pieces: the first shows at once, those that follow together. Whatever else happens
-        // shows what is held first, so that nothing is lost or out of order.
-        let held: Extract<ProviderEvent, { type: "text.delta" }> | null = null;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const release = () => {
-          clearTimeout(timer);
-          timer = undefined;
-          const e = held;
-          held = null;
-          if (e) apply(e);
-        };
-        const gather = () => {
-          const more = held !== null;
-          release();
-          if (more) timer = setTimeout(gather, AGENT_TEXT_MS);
-        };
-        const result = await client.sendAgentMessage(projectId, chat.id, message, { id: s.modelId, ...(s.effort ? { effort: s.effort } : {}) }, (e) => {
-          if (e.type === "text.delta") {
-            held = held ? { ...held, text: held.text + e.text } : e;
-            if (timer === undefined) gather();
-            return;
-          }
-          release();
-          if (e.type === "version.made") {
-            const p = get().project;
-            const at = p && fileOf(p.id) === fileOf(projectId) ? p : null;
-            if (!at) return;
-            showVersions(at.id);
-            const title = titleOf(e.name, get().versions.find((v) => v.name === e.name)?.title);
-            const offer = () => set((s) => ({ newsIn: { ...s.newsIn, [e.name]: "new" }, toast: { id: ++toastId, text: `The chat made a new version, “${title}”.`, undoable: false, keep: true, version: e.name, projectId: get().project!.id } }));
-            // They asked for it here, and are still where they asked. Gone elsewhere since, it waits for them.
-            if (at.id !== projectId || !shownId()) return offer();
-            return void get().openVersion(e.name, true).then((opened) => (opened ? set({ toast: { id: ++toastId, text: `This is the new version, “${title}”. The one you had stays as it is.`, undoable: false, keep: true, names: e.name } }) : offer()));
-          }
+        const { hear, release } = inPieces((e) => {
+          if (e.type === "version.made") return versionMade(projectId, e.name, true);
           apply(e);
           if (e.type !== "turn.done") return;
           if (e.models && e.status === "completed") client.modelsUsed?.(e.models);
@@ -2165,7 +2195,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             // The request comes back as the draft, to send once it's fixed, unless a new one was started.
             inRoom(projectId, (chats) => chats.map((c) => (c.id === chat.id && !c.draft && !c.draftReferences.length ? { ...c, draft: chat.draft, draftReferences: chat.draftReferences } : c)));
           }
-        }).finally(release);
+        });
+        const result = await client.sendAgentMessage(projectId, chat.id, message, { id: s.modelId, ...(s.effort ? { effort: s.effort } : {}) }, hear).finally(release);
         // Set up while this ran: the film's chat couldn't hear of it then, for that starts its host anew.
         for (const p of ["claude", "codex"] as const) if (get().agentProviders[p].connected && get().programs[p]?.installed && allAgents?.installed?.[p] === false) void askAgents(p).then(takeWanted);
         if (result.delivered) return;
@@ -2174,6 +2205,18 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           ...ms.filter((m) => m.id !== reply.id).map((m) => (m.id === message.id ? { ...m, delivery: "not-sent" as const } : m)),
           ...(result.reason ? [{ id: uid("msg"), role: "system" as const, text: result.reason, at: Date.now(), references: [] }] : []),
         ]);
+      },
+      answerQuestions: (approvalId, answers) => {
+        const chat = selectActiveChat(get());
+        const waiting = (q: { id: string; answer?: string }) => q.id === approvalId && !q.answer;
+        const turn = chat?.messages.find((m) => m.activity?.status === "working" && m.activity.asks.some(waiting));
+        if (!chat || !turn) return;
+        client.answerAgent?.(chat.id, approvalId, answers);
+        updateChat((c) => ({ ...c, messages: c.messages.map((m) => (m.id === turn.id && m.activity ? { ...m, activity: { ...m.activity, asks: m.activity.asks.map((q) => (waiting(q) ? { ...q, answer: "allowed" as const, chose: answers } : q)) } } : m)) }));
+      },
+      endForAgent: (taskId) => {
+        const chat = selectActiveChat(get());
+        if (chat) client.endForAgent?.(chat.id, taskId);
       },
       answerAgent: (approvalId, reply) => {
         const chat = selectActiveChat(get());

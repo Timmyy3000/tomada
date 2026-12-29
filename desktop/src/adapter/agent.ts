@@ -1,4 +1,4 @@
-import type { ProviderEvent, ProviderId, ProviderModel, Reply } from "../../agent-host/events";
+import type { Answers, ProviderEvent, ProviderId, ProviderModel, Reply } from "../../agent-host/events";
 import type { BridgeCall } from "../../agent-host/bridge";
 import type { HostCommand, HostOutput } from "../../agent-host/host";
 import { modelName } from "../../agent-host/modelName";
@@ -25,7 +25,7 @@ const sameProject = (a: string, b: string) => {
   return norm(a) === norm(b);
 };
 
-export type { ProviderEvent, Reply };
+export type { Answers, ProviderEvent, Reply };
 
 /** The providers as Tomada names them (founder, 2026-12-21). */
 export const PROVIDER_LABEL: Record<ProviderId, string> = { claude: "Claude Code", codex: "Codex" };
@@ -133,6 +133,8 @@ export class AgentLink {
     private readonly spawn: (project: string) => Promise<LineTransport>,
     /** Runs a Tomada tool call the agent made: the engine's MCP result, unchanged. `signal` stops it. */
     private readonly tools: (method: BridgeCall["method"], params: unknown, signal: AbortSignal, provider?: ProviderId, onProgress?: (p: Progress) => void) => Promise<unknown> = () => Promise.reject(new Error("Tomada's engine isn't available to the agent.")),
+    /** Hears what a chat's agent does outside a request: a turn it begins by itself, and what it left running. */
+    private readonly outside: (chatId: string, e: ProviderEvent) => void = () => {},
   ) {}
 
   /** Which providers are installed, each with its own default to run; `models` asks for the rest. `project` is the open project's file. */
@@ -280,6 +282,15 @@ export class AgentLink {
     this.tell(chatId, { cmd: "approve", chatId, approvalId, reply });
   }
 
+  answer(chatId: string, approvalId: string, answers: Answers): void {
+    this.tell(chatId, { cmd: "answer", chatId, approvalId, answers });
+  }
+
+  /** Ends one thing the chat's agent left running. */
+  end(chatId: string, taskId: string): void {
+    this.tell(chatId, { cmd: "end", chatId, taskId });
+  }
+
   /** Stops the chat's turn, whichever project is open: its host's if it has it, and a request still on its way is held back. */
   interrupt(chatId: string): void {
     this.stopped.add(chatId);
@@ -337,7 +348,13 @@ export class AgentLink {
   private forget(h: HostRun): void {
     if (this.hosts.get(h.folder) === h) this.hosts.delete(h.folder);
     stopCalls(h);
-    for (const [chatId, o] of this.opened) if (o.host === h) this.opened.delete(chatId);
+    for (const [chatId, o] of this.opened) {
+      if (o.host !== h) continue;
+      this.opened.delete(chatId);
+      // What it left running ended with it, and so did a turn of its own.
+      if (h.busy.has(chatId) && !this.listeners.has(chatId)) this.outside(chatId, { type: "turn.done", turnId: "", status: "interrupted" });
+      this.outside(chatId, { type: "background", tasks: [] });
+    }
     for (const w of h.statusWaiters.splice(0)) w({ claude: false, codex: false });
     answerModels(h, null);
   }
@@ -375,8 +392,28 @@ export class AgentLink {
     if (o.type === "models") return answerModels(h, o.models, o.provider);
     if (o.type === "mcp.call") return void this.runTool(h, o);
     if (o.type === "mcp.cancel") return h.calls.get(o.callId)?.stop.abort();
+    if ("outside" in o && o.outside) {
+      const { chatId, outside: _, ...event } = o;
+      return this.hearOutside(h, chatId, event);
+    }
     const l = this.listeners.get(o.chatId);
     if (l?.host === h) l.hear(o);
+  }
+
+  private hearOutside(h: HostRun, chatId: string, e: ProviderEvent): void {
+    // Its host stays as long as it works, as with a request.
+    if (e.type === "turn.started") h.busy.add(chatId);
+    if (e.type === "turn.done") h.busy.delete(chatId);
+    if (e.type === "rules.added") addRules(h.folder, e.rules);
+    this.outside(chatId, e);
+    if (e.type === "turn.done") this.closeIdle();
+  }
+
+  /** What the app itself says of a chat's turn: to the request that waits, or of a turn the agent began by itself. */
+  private sayOf(h: HostRun, chatId: string, e: ProviderEvent): void {
+    const l = this.listeners.get(chatId);
+    if (l) return l.host === h ? l.hear({ ...e, chatId }) : undefined;
+    if (h.busy.has(chatId)) this.outside(chatId, e);
   }
 
   /** A call with the message it is made for, beside whatever its program sends along. */
@@ -423,8 +460,7 @@ export class AgentLink {
     }
     if (typeof name !== "string") return result;
     this.branches.set(c.chatId, name);
-    const l = this.listeners.get(c.chatId);
-    if (l?.host === h) l.hear({ type: "version.made", chatId: c.chatId, turnId: "", name });
+    this.sayOf(h, c.chatId, { type: "version.made", turnId: "", name });
     const note = `Your calls without \`branch\` or \`revision\` are for ${JSON.stringify(name)} from here on.`;
     return { ...r, content: [...(r.content ?? []), { type: "text", text: note }] };
   }
@@ -444,8 +480,7 @@ export class AgentLink {
       const name = String((c.params as { name?: unknown } | null)?.name);
       const far = (p: Progress) => {
         // A stopped call can say something yet: by then the chat may be at its next turn.
-        const l = stop.signal.aborted ? undefined : this.listeners.get(c.chatId);
-        if (l?.host === h) l.hear({ type: "tool.progress", chatId: c.chatId, turnId: "", name, ...p });
+        if (!stop.signal.aborted) this.sayOf(h, c.chatId, { type: "tool.progress", turnId: "", name, ...p });
       };
       try {
         const meant = this.forVersion(c);

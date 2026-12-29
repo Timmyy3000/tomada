@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import { ArrowDown, AudioLines, Check, CircleAlert, Ellipsis, Info, MessageSquare, MessagesSquare, Pencil, Plus, Scissors, Search } from "lucide-react";
+import { ArrowDown, AudioLines, Check, CircleAlert, Ellipsis, Info, LoaderCircle, MessageSquare, MessagesSquare, Pencil, Plus, Scissors, Search } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { PROVIDER_LABEL } from "../../adapter/agent";
@@ -9,6 +9,7 @@ import { openChatSetup } from "../chat-setup/store";
 import { AgentTurn, changedNothing } from "./AgentTurn";
 import { Answer } from "./Answer";
 import { Composer } from "./Composer";
+import { readable } from "./markdown";
 import { describeTarget } from "./references";
 import { Menu, MenuItem, menuSurface } from "../../components/Menu";
 import { TextField } from "../../components/TextField";
@@ -256,8 +257,31 @@ export function AgentPanel() {
   return (
     <div className={styles.panel}>
       <Thread key={`thread-${chat.id}`} messages={chat.messages} draftRef={draftRef} connection={connection} />
+      <Running chat={chat} />
       <Composer key={chat.id} draftRef={draftRef} />
     </div>
+  );
+}
+
+/** What the agent left running, each to be ended: a request's own Stop is gone by then. */
+function Running({ chat }: { chat: Chat }) {
+  const api = useEditorApi();
+  if (!chat.running?.length) return null;
+  return (
+    <ul className={styles.running} aria-label="Still running">
+      {chat.running.map((t) => (
+        <li key={t.id}>
+          <LoaderCircle size={14} className={styles.spin} aria-hidden />
+          Still running
+          <span className={styles.stepWhat} title={readable(t.what)}>
+            {readable(t.what)}
+          </span>
+          <Button variant="quiet" aria-label={`Stop ${readable(t.what)}`} onClick={() => api.getState().endForAgent(t.id)}>
+            Stop
+          </Button>
+        </li>
+      ))}
+    </ul>
   );
 }
 
