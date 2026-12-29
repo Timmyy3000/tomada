@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.6 (29 December 2026)
+
+The chat can now do what your Claude Code or Codex can do: run commands, open web pages and use your own tools. You choose whether it asks first. And your agent can look up styles from real films before it plans one.
 
 - The chat can do what your Claude Code or Codex can do: run commands, open web pages, fetch or make a picture and put it in your film, and use your own MCP servers, skills and instructions. It works freely in your project's folder, and asks before other commands, before it writes elsewhere and before a new website. Or choose **Full access** beside the model, and it never asks. See [what the chat may do](docs/install.md#what-the-chat-may-do).
 - See in the chat which command runs, which page is open, and what came out of each step. The chat can ask you questions with choices. What it leaves running is shown, and you can stop it.
