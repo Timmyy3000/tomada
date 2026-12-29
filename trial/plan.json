@@ -2,7 +2,7 @@
   "old": "v0.9.5",
   "old_sha256": "76eef64caffb7769104b74cc77c972164d1ed5d2315bee7bc16b245d85578517",
   "version": "0.9.6",
-  "run": "52598796367",
-  "public": false,
+  "run": "",
+  "public": true,
   "says": "The chat can now do what your Claude Code or Codex can do: run commands, open web pages and use your own tools. You choose whether it asks first. And your agent can look up styles from real films before it plans one."
 }
