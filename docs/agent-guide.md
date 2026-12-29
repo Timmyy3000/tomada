@@ -1,6 +1,6 @@
 # Tomada for agents
 
-How to use [Tomada](https://github.com/Timmyy3000/tomada), a local video editor with an MCP server, and what to do when something is in the way. An agent that is connected gets the same text from the tool `guide`, a topic at a time. To connect one: the person runs `npx tomada setup` in a terminal, outside of folders from others, because npx takes settings and programs from the folder it is started in (Windows and Linux for now). Or they use **Settings > Agent** in the app.
+How to use [Tomada](https://github.com/Timmyy3000/tomada), a local video editor with an MCP server, and what to do when something is in the way. An agent that is connected gets the same text from the tool `guide`, a topic at a time. To connect one: the person runs `npx tomada setup` in a terminal, outside of folders from others, because npx takes settings and programs from the folder it is started in (Windows and Linux for now). Or they use **Settings > Chat** in the app.
 
 In the examples, a line begins with the tool and its arguments follow as JSON. `<hash of talk.mp4>` stands for the hash that `media_import` gave.
 
@@ -664,7 +664,6 @@ Say what a protection does and let the person decide. Never advise switching one
 **Mac: "Tomada" was blocked.** The early test for Apple silicon isn't checked by Apple yet, so macOS stops it. If it's from the releases page: open it once, then **System Settings > Privacy & Security > Open Anyway**. `npx tomada` needs Apple silicon too.
 **Mac: the picture stays black.** **Settings > General**: turn off **Live preview**, and tell us how it goes. Exports aren't affected.
 **Windows: the screen flickers or goes black while playing.** Update the graphics driver first. Then, in **Settings > General**: turn on **Play video without the graphics card** and restart Tomada; if only the preview misbehaves, turn off **Live preview**. With the first one on, HEVC files play only on the timeline and in exports.
-**"This Codex version isn't supported yet".** The app's chat checks each version; the message names those that work. Install one of them, or use Claude Code. Codex in a terminal isn't held to this.
 **`matte_make` or `transcribe` asks for a download.** About 140 MB for cutouts, 0.7 GB for speech, once. Ask, then repeat with the phrase from the refusal, also when it was cut off.
 **"cannot run ffmpeg".** With npm: the person runs `npx tomada setup` again, then restarts you. Otherwise install FFmpeg.
 **Never run `npx`, `bunx` or `npm` for Tomada in a project's folder:** it can hold programs that run instead. Ask the person to do it in their own terminal, elsewhere.
