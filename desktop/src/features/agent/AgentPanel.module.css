@@ -118,6 +118,7 @@
 /* Answered: only a record of it. */
 .ask[data-answer] { display: flex; flex-wrap: wrap; column-gap: var(--space-8); padding: 0; border-radius: 0; background: none; color: var(--color-text-muted); }
 .ask[data-answer] .askTitle { font-size: inherit; line-height: inherit; font-weight: inherit; }
+.ask[data-answer] .askSays { flex-basis: 100%; margin-top: 0; padding-left: 23px; }
 .ask[data-answer] .askDetail { flex-basis: 100%; margin-top: 0; padding-left: 23px; color: var(--color-text-dim); }
 .askAnswer { display: inline-flex; align-items: center; gap: var(--space-8); color: var(--color-text); }
 
