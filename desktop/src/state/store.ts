@@ -7,7 +7,7 @@ import { createContext, useContext } from "react";
 import { isPalette, type Palette } from "../features/settings/palettes";
 import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
-import type { ProviderEvent } from "../../agent-host/events";
+import type { ProviderEvent, Reply } from "../../agent-host/events";
 import { modelName } from "../../agent-host/modelName";
 import { ownDefault } from "../adapter/agent";
 import type { BroughtStep, ChatProgram, TomadaClient } from "../adapter/client";
@@ -555,7 +555,7 @@ export interface EditorActions {
   setEffort(effort: string | null): void;
   send(): Promise<void>;
   /** Answers the active chat's agent question. */
-  answerAgent(approvalId: string, allow: boolean): void;
+  answerAgent(approvalId: string, reply: Reply): void;
   /** Stops the active chat's agent turn. */
   stopAgent(): void;
   startPick(): void;
@@ -2175,17 +2175,17 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           ...(result.reason ? [{ id: uid("msg"), role: "system" as const, text: result.reason, at: Date.now(), references: [] }] : []),
         ]);
       },
-      answerAgent: (approvalId, allow) => {
+      answerAgent: (approvalId, reply) => {
         const chat = selectActiveChat(get());
         // Ids are the provider session's own and start again with each session: only the running turn's open question.
         const waiting = (q: { id: string; answer?: string }) => q.id === approvalId && !q.answer;
         const turn = chat?.messages.find((m) => m.activity?.status === "working" && m.activity.asks.some(waiting));
         if (!chat || !turn) return;
-        client.approveAgent?.(chat.id, approvalId, allow);
+        client.approveAgent?.(chat.id, approvalId, reply);
         updateChat((c) => ({
           ...c,
           messages: c.messages.map((m) =>
-            m.id === turn.id && m.activity ? { ...m, activity: { ...m.activity, asks: m.activity.asks.map((q) => (waiting(q) ? { ...q, answer: allow ? ("allowed" as const) : ("declined" as const) } : q)) } } : m,
+            m.id === turn.id && m.activity ? { ...m, activity: { ...m.activity, asks: m.activity.asks.map((q) => (waiting(q) ? { ...q, answer: ({ once: "allowed", always: "always", no: "declined" } as const)[reply] } : q)) } } : m,
           ),
         }));
       },

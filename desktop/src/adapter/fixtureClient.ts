@@ -4,7 +4,7 @@ import { effectProblem } from "../domain/effects";
 import { fileOf, MAIN, nameFor, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
 import { PERSON, type HistoryRow } from "../domain/history";
 import type { Id, MediaAsset, Project, RecentProject } from "../domain/types";
-import type { ProviderEvent } from "../../agent-host/events";
+import type { ProviderEvent, Reply } from "../../agent-host/events";
 import type {
   AgentSendResult,
   Capability,
@@ -465,8 +465,8 @@ export class FixtureClient implements TomadaClient {
     return { delivered: true };
   }
 
-  approveAgent(_chatId: Id, approvalId: string, allow: boolean): void {
-    this.agentWaits.get(approvalId)?.(allow);
+  approveAgent(_chatId: Id, approvalId: string, reply: Reply): void {
+    this.agentWaits.get(approvalId)?.(reply !== "no");
     this.agentWaits.delete(approvalId);
   }
 

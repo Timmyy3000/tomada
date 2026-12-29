@@ -73,14 +73,14 @@ describe("an agent turn in the panel", () => {
     const waitAsk = async (n: number) => {
       while (asks().length < n) await new Promise((r) => setTimeout(r, 1));
     };
-    for (const [n, allow] of [
-      [1, true],
-      [2, false],
+    for (const [n, reply] of [
+      [1, "once"],
+      [2, "no"],
     ] as const) {
       store.getState().setDraft(`request ${n}`);
       const sent = store.getState().send();
       await waitAsk(n);
-      store.getState().answerAgent("a1", allow);
+      store.getState().answerAgent("a1", reply);
       await sent;
     }
     expect(asks().map((q) => [q.id, q.answer])).toEqual([
@@ -88,7 +88,7 @@ describe("an agent turn in the panel", () => {
       ["a1", "declined"],
     ]);
     // Nothing is waiting now: an answer to a1 changes nothing.
-    store.getState().answerAgent("a1", true);
+    store.getState().answerAgent("a1", "once");
     expect(asks().map((q) => q.answer)).toEqual(["allowed", "declined"]);
   });
 
@@ -97,7 +97,7 @@ describe("an agent turn in the panel", () => {
     const ask = await screen.findByRole("group", { name: "Read a file outside the workspace" });
     await user.click(screen.getByRole("button", { name: "Stop" }));
     expect(await screen.findByText("You stopped it here.")).toBeInTheDocument();
-    expect(ask).toHaveTextContent("Declined");
+    expect(ask).toHaveTextContent("Not allowed");
     expect(screen.queryByText("1 edit on the timeline")).not.toBeInTheDocument();
   });
 

@@ -1,6 +1,6 @@
 import type { AgentConnection, AgentModel, ChatMessage, MediaAsset, RecentProject } from "../domain/types";
 import { fileOf, titleOf, versionOf } from "../domain/versions";
-import { AgentLink, type ProviderEvent } from "./agent";
+import { AgentLink, type ProviderEvent, type Reply } from "./agent";
 import type { AgentSendResult, ChatProgram, ExportProgress, ExportQuality, ExportResult, ImportResult, ProjectCopyResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
 import { EngineError } from "./engine/mcp";
@@ -105,8 +105,8 @@ export class DesktopEngineClient extends EngineClient {
     this.agent.signedInAnew(provider);
   }
 
-  approveAgent(chatId: string, approvalId: string, allow: boolean): void {
-    this.agent.approve(chatId, approvalId, allow);
+  approveAgent(chatId: string, approvalId: string, reply: Reply): void {
+    this.agent.approve(chatId, approvalId, reply);
   }
 
   stopAgent(chatId: string): void {

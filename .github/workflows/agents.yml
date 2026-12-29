@@ -1,0 +1,57 @@
+name: New Claude Code and Codex
+# Each day the newest of both, in a Tomada chat on every system: whether they can do what they do in a terminal, ask
+# before they should, leave what a stranger's folder brings alone, and end a command on Stop. The real programs with a
+# made-up model: no account. What to do when it fails is in docs/development.md.
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      claude:
+        description: Versions of @anthropic-ai/claude-code, with spaces between
+        default: latest
+      codex:
+        description: Versions of @openai/codex, with spaces between
+        default: latest
+  push:
+    branches: [main, "feat/**", "ci/**"]
+    paths: [desktop/agent-host/**, desktop/scripts/check-agents.mjs, .github/workflows/agents.yml]
+permissions:
+  contents: read
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+        who: [claude, codex]
+    name: ${{ matrix.who }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/desktop-packages
+      - env:
+          VERSIONS: ${{ matrix.who == 'claude' && inputs.claude || matrix.who == 'codex' && inputs.codex || 'latest' }}
+        run: |
+          bad=0
+          for v in $VERSIONS; do
+            at="$RUNNER_TEMP/${{ matrix.who }}-$v"
+            if [ ${{ matrix.who }} = claude ]; then
+              # Its own step at the end puts the program for this system in its place.
+              npm install --no-audit --no-fund --prefix "$at" "@anthropic-ai/claude-code@$v"
+              program=$(find "$at/node_modules/@anthropic-ai/claude-code/bin" -type f -name 'claude*' | head -1)
+            else
+              npm install --no-audit --no-fund --ignore-scripts --prefix "$at" "@openai/codex@$v"
+              program=$(find "$at" -type f \( -name codex -o -name codex.exe \) -path "*vendor*" | head -1)
+            fi
+            { echo "$("$program" --version)"; bun desktop/scripts/check-agents.mjs ${{ matrix.who }} "$program"; } 2>&1 | tee -a "$RUNNER_TEMP/said.txt"
+            [ "${PIPESTATUS[0]}" = 0 ] || bad=1
+          done
+          { echo '```'; cat "$RUNNER_TEMP/said.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $bad

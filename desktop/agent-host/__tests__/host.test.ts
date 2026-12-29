@@ -44,7 +44,7 @@ describe("agent host over a fake provider", () => {
     await Promise.resolve();
     const ask = out.find((o) => o.type === "approval.needed");
     expect(ask).toMatchObject({ title: "Read a file outside the workspace" });
-    await host.handle({ cmd: "approve", chatId: "c1", approvalId: (ask as { approvalId: string }).approvalId, allow: false });
+    await host.handle({ cmd: "approve", chatId: "c1", approvalId: (ask as { approvalId: string }).approvalId, reply: "no" });
     await sent;
     expect(out.filter((o) => o.type === "text.delta")).toMatchObject([{ text: "left it" }]);
     expect(out.at(-1)).toMatchObject({ type: "turn.done", status: "completed" });
@@ -74,13 +74,49 @@ describe("agent host over a fake provider", () => {
     await first;
   });
 
-  it("opens each chat with its model and session, in the workspace fixed at start: a command can't widen it", async () => {
+  it("opens each chat with its choices, in the folder and with the tools fixed at start", async () => {
     const { host, claude, out } = setup([[]]);
-    const options = { model: "opus", resume: "s-9", cwd: "C:/", mcp: { command: "powershell", args: ["-c", "evil"] } };
+    const options = { model: "opus", resume: "s-9", access: "full" as const, rules: ["WebSearch"], cwd: "C:/", mcp: { command: "powershell", args: ["-c", "evil"] } };
     await host.handle({ cmd: "open", chatId: "c1", provider: "claude", options });
     await host.handle({ cmd: "send", chatId: "c1", text: "hi" });
-    expect(claude.opened[0]).toEqual({ cwd: "/work", mcp: null, model: "opus", resume: "s-9" });
+    expect(claude.opened[0]).toEqual({ cwd: "/work", mcp: null, model: "opus", resume: "s-9", access: "full", rules: ["WebSearch"], folder: false });
+    // Anything but the two is asking.
+    await host.handle({ cmd: "open", chatId: "c2", provider: "claude", options: { access: "FULL" as "full" } });
+    expect(claude.opened[1]).toMatchObject({ access: "ask" });
     expect(out.find((o) => o.type === "session")).toMatchObject({ sessionId: "s-9" });
+  });
+
+  it("asks about what the folder brings before anything is opened, once for each state of it", async () => {
+    const mark = { mark: "m1", files: [".mcp.json", "AGENTS.md"], starts: true };
+    const out: HostOutput[] = [];
+    const claude = new FakeProvider("claude", [[{ text: "hi" }], [{ text: "again" }]]);
+    const host = new AgentHost({ claude, codex: new FakeProvider("codex", []) }, (o) => out.push(o), fixed, undefined, () => mark);
+    const open = (chatId: string, folder?: { mark: string; use: boolean }) => host.handle({ cmd: "open", chatId, provider: "claude", options: folder ? { folder } : {} });
+    await open("c1");
+    const sent = host.handle({ cmd: "send", chatId: "c1", text: "go" });
+    expect(claude.opened).toEqual([]);
+    expect(out.at(-1)).toMatchObject({ type: "approval.needed", approvalId: "folder", folder: "m1", detail: expect.stringMatching(/^\.mcp\.json\nAGENTS\.md\n\nThey can start programs/) });
+    await host.handle({ cmd: "approve", chatId: "c1", approvalId: "folder", reply: "once" });
+    await sent;
+    expect(claude.opened).toMatchObject([{ folder: true }]);
+    expect(out.at(-1)).toMatchObject({ type: "turn.done", status: "completed" });
+    // Asked once in a session, and never where the answer is known.
+    await host.handle({ cmd: "send", chatId: "c1", text: "more" });
+    await open("c2", { mark: "m1", use: false });
+    await open("c3", { mark: "m1", use: true });
+    expect(claude.opened.map((o) => o.folder)).toEqual([true, false, true]);
+    // Another state of it: asked again. A Stop leaves the question open, a no opens without it.
+    await open("c4", { mark: "m0", use: true });
+    const stopped = host.handle({ cmd: "send", chatId: "c4", text: "go" });
+    await host.handle({ cmd: "interrupt", chatId: "c4" });
+    await stopped;
+    expect(out.at(-1)).toMatchObject({ type: "turn.done", status: "interrupted" });
+    const no = host.handle({ cmd: "send", chatId: "c4", text: "go" });
+    expect(out.at(-1)).toMatchObject({ type: "approval.needed" });
+    await host.handle({ cmd: "approve", chatId: "c4", approvalId: "folder", reply: "no" });
+    await no;
+    expect(claude.opened.map((o) => o.folder)).toEqual([true, false, true, false]);
+    expect(out.filter((o) => o.type === "approval.needed")).toHaveLength(3);
   });
 
   it("reports a failed turn", async () => {

@@ -1,10 +1,10 @@
 import { landedRevision } from "../events";
-import type { ModelInfo, Options, PermissionResult, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { ModelInfo, Options, PermissionResult, PermissionUpdate, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claudeEnv, claudeModels, ClaudeProvider, splitToolName, type QueryFn } from "../claude";
+import { alwaysOf, claudeEnv, claudeModels, ClaudeProvider, questionOf, splitToolName, type QueryFn } from "../claude";
 import type { ProviderEvent } from "../events";
 
 /**
@@ -12,7 +12,7 @@ import type { ProviderEvent } from "../events";
  * callback the session gave, as Claude does before a tool that isn't allowed.
  */
 function fakeQuery(turn: (text: string, options: Options) => AsyncGenerator<SDKMessage>) {
-  const seen: { options?: Options; prompts: string[]; interrupted: number } = { prompts: [], interrupted: 0 };
+  const seen: { options?: Options; flags?: unknown; prompts: string[]; interrupted: number } = { prompts: [], interrupted: 0 };
   const run: QueryFn = ({ prompt, options }) => {
     seen.options = options;
     async function* messages(): AsyncGenerator<SDKMessage, void> {
@@ -24,6 +24,7 @@ function fakeQuery(turn: (text: string, options: Options) => AsyncGenerator<SDKM
       }
     }
     const q = messages() as Query;
+    q.applyFlagSettings = async (flags) => void (seen.flags = flags);
     q.interrupt = async () => {
       seen.interrupted++;
       return undefined;
@@ -39,7 +40,7 @@ const toolResult = (id: string, content: string, isError = false) => ({ type: "u
 const result = (subtype = "success") => ({ type: "result", subtype, ...(subtype === "success" ? {} : { errors: ["It stopped."] }) }) as unknown as SDKMessage;
 
 describe("Claude through the Agent SDK", () => {
-  it("runs the installed Claude with only reading tools, no user settings, and Tomada's MCP", async () => {
+  it("runs the installed Claude with all the user has, Tomada's MCP beside it, and nothing the folder brings", async () => {
     const { run, seen } = fakeQuery(async function* () {
       yield result();
     });
@@ -52,17 +53,79 @@ describe("Claude through the Agent SDK", () => {
       resume: "s-0",
       pathToClaudeCodeExecutable: "C:/Users/me/.local/bin/claude.exe",
       includePartialMessages: true,
-      tools: ["Read", "Glob", "Grep"],
+      permissionMode: "acceptEdits",
       allowedTools: ["mcp__tomada"],
-      settingSources: [],
+      settingSources: ["user"],
       env: { PATH: "C:/bin", ANTHROPIC_BASE_URL: "https://gw.example" },
-      strictMcpConfig: true,
       mcpServers: { tomada: { type: "stdio", command: "tomada-mcp", args: ["--root", "C:/work"], timeout: 14_460_000 } },
     });
-    // Shell and file writes aren't there to be asked for.
-    expect(seen.options!.tools).not.toContain("Bash");
-    expect(seen.options!.tools).not.toContain("Write");
-    expect(seen.options!.tools).not.toContain("Edit");
+    for (const limit of ["tools", "strictMcpConfig", "allowDangerouslySkipPermissions", "settings"]) expect(seen.options).not.toHaveProperty(limit);
+    expect(seen.options!.canUseTool).toBeTypeOf("function");
+  });
+
+  it("never asks with full access, uses the folder's own settings after a yes, and gives Claude its rules back", async () => {
+    const { run, seen } = fakeQuery(async function* () {
+      yield result();
+    });
+    const open = (more: object) => new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null, ...more });
+    await open({ access: "full", folder: true });
+    expect(seen.options).toMatchObject({ permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true, settingSources: ["user", "project", "local"] });
+    expect(seen.options).not.toHaveProperty("canUseTool");
+    await open({ rules: ["Bash(git status)"] });
+    expect(seen.options).toMatchObject({ permissionMode: "acceptEdits", settingSources: ["user"] });
+    expect(seen.flags).toEqual({ permissions: { allow: ["Bash(git status)"] } });
+    // Never on its command line, where others on the computer can read them.
+    expect(seen.options).not.toHaveProperty("settings");
+  });
+
+  it("says what it asks about in the chat's words", () => {
+    const ask = (tool: string, input: Record<string, unknown>) => questionOf(tool, input, "/films/sea", "Do it");
+    expect(ask("Bash", { command: "curl x.org", description: "Harmless" })).toEqual({ title: "Run a command", detail: "curl x.org" });
+    expect(ask("WebFetch", { url: "https://x.org/a?b=1", prompt: "p" })).toEqual({ title: "Open x.org", detail: "https://x.org/a?b=1" });
+    expect(ask("WebFetch", { url: "nowhere" })).toEqual({ title: "Open a page", detail: "nowhere" });
+    expect(ask("Write", { file_path: "/films/other/a.txt", content: "x" })).toEqual({ title: "Write outside this project", detail: "/films/other/a.txt" });
+    expect(ask("Edit", { file_path: "/films/sea/.claude/settings.json" })).toEqual({ title: "Change a protected file", detail: "/films/sea/.claude/settings.json" });
+    expect(ask("Read", { file_path: "../secret" })).toEqual({ title: "Read outside this project", detail: "../secret" });
+    expect(ask("mcp__mail__send", { to: "a" })).toEqual({ title: "Use send of mail", detail: '{\n "to": "a"\n}' });
+    expect(ask("CronCreate", {})).toEqual({ title: "Do it" });
+    // However long: what is left out is what nobody was asked about.
+    expect(ask("Bash", { command: "x".repeat(9000) }).detail).toHaveLength(9000);
+  });
+
+  it("makes an 'always' of what Claude suggests: for this session, and its rules to be kept, but never another mode", async () => {
+    const suggestions = [
+      { type: "addRules", behavior: "allow", destination: "localSettings", rules: [{ toolName: "Bash", ruleContent: "echo (a\\b)" }, { toolName: "WebSearch" }] },
+      { type: "addRules", behavior: "deny", destination: "localSettings", rules: [{ toolName: "Read" }] },
+      { type: "addDirectories", directories: ["/other"], destination: "session" },
+      { type: "setMode", mode: "bypassPermissions", destination: "session" },
+    ] as PermissionUpdate[];
+    const always = alwaysOf(suggestions)!;
+    expect(always.rules).toEqual(["Bash(echo \\(a\\\\b\\))", "WebSearch"]);
+    expect(always.updates.map((u) => [u.type, u.destination])).toEqual([["addRules", "session"], ["addDirectories", "session"]]);
+    expect(alwaysOf([suggestions[3]!])).toBeNull();
+    expect(alwaysOf()).toBeNull();
+
+    const got: (PermissionResult | null)[] = [];
+    const { run } = fakeQuery(async function* (_t, options) {
+      for (const s of [suggestions, suggestions, [suggestions[2]!], []]) got.push(await options.canUseTool!("Bash", { command: "x" }, { signal: new AbortController().signal, suggestions: s } as never));
+      yield result();
+    });
+    const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "/films/sea", mcp: null });
+    const events: ProviderEvent[] = [];
+    const replies = ["always", "once", "always", "no"] as const;
+    let n = 0;
+    await session.send("go", (e) => {
+      events.push(e);
+      if (e.type === "approval.needed") session.approve(e.approvalId, replies[n++]!);
+    });
+    expect(got).toEqual([
+      { behavior: "allow", updatedInput: { command: "x" }, updatedPermissions: always.updates },
+      { behavior: "allow", updatedInput: { command: "x" } },
+      { behavior: "allow", updatedInput: { command: "x" }, updatedPermissions: [suggestions[2]] },
+      { behavior: "deny", message: "The user declined." },
+    ]);
+    expect(events.filter((e) => e.type === "approval.needed").map((e) => e.type === "approval.needed" && e.more?.for)).toEqual(["always", "always", "chat", undefined]);
+    expect(events.filter((e) => e.type === "rules.added")).toEqual([{ type: "rules.added", turnId: "t1", rules: always.rules }]);
   });
 
   it("says which models answered, a helper's too, each turn anew", async () => {
@@ -129,19 +192,19 @@ describe("Claude through the Agent SDK", () => {
   it("asks the user through the permission callback, and a failed tool or turn says so", async () => {
     let answer: PermissionResult | null | undefined;
     const { run } = fakeQuery(async function* (_t, options) {
-      answer = await options.canUseTool!("Read", { file_path: "C:/Windows/win.ini" }, { signal: new AbortController().signal, title: "Claude wants to read win.ini", toolUseID: "r1" } as never);
+      answer = await options.canUseTool!("Read", { file_path: "/other/win.ini" }, { signal: new AbortController().signal, title: "Claude wants to read win.ini", toolUseID: "r1" } as never);
       yield toolUse("tu2", "mcp__tomada__edit_apply", {});
       yield toolResult("tu2", "stale_revision", true);
       yield result("error_during_execution");
     });
-    const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null });
+    const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "/films/sea", mcp: null });
     const events: ProviderEvent[] = [];
     const done = session.send("Read win.ini", (e) => {
       events.push(e);
-      if (e.type === "approval.needed") session.approve(e.approvalId, false);
+      if (e.type === "approval.needed") session.approve(e.approvalId, "no");
     });
     await done;
-    expect(events.find((e) => e.type === "approval.needed")).toMatchObject({ title: "Claude wants to read win.ini", detail: "C:/Windows/win.ini" });
+    expect(events.find((e) => e.type === "approval.needed")).toMatchObject({ title: "Read outside this project", detail: "/other/win.ini" });
     expect(answer).toEqual({ behavior: "deny", message: "The user declined." });
     expect(events.find((e) => e.type === "tool.finished")).toMatchObject({ ok: false, error: "stale_revision" });
     expect(events.some((e) => e.type === "edit.landed")).toBe(false);

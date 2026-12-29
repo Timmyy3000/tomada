@@ -1,4 +1,4 @@
-import type { AgentProvider, AgentSession, ProviderEvent, ProviderId, ProviderModel, SessionOptions } from "./events";
+import type { AgentProvider, AgentSession, ProviderEvent, ProviderId, ProviderModel, Reply, SessionOptions } from "./events";
 
 /*
  * A provider that plays a script: for tests of everything above the provider layer, and the panel without a
@@ -9,7 +9,7 @@ import type { AgentProvider, AgentSession, ProviderEvent, ProviderId, ProviderMo
 export type FakeStep =
   | { text: string }
   | { tool: string; server?: string; input?: unknown; ok?: boolean; revision?: number }
-  | { ask: string; detail?: string; tries?: string; allowed: FakeStep[]; declined: FakeStep[] }
+  | { ask: string; detail?: string; more?: { for: "always" | "chat"; what: string }; /** Kept when the answer is "always". */ rules?: string[]; allowed: FakeStep[]; declined: FakeStep[] }
   | { fail: string }
   /** Its program stops in the middle of the turn, or once the turn has ended. */
   | { die: "now" | "after" };
@@ -34,7 +34,7 @@ export class FakeProvider implements AgentProvider {
     const turns = [...this.turns];
     let n = 0;
     let died: string | null = null;
-    let waiting: ((allow: boolean) => void) | null = null;
+    let waiting: ((reply: Reply) => void) | null = null;
     let stop: (() => void) | null = null;
     return {
       send: async (_text, emit) => {
@@ -42,7 +42,7 @@ export class FakeProvider implements AgentProvider {
         let interrupted = false;
         stop = () => {
           interrupted = true;
-          waiting?.(false);
+          waiting?.("no");
         };
         if (n === 1) emit({ type: "session", sessionId: options.resume ?? "fake-session" });
         emit({ type: "turn.started", turnId });
@@ -63,12 +63,13 @@ export class FakeProvider implements AgentProvider {
               emit({ type: "tool.finished", turnId, toolId, ok, ...(ok ? {} : { error: `${s.tool} failed.` }) } as ProviderEvent);
               if (ok && s.revision !== undefined) emit({ type: "edit.landed", turnId, toolId, tool: s.tool, revision: s.revision });
             } else {
-              const allow = await new Promise<boolean>((resolve) => {
+              const reply = await new Promise<Reply>((resolve) => {
                 waiting = resolve;
-                emit({ type: "approval.needed", turnId, approvalId: `${turnId}-a${i}`, title: s.ask, ...(s.detail ? { detail: s.detail } : {}), ...(s.tries ? { tries: s.tries } : {}) });
+                emit({ type: "approval.needed", turnId, approvalId: `${turnId}-a${i}`, title: s.ask, ...(s.detail ? { detail: s.detail } : {}), ...(s.more ? { more: s.more } : {}) });
               });
               waiting = null;
-              const r = await play(allow ? s.allowed : s.declined);
+              if (reply === "always" && s.rules) emit({ type: "rules.added", turnId, rules: s.rules });
+              const r = await play(reply !== "no" ? s.allowed : s.declined);
               if (r !== "") return r;
             }
           }
@@ -80,7 +81,7 @@ export class FakeProvider implements AgentProvider {
         else if (error) emit({ type: "turn.done", turnId, status: "failed", error });
         else emit({ type: "turn.done", turnId, status: "completed" });
       },
-      approve: (_id, allow) => waiting?.(allow),
+      approve: (_id, reply) => waiting?.(reply),
       interrupt: async () => stop?.(),
       close: () => stop?.(),
       get dead() {

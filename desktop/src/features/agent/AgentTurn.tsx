@@ -55,18 +55,34 @@ const STEP_LABEL: Record<string, string> = {
   guide: "Read the guide",
   captions_make: "Make captions",
   speech_tighten: "Take out ums and pauses",
+  // Claude Code's own, then Codex's.
   Read: "Read a file",
   Glob: "Find files",
   Grep: "Search files",
+  Bash: "Run a command",
+  PowerShell: "Run a command",
+  Write: "Write a file",
+  Edit: "Change a file",
+  NotebookEdit: "Change a file",
+  WebFetch: "Open a page",
+  WebSearch: "Search the web",
+  Task: "Ask a helper",
+  Agent: "Ask a helper",
+  Skill: "Use a skill",
+  ToolSearch: "Look for a tool",
+  TodoWrite: "Plan the work",
   shell: "Run a command",
   "file change": "Change files",
   "web search": "Search the web",
+  "image view": "Look at a picture",
+  "image generation": "Make a picture",
+  helper: "Ask a helper",
 };
 /** Where the tool alone doesn't say what the call is for. */
 const DOES_LABEL: Record<NonNullable<AgentStep["does"]>, string> = { list: "Find ums and pauses", take_out: "Cut out a stretch" };
 /** Tools that only look. Any other may have changed something, also when it failed or was cut off. */
 const LOOKS = new Set(
-  "project_status project_watch project_unwatch timeline_inspect timeline_diff layer_inspect history_list media_verify media_peaks media_silences audio_measure audio_prewarm render_png render_sheet render_range render_compare render_verify render_audio render_pcm_window cache_status app_session guide transcribe Read Glob Grep".split(" "),
+  "project_status project_watch project_unwatch timeline_inspect timeline_diff layer_inspect history_list media_verify media_peaks media_silences audio_measure audio_prewarm render_png render_sheet render_range render_compare render_verify render_audio render_pcm_window cache_status app_session guide transcribe Read Glob Grep WebFetch WebSearch ToolSearch TodoWrite".split(" "),
 );
 /** It only listed, or it is done: an edit it made would be counted. */
 const cutNothing = (s: AgentStep) => s.does === "list" || (s.tool === "speech_tighten" && s.state === "done");
@@ -145,19 +161,29 @@ export function AgentTurn({ message, onRetry, onSignIn }: { message: ChatMessage
         <div key={q.id} className={styles.ask} data-answer={q.answer} role="group" aria-label={q.title}>
           {q.answer && (
             <span className={styles.askAnswer}>
-              {q.answer === "allowed" ? <Check size={15} aria-hidden /> : <X size={15} aria-hidden />}
-              {q.answer === "allowed" ? "Allowed" : "Declined"}
+              {q.answer === "declined" ? <X size={15} aria-hidden /> : <Check size={15} aria-hidden />}
+              {(q.folder ? { allowed: "In use", always: "In use", declined: "Left out" } : { allowed: "Allowed", always: q.more?.for === "chat" ? "Allowed in this chat" : "Always allowed", declined: "Not allowed" })[q.answer]}
             </span>
           )}
           <p className={styles.askTitle}>{readable(q.title)}</p>
-          {q.detail && <p className={styles.askDetail}>{readable(q.detail)}</p>}
+          {/* Scrolls when it is long: what is asked about is never cut off without a word. */}
+          {q.detail && (
+            <p className={styles.askDetail} tabIndex={0}>
+              {readable(q.detail)}
+            </p>
+          )}
           {!q.answer && (
             <div className={styles.askActions}>
-              <Button variant="primary" onClick={() => api.getState().answerAgent(q.id, true)}>
-                Allow
+              <Button variant="primary" onClick={() => api.getState().answerAgent(q.id, "once")}>
+                {q.folder ? "Use it" : "Allow"}
               </Button>
-              <Button variant="quiet" onClick={() => api.getState().answerAgent(q.id, false)}>
-                Decline
+              {q.more && (
+                <Button title={`${q.more.for === "always" ? "Don’t ask again" : "Don’t ask again in this chat"}: ${q.more.what}`} onClick={() => api.getState().answerAgent(q.id, "always")}>
+                  {q.more.for === "always" ? "Always allow" : "Allow in this chat"}
+                </Button>
+              )}
+              <Button variant="quiet" onClick={() => api.getState().answerAgent(q.id, "no")}>
+                {q.folder ? "Leave it out" : "Don’t allow"}
               </Button>
             </div>
           )}

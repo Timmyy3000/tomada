@@ -6,6 +6,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeProvider } from "./claude";
 import { CodexProvider, type CodexProcess } from "./codex";
 import { McpBridge } from "./bridge";
+import { folderSettings } from "./folder";
 import { AgentHost, type HostCommand, type HostOutput } from "./host";
 import { rootProblem } from "./root";
 import { programOf } from "./shim";
@@ -85,7 +86,8 @@ function startCodex(): CodexProcess {
     },
     onLine: (f) => lines.on("line", f),
     onClose: (f) => closers.push(f),
-    kill: () => child.kill(),
+    // Windows ends one program and leaves what it started, Codex itself among them behind npm's script.
+    kill: () => void (windows && child.pid ? spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => child.kill()) : child.kill()),
   };
 }
 
@@ -99,6 +101,7 @@ const host = new AgentHost(
   // Each session gets its own endpoint from the bridge.
   { cwd: root, mcp: null },
   bridge,
+  () => folderSettings(root),
 );
 
 createInterface({ input: process.stdin })
