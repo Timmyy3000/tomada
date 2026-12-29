@@ -36,14 +36,14 @@ const answer = {
   "thread/resume": () => ({ thread: { id } }),
   "turn/start": () => ({ turn: { id: "turn-" + ++turn } }),
 };
-const told = (p) => [p.approvalPolicy, p.sandbox, ...Object.values(p.config.projects).map((x) => x.trust_level)].join(" ");
+const told = (p) => p.config && [p.approvalPolicy, p.sandbox, ...Object.values(p.config.projects).map((x) => x.trust_level)].join(" ");
 createInterface({ input: process.stdin }).on("line", (l) => {
   const m = JSON.parse(l);
   // The person's answer to its question.
   if (!m.method && m.id === 900) return (appendFileSync(${JSON.stringify(asked)}, "answer " + JSON.stringify(m.result) + "\\n"), done());
   if (!m.method || m.id === undefined) return;
   const text = m.params?.input?.[0]?.text ?? "";
-  appendFileSync(${JSON.stringify(asked)}, m.method + (m.method.startsWith("thread/") ? " " + told(m.params) : "") + (text ? " " + text.split("\\n")[0] : "") + "\\n");
+  appendFileSync(${JSON.stringify(asked)}, m.method + (told(m.params ?? {}) ? " " + told(m.params) : "") + (text ? " " + text.split("\\n")[0] : "") + "\\n");
   if (!answer[m.method]) return out({ id: m.id, error: { code: -32601, message: "unknown" } });
   out({ id: m.id, result: answer[m.method](m.params) });
   if (m.method !== "turn/start") return;

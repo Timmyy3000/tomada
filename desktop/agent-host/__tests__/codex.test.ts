@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asking, codexModels, CodexProvider, type CodexProcess } from "../codex";
+import { asking, bare, codexModels, CodexProvider, type CodexProcess } from "../codex";
 import type { ProviderEvent } from "../events";
 
 /** A scripted `codex app-server`: answers the session's setup, and lets the test send what Codex would. */
@@ -130,6 +130,17 @@ describe("Codex through codex app-server", () => {
       await flush();
       expect(codex.sent.find((m) => m.id === 80 + i)).toEqual({ id: 80 + i, result: replies[i] });
     }
+  });
+
+  it("shows a command without the shell around it, but only where that is the very same", () => {
+    for (const [whole, inner] of [
+      [`/bin/bash -lc 'curl -sS x.org'`, "curl -sS x.org"],
+      ["/bin/bash -lc ls", "ls"],
+      [`/usr/bin/zsh -lc "echo it's"`, "echo it's"],
+      [String.raw`"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command 'Set-Content a.txt x'`, "Set-Content a.txt x"],
+      [String.raw`"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -Command "Get-Item a"`, "Get-Item a"],
+    ] as const) expect(bare(whole)).toBe(inner);
+    for (const same of [`/bin/bash -lc 'a' 'b'`, `/bin/bash -lc 'a'\\''b'`, '/bin/bash -lc "echo $HOME"', "/bin/bash -lc 'a'; rm b", "curl x.org", "/tmp/evil -c 'ls'", "bash script.sh"]) expect(bare(same)).toBe(same);
   });
 
   it("shows its commands, searches and helpers as steps, one the user didn't allow too", async () => {

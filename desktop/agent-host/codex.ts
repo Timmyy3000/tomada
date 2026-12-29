@@ -113,13 +113,22 @@ type Item = {
   exitCode?: number | null;
 };
 
+/**
+ * A command without the shell that Codex starts it with, as its model wrote it. Only where the shell takes it word for
+ * word: with a quote or a backslash-quote inside it stays whole, so that what is asked about is never another command.
+ */
+export function bare(command: string): string {
+  const inside = /^(?:\S*\/(?:ba|z)?sh -l?c|"[^"]*\\(?:pwsh|powershell)(?:\.exe)?" (?:-NoProfile )?-Command|\S*(?:pwsh|powershell)(?:\.exe)? (?:-NoProfile )?-Command) (?:'([^']+)'|"([^"$`\\]+)"|([^\s'"]+))$/s.exec(command);
+  return inside ? (inside[1] ?? inside[2] ?? inside[3])! : command;
+}
+
 /** A tool-like item: what started, and whether it ended well. Null for messages, reasoning and the like. */
 function toolOf(item: Item): { name: string; server?: string; input?: unknown } | null {
   switch (item.type) {
     case "mcpToolCall":
       return { name: item.tool ?? "tool", ...(item.server ? { server: item.server } : {}), input: item.arguments };
     case "commandExecution":
-      return { name: "shell", input: item.command };
+      return { name: "shell", input: bare(item.command ?? "") };
     case "fileChange":
       return { name: "file change", input: item.changes?.map((c) => c.path) };
     case "dynamicToolCall":
@@ -378,7 +387,7 @@ class CodexSession implements AgentSession {
         const begins = host ? undefined : q.proposedExecpolicyAmendment;
         const reply = await ask({
           title: host ? `Open ${host}` : q.kind === "writeStdin" ? "Type into a running command" : "Run a command",
-          detail: [q.command, reason].filter(Boolean).join("\n\n") || undefined,
+          detail: [q.command && bare(q.command), reason].filter(Boolean).join("\n\n") || undefined,
           more: open ? { for: "always", what: `pages on ${open.host}` } : begins?.length ? { for: "always", what: `commands that begin with ${begins.join(" ")}` } : { for: "chat", what: host ? `pages on ${host}` : "this command" },
         });
         if (reply !== "always") return { decision: reply === "once" ? "accept" : "decline" };
