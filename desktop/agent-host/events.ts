@@ -54,8 +54,8 @@ export type ProviderEvent =
   /** The agent made a new version of the film, by the engine's name for it. From the app too, for the same reason. */
   | { type: "version.made"; turnId: string; name: string }
   /**
-   * The provider waits for the user: answer with the host's `approve` command. `more`: the provider can also stop asking
-   * for this, always or for this chat, and what "this" is. `folder`: not the provider asks but Tomada, whether to use what
+   * The provider waits for the user: answer with the host's `approve` command. `more`: the provider can also stop asking,
+   * always or for this chat, and what it then lets through, which can be more than what it asks about. `folder`: not the provider asks but Tomada, whether to use what
    * the project's folder brings (folder.ts); the answer is for this mark of it.
    */
   | { type: "approval.needed"; turnId: string; approvalId: string; title: string; detail?: string; more?: { for: "always" | "chat"; what: string }; folder?: string }
@@ -216,8 +216,13 @@ export interface ProviderModel {
   ownKey?: true;
 }
 
+/** Codex's own sandbox on Windows: "none" where there is nothing to set up, as on a Mac. */
+export type Sandbox = "none" | "needed" | "ready";
+
 export interface AgentProvider {
   readonly id: ProviderId;
+  /** Whether its commands can run shut in on this computer. `setUp`: with that done first, which Windows asks the user about. Rejects with why it couldn't. */
+  sandbox?(cwd: string, setUp: boolean, signal: AbortSignal): Promise<Sandbox>;
   /**
    * The models this user can choose, asked of the install itself. Rejects when it can't say, or when `signal` aborts:
    * what it started to ask is stopped by then either way.

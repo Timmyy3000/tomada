@@ -1,4 +1,4 @@
-import { failure, INTRODUCTION, landedRevision, outputOf, PROVIDER_WAITS_MS, resultText, TOMADA_SERVER, unlessAborted, type Access, type AgentProvider, type AgentSession, type Answers, type McpEndpoint, type ProviderEvent, type ProviderModel, type Reply, type SessionOptions } from "./events";
+import { failure, INTRODUCTION, landedRevision, outputOf, PROVIDER_WAITS_MS, resultText, TOMADA_SERVER, unlessAborted, type Access, type AgentProvider, type AgentSession, type Answers, type McpEndpoint, type ProviderEvent, type ProviderModel, type Reply, type Sandbox, type SessionOptions } from "./events";
 import { RpcPeer, type LineIO } from "./jsonRpc";
 import { version as VERSION } from "../package.json";
 
@@ -379,7 +379,7 @@ class CodexSession implements AgentSession {
         const reply = await ask({
           title: host ? `Open ${host}` : q.kind === "writeStdin" ? "Type into a running command" : "Run a command",
           detail: [q.command, reason].filter(Boolean).join("\n\n") || undefined,
-          more: open ? { for: "always", what: open.host } : begins?.length ? { for: "always", what: begins.join(" ") } : { for: "chat", what: host ?? q.command ?? "" },
+          more: open ? { for: "always", what: `pages on ${open.host}` } : begins?.length ? { for: "always", what: `commands that begin with ${begins.join(" ")}` } : { for: "chat", what: host ? `pages on ${host}` : "this command" },
         });
         if (reply !== "always") return { decision: reply === "once" ? "accept" : "decline" };
         if (open) return { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: open } } };
@@ -387,7 +387,7 @@ class CodexSession implements AgentSession {
       }
       case "item/fileChange/requestApproval": {
         const root = params.grantRoot as string | null | undefined;
-        const reply = await ask({ title: "Write outside this project", detail: [root, reason].filter(Boolean).join("\n\n") || undefined, more: { for: "chat", what: root ?? "these files" } });
+        const reply = await ask({ title: "Write outside this project", detail: [root, reason].filter(Boolean).join("\n\n") || undefined, more: { for: "chat", what: root ? `everything in ${root}` : "these files" } });
         return { decision: reply === "no" ? "decline" : reply === "always" ? "acceptForSession" : "accept" };
       }
       case "item/permissions/requestApproval": {
@@ -435,6 +435,7 @@ export class CodexProvider implements AgentProvider {
   constructor(
     private readonly start: () => CodexProcess,
     private readonly found: () => boolean = () => true,
+    private readonly windows = process.platform === "win32",
   ) {}
 
   get installed(): boolean {
@@ -445,6 +446,35 @@ export class CodexProvider implements AgentProvider {
   private async greet(peer: RpcPeer): Promise<void> {
     await peer.request("initialize", { clientInfo: { name: "tomada", title: "Tomada", version: VERSION }, capabilities: { experimentalApi: true, requestAttestation: false } });
     peer.notify("initialized");
+  }
+
+  /**
+   * Codex sets its Windows sandbox up itself: two accounts in which its commands run, firewall rules that keep them
+   * offline, and `sandbox = "elevated"` in the user's Codex settings. Only that one holds (`asking`). It counts for a
+   * Codex started afterwards.
+   */
+  async sandbox(cwd: string, setUp: boolean, signal: AbortSignal): Promise<Sandbox> {
+    if (!this.windows || !this.installed) return "none";
+    const proc = this.start();
+    let done: (r: { success: boolean; error?: string | null }) => void = () => {};
+    const completed = new Promise<{ success: boolean; error?: string | null }>((resolve) => (done = resolve));
+    proc.onClose((reason) => done({ success: false, error: reason }));
+    const peer = new RpcPeer(proc, { notification: (method, params) => method === "windowsSandbox/setupCompleted" && done(params as { success: boolean }), request: () => Promise.reject(new Error("Nothing runs here.")) });
+    const ask = async (): Promise<Sandbox> => {
+      await this.greet(peer);
+      const { config } = await peer.request<{ config: UserConfig }>("config/read", { cwd });
+      if (config.windows?.sandbox === "elevated") return "ready";
+      if (!setUp) return "needed";
+      await peer.request("windowsSandbox/setupStart", { mode: "elevated", cwd });
+      const { success, error } = await completed;
+      if (!success) throw new Error(error || "Codex didn't say why.");
+      return "ready";
+    };
+    try {
+      return await unlessAborted(ask(), signal);
+    } finally {
+      proc.kill();
+    }
   }
 
   async models(cwd: string, signal: AbortSignal): Promise<ProviderModel[]> {

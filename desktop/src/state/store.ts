@@ -556,6 +556,10 @@ export interface EditorActions {
   send(): Promise<void>;
   /** Answers the active chat's agent question. */
   answerAgent(approvalId: string, reply: Reply): void;
+  /** Codex's own sandbox on Windows, once looked for: without it Codex asks before every command. */
+  codexSandbox: { state: "none" | "needed" | "settingUp" | "ready" | "failed"; error?: string } | null;
+  lookAtSandbox(): Promise<void>;
+  setUpSandbox(): Promise<void>;
   /** Answers a question with choices that the active chat's agent asked. */
   answerQuestions(approvalId: string, answers: Answers): void;
   /** Ends one thing the active chat's agent left running. */
@@ -2205,6 +2209,21 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           ...ms.filter((m) => m.id !== reply.id).map((m) => (m.id === message.id ? { ...m, delivery: "not-sent" as const } : m)),
           ...(result.reason ? [{ id: uid("msg"), role: "system" as const, text: result.reason, at: Date.now(), references: [] }] : []),
         ]);
+      },
+      codexSandbox: null,
+      lookAtSandbox: async () => {
+        const p = get().project;
+        if (!p || !client.codexSandbox || get().codexSandbox) return;
+        // Asked once: it is the computer's, not the project's. A failure to look says nothing of it.
+        set({ codexSandbox: { state: "none" } });
+        const answer = await client.codexSandbox(p.id, false);
+        set({ codexSandbox: answer.state === "failed" ? null : answer });
+      },
+      setUpSandbox: async () => {
+        const p = get().project;
+        if (!p || !client.codexSandbox || get().codexSandbox?.state === "settingUp") return;
+        set({ codexSandbox: { state: "settingUp" } });
+        set({ codexSandbox: await client.codexSandbox(p.id, true) });
       },
       answerQuestions: (approvalId, answers) => {
         const chat = selectActiveChat(get());

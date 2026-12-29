@@ -6,4 +6,5 @@
 .option input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--color-accent); }
 .optionText { display: flex; flex-direction: column; min-width: 0; line-height: 20px; overflow-wrap: anywhere; }
 .says { color: var(--color-text-muted); font-size: var(--type-small-size); line-height: var(--type-small-leading); }
+.field { flex: none; }
 .actions { display: flex; gap: var(--space-8); }

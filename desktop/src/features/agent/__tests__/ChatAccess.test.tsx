@@ -1,6 +1,6 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { addRules, answerFolder, useChatRights } from "../../../adapter/chatRights";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import type { AgentActivity } from "../../../domain/types";
@@ -44,7 +44,11 @@ it("lists what it no longer asks about by folder, and takes each back", async ()
   addRules("C:\\Films\\Sea", ["WebSearch", "Bash(git status)"]);
   answerFolder("C:\\Films\\Sea", "m", true);
   answerFolder("C:\\Films\\Other", "m", false);
-  render(<AccessSettings />);
+  render(
+    <StoreContext.Provider value={createEditorStore(new FixtureClient({}))}>
+      <AccessSettings />
+    </StoreContext.Provider>,
+  );
   const sea = screen.getByRole("list", { name: "Films › Sea" });
   expect(within(sea).getAllByRole("listitem").map((l) => l.textContent)).toEqual(["Uses what this folder brings for the chat", "WebSearch", "Bash(git status)"]);
   await user.click(screen.getByRole("button", { name: "Ask again: WebSearch" }));
@@ -61,8 +65,8 @@ it("offers what the program can stop asking for, and names it; a folder has its 
   const said: unknown[] = [];
   store.setState({ answerAgent: (id, reply) => void said.push([id, reply]) });
   const asks: AgentActivity["asks"] = [
-    { id: "a", title: "Run a command", detail: "curl x.org", more: { for: "always", what: "Bash(curl x.org)" } },
-    { id: "b", title: "Write outside this project", more: { for: "chat", what: "C:/other" } },
+    { id: "a", title: "Run a command", detail: "curl x.org", more: { for: "always", what: "commands that begin with curl" } },
+    { id: "b", title: "Write outside this project", more: { for: "chat", what: "everything in C:/other" } },
     { id: "c", title: "Go on", answer: "always", more: { for: "chat", what: "x" } },
     { id: "f", title: "Use what this folder brings for the chat", detail: ".mcp.json", folder: true },
   ];
@@ -74,11 +78,47 @@ it("offers what the program can stop asking for, and names it; a folder has its 
   const of = (name: string) => within(screen.getByRole("group", { name }));
   const buttons = (name: string) => of(name).queryAllByRole("button").map((b) => b.textContent);
   expect(buttons("Run a command")).toEqual(["Allow", "Always allow", "Don’t allow"]);
-  expect(of("Run a command").getByRole("button", { name: "Always allow" })).toHaveAttribute("title", "Don’t ask again: Bash(curl x.org)");
+  expect(of("Run a command").getByRole("button", { name: "Always allow" })).toHaveAccessibleDescription("Always allow is for commands that begin with curl.");
   expect(buttons("Write outside this project")).toEqual(["Allow", "Allow in this chat", "Don’t allow"]);
   expect(buttons("Use what this folder brings for the chat")).toEqual(["Use it", "Leave it out"]);
   expect(screen.getByRole("group", { name: "Go on" })).toHaveTextContent("Allowed in this chat");
   await user.click(of("Run a command").getByRole("button", { name: "Always allow" }));
   await user.click(of("Use what this folder brings for the chat").getByRole("button", { name: "Leave it out" }));
   expect(said).toEqual([["a", "always"], ["f", "no"]]);
+});
+
+it("offers Codex's own sandbox where Codex asks before every command, and says how that went", async () => {
+  const user = userEvent.setup();
+  const answers = [{ state: "needed" as const }, { state: "failed" as const, error: "You said no." }, { state: "ready" as const }];
+  let go = () => {};
+  const codexSandbox = vi.fn(async (_id: string, setUp: boolean) => {
+    if (setUp) await new Promise<void>((r) => (go = r));
+    return answers.shift()!;
+  });
+  const store = createEditorStore(Object.assign(new FixtureClient({}), { codexSandbox }));
+  await store.getState().openProject("p-walkthrough");
+  const show = (modelId: string, title = "Run a command") => {
+    store.setState({ modelId });
+    return render(
+      <StoreContext.Provider value={store}>
+        <AgentTurn message={{ id: "m", role: "agent", text: "", at: Date.now(), references: [], activity: { status: "working", steps: [], asks: [{ id: "a", title }], edits: 0 } }} />
+      </StoreContext.Provider>,
+    );
+  };
+  const offer = () => screen.queryByRole("group", { name: "Codex’s sandbox" });
+  // Claude Code has no such thing, and Codex only for commands.
+  show("claude:default").unmount();
+  show("codex:default", "Write outside this project").unmount();
+  expect(codexSandbox).not.toHaveBeenCalled();
+  show("codex:default");
+  await vi.waitFor(() => expect(offer()).toHaveTextContent(/adds two Windows accounts in which its commands run shut in, and Windows asks you to allow that/));
+  await user.click(screen.getByRole("button", { name: "Set up Codex’s sandbox" }));
+  expect(screen.getByRole("button", { name: "Setting it up…" })).toBeDisabled();
+  await act(async () => go());
+  expect(screen.getByRole("alert")).toHaveTextContent("That didn’t work. You said no. You can also run codex in a terminal");
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  await act(async () => go());
+  expect(offer()).toBeNull();
+  expect(screen.getByText(/It counts from your next request on\. This question still needs your answer\./)).toBeInTheDocument();
+  expect(codexSandbox.mock.calls.map((c) => c[1])).toEqual([false, true, true]);
 });

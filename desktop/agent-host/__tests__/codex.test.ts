@@ -108,10 +108,10 @@ describe("Codex through codex app-server", () => {
   });
 
   it.each([
-    ["a command", "item/commandExecution/requestApproval", { command: "curl x.org", reason: "To fetch it.", proposedExecpolicyAmendment: ["curl"] }, { title: "Run a command", detail: "curl x.org\n\nTo fetch it.", more: { for: "always", what: "curl" } }, [{ decision: "accept" }, { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["curl"] } } }, { decision: "decline" }]],
-    ["a command it has no rule for", "item/commandExecution/requestApproval", { command: "x" }, { title: "Run a command", more: { for: "chat", what: "x" } }, [{ decision: "accept" }, { decision: "acceptForSession" }, { decision: "decline" }]],
-    ["a website", "item/commandExecution/requestApproval", { networkApprovalContext: { host: "x.org", protocol: "https" }, proposedNetworkPolicyAmendments: [{ host: "x.org", action: "deny" }, { host: "x.org", action: "allow" }] }, { title: "Open x.org", more: { for: "always", what: "x.org" } }, [{ decision: "accept" }, { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: { host: "x.org", action: "allow" } } } }, { decision: "decline" }]],
-    ["a file outside", "item/fileChange/requestApproval", { grantRoot: "C:/other" }, { title: "Write outside this project", detail: "C:/other", more: { for: "chat", what: "C:/other" } }, [{ decision: "accept" }, { decision: "acceptForSession" }, { decision: "decline" }]],
+    ["a command", "item/commandExecution/requestApproval", { command: "curl x.org", reason: "To fetch it.", proposedExecpolicyAmendment: ["curl"] }, { title: "Run a command", detail: "curl x.org\n\nTo fetch it.", more: { for: "always", what: "commands that begin with curl" } }, [{ decision: "accept" }, { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["curl"] } } }, { decision: "decline" }]],
+    ["a command it has no rule for", "item/commandExecution/requestApproval", { command: "x" }, { title: "Run a command", more: { for: "chat", what: "this command" } }, [{ decision: "accept" }, { decision: "acceptForSession" }, { decision: "decline" }]],
+    ["a website", "item/commandExecution/requestApproval", { networkApprovalContext: { host: "x.org", protocol: "https" }, proposedNetworkPolicyAmendments: [{ host: "x.org", action: "deny" }, { host: "x.org", action: "allow" }] }, { title: "Open x.org", more: { for: "always", what: "pages on x.org" } }, [{ decision: "accept" }, { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: { host: "x.org", action: "allow" } } } }, { decision: "decline" }]],
+    ["a file outside", "item/fileChange/requestApproval", { grantRoot: "C:/other" }, { title: "Write outside this project", detail: "C:/other", more: { for: "chat", what: "everything in C:/other" } }, [{ decision: "accept" }, { decision: "acceptForSession" }, { decision: "decline" }]],
     ["more than the project", "item/permissions/requestApproval", { permissions: { network: { enabled: true } }, reason: "Because." }, { title: "Go beyond this project" }, [{ permissions: { network: { enabled: true } }, scope: "turn" }, { permissions: { network: { enabled: true } }, scope: "session" }, { permissions: {}, scope: "turn" }]],
     ["another server's tool", "mcpServer/elicitation/request", { serverName: "mail", message: "Allow it?", _meta: { codex_approval_kind: "mcp_tool_call", persist: ["session", "always"], tool_name: "send" } }, { title: "Use send of mail", detail: "Allow it?", more: { for: "always", what: "send of mail" } }, [{ action: "accept", content: {}, _meta: null }, { action: "accept", content: {}, _meta: { persist: "always" } }, { action: "decline", content: null, _meta: null }]],
     ["what a server asks itself", "mcpServer/elicitation/request", { serverName: "mail", message: "Continue?" }, { title: "mail asks to continue", detail: "Continue?" }, [{ action: "accept", content: {}, _meta: null }, { action: "accept", content: {}, _meta: null }, { action: "decline", content: null, _meta: null }]],
@@ -202,6 +202,27 @@ describe("Codex through codex app-server", () => {
     codex.notify("item/agentMessage/delta", { threadId: "th-1", turnId: "tu-own", itemId: "m", delta: "Going on." });
     codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-own", status: "completed", error: null } });
     expect(own).toEqual([{ type: "turn.started", turnId: "tu-own", own: true }, { type: "text.delta", turnId: "tu-own", text: "Going on." }, { type: "turn.done", turnId: "tu-own", status: "completed" }]);
+  });
+
+  it("sets up its own sandbox on Windows when told to, and says whether that is needed", async () => {
+    const signal = new AbortController().signal;
+    const on = (config: Record<string, unknown>, windows = true) => {
+      const codex = fakeCodex(config, {}, { "windowsSandbox/setupStart": { started: true } });
+      return { codex, provider: new CodexProvider(() => codex.proc, () => true, windows) };
+    };
+    expect(await on({}, false).provider.sandbox("C:/work", true, signal)).toBe("none");
+    expect(await on({ windows: { sandbox: "elevated" } }).provider.sandbox("C:/work", false, signal)).toBe("ready");
+    // The other one leaks: it is still needed.
+    for (const config of [{}, { windows: { sandbox: "unelevated" } }]) expect(await on(config).provider.sandbox("C:/work", false, signal)).toBe("needed");
+    for (const [answer, ends] of [[{ success: true, error: null }, "ready"], [{ success: false, error: "You said no." }, "You said no."]] as const) {
+      const { codex, provider } = on({});
+      const setting = provider.sandbox("C:/work", true, signal).catch((e: Error) => e.message);
+      await flush();
+      expect(codex.sent.at(-1)).toMatchObject({ method: "windowsSandbox/setupStart", params: { mode: "elevated", cwd: "C:/work" } });
+      codex.notify("windowsSandbox/setupCompleted", { mode: "elevated", ...answer });
+      expect(await setting).toBe(ends);
+      expect(codex.killed()).toBe(true);
+    }
   });
 
   it("asks the user its questions, and gives no answer to one they leave", async () => {

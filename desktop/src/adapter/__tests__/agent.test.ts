@@ -89,6 +89,27 @@ describe("the app's link to the agent host", () => {
     expect(claude.opened.slice(3).map((o) => [o.access, o.rules, o.resume])).toEqual([["full", ["Bash(x)"], "fake-session"], ["full", undefined, "fake-session"]]);
   });
 
+  it("has Codex's sandbox set up, and opens its chats again for that, but not Claude's", async () => {
+    const { link, claude, codex } = setup([[{ text: "a" }], [{ text: "b" }]]);
+    const says: ("needed" | "ready" | Error)[] = ["needed", new Error("You said no."), "ready"];
+    codex.sandbox = async () => {
+      const s = says.shift()!;
+      if (s instanceof Error) throw s;
+      return s;
+    };
+    const say = (provider: string) => link.send(provider, "C:/work/cut.toma", "cut.toma", message("a"), { id: `${provider}:default` }, () => {});
+    await say("claude");
+    await say("codex");
+    expect(await link.sandbox("C:/work/cut.toma", false)).toEqual({ state: "needed" });
+    expect(await link.sandbox("C:/work/cut.toma", true)).toEqual({ state: "failed", error: "You said no." });
+    await say("codex");
+    expect(codex.opened).toHaveLength(1);
+    expect(await link.sandbox("C:/work/cut.toma", true)).toEqual({ state: "ready" });
+    await say("claude");
+    await say("codex");
+    expect([claude.opened.length, codex.opened.map((o) => o.resume)]).toEqual([1, [undefined, "fake-session"]]);
+  });
+
   it("keeps the answer about what a folder brings, for the state it was given for", async () => {
     let mark = "m1";
     const { link, claude } = setup([[{ text: "hi" }]], undefined, null, () => ({ mark, files: [".mcp.json"], starts: true }));

@@ -47,7 +47,7 @@ export function Questions({ questions, onAnswer, onSkip }: { questions: Question
               </span>
             </label>
           ))}
-          <TextField label={q.options.length ? `Something else: ${readable(q.question)}` : readable(q.question)} placeholder={q.options.length ? "Something else" : "Your answer"} type={q.secret ? "password" : "text"} autoComplete="off" value={written[q.id] ?? ""} onChange={(e) => write(q, e.target.value)} />
+          <TextField className={styles.field} label={q.options.length ? `Something else: ${readable(q.question)}` : readable(q.question)} placeholder={q.options.length ? "Something else" : "Your answer"} type={q.secret ? "password" : "text"} autoComplete="off" value={written[q.id] ?? ""} onChange={(e) => write(q, e.target.value)} />
         </fieldset>
       ))}
       <div className={styles.actions}>

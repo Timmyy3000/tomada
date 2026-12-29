@@ -1,4 +1,4 @@
-import type { Answers, ProviderEvent, ProviderId, ProviderModel, Reply } from "../../agent-host/events";
+import type { Answers, ProviderEvent, ProviderId, ProviderModel, Reply, Sandbox } from "../../agent-host/events";
 import type { BridgeCall } from "../../agent-host/bridge";
 import type { HostCommand, HostOutput } from "../../agent-host/host";
 import { modelName } from "../../agent-host/modelName";
@@ -89,12 +89,16 @@ const NOT_KEPT = /no rollout found|no conversation found/i;
 
 const STOPPED = "The chat stopped unexpectedly. Send the request again to restart it.";
 
+/** Whether Codex's own sandbox is there, or why it couldn't be set up. */
+export type SandboxAnswer = { state: Sandbox | "failed"; error?: string };
+
 /** A running host and what waits on it. */
 interface HostRun {
   folder: string;
   transport: Promise<LineTransport>;
   statusWaiters: ((installed: Record<ProviderId, boolean>) => void)[];
   modelWaiters: { provider: ProviderId; done: (models: ProviderModel[] | null) => void }[];
+  sandboxWaiters: ((s: SandboxAnswer) => void)[];
   /** Tomada calls running or queued, by call id: the ids are the host's own, so two hosts can use the same one. */
   calls: Map<string, { chatId: string; stop: AbortController }>;
   /** Chats with a request on its way or a turn running here. */
@@ -177,6 +181,22 @@ export class AgentLink {
     }
   }
 
+  /** Codex's own sandbox on Windows. Once it is set up, every chat on Codex opens again for its next request: it counts for one started since. */
+  async sandbox(project: string, setUp: boolean): Promise<SandboxAnswer> {
+    try {
+      const h = this.start(project);
+      const t = await h.transport;
+      const answer = await new Promise<SandboxAnswer>((done) => {
+        h.sandboxWaiters.push(done);
+        this.write(t, { cmd: "sandbox", setUp });
+      });
+      if (setUp && answer.state === "ready") this.signedInAnew("codex");
+      return answer;
+    } catch (e) {
+      return { state: "failed", error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
   /**
    * One turn: opens the chat's session if needed, then streams the turn's events. Resolves when it has ended.
    * `project` is the chat's project file; `film` says what the engine calls it, and which version is open.
@@ -241,7 +261,7 @@ export class AgentLink {
       chatId,
       () => this.write(t, { cmd: "send", chatId, text: promptOf(message, film) }),
       (o) => {
-        if (o.type === "error" || o.type === "gone" || o.type === "opened" || o.type === "status" || o.type === "models" || o.type === "mcp.call" || o.type === "mcp.cancel") return o.type === "error" || o.type === "gone";
+        if (o.type === "error" || o.type === "gone" || o.type === "opened" || o.type === "status" || o.type === "models" || o.type === "sandbox" || o.type === "mcp.call" || o.type === "mcp.cancel") return o.type === "error" || o.type === "gone";
         const { chatId: _, ...event } = o;
         // Claude says so only when it is asked something; the person hears of it only if there is no way on.
         if (event.type === "turn.done" && event.status === "failed" && before && more && NOT_KEPT.test(event.error ?? "")) return !(kept = false);
@@ -318,7 +338,7 @@ export class AgentLink {
     this.closeIdle();
     const running = this.hosts.get(folder);
     if (running) return running;
-    const h: HostRun = { folder, transport: this.spawn(project), statusWaiters: [], modelWaiters: [], calls: new Map(), busy: new Set() };
+    const h: HostRun = { folder, transport: this.spawn(project), statusWaiters: [], modelWaiters: [], sandboxWaiters: [], calls: new Map(), busy: new Set() };
     this.hosts.set(folder, h);
     h.transport.then(
       (t) => {
@@ -357,6 +377,7 @@ export class AgentLink {
     }
     for (const w of h.statusWaiters.splice(0)) w({ claude: false, codex: false });
     answerModels(h, null);
+    for (const w of h.sandboxWaiters.splice(0)) w({ state: "failed", error: "The chat stopped." });
   }
 
   private write(t: LineTransport, c: HostCommand): void {
@@ -390,6 +411,10 @@ export class AgentLink {
       return;
     }
     if (o.type === "models") return answerModels(h, o.models, o.provider);
+    if (o.type === "sandbox") {
+      for (const w of h.sandboxWaiters.splice(0)) w({ state: o.state, ...(o.error ? { error: o.error } : {}) });
+      return;
+    }
     if (o.type === "mcp.call") return void this.runTool(h, o);
     if (o.type === "mcp.cancel") return h.calls.get(o.callId)?.stop.abort();
     if ("outside" in o && o.outside) {

@@ -101,6 +101,13 @@ describe("Claude through the Agent SDK", () => {
     const always = alwaysOf(suggestions)!;
     expect(always.rules).toEqual(["Bash(echo \\(a\\\\b\\))", "WebSearch"]);
     expect(always.updates.map((u) => [u.type, u.destination])).toEqual([["addRules", "session"], ["addDirectories", "session"]]);
+    // Said in words, as it can be more than what is asked about.
+    const what = (...rules: { toolName: string; ruleContent?: string }[]) => alwaysOf([{ type: "addRules", behavior: "allow", destination: "localSettings", rules }], "curl x.org")!.what;
+    expect(what({ toolName: "Bash", ruleContent: "curl x.org" })).toBe("this command");
+    expect(what({ toolName: "Bash", ruleContent: "curl:*" })).toBe("commands that begin with curl");
+    expect(what({ toolName: "WebFetch", ruleContent: "domain:x.org" }, { toolName: "WebSearch" })).toBe("pages on x.org, and every web search");
+    expect(what({ toolName: "mcp__mail__send" }, { toolName: "Read", ruleContent: "//other/**" })).toBe("send of mail, whatever it is given, and reading in /other");
+    expect(always.what).toBe("the command echo (a\\b), and every web search, and everything in /other");
     expect(alwaysOf([suggestions[3]!])).toBeNull();
     expect(alwaysOf()).toBeNull();
 

@@ -18,6 +18,7 @@ export type FakeStep =
 export class FakeProvider implements AgentProvider {
   /** Options each session was opened with. */
   readonly opened: SessionOptions[] = [];
+  sandbox: NonNullable<AgentProvider["sandbox"]> = async () => "none";
   /** What it was answered, and told to end. */
   readonly answers: unknown[] = [];
   readonly ended: string[] = [];

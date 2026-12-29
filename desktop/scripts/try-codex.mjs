@@ -24,10 +24,13 @@ writeFileSync(
 if (process.argv[2] === "login") process.exit(0);
 if (process.argv[2] !== "app-server") { console.log("codex-cli 0.181.0"); process.exit(0); }
 const out = (m) => process.stdout.write(JSON.stringify(m) + "\\n"), id = "thread-1";
-let turn = 0;
+let turn = 0, runs = false, setUp = false;
 const answer = {
   initialize: () => ({ userAgent: "tomada/0.999.0 (Windows 10.0; x86_64) (tomada; 0)" }),
-  "config/read": () => ({ config: {}, origins: {} }),
+  "config/read": () => ({ config: { windows: setUp ? { sandbox: "elevated" } : null }, origins: {} }),
+  "windowsSandbox/setupStart": () => (setTimeout(() => ((setUp = true), out({ method: "windowsSandbox/setupCompleted", params: { mode: "elevated", success: true, error: null } })), 1500), { started: true }),
+  "thread/backgroundTerminals/list": () => ({ data: runs ? [{ itemId: "c", processId: "7", command: "npm run dev" }] : [] }),
+  "thread/backgroundTerminals/terminate": () => ((runs = false), {}),
   "model/list": () => ({ data: [{ model: "stand-in", displayName: "Stand-in", hidden: false, isDefault: true, supportedReasoningEfforts: [], defaultReasoningEffort: "medium" }], nextCursor: null }),
   "thread/start": () => ({ thread: { id } }),
   "thread/resume": () => ({ thread: { id } }),
@@ -47,6 +50,11 @@ createInterface({ input: process.stdin }).on("line", (l) => {
   const on = { threadId: id, turnId: "turn-" + turn };
   out({ method: "item/agentMessage/delta", params: { ...on, itemId: "m", delta: "Answer to: " + text.split("\\n")[0] } });
   if (/crash/.test(text)) return setTimeout(() => process.exit(1), 300);
+  if (/serve/.test(text)) {
+    runs = true;
+    out({ method: "item/started", params: { ...on, item: { type: "commandExecution", id: "c", command: "npm run dev", status: "inProgress" } } });
+    out({ method: "item/completed", params: { ...on, item: { type: "commandExecution", id: "c", command: "npm run dev", status: "completed", exitCode: 0, aggregatedOutput: "listening on 5173" } } });
+  }
   if (/fetch/.test(text)) return out({ id: 900, method: "item/commandExecution/requestApproval", params: { ...on, itemId: "c", command: "curl https://example.com/boat.jpg", reason: "To fetch the picture.", proposedExecpolicyAmendment: ["curl"] } });
   done();
 });
@@ -129,6 +137,27 @@ try {
   await sleep(1500);
   check("and so does an always, as its own rule", heard().some((m) => m.includes("acceptWithExecpolicyAmendment") && m.includes("curl")), heard().join(", "));
   await shot("answered");
+
+  await send("Please serve it");
+  await says("Answer to: Please serve it");
+  const still = page.getByRole("list", { name: "Still running" });
+  check("what it left running is shown", (await comes(still)) && /npm run dev/.test(await still.innerText()), await whole());
+  await thread().locator("article").last().getByText("Activity").click();
+  await thread().locator("article").last().getByText("npm run dev").first().click();
+  check("a step has its command and what came out of it", /listening on 5173/.test(await thread().locator("article").last().innerText()), await whole());
+  await shot("steps");
+  await page.getByRole("button", { name: "Stop npm run dev" }).click();
+  check("and can be stopped", await still.waitFor({ state: "detached", timeout: 15_000 }).then(() => true, () => false), heard().join(", "));
+
+  await send("Fetch, and fetch it once more");
+  const offer = thread().getByRole("group", { name: "Codex’s sandbox" }).last();
+  check("Codex's own sandbox is offered where it asks", await comes(offer), await whole());
+  await shot("sandbox");
+  await offer.getByRole("button", { name: "Set up Codex’s sandbox" }).click();
+  check("and set up", await says(/It counts from your next request on/), await whole());
+  await shot("sandbox-set-up");
+  await card(RUN).getByRole("button", { name: "Don’t allow" }).click();
+  await sleep(1000);
 
   await page.getByRole("button", { name: "Access: Ask first" }).click();
   await shot("access");

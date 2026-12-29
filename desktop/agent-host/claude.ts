@@ -70,17 +70,29 @@ export function splitToolName(name: string): { server?: string; name: string } {
 /** A rule as Claude Code writes it: "Bash(git status)", with brackets inside it marked. */
 const ruleText = (r: { toolName: string; ruleContent?: string }) => (r.ruleContent === undefined ? r.toolName : `${r.toolName}(${r.ruleContent.replace(/[\\()]/g, "\\$&")})`);
 
+/** What a rule lets through, in the chat's words. `command`: what is asked about just now. */
+function lets(r: { toolName: string; ruleContent?: string }, command: unknown): string {
+  const { server, name } = splitToolName(r.toolName);
+  const of = r.ruleContent;
+  if (server) return `${name} of ${server}, whatever it is given`;
+  if (name === "Bash" || name === "PowerShell") return of === undefined ? "every command" : of === command ? "this command" : /:\*$/.test(of) ? `commands that begin with ${of.slice(0, -2)}` : `the command ${of}`;
+  if (name === "WebFetch") return of?.startsWith("domain:") ? `pages on ${of.slice(7)}` : "every page";
+  if (name === "WebSearch") return "every web search";
+  if (name === "Read" && of) return `reading in ${of.replace(/^\/(?=\/)/, "").replace(/\/\*\*$/, "")}`;
+  return ruleText(r);
+}
+
 /**
  * What Claude Code suggests so that it needn't ask for this again, as far as "always" means that: more rules and folders,
  * never another mode. They hold for this session; the rules it would have written into the folder's settings go to Tomada,
  * as nothing of one person's should lie in a folder that people pass on.
  */
-export function alwaysOf(suggestions: PermissionUpdate[] = []): { updates: PermissionUpdate[]; rules: string[]; what: string } | null {
+export function alwaysOf(suggestions: PermissionUpdate[] = [], command?: unknown): { updates: PermissionUpdate[]; rules: string[]; what: string } | null {
   const updates = suggestions.filter((s) => (s.type === "addRules" && s.behavior === "allow") || s.type === "addDirectories");
   if (!updates.length) return null;
   const texts = (all: PermissionUpdate[]) => all.flatMap((s) => (s.type === "addRules" ? s.rules.map(ruleText) : []));
   const folders = updates.flatMap((s) => (s.type === "addDirectories" ? s.directories : []));
-  return { updates: updates.map((s) => ({ ...s, destination: "session" as const })), rules: texts(updates.filter((s) => s.destination !== "session")), what: [...texts(updates), ...folders].join(", ") };
+  return { updates: updates.map((s) => ({ ...s, destination: "session" as const })), rules: texts(updates.filter((s) => s.destination !== "session")), what: [...updates.flatMap((s) => (s.type === "addRules" ? s.rules.map((r) => lets(r, command)) : [])), ...folders.map((f) => `everything in ${f}`)].join(", and ") };
 }
 
 /** Whole, however long it is: what is left out here is what nobody was asked about. */
@@ -204,7 +216,7 @@ class ClaudeSession implements AgentSession {
           signal.addEventListener("abort", left, { once: true });
           return turn.emit({ type: "question.needed", turnId: turn.id, approvalId, questions });
         }
-        const always = alwaysOf(suggestions);
+        const always = alwaysOf(suggestions, input.command);
         const answer = (reply: Reply) => {
           if (!this.approvals.delete(approvalId)) return;
           if (reply === "no") return resolve({ behavior: "deny", message: "The user declined." });

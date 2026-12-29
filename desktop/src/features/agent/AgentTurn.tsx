@@ -3,10 +3,11 @@ import { Check, ChevronDown, ChevronRight, CircleAlert, CircleStop, LoaderCircle
 import { ThinkingOrb } from "thinking-orbs";
 import { Button } from "../../components/Button";
 import type { AgentActivity, AgentStep, ChatMessage } from "../../domain/types";
-import { useEditorApi } from "../../state/store";
+import { providerOf, useEditor, useEditorApi } from "../../state/store";
 import { formatCompact } from "../../domain/time";
 import { Answer } from "./Answer";
 import { readable } from "./markdown";
+import { SandboxOffer } from "./ChatAccess";
 import { Questions } from "./Questions";
 import { useChanged } from "./changed";
 import styles from "./AgentPanel.module.css";
@@ -186,6 +187,7 @@ function Step({ step: s, waiting }: { step: AgentStep; waiting: boolean }) {
 /** One agent turn: its text as it streams, its questions, and one line for what it does or did. Built only from real events. */
 export function AgentTurn({ message, onRetry, onSignIn }: { message: ChatMessage & { activity: AgentActivity }; onRetry?: (() => void) | undefined; onSignIn?: (() => void) | undefined }) {
   const api = useEditorApi();
+  const codex = useEditor((s) => providerOf(s.modelId) === "codex");
   const [open, setOpen] = useState(false);
   const a = message.activity;
   const working = a.status === "working";
@@ -233,13 +235,19 @@ export function AgentTurn({ message, onRetry, onSignIn }: { message: ChatMessage
               {readable(q.detail)}
             </p>
           )}
+          {/* It can be much more than the one thing above. */}
+          {!q.answer && q.more && (
+            <p id={`${q.id}-more`} className={styles.askMore}>
+              <strong>{q.more.for === "always" ? "Always allow" : "Allow in this chat"}</strong> is for {readable(q.more.what)}.
+            </p>
+          )}
           {!q.answer && !q.questions && (
             <div className={styles.askActions}>
               <Button variant="primary" onClick={() => api.getState().answerAgent(q.id, "once")}>
                 {q.folder ? "Use it" : "Allow"}
               </Button>
               {q.more && (
-                <Button title={`${q.more.for === "always" ? "Don’t ask again" : "Don’t ask again in this chat"}: ${q.more.what}`} onClick={() => api.getState().answerAgent(q.id, "always")}>
+                <Button aria-describedby={`${q.id}-more`} onClick={() => api.getState().answerAgent(q.id, "always")}>
                   {q.more.for === "always" ? "Always allow" : "Allow in this chat"}
                 </Button>
               )}
@@ -248,14 +256,9 @@ export function AgentTurn({ message, onRetry, onSignIn }: { message: ChatMessage
               </Button>
             </div>
           )}
+          {!q.answer && codex && q.title === "Run a command" && <SandboxOffer asked />}
         </div>
       ))}
-      {/* What runs just now, without opening the list for it. */}
-      {!open && now?.what && (
-        <p className={styles.now} data-code={CODE.has(now.tool) || undefined} title={readable(now.what)}>
-          {readable(now.what)}
-        </p>
-      )}
       {a.steps.length > 0 ? (
         <details className={styles.activity} onToggle={(e) => setOpen(e.currentTarget.open)}>
           <summary className={styles.line}>
@@ -282,6 +285,12 @@ export function AgentTurn({ message, onRetry, onSignIn }: { message: ChatMessage
             {working && <Elapsed since={message.at} />}
           </div>
         )
+      )}
+      {/* What runs just now, without opening the list for it. */}
+      {!open && now?.what && (
+        <p className={styles.now} data-code={CODE.has(now.tool) || undefined} title={readable(now.what)}>
+          {readable(now.what)}
+        </p>
       )}
       {a.status === "failed" && (
         <TurnEnd failed onRetry={onRetry} onSignIn={onSignIn}>

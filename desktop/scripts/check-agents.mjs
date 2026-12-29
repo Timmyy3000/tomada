@@ -125,9 +125,10 @@ async function stand(name) {
   const out = [];
   let hear = () => {};
   const mcp = { command: node, args: [server, "tomada", join(w, "mark-tomada")] };
-  const host = new AgentHost({ claude: new ClaudeProvider(query, program, () => env), codex: new CodexProvider(start) }, (o) => (out.push(o), hear(o)), { cwd: project, mcp }, undefined, () => folderSettings(project, home));
+  const codex = new CodexProvider(start);
+  const host = new AgentHost({ claude: new ClaudeProvider(query, program, () => env), codex }, (o) => (out.push(o), hear(o)), { cwd: project, mcp }, undefined, () => folderSettings(project, home));
   return {
-    seen, left, w, project, at, out, host,
+    seen, left, w, project, at, out, host, codex,
     /** One request in which the model does `what`. `reply` answers each question; gives back the questions and the end. */
     async turn(what, reply, options = {}, during) {
       [calls, n, seen.answers] = [what, 0, []];
@@ -241,6 +242,20 @@ const parts = {
     await until(() => s.out.slice(from).some((o) => o.outside && o.type === "turn.done"));
     const own = s.out.slice(from).filter((o) => o.outside && o.type !== "background").map((o) => o.type);
     say(own[0] === "turn.started" && own.at(-1) === "turn.done" && own.includes("text.delta"), `once one has ended Claude goes on by itself, and that is shown: ${own.join(" ")}`);
+  },
+  /** On the computer it runs on: two accounts, firewall rules and a line in the made-up person's settings. */
+  async "its own sandbox"(s, say) {
+    if (claude || !windows) return say(true, "nothing to set up here");
+    if (!process.env.CI) return say(true, "left alone outside CI: it adds two accounts to Windows");
+    const inside = join(s.project, "inside.txt"), outside = join(s.w, "outside.txt"), write = (f) => does.run(`${node} "${slashes(touch)}" "${slashes(f)}"`);
+    const first = await s.turn([write(inside)], "no");
+    say(first.asked.length === 1 && !existsSync(inside), "Codex asks before every command until it is set up");
+    const signal = AbortSignal.timeout(120_000);
+    say((await s.codex.sandbox(s.project, false, signal)) === "needed", "Tomada sees that it isn't");
+    say((await s.codex.sandbox(s.project, true, signal)) === "ready", "Codex sets it up when told to");
+    const then = await s.turn([does.run(`Set-Content -Path '${inside}' -Value x`), does.run(`Set-Content -Path '${outside}' -Value x`), does.run(`curl.exe -sS -m 8 --noproxy '*' ${s.at}/page`)], "no");
+    say(then.asked.length === 0 && existsSync(inside), `then a command that stays in the project runs without asking: ${then.asked.length} questions, ${then.answers[0]?.slice(0, 200)}`);
+    say(!existsSync(outside) && s.seen.asks === 0, "and one that doesn't is stopped, also when it takes no notice of the proxy");
   },
   async "its questions"(s, say) {
     if (!claude) return say(true, "Codex asks these only in its plan mode");

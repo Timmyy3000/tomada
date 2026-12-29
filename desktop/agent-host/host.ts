@@ -1,5 +1,5 @@
 import type { BridgeCall, BridgeCancel, BridgeResult } from "./bridge";
-import type { Access, AgentEvent, AgentProvider, AgentSession, Answers, FolderSettings, McpEndpoint, ProviderEvent, ProviderId, ProviderModel, Reply, SessionOptions } from "./events";
+import type { Access, AgentEvent, AgentProvider, AgentSession, Answers, FolderSettings, McpEndpoint, ProviderEvent, ProviderId, ProviderModel, Reply, Sandbox, SessionOptions } from "./events";
 
 /*
  * The agent host: one session per chat, on the provider the chat uses. The app sends commands and gets back the one
@@ -25,6 +25,8 @@ export interface OpenOptions {
 export type HostCommand =
   | { cmd: "status" }
   | { cmd: "models"; provider: ProviderId }
+  /** Codex's own sandbox on Windows: whether it is there, or `setUp`. */
+  | { cmd: "sandbox"; setUp: boolean }
   | { cmd: "open"; chatId: string; provider: ProviderId; options: OpenOptions }
   | { cmd: "send"; chatId: string; text: string }
   | { cmd: "approve"; chatId: string; approvalId: string; reply: Reply }
@@ -41,6 +43,7 @@ export type HostOutput =
   | { type: "status"; installed: Record<ProviderId, boolean> }
   /** The models a provider offers; null when it couldn't say. */
   | { type: "models"; provider: ProviderId; models: ProviderModel[] | null }
+  | { type: "sandbox"; state: Sandbox | "failed"; error?: string }
   | { type: "opened"; chatId: string }
   | { type: "error"; chatId: string; message: string }
   /** The chat's session had ended by itself, so the request went nowhere: open another and send it again. */
@@ -50,6 +53,8 @@ export type HostOutput =
 
 /** How long a provider may take to list its models before it is stopped (ms). */
 const MODELS_MS = 20_000;
+/** Windows asks the user in between, who may be elsewhere (ms). */
+const SANDBOX_MS = 10 * 60_000;
 
 /** The question about a folder's own settings: it is the host's, and never a provider's id. */
 const FOLDER = "folder";
@@ -137,6 +142,7 @@ export class AgentHost {
     if (c.cmd === "mcp.result") return this.bridge?.settle(c);
     if (c.cmd === "status") return this.out({ type: "status", installed: { claude: this.providers.claude.installed, codex: this.providers.codex.installed } });
     if (c.cmd === "models") return this.models(c.provider);
+    if (c.cmd === "sandbox") return this.sandbox(c.setUp === true);
     const fail = (message: string) => this.out({ type: "error", chatId: c.chatId, message });
     const open = this.sessions.get(c.chatId);
     switch (c.cmd) {
@@ -209,6 +215,14 @@ export class AgentHost {
         this.bridge?.cancelChat(c.chatId, true);
         return;
     }
+  }
+
+  private async sandbox(setUp: boolean): Promise<void> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), setUp ? SANDBOX_MS : MODELS_MS);
+    const asked = this.providers.codex.sandbox?.(this.fixed.cwd, setUp, ctrl.signal) ?? Promise.resolve("none" as const);
+    this.out(await asked.then((state) => ({ type: "sandbox" as const, state }), (e: Error) => ({ type: "sandbox" as const, state: "failed" as const, error: e.message })));
+    clearTimeout(timer);
   }
 
   /** Never left unanswered: a provider that fails, says nothing or takes too long has no list. */
