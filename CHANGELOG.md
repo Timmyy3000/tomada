@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The chat can do what your Claude Code or Codex can do: run commands, open web pages, fetch or make a picture and put it in your film, and use your own MCP servers, skills and instructions. It asks first, and you answer **Allow**, **Always allow** or **Don't allow**. Or choose **Full access** beside the model, and it never asks. See [what the chat may do](docs/install.md#what-the-chat-may-do).
+- The chat works with any version of Codex. A new one no longer has to wait until we have checked it.
+- If a project's folder brings its own settings for Claude Code or Codex, the chat asks once before it uses them.
+
 ## 0.9.5 (27 December 2026)
 
 Keep several versions of a film side by side, and switch between them beside your project's name. And choose how sharp the preview is while it plays, so that 4K and heavy scenes run more smoothly.

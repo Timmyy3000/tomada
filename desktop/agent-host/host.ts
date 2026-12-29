@@ -1,13 +1,13 @@
 import type { BridgeCall, BridgeCancel, BridgeResult } from "./bridge";
-import type { AgentEvent, AgentProvider, AgentSession, McpEndpoint, ProviderId, ProviderModel } from "./events";
+import type { Access, AgentEvent, AgentProvider, AgentSession, FolderSettings, McpEndpoint, ProviderEvent, ProviderId, ProviderModel, Reply, SessionOptions } from "./events";
 
 /*
  * The agent host: one session per chat, on the provider the chat uses. The app sends commands and gets back the one
  * event stream, each event marked with its chat. One turn at a time per chat.
  *
- * What a session may reach is fixed when the host starts, never taken from a command: the workspace comes from its
- * --root argument and Tomada's MCP is the host's own. A command picks only the model, effort and session to resume, and
- * says which newer Codex the user said yes to.
+ * The project's folder is fixed when the host starts, never taken from a command: it comes from its --root argument, and
+ * Tomada's MCP is the host's own. A command picks the model, effort and session to resume, and brings what the user chose
+ * before: how much the agent does without asking, and what they answered for this folder.
  */
 
 /** What a chat may choose for its session. */
@@ -15,8 +15,11 @@ export interface OpenOptions {
   model?: string;
   effort?: string;
   resume?: string;
-  /** The newer Codex the user said yes to. */
-  tried?: string;
+  access?: Access;
+  /** Claude Code's own rules that the user said "always" to in this folder. */
+  rules?: string[];
+  /** What they answered about the folder's own settings, and for which state of them (folder.ts). */
+  folder?: { mark: string; use: boolean };
 }
 
 export type HostCommand =
@@ -24,7 +27,7 @@ export type HostCommand =
   | { cmd: "models"; provider: ProviderId }
   | { cmd: "open"; chatId: string; provider: ProviderId; options: OpenOptions }
   | { cmd: "send"; chatId: string; text: string }
-  | { cmd: "approve"; chatId: string; approvalId: string; allow: boolean }
+  | { cmd: "approve"; chatId: string; approvalId: string; reply: Reply }
   | { cmd: "interrupt"; chatId: string }
   | { cmd: "close"; chatId: string }
   | BridgeResult;
@@ -44,6 +47,66 @@ export type HostOutput =
 /** How long a provider may take to list its models before it is stopped (ms). */
 const MODELS_MS = 20_000;
 
+/** The question about a folder's own settings: it is the host's, and never a provider's id. */
+const FOLDER = "folder";
+
+/** Asks about the folder's own settings with the first request, and only then opens the provider's session. */
+class AskingSession implements AgentSession {
+  private session: AgentSession | null = null;
+  private answered: ((reply: Reply) => void) | null = null;
+  private stopped = false;
+  private closed = false;
+
+  constructor(
+    private readonly theirs: FolderSettings,
+    private readonly open: (folder: boolean) => Promise<AgentSession>,
+  ) {}
+
+  get dead(): string | null {
+    return this.session?.dead ?? null;
+  }
+
+  async send(text: string, emit: (e: ProviderEvent) => void): Promise<void> {
+    this.stopped = false;
+    if (!this.session) {
+      emit({ type: "turn.started", turnId: "" });
+      const detail = `${this.theirs.files.join("\n")}\n\n${this.theirs.starts ? "They can start programs on this computer, and tell the chat what to do." : "They tell the chat what to do."} Say yes only if you know who made them.`;
+      const reply = await new Promise<Reply>((resolve) => {
+        this.answered = resolve;
+        emit({ type: "approval.needed", turnId: "", approvalId: FOLDER, title: "Use what this folder brings for the chat", detail, folder: this.theirs.mark });
+      });
+      this.answered = null;
+      if (this.stopped) return emit({ type: "turn.done", turnId: "", status: "interrupted" });
+      try {
+        this.session = await this.open(reply !== "no");
+      } catch (e) {
+        return emit({ type: "turn.done", turnId: "", status: "failed", error: e instanceof Error ? e.message : String(e) });
+      }
+      // Stop, or the chat closed, while it opened.
+      if (this.closed) this.session.close();
+      if (this.stopped) return emit({ type: "turn.done", turnId: "", status: "interrupted" });
+    }
+    return this.session.send(text, emit);
+  }
+
+  approve(approvalId: string, reply: Reply): void {
+    if (approvalId === FOLDER) this.answered?.(reply);
+    else this.session?.approve(approvalId, reply);
+  }
+
+  async interrupt(): Promise<void> {
+    this.stopped = true;
+    this.answered?.("no");
+    await this.session?.interrupt();
+  }
+
+  close(): void {
+    this.closed = this.stopped = true;
+    this.answered?.("no");
+    this.session?.close();
+  }
+}
+
 export class AgentHost {
   private readonly sessions = new Map<string, { session: AgentSession; busy: boolean }>();
 
@@ -54,6 +117,8 @@ export class AgentHost {
     private readonly fixed: { cwd: string; mcp: McpEndpoint | null },
     /** Tomada's MCP (bridge.ts): each session's own endpoint, and the app's answers to its calls. */
     private readonly bridge?: { settle(r: BridgeResult): void; endpoint(chatId: string): McpEndpoint; cancelChat(chatId: string, revoke?: boolean): void },
+    /** What the project's folder brings for the agent, looked at anew for each session. */
+    private readonly theirs: () => FolderSettings | null = () => null,
   ) {}
 
   async handle(c: HostCommand): Promise<void> {
@@ -73,9 +138,13 @@ export class AgentHost {
           if (!provider) return fail("Tomada doesn't know that provider.");
           // Only the chat's choices are read from the command; anything else in it is ignored.
           const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
-          const { model, effort, resume, tried } = { model: text(c.options?.model), effort: text(c.options?.effort), resume: text(c.options?.resume), tried: text(c.options?.tried) };
+          const { model, effort, resume } = { model: text(c.options?.model), effort: text(c.options?.effort), resume: text(c.options?.resume) };
+          const rules = Array.isArray(c.options?.rules) ? c.options.rules.filter((r) => typeof r === "string") : [];
           const mcp = this.bridge ? this.bridge.endpoint(c.chatId) : this.fixed.mcp;
-          const session = await provider.open({ ...this.fixed, mcp, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(resume ? { resume } : {}), ...(tried ? { tried } : {}) });
+          const options: SessionOptions = { ...this.fixed, mcp, access: c.options?.access === "full" ? "full" : "ask", ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(resume ? { resume } : {}), ...(rules.length ? { rules } : {}) };
+          const [theirs, said] = [this.theirs(), c.options?.folder];
+          const asks = theirs !== null && said?.mark !== theirs.mark;
+          const session = asks ? new AskingSession(theirs, (folder) => provider.open({ ...options, folder })) : await provider.open({ ...options, folder: theirs !== null && said?.use === true });
           this.sessions.set(c.chatId, { session, busy: false });
           this.out({ type: "opened", chatId: c.chatId });
         } catch (e) {
@@ -101,7 +170,7 @@ export class AgentHost {
         return;
       }
       case "approve":
-        open?.session.approve(c.approvalId, c.allow);
+        open?.session.approve(c.approvalId, c.reply === "once" || c.reply === "always" ? c.reply : "no");
         return;
       case "interrupt":
         // A Tomada call in flight or queued stops too: an edit queued behind a slow call must not land after Stop.

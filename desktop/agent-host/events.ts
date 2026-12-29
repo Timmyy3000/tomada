@@ -30,10 +30,13 @@ export type ProviderEvent =
   /** The agent made a new version of the film, by the engine's name for it. From the app too, for the same reason. */
   | { type: "version.made"; turnId: string; name: string }
   /**
-   * The provider waits for the user: answer with the host's `approve` command. `tries`: a yes is to this release of
-   * Codex, newer than those Tomada was checked with, and holds from then on (SessionOptions.tried).
+   * The provider waits for the user: answer with the host's `approve` command. `more`: the provider can also stop asking
+   * for this, always or for this chat, and what "this" is. `folder`: not the provider asks but Tomada, whether to use what
+   * the project's folder brings (folder.ts); the answer is for this mark of it.
    */
-  | { type: "approval.needed"; turnId: string; approvalId: string; title: string; detail?: string; tries?: string }
+  | { type: "approval.needed"; turnId: string; approvalId: string; title: string; detail?: string; more?: { for: "always" | "chat"; what: string }; folder?: string }
+  /** An "always" that Claude Code leaves to Tomada to keep: its own rules, handed back to it from then on (SessionOptions.rules). */
+  | { type: "rules.added"; turnId: string; rules: string[] }
   /** A Tomada edit committed a new revision: the timeline shows it. */
   | { type: "edit.landed"; turnId: string; toolId: string; tool: string; revision?: number }
   /**
@@ -105,15 +108,38 @@ export function landedRevision(server: string | undefined, tool: string, result:
 /** Where a session reaches Tomada's MCP: a command to start, or a local URL. */
 export type McpEndpoint = { command: string; args: string[] } | { url: string; headers?: Record<string, string> };
 
+/** What a project's folder, or one above it, brings for the agent (folder.ts). */
+export interface FolderSettings {
+  /**
+   * What the person's answer is for. It changes when something changes that can start a program, not with the words:
+   * people and agents write those all the time.
+   */
+  mark: string;
+  /** What there is, as seen from the project's folder. */
+  files: string[];
+  /** Whether any of it can start a program. */
+  starts: boolean;
+}
+
+/** How much the agent does without asking: "ask" as the provider asks by default, "full" never. */
+export type Access = "ask" | "full";
+
+/** The user's answer to a question. */
+export type Reply = "once" | "always" | "no";
+
 export interface SessionOptions {
-  /** The workspace: the agent reads inside it and nowhere else. */
+  /** The project's folder: the agent starts there, and may write there without asking. */
   cwd: string;
+  /** "ask" unless the user chose otherwise. */
+  access?: Access;
+  /** Claude Code's own rules that the user said "always" to in this folder. */
+  rules?: string[];
+  /** Whether the settings, servers and words that the folder brings are used. Not unless the user said so. */
+  folder?: boolean;
   model?: string;
   effort?: string;
   /** A provider session id from an earlier `session` event. */
   resume?: string;
-  /** The newer release of Codex (major.minor) the user said yes to. */
-  tried?: string;
   /** Tomada's MCP for this session; null for none (tests, or before the app has an engine). */
   mcp: McpEndpoint | null;
 }
@@ -122,7 +148,7 @@ export interface AgentSession {
   /** Runs one turn, emitting its events until `turn.done`. Resolves after it. */
   send(text: string, emit: (e: ProviderEvent) => void): Promise<void>;
   /** Answers an `approval.needed`. Unknown or answered ids are ignored. */
-  approve(approvalId: string, allow: boolean): void;
+  approve(approvalId: string, reply: Reply): void;
   /** Stops the turn in progress; it ends with `turn.done` interrupted. */
   interrupt(): Promise<void>;
   close(): void;
@@ -169,6 +195,16 @@ export interface AgentProvider {
   readonly installed: boolean;
   open(options: SessionOptions): Promise<AgentSession>;
 }
+
+/**
+ * What both agents are told beside the user's own instructions: where the film is changed, and that all else is theirs to
+ * use. The rest about Tomada comes with its tools (bridge.ts).
+ */
+export const INTRODUCTION =
+  "You are the agent in the chat of Tomada, a video editor. The user sees their film's timeline beside this chat, and every edit in it as it lands. " +
+  "Change the film only through the tomada tools (edit_apply, edit_undo and the rest), never by writing to its .toma file: only then the user can undo an edit and change it by hand. " +
+  "Use everything else you have around that: look something up, open a page, fetch a picture or a sound, draw one with a script, convert a file. Save what belongs in the film in the project's folder, then bring it in with media_import or asset_import. " +
+  "To cut, trim, mix or put something over the film, use the tomada tools and not ffmpeg. Fetch only what the user may use, and say where it came from.";
 
 /** Text of a tool result in either provider's shape: a string, MCP content blocks, or anything else as JSON. */
 export function resultText(result: unknown): string {

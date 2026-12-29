@@ -41,7 +41,7 @@ export function applyAgentEvent(m: ChatMessage, e: ProviderEvent, by?: ProviderI
     case "tool.finished":
       return activity({ steps: a.steps.map(({ at, ...s }) => (s.id !== e.toolId ? { ...s, ...(at ? { at } : {}) } : { ...s, state: e.ok ? "done" : "failed", ...(e.error ? { error: e.error } : {}) })) });
     case "approval.needed":
-      return activity({ asks: [...a.asks, { id: e.approvalId, title: e.title, ...(e.detail ? { detail: e.detail } : {}) }] });
+      return activity({ asks: [...a.asks, { id: e.approvalId, title: e.title, ...(e.detail ? { detail: e.detail } : {}), ...(e.more ? { more: e.more } : {}), ...(e.folder ? { folder: true as const } : {}) }] });
     case "edit.landed":
       return activity({ edits: a.edits + 1, ...(e.revision === undefined ? {} : { landed: [...(a.landed ?? []), e.revision] }) });
     case "turn.done":

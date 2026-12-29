@@ -1,15 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { FakeProvider, type FakeStep } from "../../../agent-host/fake";
-import type { ProviderModel } from "../../../agent-host/events";
+import type { FolderSettings, ProviderModel } from "../../../agent-host/events";
 import { AgentHost, type HostCommand } from "../../../agent-host/host";
-import { AgentLink, promptOf, TRIED_KEY, type ProviderEvent } from "../agent";
+import { AgentLink, promptOf, type ProviderEvent } from "../agent";
+import { setAccess, takeBack, useChatRights } from "../chatRights";
 import type { ChatMessage } from "../../domain/types";
 import type { LineTransport } from "../engine/transport";
 import { McpClient } from "../engine/mcp";
 import { FakeTransport, toolResult } from "../engine/__tests__/fakeTransport";
 
 /** The real agent host over fake providers, behind an in-memory line transport, as the sidecar would be. */
-function setup(turns: FakeStep[][], installed = { claude: true, codex: true }, list: ProviderModel[] | null = null) {
+function setup(turns: FakeStep[][], installed = { claude: true, codex: true }, list: ProviderModel[] | null = null, theirs?: () => FolderSettings | null) {
   const claude = new FakeProvider("claude", turns, installed.claude, list);
   const codex = new FakeProvider("codex", turns, installed.codex);
   const sent: HostCommand[] = [];
@@ -20,7 +21,7 @@ function setup(turns: FakeStep[][], installed = { claude: true, codex: true }, l
     spawned++;
     roots.push(root);
     let onLine: (l: string) => void = () => {};
-    const host = new AgentHost({ claude, codex }, (o) => onLine(JSON.stringify(o)), { cwd: root.replace(/\/[^/]*$/, ""), mcp: null });
+    const host = new AgentHost({ claude, codex }, (o) => onLine(JSON.stringify(o)), { cwd: root.replace(/\/[^/]*$/, ""), mcp: null }, undefined, theirs);
     return {
       send: (line) => {
         const c = JSON.parse(line) as HostCommand;
@@ -36,6 +37,8 @@ function setup(turns: FakeStep[][], installed = { claude: true, codex: true }, l
 }
 
 const message = (text: string, references: ChatMessage["references"] = []): ChatMessage => ({ id: "m", role: "user", text, at: 0, references });
+
+beforeEach(() => useChatRights.setState({ access: "ask", told: false, folders: {}, taken: 0 }));
 
 describe("the app's link to the agent host", () => {
   it("offers only the installed providers, each with its own default until its list comes", async () => {
@@ -54,7 +57,7 @@ describe("the app's link to the agent host", () => {
     // Another model mid-chat keeps the conversation.
     await link.send("c1", "C:/work/cut.toma", "cut.toma", message("a"), { id: "claude:default" }, () => {});
     await link.send("c1", "C:/work/cut.toma", "cut.toma", message("b"), { id: "claude:us.claude-x-v1:0", effort: "max" }, () => {});
-    expect(claude.opened).toEqual([{ cwd: "C:/work", mcp: null }, { cwd: "C:/work", mcp: null, model: "us.claude-x-v1:0", effort: "max", resume: "fake-session" }]);
+    expect(claude.opened).toMatchObject([{ cwd: "C:/work", mcp: null }, { cwd: "C:/work", mcp: null, model: "us.claude-x-v1:0", effort: "max", resume: "fake-session" }]);
     // The host goes while it's asked: answered, not left waiting.
     claude.models = () => new Promise(() => {});
     const waiting = link.models("C:/work/cut.toma", "claude");
@@ -63,19 +66,42 @@ describe("the app's link to the agent host", () => {
     expect(await waiting).toBeNull();
   });
 
-  it("keeps a yes to a newer Codex for every later session, and no other answer", async () => {
-    localStorage.removeItem(TRIED_KEY);
-    const ask = (tries?: string) => [{ ask: "?", ...(tries ? { tries } : {}), allowed: [], declined: [] }];
-    const { link, codex } = setup([ask("0.181"), ask(), ask("0.181"), ask("0.181")]);
-    const answer = (allow: boolean, chat = "c1") => link.send(chat, "C:/work/cut.toma", "cut.toma", message("a"), { id: "codex:default" }, (e) => e.type === "approval.needed" && queueMicrotask(() => link.approve(chat, e.approvalId, allow)));
-    await answer(false);
-    await answer(true); // something else: a file
-    expect(localStorage.getItem(TRIED_KEY)).toBeNull();
-    await answer(true);
-    expect(localStorage.getItem(TRIED_KEY)).toBe("0.181");
-    await answer(false, "c2");
-    expect(codex.opened.map((o) => o.tried)).toEqual([undefined, "0.181"]);
-    localStorage.removeItem(TRIED_KEY);
+  it("hands over how much is asked, and keeps what the person always allows in this folder, until it is taken back", async () => {
+    const ask = (more = true): FakeStep[] => [{ ask: "?", ...(more ? { more: { for: "always", what: "x" } as const, rules: ["Bash(x)"] } : {}), allowed: [], declined: [] }];
+    const { link, claude, codex } = setup([ask(), ask(), ask(), ask()]);
+    const say = (reply: "once" | "always" | "no", provider = "claude", chat = "c1", folder = "C:/work") => link.send(chat, `${folder}/cut.toma`, "cut.toma", message("a"), { id: `${provider}:default` }, (e) => e.type === "approval.needed" && queueMicrotask(() => link.approve(chat, e.approvalId, reply)));
+    await say("once");
+    expect(useChatRights.getState().folders).toEqual({});
+    await say("always");
+    expect(useChatRights.getState().folders).toEqual({ "C:/work": { rules: ["Bash(x)"] } });
+    // The session that has it goes on; a new one gets it back as Claude's own rule, in this folder alone, and Codex never.
+    expect(claude.opened).toHaveLength(1);
+    await say("no", "claude", "c2");
+    await say("no", "codex", "c3");
+    await say("no", "claude", "c4", "C:/other");
+    expect(claude.opened.map((o) => [o.access, o.rules])).toEqual([["ask", undefined], ["ask", ["Bash(x)"]], ["ask", undefined]]);
+    expect(codex.opened[0]).not.toHaveProperty("rules");
+    // Another access, or a rule taken back, holds from the next request on, in the same conversation.
+    setAccess("full");
+    await say("no");
+    takeBack("C:/work", "Bash(x)");
+    await say("no");
+    expect(claude.opened.slice(3).map((o) => [o.access, o.rules, o.resume])).toEqual([["full", ["Bash(x)"], "fake-session"], ["full", undefined, "fake-session"]]);
+  });
+
+  it("keeps the answer about what a folder brings, for the state it was given for", async () => {
+    let mark = "m1";
+    const { link, claude } = setup([[{ text: "hi" }]], undefined, null, () => ({ mark, files: [".mcp.json"], starts: true }));
+    const asked: string[] = [];
+    const say = (reply: "once" | "no", chat: string) => link.send(chat, "C:/work/cut.toma", "cut.toma", message("a"), { id: "claude:default" }, (e) => e.type === "approval.needed" && (asked.push(chat), queueMicrotask(() => link.approve(chat, e.approvalId, reply))));
+    await say("once", "c1");
+    await say("no", "c2");
+    mark = "m2";
+    await say("no", "c3");
+    await say("once", "c4");
+    expect(asked).toEqual(["c1", "c3"]);
+    expect(claude.opened.map((o) => o.folder)).toEqual([true, true, false, false]);
+    expect(useChatRights.getState().folders).toEqual({ "C:/work": { rules: [], brings: { mark: "m2", use: false } } });
   });
 
   it.each(["claude", "codex"] as const)("goes on with the conversation after %s crashed, in the turn or after it", async (provider) => {
@@ -143,7 +169,7 @@ describe("the app's link to the agent host", () => {
     await link.send("c1", "C:/work/cut.toma", "cut.toma", message("b"), { id: "claude:opus", effort: "High" }, () => {});
     await link.send("c1", "C:/work/cut.toma", "cut.toma", message("c"), { id: "claude:opus", effort: "Low" }, () => {});
     expect(sent.filter((c) => c.cmd === "open")).toHaveLength(2);
-    expect(claude.opened).toEqual([
+    expect(claude.opened).toMatchObject([
       { cwd: "C:/work", mcp: null, model: "opus", effort: "high" },
       { cwd: "C:/work", mcp: null, model: "opus", effort: "low", resume: "fake-session" },
     ]);
@@ -154,7 +180,7 @@ describe("the app's link to the agent host", () => {
     const { link, codex } = setup([[{ text: "one" }], [{ text: "two" }]]);
     await link.send("c1", "C:/work/cut.toma", "cut.toma", message("a"), { id: "claude:sonnet" }, () => {});
     await link.send("c1", "C:/work/cut.toma", "cut.toma", message("b"), { id: "codex:default" }, () => {});
-    expect(codex.opened).toEqual([{ cwd: "C:/work", mcp: null }]);
+    expect(codex.opened).toMatchObject([{ cwd: "C:/work", mcp: null }]);
   });
 
   it("isn't delivered when the provider can't open, and fails a turn the host dropped", async () => {
@@ -525,7 +551,7 @@ describe.each(["claude", "codex"] as const)("projects in two folders, on %s", (p
     await tick();
     // Both wait, and each answer reaches its own.
     const ask = a!.find((e) => e.type === "approval.needed") as { approvalId: string };
-    link.approve("a1", ask.approvalId, true);
+    link.approve("a1", ask.approvalId, "once");
     await turnA;
     expect(types(a!)).toEqual(["session", "turn.started", "approval.needed", "went on", "completed"]);
     expect(types(b!)).toEqual(["session", "turn.started", "approval.needed"]);

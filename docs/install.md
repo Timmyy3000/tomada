@@ -77,7 +77,18 @@ one. It shows you the line to install it and the line to sign in, and notices wh
 under **Help > Set up the chat** and at the top of **Settings > Chat**. If yours is installed and signed in already, choose **Connect** beside it in
 **Settings > Chat**.
 
-It works with Codex 0.178 to 0.180, and asks before it tries a newer one.
+### What the chat may do
+
+The chat can do what your Claude Code or Codex can do in a terminal: run commands, write files, open web pages, and use your own MCP servers, skills and instructions. It changes the film itself with Tomada's tools, so you can undo each edit and change it by hand.
+
+Choose beside the model, or in **Settings > Chat**, how much it does without asking:
+
+- **Ask first:** the chat asks before it writes outside the project's folder or opens a new website, and before commands that need more than the project. You can answer **Allow**, **Always allow** or **Don't allow**. It never asks to edit your film.
+- **Full access:** the chat never asks. It can then change or delete any file on your computer and go online by itself, also when a web page or a file it reads talks it into it.
+
+What you always allowed in Claude Code is listed in **Settings > Chat**, where you can take it back. Codex keeps what you always allow in its own settings. Codex searches the web at OpenAI, as you have set it in Codex, without asking. On Windows, Codex asks before every command until its own sandbox is set up as "elevated", which you do in Codex.
+
+If the project's folder, or one above it, brings settings or instructions for Claude Code or Codex, the chat asks once whether to use them. They can start programs, so say yes only if you know who made them.
 
 ## Uninstalling
 

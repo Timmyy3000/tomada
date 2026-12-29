@@ -90,7 +90,7 @@
 .ask p { margin: 0; }
 .askTitle { font-size: var(--type-reading-size); line-height: 20px; font-weight: var(--weight-semibold); }
 .ask .askDetail { max-height: 144px; margin-top: 4px; overflow-y: auto; color: var(--color-text-muted); white-space: pre-wrap; }
-.askActions { display: flex; gap: var(--space-8); margin-top: 14px; }
+.askActions { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-top: 14px; }
 /* Answered: only a record of it. */
 .ask[data-answer] { display: flex; flex-wrap: wrap; column-gap: var(--space-8); padding: 0; border-radius: 0; background: none; color: var(--color-text-muted); }
 .ask[data-answer] .askTitle { font-size: inherit; line-height: inherit; font-weight: inherit; }
@@ -128,6 +128,8 @@
 
 /* Composer: at the bottom; the @ list opens upward over the thread. */
 .composerWrap { position: relative; flex: none; padding: var(--space-12); }
+/* Its parts give way when the panel is narrow (ChatAccess.module.css). */
+.composerWrap { container: composer / inline-size; }
 .composer {
   display: flex;
   flex-direction: column;

@@ -5,7 +5,7 @@ import type { HistoryPage } from "../domain/history";
 import type { LiveTransport } from "../live/engine";
 import type { EnginePicture } from "./engine/engineClient";
 import type { PreviewAudio, PreviewPin } from "./engine/previewAudio";
-import type { ProviderEvent } from "../../agent-host/events";
+import type { ProviderEvent, Reply } from "../../agent-host/events";
 import type { AgentConnection, AgentModel, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../domain/types";
 import type { FilmVersion, VersionNews } from "../domain/versions";
 
@@ -379,7 +379,7 @@ export interface TomadaClient {
   /** The person signed in to it, maybe with another account: open chats use that from their next request on. */
   signedInAnew?(provider: "claude" | "codex"): void;
   /** Answers an agent's `approval.needed`. */
-  approveAgent?(chatId: Id, approvalId: string, allow: boolean): void;
+  approveAgent?(chatId: Id, approvalId: string, reply: Reply): void;
   /** Stops the chat's turn; it ends with `turn.done` interrupted. */
   stopAgent?(chatId: Id): void;
 }

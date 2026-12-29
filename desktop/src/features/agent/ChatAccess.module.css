@@ -1,0 +1,27 @@
+/* Beside the model and the effort, in their look. In a narrow panel its sign is enough. */
+.trigger { flex: none; }
+.trigger[data-access="full"] { color: var(--color-warning); }
+@container composer (max-width: 360px) {
+  .word { display: none; }
+}
+
+.box { width: 300px; }
+.choice { display: flex; flex-direction: column; gap: 2px; padding: 4px 0; white-space: normal; }
+.says { color: var(--color-text-muted); font-size: var(--type-small-size); line-height: var(--type-small-leading); }
+
+.means { display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+.means p { margin: 0; color: var(--color-text-muted); line-height: 1.5; }
+.means .title { color: var(--color-text); font-weight: var(--weight-semibold); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+
+.settings { display: flex; flex-direction: column; gap: var(--space-8); padding-top: var(--space-16); border-top: 1px solid var(--color-rule); }
+.heading { margin: 0; font-size: var(--type-reading-size); line-height: 20px; font-weight: var(--weight-semibold); }
+.settings .means { padding: 0; }
+.tabs { align-self: flex-start; }
+.folder { min-width: 0; }
+.where { margin: 4px 0 0; color: var(--color-text-muted); }
+.folder ul { margin: 0; padding: 0; list-style: none; }
+.kept { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 32px; }
+.kept > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kept code { font-size: var(--type-small-size); }
+.note { margin: 0; color: var(--color-text-dim); }

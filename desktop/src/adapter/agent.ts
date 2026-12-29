@@ -1,9 +1,10 @@
-import type { ProviderEvent, ProviderId, ProviderModel } from "../../agent-host/events";
+import type { ProviderEvent, ProviderId, ProviderModel, Reply } from "../../agent-host/events";
 import type { BridgeCall } from "../../agent-host/bridge";
 import type { HostCommand, HostOutput } from "../../agent-host/host";
 import { modelName } from "../../agent-host/modelName";
 import type { AgentConnection, AgentModel, ChatMessage } from "../domain/types";
 import { MAIN } from "../domain/versions";
+import { addRules, answerFolder, rightsIn, useChatRights } from "./chatRights";
 import type { AgentSendResult } from "./client";
 import type { Progress } from "./engine/mcp";
 import type { LineTransport } from "./engine/transport";
@@ -24,7 +25,7 @@ const sameProject = (a: string, b: string) => {
   return norm(a) === norm(b);
 };
 
-export type { ProviderEvent };
+export type { ProviderEvent, Reply };
 
 /** The providers as Tomada names them (founder, 2026-12-21). */
 export const PROVIDER_LABEL: Record<ProviderId, string> = { claude: "Claude Code", codex: "Codex" };
@@ -83,23 +84,6 @@ export interface Film {
   others: { name: string; title: string }[];
 }
 
-/** The newer Codex the person said yes to (major.minor): asked once for each. */
-export const TRIED_KEY = "tomada.codexTried";
-function tried(): string | null {
-  try {
-    return localStorage.getItem(TRIED_KEY);
-  } catch {
-    return null;
-  }
-}
-function keepTried(release: string): void {
-  try {
-    localStorage.setItem(TRIED_KEY, release);
-  } catch {
-    // Asked again next time.
-  }
-}
-
 /** Codex's and Claude Code's words for a conversation they don't have: it crashed before it was kept, or was deleted since. */
 const NOT_KEPT = /no rollout found|no conversation found/i;
 
@@ -126,11 +110,11 @@ export class AgentLink {
   private readonly stopped = new Set<string>();
   /** Who hears each chat's output, and from which host: the open or the turn waiting on it. */
   private readonly listeners = new Map<string, { host: HostRun; hear: (o: HostOutput) => void }>();
-  /** The session each chat has open, where, and as provider|model|effort; and the provider session to resume. */
+  /** The session each chat has open, where, and as provider|model|effort and what it may do; and the provider session to resume. */
   private readonly opened = new Map<string, { host: HostRun; key: string }>();
   private readonly sessions = new Map<string, { provider: ProviderId; id: string }>();
-  /** Chats whose turn asks to try a newer Codex: which question that is, and the release. */
-  private readonly tries = new Map<string, { approvalId: string; release: string }>();
+  /** Chats whose turn asks about what the project's folder brings: which question that is, and for which state of it. */
+  private readonly folders = new Map<string, { approvalId: string; folder: string; mark: string }>();
   /** How often the person signed in anew: a session that was opening then has the old sign-in, and is used once. */
   private readonly signIns = { claude: 0, codex: 0 };
   /** Who each chat asks: the engine keeps it with the steps made for it. */
@@ -224,12 +208,13 @@ export class AgentLink {
     } catch (e) {
       return { delivered: false, reason: `Not sent. The chat couldn’t start: ${e instanceof Error ? e.message : String(e)}` };
     }
-    const key = `${parsed.provider}|${parsed.model ?? ""}|${effort ?? ""}`;
+    const { access, taken } = useChatRights.getState();
+    const key = `${parsed.provider}|${parsed.model ?? ""}|${effort ?? ""}|${access}|${taken}`;
     const session = this.opened.get(chatId);
     if (session?.host !== h || session.key !== key) {
       const earlier = this.sessions.get(chatId);
       const signIn = this.signIns[parsed.provider];
-      const options = { ...(parsed.model ? { model: parsed.model } : {}), ...(effort ? { effort } : {}), ...(earlier?.provider === parsed.provider ? { resume: earlier.id } : {}), ...(parsed.provider === "codex" && tried() ? { tried: tried()! } : {}) };
+      const options = { ...(parsed.model ? { model: parsed.model } : {}), ...(effort ? { effort } : {}), ...(earlier?.provider === parsed.provider ? { resume: earlier.id } : {}), access, ...(parsed.provider === "claude" ? { rules: rightsIn(h.folder).rules } : {}), ...(rightsIn(h.folder).brings ? { folder: rightsIn(h.folder).brings! } : {}) };
       const opened = await this.next(h, chatId, () => this.write(t, { cmd: "open", chatId, provider: parsed.provider, options }), (o) => o.type === "opened" || o.type === "error");
       if (opened.type === "error" && options.resume && NOT_KEPT.test(opened.message) && more) {
         this.sessions.delete(chatId);
@@ -247,7 +232,7 @@ export class AgentLink {
     let started = false;
     let kept = true;
     // Ids start again with each session: an earlier turn's question is nobody's now.
-    this.tries.delete(chatId);
+    this.folders.delete(chatId);
     const before = this.sessions.get(chatId);
     const end = await this.next(
       h,
@@ -260,7 +245,8 @@ export class AgentLink {
         if (event.type === "turn.done" && event.status === "failed" && before && more && NOT_KEPT.test(event.error ?? "")) return !(kept = false);
         if (event.type === "session") this.sessions.set(chatId, { provider: parsed.provider, id: event.sessionId });
         if (event.type === "turn.started") started = true;
-        if (event.type === "approval.needed" && event.tries) this.tries.set(chatId, { approvalId: event.approvalId, release: event.tries });
+        if (event.type === "approval.needed" && event.folder) this.folders.set(chatId, { approvalId: event.approvalId, folder: h.folder, mark: event.folder });
+        if (event.type === "rules.added") addRules(h.folder, event.rules);
         if (event.type === "turn.done" && event.rejected) {
           this.signedInAnew(parsed.provider);
           // A conversation that never got past the refusal has nothing to resume.
@@ -288,10 +274,10 @@ export class AgentLink {
     for (const [id, o] of this.opened) if (o.key.startsWith(`${provider}|`)) this.opened.delete(id);
   }
 
-  approve(chatId: string, approvalId: string, allow: boolean): void {
-    const asked = this.tries.get(chatId);
-    if (allow && asked?.approvalId === approvalId) keepTried(asked.release);
-    this.tell(chatId, { cmd: "approve", chatId, approvalId, allow });
+  approve(chatId: string, approvalId: string, reply: Reply): void {
+    const asked = this.folders.get(chatId);
+    if (asked?.approvalId === approvalId) answerFolder(asked.folder, asked.mark, reply !== "no");
+    this.tell(chatId, { cmd: "approve", chatId, approvalId, reply });
   }
 
   /** Stops the chat's turn, whichever project is open: its host's if it has it, and a request still on its way is held back. */

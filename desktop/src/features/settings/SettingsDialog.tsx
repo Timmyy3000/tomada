@@ -22,6 +22,7 @@ import { REFERENCE_TABS, referenceRows, spacedKey, type ReferenceTab, type Short
 import { relativeDay } from "../home/homeLogic";
 import { Monitoring } from "./Monitoring";
 import { PALETTES, SWATCHES, TILES } from "./palettes";
+import { AccessSettings } from "../agent/ChatAccess";
 import { openChatSetup } from "../chat-setup/store";
 import { Privacy } from "./Privacy";
 import { look, setAuto, useDailyLook, useNewer, useShown, useUpdates } from "./updates";
@@ -531,6 +532,7 @@ function Providers() {
           );
         })}
       </ul>
+      <AccessSettings />
     </>
   );
 }

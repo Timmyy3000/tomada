@@ -1,3 +1,4 @@
+import type { Reply } from "../../agent-host/events";
 import type { Frames, Id, Project, RecentProject } from "../domain/types";
 import { fileOf, MAIN, versionId, versionOf } from "../domain/versions";
 import type { FolderProblem, NewProject, TomadaClient } from "./client";
@@ -265,8 +266,8 @@ class Projects {
   }
 
   // A chat's id names no project: its own client knows it, and the others do nothing with it.
-  approveAgent(chatId: Id, approvalId: string, allow: boolean): void {
-    for (const c of this.all()) c.approveAgent(chatId, approvalId, allow);
+  approveAgent(chatId: Id, approvalId: string, reply: Reply): void {
+    for (const c of this.all()) c.approveAgent(chatId, approvalId, reply);
   }
   stopAgent(chatId: Id): void {
     for (const c of this.all()) c.stopAgent(chatId);

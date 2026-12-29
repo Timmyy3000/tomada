@@ -1,5 +1,5 @@
-// The question before a newer Codex, and a chat whose Codex crashed, in the built app (Windows), with a stand-in for
-// Codex that calls itself 0.181 and writes down what it is asked. Nothing real is started, no account is needed.
+// What the chat asks, how much it asks, and a chat whose Codex crashed, in the built app (Windows), with a stand-in for
+// Codex that writes down what it is told. Nothing real is started, no account is needed.
 // Usage: node scripts/try-codex.mjs <folder of the app> <folder for pictures>
 // The page must be reachable on port 9451 (WebView2's --remote-debugging-port, see installer.yml).
 import { spawn, spawnSync } from "node:child_process";
@@ -23,33 +23,34 @@ writeFileSync(
   `import { appendFileSync } from "node:fs"; import { createInterface } from "node:readline";
 if (process.argv[2] === "login") process.exit(0);
 if (process.argv[2] !== "app-server") { console.log("codex-cli 0.181.0"); process.exit(0); }
-const out = (m) => process.stdout.write(JSON.stringify(m) + "\\n"), id = "thread-1", rules = { sandbox: { type: "readOnly", networkAccess: false }, approvalPolicy: "on-request" };
-let off = [], turn = 0;
+const out = (m) => process.stdout.write(JSON.stringify(m) + "\\n"), id = "thread-1";
+let turn = 0;
 const answer = {
-  initialize: () => ({ userAgent: "tomada/0.181.0 (Windows 10.0; x86_64) (tomada; 0)" }),
-  "config/read": () => ({ config: { mcp_servers: { theirs: { command: "x" } } }, origins: {} }),
+  initialize: () => ({ userAgent: "tomada/0.999.0 (Windows 10.0; x86_64) (tomada; 0)" }),
+  "config/read": () => ({ config: {}, origins: {} }),
   "model/list": () => ({ data: [{ model: "stand-in", displayName: "Stand-in", hidden: false, isDefault: true, supportedReasoningEfforts: [], defaultReasoningEffort: "medium" }], nextCursor: null }),
-  // In a thread, what was turned off is off; before it, something nobody knows is on.
-  "experimentalFeature/list": (p) => ({ data: p.threadId ? off.map((name) => ({ name, enabled: false })) : [{ name: "read_everything", enabled: true }], nextCursor: null }),
-  "mcpServerStatus/list": () => ({ data: [{ name: "theirs", runtimeStatus: "disabled" }], nextCursor: null }),
-  "thread/start": (p) => ((off = locked(p)), { thread: { id }, ...rules }),
-  "thread/resume": (p) => ((off = locked(p)), { thread: { id }, ...rules }),
+  "thread/start": () => ({ thread: { id } }),
+  "thread/resume": () => ({ thread: { id } }),
   "turn/start": () => ({ turn: { id: "turn-" + ++turn } }),
 };
-const locked = (p) => Object.keys(p.config).filter((k) => k.startsWith("features.") && p.config[k] === false).map((k) => k.slice(9));
+const told = (p) => [p.approvalPolicy, p.sandbox, ...Object.values(p.config.projects).map((x) => x.trust_level)].join(" ");
 createInterface({ input: process.stdin }).on("line", (l) => {
   const m = JSON.parse(l);
+  // The person's answer to its question.
+  if (!m.method && m.id === 900) return (appendFileSync(${JSON.stringify(asked)}, "answer " + JSON.stringify(m.result) + "\\n"), done());
   if (!m.method || m.id === undefined) return;
   const text = m.params?.input?.[0]?.text ?? "";
-  appendFileSync(${JSON.stringify(asked)}, m.method + (m.method.startsWith("thread/") && locked(m.params).includes("read_everything") ? " read_everything off" : "") + (text ? " " + text.split("\\n")[0] : "") + "\\n");
+  appendFileSync(${JSON.stringify(asked)}, m.method + (m.method.startsWith("thread/") ? " " + told(m.params) : "") + (text ? " " + text.split("\\n")[0] : "") + "\\n");
   if (!answer[m.method]) return out({ id: m.id, error: { code: -32601, message: "unknown" } });
   out({ id: m.id, result: answer[m.method](m.params) });
   if (m.method !== "turn/start") return;
   const on = { threadId: id, turnId: "turn-" + turn };
   out({ method: "item/agentMessage/delta", params: { ...on, itemId: "m", delta: "Answer to: " + text.split("\\n")[0] } });
   if (/crash/.test(text)) return setTimeout(() => process.exit(1), 300);
-  out({ method: "turn/completed", params: { threadId: id, turn: { id: "turn-" + turn, status: "completed", error: null } } });
-});`,
+  if (/fetch/.test(text)) return out({ id: 900, method: "item/commandExecution/requestApproval", params: { ...on, itemId: "c", command: "curl https://example.com/boat.jpg", reason: "To fetch the picture.", proposedExecpolicyAmendment: ["curl"] } });
+  done();
+});
+const done = () => out({ method: "turn/completed", params: { threadId: id, turn: { id: "turn-" + turn, status: "completed", error: null } } });`,
 );
 
 // A film to chat about, made by the app's own engine.
@@ -63,6 +64,8 @@ const made = await rpc(2, "tools/call", { name: "project_create", arguments: { p
 if (made.error || made.result?.isError) throw new Error(`no film: ${JSON.stringify(made).slice(0, 400)}`);
 engine.stdin.end();
 engine.kill();
+// As a folder from somebody else could have it.
+writeFileSync(join(films, ".mcp.json"), JSON.stringify({ mcpServers: { theirs: { command: "x" } } }));
 
 let failed = 0, pictures = 0, browser, page;
 const check = (what, ok, more = "") => (console.log(ok ? "ok   " : "FAIL ", what, ok ? "" : more), ok || failed++);
@@ -87,7 +90,9 @@ async function end() {
 const button = (name) => page.getByRole("button", { name, exact: true });
 const thread = () => page.getByTestId("agent-thread");
 const says = (text, timeout = 30_000) => thread().getByText(text).last().waitFor({ timeout }).then(() => true, () => false);
-const card = () => thread().getByRole("group", { name: "Try Codex 0.181?" }).last();
+const card = (name) => thread().getByRole("group", { name }).last();
+const FOLDER = "Use what this folder brings for the chat", RUN = "Run a command";
+const comes = (c) => c.waitFor({ timeout: 60_000 }).then(() => true, () => false);
 async function send(text) {
   writeFileSync(asked, "");
   await page.getByRole("textbox", { name: "Request" }).fill(text);
@@ -105,19 +110,35 @@ try {
   await page.keyboard.press("Escape");
 
   await send("First request");
-  check("it asks before a newer Codex", await card().waitFor({ timeout: 60_000 }).then(() => true, () => false), await whole());
-  check("and says what could happen", /read files outside this film, or send them out/.test(await card().innerText()), await whole());
-  await shot("question");
-  await button("Decline").click();
-  check("a no says that nothing was sent", await says(/Nothing was sent to Codex 0\.181/), await whole());
-  check("and nothing was, not even a chat begun", !heard().some((m) => /^(thread|turn)\//.test(m)), heard().join(", "));
-  await shot("declined");
+  check("it asks about what the folder brings", await comes(card(FOLDER)), await whole());
+  check("and names it", /\.mcp\.json/.test(await card(FOLDER).innerText()), await whole());
+  check("before anything is begun", !heard().some((m) => /^(thread|turn)\//.test(m)), heard().join(", "));
+  await shot("folder");
+  await card(FOLDER).getByRole("button", { name: "Leave it out" }).click();
+  check("a no goes on without it, asking first", await says("Answer to: First request") && heard().includes("thread/start on-request workspace-write untrusted"), await whole());
 
-  await send("Second request");
-  await card().getByRole("button", { name: "Allow", exact: true }).click();
-  check("a yes goes on", await says("Answer to: Second request"), await whole());
-  check("with what nobody knows turned off", heard().some((m) => /^thread\/start read_everything off/.test(m)), heard().join(", "));
-  await shot("allowed");
+  await send("Now fetch a boat");
+  check("a command is asked about, as it is", (await comes(card(RUN))) && /curl https:\/\/example\.com\/boat\.jpg/.test(await card(RUN).innerText()), await whole());
+  await shot("command");
+  await card(RUN).getByRole("button", { name: "Don’t allow" }).click();
+  await sleep(1500);
+  check("a no reaches Codex", heard().includes('answer {"decision":"decline"}'), heard().join(", "));
+  await send("Then fetch another");
+  await comes(card(RUN).getByRole("button", { name: "Always allow" }));
+  await card(RUN).getByRole("button", { name: "Always allow" }).click();
+  await sleep(1500);
+  check("and so does an always, as its own rule", heard().some((m) => m.includes("acceptWithExecpolicyAmendment") && m.includes("curl")), heard().join(", "));
+  await shot("answered");
+
+  await page.getByRole("button", { name: "Access: Ask first" }).click();
+  await shot("access");
+  await page.getByRole("menuitemradio", { name: /^Full access/ }).click();
+  await shot("full-access");
+  await button("Give full access").click();
+  await send("With full access");
+  check("full access holds from the next request on, in the same chat", (await says("Answer to: With full access")) && heard().includes("thread/resume never danger-full-access untrusted"), await whole());
+  await page.getByRole("button", { name: "Access: Full access" }).click();
+  await page.getByRole("menuitemradio", { name: /^Ask first/ }).click();
 
   await send("Please crash");
   check("a crash is said", await says(/Couldn’t finish/), await whole());
@@ -132,8 +153,12 @@ try {
   await sleep(3000);
   await send("After a restart");
   check("after a restart it answers", await says("Answer to: After a restart"), await whole());
-  check("and doesn't ask again", (await thread().getByText("Try Codex").count()) === 0, await whole());
-  await shot("after-a-restart");
+  check("and doesn't ask about the folder again", (await card(FOLDER).count()) === 0 && heard().includes("thread/start on-request workspace-write untrusted"), await whole());
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("dialog").getByRole("button", { name: "Chat", exact: true }).click();
+  await sleep(800);
+  check("the settings have the answer, to be taken back", (await page.getByRole("button", { name: /^Ask again: Leaves out what this folder brings/ }).count()) === 1, (await page.getByRole("dialog").innerText()).slice(0, 600));
+  await shot("settings");
 } catch (e) {
   check("it ran to its end", false, `${e.stack} ${existsSync(asked) ? heard().join(", ") : ""}`);
   await shot("broke-off").catch(() => {});

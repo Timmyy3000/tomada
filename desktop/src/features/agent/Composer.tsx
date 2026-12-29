@@ -8,6 +8,7 @@ import { useDropZone } from "../../app/dnd/itemDrag";
 import type { AgentModel, ReferenceTarget } from "../../domain/types";
 import { agentWorking } from "../../domain/agent";
 import { modelName, shortModelName } from "../../../agent-host/modelName";
+import { AccessButton } from "./ChatAccess";
 import { providerOf, selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { chipText, clipTarget, describeTarget, mentionCandidates, mentionToken, shiftAnchor, toReference, type Mention } from "./references";
 import { Menu, MenuHeading, MenuItem, MenuSeparator } from "../../components/Menu";
@@ -336,6 +337,7 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
             <AtSign size={17} />
           </IconButton>
           <ModelAndEffort />
+          <AccessButton className={styles.textTool} />
           {working ? (
             <button type="button" className={styles.send} aria-label="Stop" title="Stop" onClick={() => api.getState().stopAgent()}>
               <span className={styles.square} aria-hidden />

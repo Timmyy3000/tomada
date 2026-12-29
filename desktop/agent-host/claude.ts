@@ -1,28 +1,23 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import type { CanUseTool, McpServerConfig, ModelInfo, Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { failure, landedRevision, PROVIDER_WAITS_MS, resultText, TOMADA_SERVER, unlessAborted, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type ProviderModel, type SessionOptions } from "./events";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import type { CanUseTool, McpServerConfig, ModelInfo, Options, PermissionUpdate, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { failure, INTRODUCTION, landedRevision, PROVIDER_WAITS_MS, resultText, TOMADA_SERVER, unlessAborted, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type ProviderModel, type Reply, type SessionOptions } from "./events";
 
 /*
  * Claude through the Claude Agent SDK, running the user's installed Claude under its existing sign-in. One streaming
- * query per session, so turns share a conversation and a turn can be interrupted. Built-in tools are only Read, Glob
- * and Grep; edits go through Tomada's MCP; the user's own settings, hooks and MCP servers stay out.
+ * query per session, so turns share a conversation and a turn can be interrupted. It has all it has in a terminal: its
+ * tools, and the user's own settings, MCP servers, skills, plugins and instructions, with Tomada's MCP beside them. What
+ * the project's folder brings is used only once the user said so (folder.ts). What it asks before is its own business:
+ * Tomada picks one of its modes and shows its questions.
  */
 
 export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => Query;
 
-/** Built-in tools the agent has: reading the workspace. No shell, no file writes. */
-const BUILT_IN = ["Read", "Glob", "Grep"];
-
-const INSTRUCTIONS =
-  "You are the editing agent inside Tomada, a video editor. Change the project only through the tomada MCP tools " +
-  "(edit_apply, edit_undo and the rest); the user's open timeline shows each edit as it lands. Read files only inside the workspace.";
-
 /**
  * The environment Claude runs with: the process's, then the `env` block of the user's Claude settings over it, as the
- * CLI applies it itself. That block is where a gateway or cloud sign-in lives. Only that block is read: the file's
- * hooks, MCP servers and permissions stay off (settingSources is empty). A missing or unreadable file adds nothing.
+ * CLI applies it itself. That block is where a gateway or cloud sign-in lives, which Tomada has to know of to say what
+ * would put a refusal right, and which the list of models needs. A missing or unreadable file adds nothing.
  */
 export function claudeEnv(env: Record<string, string | undefined> = process.env, home = homedir()): Record<string, string | undefined> {
   let block: unknown;
@@ -72,6 +67,61 @@ export function splitToolName(name: string): { server?: string; name: string } {
   return m ? { server: m[1]!, name: m[2]! } : { name };
 }
 
+/** A rule as Claude Code writes it: "Bash(git status)", with brackets inside it marked. */
+const ruleText = (r: { toolName: string; ruleContent?: string }) => (r.ruleContent === undefined ? r.toolName : `${r.toolName}(${r.ruleContent.replace(/[\\()]/g, "\\$&")})`);
+
+/**
+ * What Claude Code suggests so that it needn't ask for this again, as far as "always" means that: more rules and folders,
+ * never another mode. They hold for this session; the rules it would have written into the folder's settings go to Tomada,
+ * as nothing of one person's should lie in a folder that people pass on.
+ */
+export function alwaysOf(suggestions: PermissionUpdate[] = []): { updates: PermissionUpdate[]; rules: string[]; what: string } | null {
+  const updates = suggestions.filter((s) => (s.type === "addRules" && s.behavior === "allow") || s.type === "addDirectories");
+  if (!updates.length) return null;
+  const texts = (all: PermissionUpdate[]) => all.flatMap((s) => (s.type === "addRules" ? s.rules.map(ruleText) : []));
+  const folders = updates.flatMap((s) => (s.type === "addDirectories" ? s.directories : []));
+  return { updates: updates.map((s) => ({ ...s, destination: "session" as const })), rules: texts(updates.filter((s) => s.destination !== "session")), what: [...texts(updates), ...folders].join(", ") };
+}
+
+/** Whole, however long it is: what is left out here is what nobody was asked about. */
+const whole = (v: unknown) => {
+  const text = typeof v === "string" ? v : JSON.stringify(v, null, 1);
+  return text && text !== "{}" ? text : undefined;
+};
+
+/** Claude Code's question in the chat's words: what it is about to do, and with what. */
+export function questionOf(tool: string, input: Record<string, unknown>, cwd: string, named?: string): { title: string; detail?: string } {
+  const { server, name } = splitToolName(tool);
+  const say = (title: string, detail: unknown) => ({ title, ...(whole(detail) ? { detail: whole(detail)! } : {}) });
+  if (server) return say(`Use ${name} of ${server}`, input);
+  const file = input.file_path ?? input.notebook_path ?? input.path;
+  const inside = typeof file === "string" && !/^\.\.([\\/]|$)/.test(relative(cwd, resolve(cwd, file))) && !isAbsolute(relative(cwd, resolve(cwd, file)));
+  switch (name) {
+    case "Bash":
+    case "PowerShell":
+    case "Monitor":
+      return say("Run a command", input.command);
+    case "WebFetch": {
+      const url = String(input.url ?? "");
+      return say(URL.canParse(url) ? `Open ${new URL(url).host}` : "Open a page", url);
+    }
+    case "WebSearch":
+      return say("Search the web", input.query);
+    case "Write":
+    case "Edit":
+    case "NotebookEdit":
+      return say(inside ? "Change a protected file" : "Write outside this project", file);
+    case "Read":
+    case "Glob":
+    case "Grep":
+      return say(inside ? "Read a protected file" : "Read outside this project", file ?? input);
+    case "ExitPlanMode":
+      return say("Go ahead with this plan", input.plan);
+    default:
+      return say(named ?? name, input);
+  }
+}
+
 /** User messages for a streaming query, pushed one per turn. */
 class Inbox implements AsyncIterable<SDKUserMessage> {
   private queue: SDKUserMessage[] = [];
@@ -113,7 +163,7 @@ class ClaudeSession implements AgentSession {
   private sessionSent = false;
   /** Tool calls in flight, by tool_use id: what started, for the result. */
   private readonly tools = new Map<string, { server?: string; name: string }>();
-  private readonly approvals = new Map<string, (allow: boolean) => void>();
+  private readonly approvals = new Map<string, (reply: Reply) => void>();
   private nextApproval = 1;
   /** Why the query ended, once it has: every later turn fails with it rather than wait on a query that won't answer. */
   dead: string | null = null;
@@ -125,20 +175,24 @@ class ClaudeSession implements AgentSession {
   constructor(run: QueryFn, options: SessionOptions, executable: string | undefined, env: Record<string, string | undefined>) {
     this.keyed = claudeKeyed(env);
     this.model = options.model;
-    const canUseTool: CanUseTool = (toolName, input, { signal, title, displayName }) =>
+    const canUseTool: CanUseTool = (toolName, input, { signal, displayName, suggestions }) =>
       new Promise((resolve) => {
         const turn = this.turn;
         if (!turn || turn.interrupted) return resolve({ behavior: "deny", message: turn ? "The user stopped the request." : "No turn is running." });
         const approvalId = `a${this.nextApproval++}`;
-        const answer = (allow: boolean) => {
-          this.approvals.delete(approvalId);
-          resolve(allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "The user declined." });
+        const always = alwaysOf(suggestions);
+        const answer = (reply: Reply) => {
+          if (!this.approvals.delete(approvalId)) return;
+          if (reply === "no") return resolve({ behavior: "deny", message: "The user declined." });
+          const more = reply === "always" ? always : null;
+          if (more?.rules.length) turn.emit({ type: "rules.added", turnId: turn.id, rules: more.rules });
+          resolve({ behavior: "allow", updatedInput: input, ...(more ? { updatedPermissions: more.updates } : {}) });
         };
         this.approvals.set(approvalId, answer);
-        signal.addEventListener("abort", () => answer(false), { once: true });
-        const detail = typeof input.file_path === "string" ? input.file_path : typeof input.command === "string" ? input.command : undefined;
-        turn.emit({ type: "approval.needed", turnId: turn.id, approvalId, title: title ?? displayName ?? splitToolName(toolName).name, ...(detail ? { detail } : {}) });
+        signal.addEventListener("abort", () => answer("no"), { once: true });
+        turn.emit({ type: "approval.needed", turnId: turn.id, approvalId, ...questionOf(toolName, input, options.cwd, displayName), ...(always ? { more: { for: always.rules.length ? "always" : "chat", what: always.what } } : {}) });
       });
+    const full = options.access === "full";
     this.query = run({
       prompt: this.inbox,
       options: {
@@ -147,20 +201,23 @@ class ClaudeSession implements AgentSession {
         ...(options.effort ? { effort: options.effort as NonNullable<Options["effort"]> } : {}),
         ...(options.resume ? { resume: options.resume } : {}),
         ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
-        env,
+        // What it leaves running wakes it later, in a turn nobody asked for: the chat can't show one yet.
+        env: { ...env, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" },
         includePartialMessages: true,
-        permissionMode: "default",
-        tools: BUILT_IN,
-        // Only Tomada's tools skip the question. Reads are left to Claude's own rule, which lets the workspace through
-        // and asks (through canUseTool) for anything outside it.
+        // Its own modes: files in the project's folder are written without asking, and it asks before a command that does
+        // something, a new website, another server's tools and whatever is outside the folder. Or it never asks.
+        ...(full ? { permissionMode: "bypassPermissions" as const, allowDangerouslySkipPermissions: true } : { permissionMode: "acceptEdits" as const, canUseTool }),
         allowedTools: [`mcp__${TOMADA_SERVER}`],
-        settingSources: [],
-        strictMcpConfig: true,
+        // It has no way to show its choices here yet: Claude asks in words.
+        disallowedTools: ["AskUserQuestion"],
+        // The folder's own (project, local) can start programs before anything is asked.
+        settingSources: options.folder ? ["user", "project", "local"] : ["user"],
         mcpServers: mcpServers(options.mcp),
-        canUseTool,
-        systemPrompt: { type: "preset", preset: "claude_code", append: INSTRUCTIONS },
+        systemPrompt: { type: "preset", preset: "claude_code", append: INTRODUCTION },
       },
     });
+    // Not with the settings it starts with: those stand on its command line, and a rule can hold a key. Without them it only asks again.
+    if (options.rules?.length) void this.query.applyFlagSettings({ permissions: { allow: options.rules } }).catch(() => {});
     void this.pump();
   }
 
@@ -175,19 +232,19 @@ class ClaudeSession implements AgentSession {
     });
   }
 
-  approve(approvalId: string, allow: boolean): void {
-    this.approvals.get(approvalId)?.(allow);
+  approve(approvalId: string, reply: Reply): void {
+    this.approvals.get(approvalId)?.(reply);
   }
 
   async interrupt(): Promise<void> {
     if (!this.turn) return;
     this.turn.interrupted = true;
-    for (const answer of [...this.approvals.values()]) answer(false);
+    for (const answer of [...this.approvals.values()]) answer("no");
     await this.query.interrupt().catch(() => {});
   }
 
   close(): void {
-    for (const answer of [...this.approvals.values()]) answer(false);
+    for (const answer of [...this.approvals.values()]) answer("no");
     this.dead = "This chat's agent session is closed.";
     if (this.turn) this.finish(this.turn, "interrupted");
     this.inbox.end();

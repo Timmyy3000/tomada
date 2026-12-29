@@ -96,19 +96,17 @@ python3 scripts/merge_queue.py run                     # the queue itself
 - **It runs no program of a branch** on the computer it is on, and takes none that adds a symbolic link. A branch that changes `scripts/agent_guide.py` brings its page along.
 - It never forces a push, and moves no branch but `next` or `next/…`.
 
-## A new Codex
+## The chat's agents
 
-The chat runs Codex with everything off that reaches past the film. `VERIFIED_CODEX` in `desktop/agent-host/codex.ts` lists the versions that was checked on. In a newer one Tomada asks the person once before it starts a chat, turns off every feature it doesn't know, reads back the features, the sandbox and the person's own servers, refuses when something stayed on, and stops at any step it doesn't know.
+The chat runs the person's own Claude Code or Codex with all it can do in a terminal, and with their settings, MCP servers, skills and instructions. `desktop/agent-host/` starts them. It adds Tomada's tools and a short introduction, picks one of the program's own ways of asking, and shows its questions. There is no list of allowed versions, tools or commands.
 
-The **New Codex** job tries the newest Codex each day on Windows, macOS and Linux. When it fails, its summary says why:
+- **Ask first** is Claude Code's `acceptEdits`, and Codex's `on-request` with its `workspace-write` sandbox. **Full access** is `bypassPermissions`, and `never` with `danger-full-access`.
+- **Codex on Windows:** where its sandbox isn't set up, it asks before every command by itself. The sandbox called `unelevated` doesn't keep a command offline that ignores the proxy settings, so Tomada has Codex ask before every command there too (`untrusted`).
+- **"Always allow"** is a rule of the program's own. Codex keeps its rules in the person's Codex settings. Claude Code would write them into the project's folder, so Tomada keeps them and hands them back.
+- **What a project's folder brings** (`.claude`, `.codex`, `.agents`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, also in the folders above) can start programs, and may come from somebody else. Neither program asks about it when another one runs it, and Codex even writes the folder down as trusted. So Tomada asks once, and again when something changes there that can start a program (`folder.ts`).
+- **Stop** ends a running command with its children. Codex leaves it running by itself, so Tomada asks it to clean up.
 
-- `Tomada couldn't turn off: ...`: a feature is on that can't be turned off. Find out what it does. If it reaches nothing outside the film, add it to `KNOWN_ON`.
-- `tools nobody looked at: ...`: look at the tool's description and what it can reach. Add it to `KNOWN_TOOLS` in `desktop/scripts/check-codex.mjs`, or turn off the feature that brings it with `LOCKED_FEATURES`.
-- `nothing new is on in a version Tomada was checked with`: a small update of a version on the list brought a feature. Tomada leaves it on there, so look at it soon: turn it off with `LOCKED_FEATURES`, or add it to `KNOWN_ON`.
-- `it asked for what nobody looked at: ...`: Codex sends something to an address of its maker's that it didn't use before (the check only sees those it can point at itself). Find out what goes there.
-- `the turn ended failed: Codex tried to ...`, or that it read or wrote a file: the lock has a hole. Keep the version off the list.
-
-When it passes, add the version to `VERIFIED_CODEX`, and what it says is "on in it, and unknown to Tomada" to `KNOWN_ON` once you know what it is. To try one here: `bun desktop/scripts/check-codex.mjs <codex program>`. It needs no account and uses none.
+The **New Claude Code and Codex** job tries the newest of both each day on Windows, macOS and Linux, with a made-up model and no account. A line with `FAIL` says what no longer holds. To try one here: `bun desktop/scripts/check-agents.mjs claude <claude program>`, or `codex` with the Codex program. A part's name behind it runs that part alone.
 
 ## Fixtures and licences
 

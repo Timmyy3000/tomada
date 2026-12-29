@@ -438,7 +438,11 @@ export interface AgentAsk {
   id: string;
   title: string;
   detail?: string;
-  answer?: "allowed" | "declined";
+  /** The agent's program can stop asking for this: always, or for this chat, and what "this" is. */
+  more?: { for: "always" | "chat"; what: string };
+  /** Not about a step: whether to use what the project's folder brings for the agent. */
+  folder?: true;
+  answer?: "allowed" | "always" | "declined";
 }
 
 export interface Chat {
