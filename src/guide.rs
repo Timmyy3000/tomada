@@ -47,6 +47,7 @@ mod tests {
         // One to a line, for the same reason as the words below.
         assert_eq!(names, [
             "first film",
+            "style",
             "cutting",
             "zoom",
             "speed",

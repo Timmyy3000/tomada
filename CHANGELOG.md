@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Your agent knows where to look before it plans a new film: styles taken from real films, at [directory.tomada.video](https://directory.tomada.video). And it goes through every place where one shot becomes the next, and chooses how, without being asked. It only reads those pages: nothing about your film is sent.
+
 ## 0.9.5 (27 December 2026)
 
 Keep several versions of a film side by side, and switch between them beside your project's name. And choose how sharp the preview is while it plays, so that 4K and heavy scenes run more smoothly.
