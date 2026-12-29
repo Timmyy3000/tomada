@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [claude-more, codex-more]
+        part: [claude-short, codex-short]
     env:
       GH_TOKEN: ${{ github.token }}
       PART: ${{ matrix.part }}
@@ -30,10 +30,10 @@ jobs:
           New-Item -ItemType Directory -Force C:\in | Out-Null; Push-Location C:\in
           npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1 | Out-Null
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f | Out-Null
-          gh run download 52581949088 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
+          gh run download 52592243030 -R ${{ github.repository }} -n tomada-windows-installer -D C:\in
           $f = Get-ChildItem C:\in -Recurse -Filter *setup.exe | Select-Object -First 1
           $h = (Get-FileHash $f.FullName).Hash.ToLower(); "installer $($f.Name) $h"
-          if ($h -ne 'a78cb3b880630a3a656082189ece6ba88ff4a056d66955bdb523d890eccc31f1') { throw 'not the installer of 0.9.6' }
+          if ($h -ne '1668c4f14220d1a7d323a00a07698f7cf87a8080ecc12d339397bb77471b7256') { throw 'not the installer of 0.9.6' }
           # Nothing of a trial may be counted.
           Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n0.0.0.0 usage.tomada.video`n:: usage.tomada.video"; ipconfig /flushdns | Out-Null
           if ((Resolve-DnsName usage.tomada.video -ea 0 | ? { $_.IPAddress -and $_.IPAddress -notin '0.0.0.0', '::' })) { throw 'usage.tomada.video can still be reached' }
