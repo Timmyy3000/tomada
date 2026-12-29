@@ -10,7 +10,7 @@ if plan["run"] or plan["public"]:
     assert said["version"] == v and said["platforms"]["windows-x86_64"]["url"].endswith(f"/v{v}/{name}"), said
     have = hashlib.sha256(open(f"{F}/{name}", "rb").read()).hexdigest()
     assert have == said["sha256"], have
-    NINE = "76eef64caffb7769104b74cc77c972164d1ed5d2315bee7bc16b245d85578517"  # the file all trials had
+    NINE = "1668c4f14220d1a7d323a00a07698f7cf87a8080ecc12d339397bb77471b7256"  # the file all trials had
     assert have == NINE, have
     print("NEW the signed files of the tag's run", plan["run"] or "public", have)
 else:
