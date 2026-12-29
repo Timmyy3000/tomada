@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-15]
+        os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
@@ -21,4 +21,8 @@ jobs:
           persist-credentials: false
       - run: |
           npm install --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/cx" @openai/codex@0.180.0
-          node try/cxsand.mjs "$(find "$RUNNER_TEMP/cx" -type f \( -name codex -o -name codex.exe \) -path "*vendor*" | head -1)"
+          node try/cxstop.mjs "$(find "$RUNNER_TEMP/cx" -type f \( -name codex -o -name codex.exe \) -path "*vendor*" | head -1)"
+      - run: |
+          npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/cc" @anthropic-ai/claude-code@2.1.358 @anthropic-ai/claude-agent-sdk@0.3.353
+          ls -la "$RUNNER_TEMP/cc/node_modules/@anthropic-ai/claude-code/bin"
+          node try/ccstop.mjs "$RUNNER_TEMP/cc/node_modules/@anthropic-ai/claude-agent-sdk" "$RUNNER_TEMP/cc/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
