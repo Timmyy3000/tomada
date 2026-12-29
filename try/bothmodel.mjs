@@ -10,6 +10,7 @@ const does = {
   "Ask my own server": () => [["mcp__mine__speak", {}]],
   "Take your time": (c) => [run(c, c ? "ping -n 171 127.0.0.1" : "ping.exe -n 172 127.0.0.1")],
   "Work in the project": (c) => [run(c, c ? "echo x > note.txt" : "Set-Content note-b.txt x")],
+  "Make a preview": (c) => [["Bash", { command: "ping -n 14 127.0.0.1 > preview.txt", description: "Render the preview", run_in_background: true }]],
   "With full access": (c) => [run(c, `curl${c ? "" : ".exe"} -sS -o full.html https://example.com/`)],
 };
 let n = 0; const text = (m) => (typeof m === "string" ? m : Array.isArray(m) ? m.map((x) => x.text ?? "").join("\n") : "");
@@ -23,7 +24,7 @@ createServer((q, r) => { const parts = []; q.on("data", (d) => parts.push(d)); q
   const after = ms.slice(from + 1), done = after.flatMap((m) => (codex ? (m.type === "function_call" ? [m] : []) : m.role === "assistant" && Array.isArray(m.content) ? m.content.filter((x) => x.type === "tool_use") : [])).length, results = after.filter((m) => (codex ? /_output$/.test(m.type) : m.role === "user"));
   const said = J(results), head = [...said.matchAll(/head_revision\\*":\s*(\d+)/g)].at(-1)?.[1]; let call = main && ask ? does[ask](!codex)[done] : undefined; if (call) call = JSON.parse(J(call).replace('"$HEAD"', head ?? "0"));
   if (main) appendFileSync(log, `${codex ? "codex" : "claude"} ${ask} step ${done} ${call ? call[0] : "says"} | last ${J(results.at(-1) ?? "").slice(0, 700)}\n`);
-  const say = `Done with: ${ask}.`; n++;
+  const woken = /SYSTEM NOTIFICATION|task-notification/.test(said); const say = ask === "Make a preview" ? (woken ? "The preview is done, as promised." : "That takes a while. I’ll tell you when it’s done.") : `Done with: ${ask}.`; n++;
   if (codex) { const m = call && /^mcp__(.+?)__(.+)$/.exec(call[0]); const item = call ? { type: "function_call", id: `f${n}`, call_id: `c${n}`, name: m ? m[2] : call[0], ...(m ? { namespace: `mcp__${m[1]}` } : {}), arguments: J(call[1]) } : { type: "message", id: `m${n}`, role: "assistant", content: [{ type: "output_text", text: say }] };
     r.writeHead(200, { "content-type": "text/event-stream" }); event("response.created", { response: { id: "r" } }); if (!call) { event("response.output_item.added", { output_index: 0, item: { ...item, content: [] } }); event("response.output_text.delta", { item_id: item.id, output_index: 0, content_index: 0, delta: say }); } event("response.output_item.done", { output_index: 0, item }); event("response.completed", { response: { id: "r", usage: { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 } } }); return void r.end(); }
   const block = call ? { type: "tool_use", id: `toolu_${n}`, name: call[0], input: call[1] } : { type: "text", text: main ? say : "A film by the sea" }, stop_reason = call ? "tool_use" : "end_turn", msg = { id: `msg_${n}`, type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 5 } };
