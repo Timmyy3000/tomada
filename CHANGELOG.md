@@ -6,6 +6,7 @@
 - See in the chat which command runs, which page is open, and what came out of each step. The chat can ask you questions with choices. What it leaves running is shown, and you can stop it.
 - The chat works with any version of Codex. A new one no longer has to wait until we have checked it.
 - If a project's folder brings its own settings for Claude Code or Codex, the chat asks once before it uses them.
+- Your agent knows where to look before it plans a new film: styles taken from real films, at [directory.tomada.video](https://directory.tomada.video). And in a new film it goes through every place where one shot becomes the next, and chooses how, without being asked. In a film you already have, it does that only for the cuts it makes itself. It only reads those pages and is told to send nothing about your film; [what the site sees](docs/telemetry.md#what-happens-to-it) is your internet address.
 
 ## 0.9.5 (27 December 2026)
 
