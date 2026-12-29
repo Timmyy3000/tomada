@@ -181,7 +181,7 @@ CASES = {
     "a layer that ends on a moment": (True, lambda e, f: (e.edit(f, {"op": "set_moment", "id": "boom", "at": 3}), e.edit(f, {k: v for k, v in dict(LABEL, end={"moment": "boom"}).items() if k != "duration"}))),
     "edits from a file": (True, from_file),
     "another version, with a title and an edit": (True, version),
-    "another version used as the main one": (False, lambda e, f: version(e, f, main=True)),
+    "another version used as the main one": (True, lambda e, f: version(e, f, main=True)),
     "a version without changes of its own used as the main one": (True, lambda e, f: version(e, f, main=True, own=False)),
 }
 new, old = Engine(NEW, "new"), Engine(OLD, "old")
