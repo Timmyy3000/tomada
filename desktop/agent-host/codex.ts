@@ -114,11 +114,22 @@ type Item = {
 };
 
 /**
+ * The shells Codex starts commands with, by their whole path in the system's own places (each backslash can come doubled).
+ * Its model can name another, and the chat may write in the project's folder: a program called "bash" there has to be seen.
+ */
+const SHELLS = [
+  /^\/(?:usr\/)?bin\/(?:bash|zsh|sh) -l?c /,
+  /^"C:\\{1,2}Program Files\\{1,2}PowerShell\\{1,2}\d+(?:-preview)?\\{1,2}pwsh\.exe" (?:-NoProfile )?-Command /,
+  /^"?C:\\{1,2}Windows\\{1,2}System32\\{1,2}WindowsPowerShell\\{1,2}v1\.0\\{1,2}powershell\.exe"? (?:-NoProfile )?-Command /i,
+];
+
+/**
  * A command without the shell that Codex starts it with, as its model wrote it. Only where the shell takes it word for
  * word: with a quote or a backslash-quote inside it stays whole, so that what is asked about is never another command.
  */
 export function bare(command: string): string {
-  const inside = /^(?:\S*\/(?:ba|z)?sh -l?c|"[^"]*\\(?:pwsh|powershell)(?:\.exe)?" (?:-NoProfile )?-Command|\S*(?:pwsh|powershell)(?:\.exe)? (?:-NoProfile )?-Command) (?:'([^']+)'|"([^"$`\\]+)"|([^\s'"]+))$/s.exec(command);
+  const shell = SHELLS.map((s) => s.exec(command)?.[0]).find(Boolean);
+  const inside = shell && /^(?:'([^']+)'|"([^"$`\\]+)"|([^\s'"]+))$/s.exec(command.slice(shell.length));
   return inside ? (inside[1] ?? inside[2] ?? inside[3])! : command;
 }
 

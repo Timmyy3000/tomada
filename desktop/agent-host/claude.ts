@@ -75,7 +75,7 @@ function lets(r: { toolName: string; ruleContent?: string }, command: unknown): 
   const { server, name } = splitToolName(r.toolName);
   const of = r.ruleContent;
   if (server) return `${name} of ${server}, whatever it is given`;
-  if (name === "Bash" || name === "PowerShell") return of === undefined ? "every command" : of === command ? "this command" : /:\*$/.test(of) ? `commands that begin with ${of.slice(0, -2)}` : `the command ${of}`;
+  if (name === "Bash" || name === "PowerShell") return of === undefined ? "every command" : of === command ? "this command" : /[: ]\*$/.test(of) ? `commands that begin with ${of.slice(0, -2)}` : `the command ${of}`;
   if (name === "WebFetch") return of?.startsWith("domain:") ? `pages on ${of.slice(7)}` : "every page";
   if (name === "WebSearch") return "every web search";
   if (name === "Read" && of) return `reading in ${of.replace(/^\/(?=\/)/, "").replace(/\/\*\*$/, "")}`;

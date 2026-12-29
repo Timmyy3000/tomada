@@ -140,6 +140,8 @@ describe("Codex through codex app-server", () => {
       [String.raw`"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command 'Set-Content a.txt x'`, "Set-Content a.txt x"],
       [String.raw`"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -Command "Get-Item a"`, "Get-Item a"],
     ] as const) expect(bare(whole)).toBe(inner);
+    // A shell from anywhere else is part of what is asked about: the model can name one that it has put there itself.
+    for (const other of ["./x/sh -c ls", "/root/film/media/bash -lc 'ls -la'", String.raw`"C:\film\media\pwsh.exe" -Command 'Get-ChildItem'`, "media/powershell -Command dir", "bash -lc ls", "sh -c ls", "pwsh -Command dir", "powershell.exe -Command dir", "/bin/../film/bash -lc ls", "/film/bin/bash -lc ls", "/usr/local/bin/bash -lc ls", String.raw`"C:\Program Files\PowerShell\..\film\pwsh.exe" -Command 'dir'`, String.raw`"C:\Program Files\PowerShell\7\x\pwsh.exe" -Command 'dir'`, String.raw`"D:\Program Files\PowerShell\7\pwsh.exe" -Command 'dir'`, String.raw`"C:\film\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -Command 'dir'`]) expect(bare(other)).toBe(other);
     for (const same of [`/bin/bash -lc 'a' 'b'`, `/bin/bash -lc 'a'\\''b'`, '/bin/bash -lc "echo $HOME"', "/bin/bash -lc 'a'; rm b", "curl x.org", "/tmp/evil -c 'ls'", "bash script.sh"]) expect(bare(same)).toBe(same);
   });
 
