@@ -6,6 +6,9 @@
 }
 
 .box { width: 300px; }
+/* Each says what it means, so a line of the menu is as high as that. */
+.box [role="menuitemradio"] { height: auto; min-height: 0; align-items: flex-start; }
+.box [role="menuitemradio"] > :first-child { margin-top: 4px; }
 .choice { display: flex; flex-direction: column; gap: 2px; padding: 4px 0; white-space: normal; }
 .says { color: var(--color-text-muted); font-size: var(--type-small-size); line-height: var(--type-small-leading); }
 
@@ -18,6 +21,7 @@
 .heading { margin: 0; font-size: var(--type-reading-size); line-height: 20px; font-weight: var(--weight-semibold); }
 .settings .means { padding: 0; }
 .tabs { align-self: flex-start; }
+.settings p + .heading { margin-top: var(--space-12); }
 .folder { min-width: 0; }
 .where { margin: 4px 0 0; color: var(--color-text-muted); }
 .folder ul { margin: 0; padding: 0; list-style: none; }
