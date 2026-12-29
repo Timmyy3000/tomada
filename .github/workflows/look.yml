@@ -1,0 +1,24 @@
+name: Codex's sandbox, tried
+on:
+  push:
+    branches: [ci/codex-sandbox]
+permissions:
+  contents: read
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: |
+          npm install --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/cx" @openai/codex@0.180.0
+          node try/cxsand.mjs "$(find "$RUNNER_TEMP/cx" -type f \( -name codex -o -name codex.exe \) -path "*vendor*" | head -1)"
