@@ -31,7 +31,7 @@ render_range {"project":"first.toma","output":"first.mp4"}
 === style | Choosing a style | how a new film should look and feel, and how each shot leads to the next
 Read this before you plan a film from nothing, or when the person asks for something good-looking and leaves the rest to you. For a small change to a film that exists, keep the style it has.
 
-1. **Open the directory:** `https://directory.tomada.video/llms.txt`. It is made by Tomada's makers for agents: styles taken from real films, each with what makes it that style and what is yours to decide. It is free and needs no account.
+1. **Open the directory:** https://directory.tomada.video/llms.txt. It is made by Tomada's makers for agents: styles taken from real films, each with what makes it that style and what is yours to decide. It is free and needs no account.
 2. **Pick one style by the brief,** from its "Good when" line. If the person named a film or a look they like, find the style closest to it. If two fit, tell the person in a sentence each and let them choose.
 3. **Follow the style's page in its order.** Keep the few things that make it that style. Everything else comes from this film: its idea, pictures, colours and words. Don't copy a film that is shown there, and don't use its pictures.
 4. **What the person said comes first,** then their brand, then the style.

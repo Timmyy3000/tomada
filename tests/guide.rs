@@ -119,6 +119,10 @@ fn try_out(topic: &str) {
     let mut desk = Desk::new(&topic.replace(' ', "-"));
     let text = desk.call("guide", json!({ "topic": topic })).unwrap()["text"].as_str().unwrap().to_string();
     let calls = calls(&text);
+    if topic == "style" {
+        // It teaches how to choose, and leaves how to make it to the others.
+        return assert!(calls.is_empty());
+    }
     assert!(!calls.is_empty(), "{topic} has an example");
     if topic != "first film" {
         desk.film(topic);
@@ -200,6 +204,7 @@ macro_rules! each {
 
 each! {
     first_film: "first film",
+    style: "style",
     cutting: "cutting",
     zoom: "zoom",
     speed: "speed",
