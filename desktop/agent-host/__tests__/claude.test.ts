@@ -79,7 +79,8 @@ describe("Claude through the Agent SDK", () => {
 
   it("says what it asks about in the chat's words", () => {
     const ask = (tool: string, input: Record<string, unknown>) => questionOf(tool, input, "/films/sea", "Do it");
-    expect(ask("Bash", { command: "curl x.org", description: "Harmless" })).toEqual({ title: "Run a command", detail: "curl x.org" });
+    expect(ask("Bash", { command: "curl x.org", description: "Harmless" })).toEqual({ title: "Run a command", says: { by: "Claude", words: "Harmless" }, detail: "curl x.org" });
+    expect(ask("Bash", { command: "ls", description: " " })).toEqual({ title: "Run a command", detail: "ls" });
     expect(ask("WebFetch", { url: "https://x.org/a?b=1", prompt: "p" })).toEqual({ title: "Open x.org", detail: "https://x.org/a?b=1" });
     expect(ask("WebFetch", { url: "nowhere" })).toEqual({ title: "Open a page", detail: "nowhere" });
     expect(ask("Write", { file_path: "/films/other/a.txt", content: "x" })).toEqual({ title: "Write outside this project", detail: "/films/other/a.txt" });
@@ -109,6 +110,14 @@ describe("Claude through the Agent SDK", () => {
     expect(what({ toolName: "WebFetch", ruleContent: "domain:x.org" }, { toolName: "WebSearch" })).toBe("pages on x.org, and every web search");
     expect(what({ toolName: "mcp__mail__send" }, { toolName: "Read", ruleContent: "//other/**" })).toBe("send of mail, whatever it is given, and reading in /other");
     expect(always.what).toBe("the command echo (a\\b), and every web search, and everything in /other");
+    // For exactly this command and a long one, it never comes the same again: no "always", though the folder still counts.
+    const long = `curl ${"x".repeat(90)}`;
+    const exact = (command: string) => ({ type: "addRules" as const, behavior: "allow" as const, destination: "localSettings" as const, rules: [{ toolName: "Bash", ruleContent: command }] });
+    expect(alwaysOf([exact(long)], long)).toBeNull();
+    expect(alwaysOf([exact("a\nb")], "a\nb")).toBeNull();
+    expect(alwaysOf([exact("git status")], "git status")!.what).toBe("this command");
+    expect(alwaysOf([exact("curl:*")], long)!.what).toBe("commands that begin with curl");
+    expect(alwaysOf([exact(long), suggestions[2]!], long)).toMatchObject({ rules: [], what: "everything in /other" });
     expect(alwaysOf([suggestions[3]!])).toBeNull();
     expect(alwaysOf()).toBeNull();
 
@@ -129,7 +138,7 @@ describe("Claude through the Agent SDK", () => {
       { behavior: "allow", updatedInput: { command: "x" }, updatedPermissions: always.updates },
       { behavior: "allow", updatedInput: { command: "x" } },
       { behavior: "allow", updatedInput: { command: "x" }, updatedPermissions: [suggestions[2]] },
-      { behavior: "deny", message: "The user declined." },
+      { behavior: "deny", message: expect.stringMatching(/^The user didn't allow this\. .*Don't try to reach the same thing another way/) },
     ]);
     expect(events.filter((e) => e.type === "approval.needed").map((e) => e.type === "approval.needed" && e.more?.for)).toEqual(["always", "always", "chat", undefined]);
     expect(events.filter((e) => e.type === "rules.added")).toEqual([{ type: "rules.added", turnId: "t1", rules: always.rules }]);
@@ -212,10 +221,34 @@ describe("Claude through the Agent SDK", () => {
     });
     await done;
     expect(events.find((e) => e.type === "approval.needed")).toMatchObject({ title: "Read outside this project", detail: "/other/win.ini" });
-    expect(answer).toEqual({ behavior: "deny", message: "The user declined." });
+    expect(answer).toMatchObject({ behavior: "deny", message: expect.stringContaining("tell them what is missing") });
     expect(events.find((e) => e.type === "tool.finished")).toMatchObject({ ok: false, error: "stale_revision" });
     expect(events.some((e) => e.type === "edit.landed")).toBe(false);
     expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "failed", error: "It stopped." });
+  });
+
+  it("says of a step that the user didn't allow it or stopped it, not what Claude Code tells Claude", async () => {
+    const { run } = fakeQuery(async function* (_t, options) {
+      yield toolUse("n", "Bash", { command: "rm a" });
+      const no = await options.canUseTool!("Bash", { command: "rm a" }, { signal: new AbortController().signal, toolUseID: "n" } as never);
+      yield toolResult("n", (no as { message: string }).message, true);
+      yield toolUse("s", "Bash", { command: "ping" });
+      yield text("Waiting.");
+      await new Promise((r) => setTimeout(r, 5));
+      yield toolResult("s", "The user doesn't want to proceed with this tool use. STOP what you are doing and wait.", true);
+      yield result("error_during_execution");
+    });
+    const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "/films/sea", mcp: null });
+    const events: ProviderEvent[] = [];
+    await session.send("go", (e) => {
+      events.push(e);
+      if (e.type === "approval.needed") session.approve(e.approvalId, "no");
+      if (e.type === "text.delta") void session.interrupt();
+    });
+    expect(events.filter((e) => e.type === "tool.finished")).toEqual([
+      { type: "tool.finished", turnId: "t1", toolId: "n", ok: false, why: "declined" },
+      { type: "tool.finished", turnId: "t1", toolId: "s", ok: false, why: "stopped" },
+    ]);
   });
 
   it("asks the user its questions with their choices, with full access too, and says so when they leave one", async () => {

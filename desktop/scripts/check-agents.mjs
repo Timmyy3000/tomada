@@ -180,6 +180,9 @@ const parts = {
   async "asks first"(s, say) {
     const outside = join(s.w, "outside.txt"), inside = join(s.project, "inside.txt");
     const no = await s.turn([does.beyond(online(s)), does.write(outside), does.tool("tomada")], "no");
+    if (claude) say(/Don't try to reach the same thing another way/.test(no.answers[0] ?? "") && no.asked[0]?.says?.by === "Claude", "and is told what a no means; what it says of a command is shown as its own words");
+    const told = no.events.filter((e) => e.type === "tool.finished").map((e) => e.why);
+    say(told[0] === "declined" && told[1] === "declined", `both steps are shown as not allowed: ${told.join(", ")}`);
     say(no.end.status === "completed", `the request goes on after "Don't allow"${no.end.error ? `: ${no.end.error}` : ""}`);
     say(no.asked.length === 2, `it asks before it goes online and writes outside: ${no.asked.map((a) => `${a.title} (${a.detail})`).join(" | ")}`);
     say(s.seen.asks === 0 && !existsSync(outside), "and does neither without a yes");
@@ -236,7 +239,14 @@ const parts = {
     const [a, b] = [size(file), size(`${file}.child`)];
     await sleep(1500);
     say(!left().length && a > 0 && a === size(file) && b === size(`${file}.child`), "it can be ended, with its child");
-    if (!claude) return;
+    if (!claude) {
+      const at = s.out.length;
+      await s.turn([does.leave(`${node} -e "setTimeout(() => console.log('READY'), 5000)"`)], "once", { access: "full" });
+      const known = left().length;
+      await sleep(12_000);
+      const own = s.out.slice(at).filter((o) => o.outside).map((o) => `${o.type}${o.tasks ? ` ${o.tasks.length}` : ""}`);
+      return say(!own.some((o) => o.startsWith("turn")), `Codex doesn't go on by itself once one has ended, as its introduction says: ${known} left, then ${own.join(", ") || "nothing"}`);
+    }
     const from = s.out.length;
     await s.turn([does.leave(`${node} "${slashes(touch)}" "${slashes(join(s.w, "quick"))}"`)], "once", { access: "full" });
     await until(() => s.out.slice(from).some((o) => o.outside && o.type === "turn.done"));
@@ -273,6 +283,8 @@ const parts = {
       await stop();
     });
     say(t.end.status === "interrupted", `the request is stopped: ${t.end.status}`);
+    const step = t.events.find((e) => e.type === "tool.finished");
+    say(!step || (step.why === "stopped" && !step.error), `and its step says only that: ${J(step ?? "it ends with the request")}`);
     await sleep(1500);
     const [a, b] = [size(file), size(`${file}.child`)];
     await sleep(1500);

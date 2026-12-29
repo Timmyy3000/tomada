@@ -436,6 +436,8 @@ export interface AgentStep {
   /** What came out of it. */
   output?: string;
   state: "running" | "done" | "failed";
+  /** It failed only because the user said no, or stopped it. */
+  why?: "declined" | "stopped";
   /** How far it is while it runs, where the engine says so. */
   at?: { percent: number; stage: string };
   error?: string;
@@ -445,6 +447,8 @@ export interface AgentAsk {
   id: string;
   title: string;
   detail?: string;
+  /** What the agent says it is for, in its own words. */
+  says?: { by: "Claude" | "Codex"; words: string };
   /** The agent's program can stop asking for this: always, or for this chat, and what "this" is. */
   more?: { for: "always" | "chat"; what: string };
   /** Not about a step: whether to use what the project's folder brings for the agent. */

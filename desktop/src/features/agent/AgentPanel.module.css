@@ -78,6 +78,7 @@
 .stepIcon { display: flex; justify-content: center; flex: none; width: 16px; }
 .step[data-state="running"] { color: var(--color-text); }
 .step[data-state="failed"] svg { color: var(--color-error); }
+.step[data-why] svg { color: var(--color-text-dim); }
 .stepName { flex: none; max-width: 60%; }
 /* What a step was done with, and what runs now: cut in the line, whole when opened. */
 .stepWhat { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-dim); }
@@ -96,6 +97,7 @@
 .running { display: flex; flex-direction: column; margin: 0; padding: 0 var(--space-12); list-style: none; color: var(--color-text-muted); }
 .running li { display: flex; align-items: center; gap: var(--space-8); min-height: 32px; }
 .running .stepWhat { flex: 1; }
+.stepWhy { flex: none; margin-inline-start: auto; color: var(--color-text-dim); }
 .stepError { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-dim); font-size: var(--type-small-size); line-height: var(--type-ui-leading); text-align: end; }
 .turnEnd { display: flex; align-items: center; gap: var(--space-8); min-height: 32px; color: var(--color-text-muted); }
 .turnEnd > svg { flex: none; color: var(--color-text-dim); }
@@ -107,12 +109,16 @@
 .ask p { margin: 0; }
 .askTitle { font-size: var(--type-reading-size); line-height: 20px; font-weight: var(--weight-semibold); }
 .ask .askDetail { max-height: 144px; margin-top: 4px; overflow-y: auto; color: var(--color-text-muted); white-space: pre-wrap; }
+.ask .askSays { margin-top: 4px; }
+.askDetail[data-code] { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: var(--type-small-size); line-height: 1.5; }
+.ask .askSays + .askDetail { margin-top: 8px; }
 .ask .askMore { margin-top: 10px; color: var(--color-text-muted); }
 .askMore strong { color: var(--color-text); font-weight: var(--weight-semibold); }
 .askActions { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-top: 14px; }
 /* Answered: only a record of it. */
 .ask[data-answer] { display: flex; flex-wrap: wrap; column-gap: var(--space-8); padding: 0; border-radius: 0; background: none; color: var(--color-text-muted); }
 .ask[data-answer] .askTitle { font-size: inherit; line-height: inherit; font-weight: inherit; }
+.ask[data-answer] .askSays { flex-basis: 100%; margin-top: 0; padding-left: 23px; }
 .ask[data-answer] .askDetail { flex-basis: 100%; margin-top: 0; padding-left: 23px; color: var(--color-text-dim); }
 .askAnswer { display: inline-flex; align-items: center; gap: var(--space-8); color: var(--color-text); }
 

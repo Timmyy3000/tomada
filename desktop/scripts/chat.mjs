@@ -47,10 +47,10 @@ const hear = (o) => {
   said();
   const by = o.outside ? "(by itself) " : "";
   if (o.type === "tool.started") say(`${by}DOES`, o.server ? `${o.name} of ${o.server}` : o.name, brief(o.input));
-  else if (o.type === "tool.finished") say(o.ok ? "DONE" : "FAILED", brief(o.error ?? o.output ?? ""));
+  else if (o.type === "tool.finished") say(o.ok ? "DONE" : { declined: "NOT ALLOWED", stopped: "STOPPED" }[o.why] ?? "FAILED", brief(o.error ?? o.output ?? ""));
   else if (o.type === "approval.needed") {
     const reply = o.folder ? (given.folder === "yes" ? "once" : "no") : (given.reply ?? "once");
-    say("ASKS", `${o.title}: ${brief(o.detail ?? "")}${o.more ? ` [${o.more.for}: ${o.more.what}]` : ""}`, "->", reply);
+    say("ASKS", `${o.title}: ${o.says ? `(${o.says.by} says: ${o.says.words}) ` : ""}${brief(o.detail ?? "")}${o.more ? ` [${o.more.for}: ${o.more.what}]` : ""}`, "->", reply);
     void host.handle({ cmd: "approve", chatId: "c", approvalId: o.approvalId, reply });
   } else if (o.type === "question.needed") {
     // The first choice of each, as nobody is there.

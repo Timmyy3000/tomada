@@ -1,4 +1,4 @@
-import { failure, INTRODUCTION, landedRevision, outputOf, PROVIDER_WAITS_MS, resultText, TOMADA_SERVER, unlessAborted, type Access, type AgentProvider, type AgentSession, type Answers, type McpEndpoint, type ProviderEvent, type ProviderModel, type Reply, type Sandbox, type SessionOptions } from "./events";
+import { failure, INTRODUCTION, landedRevision, onceOnly, outputOf, PROVIDER_WAITS_MS, resultText, TOMADA_SERVER, unlessAborted, type Access, type AgentProvider, type AgentSession, type Answers, type McpEndpoint, type ProviderEvent, type ProviderModel, type Reply, type Sandbox, type SessionOptions } from "./events";
 import { RpcPeer, type LineIO } from "./jsonRpc";
 import { version as VERSION } from "../package.json";
 
@@ -9,6 +9,9 @@ import { version as VERSION } from "../package.json";
  * user said so (folder.ts). Tomada picks one of its ways of asking and shows its questions. Any version is run: one that
  * can't start a chat says so itself.
  */
+
+/** Claude Code goes on by itself once something it left running has ended. Codex doesn't (0.180), and would promise it all the same. */
+const NOT_WOKEN = "Nothing wakes you when a command you left running ends. So don't promise to say when it is done: wait for it, or tell the user that it goes on and that they can ask you about it.";
 
 /** A started `codex app-server`: its stdio as lines, and a way to stop it with all it started. */
 export type CodexProcess = LineIO & { kill(): void };
@@ -176,6 +179,8 @@ interface ServerQuestion {
 
 interface Question {
   title: string;
+  /** Codex's reason, in its own words. */
+  says?: string | undefined;
   detail?: string | undefined;
   more?: { for: "always" | "chat"; what: string } | undefined;
 }
@@ -225,13 +230,13 @@ class CodexSession implements AgentSession {
   }
 
   /** Asks the person, in the turn that runs. Nothing is asked once it is stopped: no, at once. */
-  private ask(turnId: string, { title, detail, more }: Question): Promise<Reply> {
+  private ask(turnId: string, { title, says, detail, more }: Question): Promise<Reply> {
     const turn = this.turn;
     if (!turn || turn.stop) return Promise.resolve("no");
     return new Promise((resolve) => {
       const approvalId = `a${this.nextApproval++}`;
       this.approvals.set(approvalId, resolve);
-      turn.emit({ type: "approval.needed", turnId, approvalId, title, ...(detail ? { detail } : {}), ...(more ? { more } : {}) });
+      turn.emit({ type: "approval.needed", turnId, approvalId, title, ...(says ? { says: { by: "Codex", words: says } } : {}), ...(detail ? { detail } : {}), ...(more ? { more } : {}) });
     });
   }
 
@@ -369,8 +374,9 @@ class CodexSession implements AgentSession {
         // Some, as a search, have no status: they are done.
         const ok = (item.status ?? "completed") === "completed" && !item.error && (item.exitCode ?? 0) === 0;
         const said = item.type === "commandExecution" ? (item.aggregatedOutput ?? "") : item.type === "mcpToolCall" && item.server !== TOMADA_SERVER ? resultText(item.result?.content) : "";
-        const error = item.error?.message ?? (ok ? undefined : item.status === "declined" ? "You didn’t allow it." : `The ${tool.name} didn't finish.`);
-        turn.emit({ type: "tool.finished", turnId, toolId: item.id, ok, ...(error ? { error } : {}), ...outputOf(said), ...(item.type === "webSearch" && tool.input ? { input: tool.input } : {}) });
+        const why = ok ? undefined : item.status === "declined" ? ("declined" as const) : turn.stop ? ("stopped" as const) : undefined;
+        const error = why ? undefined : (item.error?.message ?? (ok ? undefined : `The ${tool.name} didn't finish.`));
+        turn.emit({ type: "tool.finished", turnId, toolId: item.id, ok, ...(why ? { why } : {}), ...(error ? { error } : {}), ...outputOf(said), ...(item.type === "webSearch" && tool.input ? { input: tool.input } : {}) });
         const landed = ok ? landedRevision(item.server, item.tool ?? "", resultText(item.result?.content)) : null;
         if (landed) turn.emit({ type: "edit.landed", turnId, toolId: item.id, tool: item.tool ?? "", ...landed });
         return;
@@ -396,10 +402,16 @@ class CodexSession implements AgentSession {
         const open = host ? q.proposedNetworkPolicyAmendments?.find((a) => a.action === "allow" && a.host === host) : undefined;
         // Its own rule for the terminal, kept in the user's Codex settings: commands that begin like this.
         const begins = host ? undefined : q.proposedExecpolicyAmendment;
+        const command = bare(q.command ?? "");
+        // Its rule is a beginning, also where that is all of the command: "git push" lets "git push --force" through. Only
+        // the shell with its whole script is for this one alone, as nothing that follows a script changes it.
+        const exact = !begins?.length || (begins.length > 1 && begins.at(-1) === command);
+        const whole = exact || begins.join(" ") === command;
         const reply = await ask({
           title: host ? `Open ${host}` : q.kind === "writeStdin" ? "Type into a running command" : "Run a command",
-          detail: [q.command && bare(q.command), reason].filter(Boolean).join("\n\n") || undefined,
-          more: open ? { for: "always", what: `pages on ${open.host}` } : begins?.length ? { for: "always", what: `commands that begin with ${begins.join(" ")}` } : { for: "chat", what: host ? `pages on ${host}` : "this command" },
+          says: reason,
+          detail: command || undefined,
+          more: !host && whole && onceOnly(command) ? undefined : open ? { for: "always", what: `pages on ${open.host}` } : begins?.length ? { for: "always", what: exact ? "this command" : `commands that begin with ${begins.join(" ")}` } : { for: "chat", what: host ? `pages on ${host}` : "this command" },
         });
         if (reply !== "always") return { decision: reply === "once" ? "accept" : "decline" };
         if (open) return { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: open } } };
@@ -407,11 +419,11 @@ class CodexSession implements AgentSession {
       }
       case "item/fileChange/requestApproval": {
         const root = params.grantRoot as string | null | undefined;
-        const reply = await ask({ title: "Write outside this project", detail: [root, reason].filter(Boolean).join("\n\n") || undefined, more: { for: "chat", what: root ? `everything in ${root}` : "these files" } });
+        const reply = await ask({ title: "Write outside this project", says: reason, detail: root ?? undefined, more: { for: "chat", what: root ? `everything in ${root}` : "these files" } });
         return { decision: reply === "no" ? "decline" : reply === "always" ? "acceptForSession" : "accept" };
       }
       case "item/permissions/requestApproval": {
-        const reply = await ask({ title: "Go beyond this project", detail: [reason, JSON.stringify(params.permissions, null, 1)].filter(Boolean).join("\n\n"), more: { for: "chat", what: "the same" } });
+        const reply = await ask({ title: "Go beyond this project", says: reason, detail: JSON.stringify(params.permissions, null, 1), more: { for: "chat", what: "the same" } });
         return reply === "no" ? { permissions: {}, scope: "turn" } : { permissions: params.permissions, scope: reply === "always" ? "session" : "turn" };
       }
       case "mcpServer/elicitation/request": {
@@ -541,7 +553,7 @@ export class CodexProvider implements AgentProvider {
         ...asking(options.access ?? "ask", config),
         ...(options.model ? { model: options.model } : {}),
         // The user's own come first: this takes their place otherwise.
-        developerInstructions: [config.developer_instructions, INTRODUCTION].filter(Boolean).join("\n\n"),
+        developerInstructions: [config.developer_instructions, `${INTRODUCTION} ${NOT_WOKEN}`].filter(Boolean).join("\n\n"),
         config: sessionConfig(options.mcp, options.cwd, options.folder === true),
       };
       const r = await (options.resume ? peer.request<ThreadStarted>("thread/resume", { threadId: options.resume, ...params }) : peer.request<ThreadStarted>("thread/start", params));
