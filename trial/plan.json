@@ -2,7 +2,7 @@
   "old": "v0.9.3",
   "old_sha256": "a07392af3427bd765998d50dec61a52898bf59a749187f6f4533d1790ad79be5",
   "version": "0.9.4",
-  "run": "52130513944",
-  "public": false,
-  "says": "Exports of video are faster with a graphics card: on one computer, a 60-second film took 22 % less time at 1080p and 35 % less at 4K. And your agent can now make Blender shots on a Mac with Apple silicon."
+  "run": "",
+  "public": true,
+  "says": "Exports of video are faster with a graphics card: on one laptop, four test films took between a fifth and a third less time. And your agent can now make Blender shots on a Mac with Apple silicon."
 }
