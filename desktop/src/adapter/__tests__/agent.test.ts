@@ -529,7 +529,7 @@ describe.each(["claude", "codex"] as const)("projects in two folders, on %s", (p
   const model = { id: `${provider}:x` };
 
   /** The real agent host per folder over fake providers, with each host's output and exit in the test's hands. */
-  function two(turns: FakeStep[][], tools?: ConstructorParameters<typeof AgentLink>[1]) {
+  function two(turns: FakeStep[][], tools?: ConstructorParameters<typeof AgentLink>[1], outside?: ConstructorParameters<typeof AgentLink>[2]) {
     const running: { root: string; closed: boolean; emit: (o: object) => void; exit: () => void; sent: HostCommand[] }[] = [];
     const fake = new FakeProvider(provider, turns);
     const other = new FakeProvider(provider === "claude" ? "codex" : "claude", []);
@@ -554,7 +554,7 @@ describe.each(["claude", "codex"] as const)("projects in two folders, on %s", (p
           queueMicrotask(() => onExit());
         },
       };
-    }, tools);
+    }, tools, outside);
     return { link, running, fake };
   }
   const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -590,6 +590,26 @@ describe.each(["claude", "codex"] as const)("projects in two folders, on %s", (p
     await again;
     expect(running.map((r) => [r.root, r.closed])).toEqual([[A, true], [B, true], [A, false]]);
     expect(fake.opened.map((o) => [o.cwd, o.resume])).toEqual([["C:/work/intro", undefined], ["C:/work/teaser", undefined], ["C:/work/intro", "fake-session"]]);
+  });
+
+  it("keeps a project's host while its chat has something left running, and says so when that ends with a new session", async () => {
+    const heard: [string, ProviderEvent][] = [];
+    const { link, running, fake } = two([[{ text: "one" }], [{ text: "two" }]], undefined, (chatId, e) => heard.push([chatId, e]));
+    await link.send("a1", A, "intro/a.toma", message("a"), model, () => {});
+    fake.own[0]!({ type: "background", tasks: [{ id: "b", what: "npm run dev" }] });
+    await link.connection(B);
+    expect(running.map((r) => r.closed)).toEqual([false, false]);
+    // It ends: the host has nothing more to wait for.
+    fake.own[0]!({ type: "background", tasks: [] });
+    await tick();
+    expect(running.map((r) => r.closed)).toEqual([true, false]);
+
+    await link.send("b1", B, "teaser/b.toma", message("b"), model, () => {});
+    fake.own.at(-1)!({ type: "background", tasks: [{ id: "c", what: "ping" }] });
+    setAccess("full");
+    heard.length = 0;
+    await link.send("b1", B, "teaser/b.toma", message("b2"), model, () => {});
+    expect(heard).toEqual([["b1", { type: "background", tasks: [] }]]);
   });
 
   it("stops the turn after coming back to its project, on the host that has it", async () => {

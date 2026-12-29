@@ -103,6 +103,8 @@ interface HostRun {
   calls: Map<string, { chatId: string; stop: AbortController }>;
   /** Chats with a request on its way or a turn running here. */
   busy: Set<string>;
+  /** Chats whose agent left something running here: it goes on with that once it has ended. */
+  left: Set<string>;
 }
 
 export class AgentLink {
@@ -161,7 +163,7 @@ export class AgentLink {
   /** Lets go of the project's host, for a new one with the PATH of now. Not while it works: false then. */
   renew(project: string): boolean {
     const h = this.hosts.get(project.replace(/[\\/][^\\/]*$/, ""));
-    if (h?.busy.size) return false;
+    if (h?.busy.size || h?.left.size) return false;
     if (h) this.shut(h);
     return true;
   }
@@ -238,6 +240,8 @@ export class AgentLink {
       const signIn = this.signIns[parsed.provider];
       const options = { ...(parsed.model ? { model: parsed.model } : {}), ...(effort ? { effort } : {}), ...(earlier?.provider === parsed.provider ? { resume: earlier.id } : {}), access, ...(parsed.provider === "claude" ? { rules: rightsIn(h.folder).rules } : {}), ...(rightsIn(h.folder).brings ? { folder: rightsIn(h.folder).brings! } : {}) };
       const opened = await this.next(h, chatId, () => this.write(t, { cmd: "open", chatId, provider: parsed.provider, options }), (o) => o.type === "opened" || o.type === "error");
+      // What the session before it left running ended with it.
+      if (h.left.delete(chatId)) this.outside(chatId, { type: "background", tasks: [] });
       if (opened.type === "error" && options.resume && NOT_KEPT.test(opened.message) && more) {
         this.sessions.delete(chatId);
         return anew();
@@ -338,7 +342,7 @@ export class AgentLink {
     this.closeIdle();
     const running = this.hosts.get(folder);
     if (running) return running;
-    const h: HostRun = { folder, transport: this.spawn(project), statusWaiters: [], modelWaiters: [], sandboxWaiters: [], calls: new Map(), busy: new Set() };
+    const h: HostRun = { folder, transport: this.spawn(project), statusWaiters: [], modelWaiters: [], sandboxWaiters: [], calls: new Map(), busy: new Set(), left: new Set() };
     this.hosts.set(folder, h);
     h.transport.then(
       (t) => {
@@ -351,9 +355,9 @@ export class AgentLink {
     return h;
   }
 
-  /** Another folder's host goes once none of its chats has a turn: their sessions are resumed when they're next used. */
+  /** Another folder's host goes once none of its chats has a turn, or anything left running: their sessions are resumed when they're next used. */
   private closeIdle(): void {
-    for (const h of [...this.hosts.values()]) if (h.folder !== this.folder && !h.busy.size) this.shut(h);
+    for (const h of [...this.hosts.values()]) if (h.folder !== this.folder && !h.busy.size && !h.left.size) this.shut(h);
   }
 
   private shut(h: HostRun): void {
@@ -430,8 +434,9 @@ export class AgentLink {
     if (e.type === "turn.started") h.busy.add(chatId);
     if (e.type === "turn.done") h.busy.delete(chatId);
     if (e.type === "rules.added") addRules(h.folder, e.rules);
+    if (e.type === "background") h.left[e.tasks.length ? "add" : "delete"](chatId);
     this.outside(chatId, e);
-    if (e.type === "turn.done") this.closeIdle();
+    if (e.type === "turn.done" || e.type === "background") this.closeIdle();
   }
 
   /** What the app itself says of a chat's turn: to the request that waits, or of a turn the agent began by itself. */

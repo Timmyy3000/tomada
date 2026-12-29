@@ -47,8 +47,8 @@ export type ProviderEvent =
   | { type: "text.delta"; turnId: string; text: string }
   /** `server` is the MCP server for an MCP tool ("tomada" for Tomada's own), absent for a built-in tool. */
   | { type: "tool.started"; turnId: string; toolId: string; name: string; server?: string; input?: unknown }
-  /** `output`: what it said, of any tool but Tomada's own. `input`: where only the end tells what it was, as a page Codex opened. */
-  | { type: "tool.finished"; turnId: string; toolId: string; ok: boolean; error?: string; output?: string; input?: unknown }
+  /** `why`: it failed only because the user said no, or stopped it. `output`: what it said, of any tool but Tomada's own. `input`: where only the end tells what it was, as a page Codex opened. */
+  | { type: "tool.finished"; turnId: string; toolId: string; ok: boolean; why?: "declined" | "stopped"; error?: string; output?: string; input?: unknown }
   /** How far a running call of Tomada's tools is. The app says so itself: it makes those calls, and the providers don't pass it on. */
   | { type: "tool.progress"; turnId: string; name: string; percent: number; stage: string }
   /** The agent made a new version of the film, by the engine's name for it. From the app too, for the same reason. */
@@ -56,9 +56,10 @@ export type ProviderEvent =
   /**
    * The provider waits for the user: answer with the host's `approve` command. `more`: the provider can also stop asking,
    * always or for this chat, and what it then lets through, which can be more than what it asks about. `folder`: not the provider asks but Tomada, whether to use what
-   * the project's folder brings (folder.ts); the answer is for this mark of it.
+   * the project's folder brings (folder.ts); the answer is for this mark of it. `says`: what the agent says it is for, in
+   * its own words, which nobody has checked: `detail` is what it really does.
    */
-  | { type: "approval.needed"; turnId: string; approvalId: string; title: string; detail?: string; more?: { for: "always" | "chat"; what: string }; folder?: string }
+  | { type: "approval.needed"; turnId: string; approvalId: string; title: string; says?: { by: "Claude" | "Codex"; words: string }; detail?: string; more?: { for: "always" | "chat"; what: string }; folder?: string }
   /** The agent asks the user something with choices: answer with the host's `answer` command, or `approve` with a "no" to leave it. */
   | { type: "question.needed"; turnId: string; approvalId: string; questions: Question[] }
   /** All that the agent left running and that still runs, whenever that changes. Each can be ended with the host's `end` command. */
@@ -234,6 +235,12 @@ export interface AgentProvider {
   open(options: SessionOptions, own: (e: ProviderEvent) => void): Promise<AgentSession>;
 }
 
+/** What a "Don't allow" means, said to an agent: left to itself, it goes for the same thing another way. */
+export const NO = "They said no to the thing itself, not only to this way. Don't try to reach the same thing another way. Do what you can without it, and tell them what is missing because of that, or ask.";
+
+/** A command so long that "always" for exactly this one is worth nothing: it never comes the same again. */
+export const onceOnly = (command: string): boolean => command.length > 80 || command.includes("\n");
+
 /**
  * What both agents are told beside the user's own instructions: where the film is changed, and that all else is theirs to
  * use. The rest about Tomada comes with its tools (bridge.ts).
@@ -242,7 +249,9 @@ export const INTRODUCTION =
   "You are the agent in the chat of Tomada, a video editor. The user sees their film's timeline beside this chat, and every edit in it as it lands. " +
   "Change the film only through the tomada tools (edit_apply, edit_undo and the rest), never by writing to its .toma file: only then the user can undo an edit and change it by hand. " +
   "Use everything else you have around that: look something up, open a page, fetch a picture or a sound, draw one with a script, convert a file. Save what belongs in the film in the project's folder, then bring it in with media_import or asset_import. " +
-  "To cut, trim, mix or put something over the film, use the tomada tools and not ffmpeg. Fetch only what the user may use, and say where it came from.";
+  "To cut, trim, mix or put something over the film, use the tomada tools and not ffmpeg. Fetch only what the user may use, and say where it came from. " +
+  "Keep helper files, such as scripts, previews and downloads you still choose from, in a folder called work in the project's folder and not in the system's temporary one, and delete there what you made and the film doesn't use in the end. " +
+  `When the user doesn't allow something: ${NO}`;
 
 /** Text of a tool result in either provider's shape: a string, MCP content blocks, or anything else as JSON. */
 export function resultText(result: unknown): string {

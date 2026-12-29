@@ -55,6 +55,24 @@ it("shows a command while it runs, then each step with what it was done with and
   expect(steps[4]).not.toHaveTextContent("Harmless");
 });
 
+it("says of a step that it wasn't allowed or was stopped, and whose words explain a command", async () => {
+  const user = userEvent.setup();
+  const { view } = show([{ type: "approval.needed", ...t, approvalId: "a", title: "Run a command", says: { by: "Claude", words: "Fetch the picture" }, detail: "curl x.org" }]);
+  expect(screen.getByRole("group", { name: "Run a command" })).toHaveTextContent(/Run a command\s*Claude says: Fetch the picture\s*curl x\.org/);
+  view.unmount();
+  show([
+    { type: "tool.started", ...t, toolId: "1", name: "Bash", input: { command: "rm a" } },
+    { type: "tool.finished", ...t, toolId: "1", ok: false, why: "declined" },
+    { type: "tool.started", ...t, toolId: "2", name: "Bash", input: { command: "ping" } },
+    { type: "turn.done", ...t, status: "interrupted" },
+  ]);
+  await user.click(screen.getByText("Activity"));
+  const [no, stopped] = screen.getAllByRole("listitem");
+  expect(no).toHaveTextContent(/Not allowed.*You didn’t allow it\./);
+  expect(stopped).toHaveTextContent(/Stopped.*You stopped it\./);
+  expect(screen.queryByLabelText("Failed")).toBeNull();
+});
+
 it("lets the user answer its questions: one, several, or in their own words", async () => {
   const user = userEvent.setup();
   const { store } = show([

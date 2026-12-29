@@ -71,6 +71,7 @@ const STEP_LABEL: Record<string, string> = {
   Task: "Ask a helper",
   Agent: "Ask a helper",
   Skill: "Use a skill",
+  AskUserQuestion: "Ask you something",
   ToolSearch: "Look for a tool",
   TodoWrite: "Plan the work",
   shell: "Run a command",
@@ -141,7 +142,7 @@ function Step({ step: s, waiting }: { step: AgentStep; waiting: boolean }) {
   const line = (
     <>
       <span className={styles.stepIcon}>
-        {s.state === "failed" ? <CircleAlert size={14} aria-label="Failed" /> : s.state === "done" ? <Check size={13} aria-label="Done" /> : <LoaderCircle size={14} className={styles.spin} data-paused={waiting || undefined} aria-label="Running" />}
+        {s.why ? <X size={14} aria-hidden /> : s.state === "failed" ? <CircleAlert size={14} aria-label="Failed" /> : s.state === "done" ? <Check size={13} aria-label="Done" /> : <LoaderCircle size={14} className={styles.spin} data-paused={waiting || undefined} aria-label="Running" />}
       </span>
       <span className={styles.stepName}>{stepLabel(s)}</span>
       {s.what && (
@@ -149,6 +150,7 @@ function Step({ step: s, waiting }: { step: AgentStep; waiting: boolean }) {
           {readable(s.what)}
         </span>
       )}
+      {s.why && <span className={styles.stepWhy}>{s.why === "declined" ? "Not allowed" : "Stopped"}</span>}
       {s.at && <span className={styles.time}>{[s.at.stage, `${s.at.percent}%`].filter(Boolean).join(", ")}</span>}
       {s.error && !s.what && (
         <span className={styles.stepError} title={said(s.error)}>
@@ -160,14 +162,14 @@ function Step({ step: s, waiting }: { step: AgentStep; waiting: boolean }) {
   const result = s.output ?? (s.what && s.error ? said(s.error) : undefined);
   if (!s.what && !result)
     return (
-      <li className={styles.step} data-state={s.state}>
+      <li className={styles.step} data-state={s.state} data-why={s.why}>
         {line}
       </li>
     );
   return (
     <li>
       <details className={styles.opens}>
-        <summary className={styles.step} data-state={s.state}>
+        <summary className={styles.step} data-state={s.state} data-why={s.why}>
           {line}
         </summary>
         <div className={styles.inside}>
@@ -177,7 +179,7 @@ function Step({ step: s, waiting }: { step: AgentStep; waiting: boolean }) {
               {readable(result)}
             </pre>
           )}
-          {!result && s.state !== "running" && <p>It gave nothing back.</p>}
+          {!result && s.state !== "running" && <p>{s.why === "declined" ? "You didn’t allow it." : s.why ? "You stopped it." : "It gave nothing back."}</p>}
         </div>
       </details>
     </li>
@@ -229,9 +231,15 @@ export function AgentTurn({ message, onRetry, onSignIn }: { message: ChatMessage
             <p className={styles.askTitle}>{readable(q.title)}</p>
           )}
           {q.chose && <p className={styles.askDetail}>{Object.values(q.chose).map((c, i) => (q.questions?.[i]?.secret ? "(hidden)" : readable(c.join(", ")))).join("\n")}</p>}
+          {/* Said by the agent, so nobody has checked it: what it really does stands below. */}
+          {q.says && (
+            <p className={styles.askSays}>
+              {q.says.by} says: {readable(q.says.words)}
+            </p>
+          )}
           {/* Scrolls when it is long: what is asked about is never cut off without a word. */}
           {q.detail && (
-            <p className={styles.askDetail} tabIndex={0}>
+            <p className={styles.askDetail} data-code={q.title === "Run a command" || undefined} tabIndex={0}>
               {readable(q.detail)}
             </p>
           )}

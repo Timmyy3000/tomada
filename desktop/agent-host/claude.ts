@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { CanUseTool, McpServerConfig, ModelInfo, Options, PermissionResult, PermissionUpdate, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { failure, INTRODUCTION, landedRevision, outputOf, PROVIDER_WAITS_MS, resultText, TOMADA_SERVER, unlessAborted, type AgentProvider, type AgentSession, type Answers, type McpEndpoint, type ProviderEvent, type ProviderModel, type Question, type Reply, type SessionOptions } from "./events";
+import { failure, INTRODUCTION, landedRevision, NO, onceOnly, outputOf, PROVIDER_WAITS_MS, resultText, TOMADA_SERVER, unlessAborted, type AgentProvider, type AgentSession, type Answers, type McpEndpoint, type ProviderEvent, type ProviderModel, type Question, type Reply, type SessionOptions } from "./events";
 
 /*
  * Claude through the Claude Agent SDK, running the user's installed Claude under its existing sign-in. One streaming
@@ -88,7 +88,13 @@ function lets(r: { toolName: string; ruleContent?: string }, command: unknown): 
  * as nothing of one person's should lie in a folder that people pass on.
  */
 export function alwaysOf(suggestions: PermissionUpdate[] = [], command?: unknown): { updates: PermissionUpdate[]; rules: string[]; what: string } | null {
-  const updates = suggestions.filter((s) => (s.type === "addRules" && s.behavior === "allow") || s.type === "addDirectories");
+  const useless = (r: { ruleContent?: string }) => typeof command === "string" && r.ruleContent === command && onceOnly(command);
+  const updates = suggestions.flatMap((s): PermissionUpdate[] => {
+    if (s.type === "addDirectories") return [s];
+    if (s.type !== "addRules" || s.behavior !== "allow") return [];
+    const rules = s.rules.filter((r) => !useless(r));
+    return rules.length ? [{ ...s, rules }] : [];
+  });
   if (!updates.length) return null;
   const texts = (all: PermissionUpdate[]) => all.flatMap((s) => (s.type === "addRules" ? s.rules.map(ruleText) : []));
   const folders = updates.flatMap((s) => (s.type === "addDirectories" ? s.directories : []));
@@ -102,7 +108,7 @@ const whole = (v: unknown) => {
 };
 
 /** Claude Code's question in the chat's words: what it is about to do, and with what. */
-export function questionOf(tool: string, input: Record<string, unknown>, cwd: string, named?: string): { title: string; detail?: string } {
+export function questionOf(tool: string, input: Record<string, unknown>, cwd: string, named?: string): { title: string; says?: { by: "Claude"; words: string }; detail?: string } {
   const { server, name } = splitToolName(tool);
   const say = (title: string, detail: unknown) => ({ title, ...(whole(detail) ? { detail: whole(detail)! } : {}) });
   if (server) return say(`Use ${name} of ${server}`, input);
@@ -112,7 +118,7 @@ export function questionOf(tool: string, input: Record<string, unknown>, cwd: st
     case "Bash":
     case "PowerShell":
     case "Monitor":
-      return say("Run a command", input.command);
+      return { ...say("Run a command", input.command), ...(typeof input.description === "string" && input.description.trim() ? { says: { by: "Claude" as const, words: input.description.trim() } } : {}) };
     case "WebFetch": {
       const url = String(input.url ?? "");
       return say(URL.canParse(url) ? `Open ${new URL(url).host}` : "Open a page", url);
@@ -185,6 +191,8 @@ class ClaudeSession implements AgentSession {
   private readonly tools = new Map<string, { server?: string; name: string }>();
   private readonly approvals = new Map<string, (reply: Reply) => void>();
   private readonly questions = new Map<string, (answers: Answers) => void>();
+  /** Tool calls the user didn't allow: what Claude Code says of those is for Claude. */
+  private readonly declined = new Set<string>();
   private nextApproval = 1;
   /** Why the query ended, once it has: every later turn fails with it rather than wait on a query that won't answer. */
   dead: string | null = null;
@@ -202,7 +210,7 @@ class ClaudeSession implements AgentSession {
   ) {
     this.keyed = claudeKeyed(env);
     this.model = options.model;
-    const canUseTool: CanUseTool = (toolName, input, { signal, displayName, suggestions }) =>
+    const canUseTool: CanUseTool = (toolName, input, { signal, displayName, suggestions, toolUseID }) =>
       new Promise((resolve) => {
         const turn = this.turn;
         if (!turn || turn.interrupted) return resolve({ behavior: "deny", message: turn ? "The user stopped the request." : "No turn is running." });
@@ -219,7 +227,10 @@ class ClaudeSession implements AgentSession {
         const always = alwaysOf(suggestions, input.command);
         const answer = (reply: Reply) => {
           if (!this.approvals.delete(approvalId)) return;
-          if (reply === "no") return resolve({ behavior: "deny", message: "The user declined." });
+          if (reply === "no") {
+            if (!turn.interrupted) this.declined.add(toolUseID);
+            return resolve({ behavior: "deny", message: `The user didn't allow this. ${NO}` });
+          }
           const more = reply === "always" ? always : null;
           if (more?.rules.length) turn.emit({ type: "rules.added", turnId: turn.id, rules: more.rules });
           resolve({ behavior: "allow", updatedInput: input, ...(more ? { updatedPermissions: more.updates } : {}) });
@@ -366,7 +377,8 @@ class ClaudeSession implements AgentSession {
           this.tools.delete(block.tool_use_id);
           const text = resultText(block.content);
           const ok = !block.is_error;
-          turn.emit({ type: "tool.finished", turnId: turn.id, toolId: block.tool_use_id, ok, ...(ok ? {} : { error: text }), ...(ok && tool?.server !== TOMADA_SERVER ? outputOf(text) : {}) });
+          const why = this.declined.delete(block.tool_use_id) ? ("declined" as const) : !ok && turn.interrupted ? ("stopped" as const) : undefined;
+          turn.emit({ type: "tool.finished", turnId: turn.id, toolId: block.tool_use_id, ok, ...(why ? { why } : ok ? {} : { error: text }), ...(ok && tool?.server !== TOMADA_SERVER ? outputOf(text) : {}) });
           const landed = ok && tool ? landedRevision(tool.server, tool.name, text) : null;
           if (landed && tool) turn.emit({ type: "edit.landed", turnId: turn.id, toolId: block.tool_use_id, tool: tool.name, ...landed });
         }

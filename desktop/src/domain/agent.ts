@@ -48,9 +48,9 @@ export function applyAgentEvent(m: ChatMessage, e: ProviderEvent, by?: ProviderI
       return activity({ steps: a.steps.map((s) => (s === step ? { ...s, at: { percent: e.percent, stage: e.stage } } : s)) });
     }
     case "tool.finished":
-      return activity({ steps: a.steps.map(({ at, ...s }) => (s.id !== e.toolId ? { ...s, ...(at ? { at } : {}) } : { ...s, state: e.ok ? "done" : "failed", ...(e.error ? { error: e.error } : {}), ...(e.output ? { output: e.output } : {}), ...(whatOf(e.input) ? { what: whatOf(e.input)! } : {}) })) });
+      return activity({ steps: a.steps.map(({ at, ...s }) => (s.id !== e.toolId ? { ...s, ...(at ? { at } : {}) } : { ...s, state: e.ok ? "done" : "failed", ...(e.why ? { why: e.why } : {}), ...(e.error ? { error: e.error } : {}), ...(e.output ? { output: e.output } : {}), ...(whatOf(e.input) ? { what: whatOf(e.input)! } : {}) })) });
     case "approval.needed":
-      return activity({ asks: [...a.asks, { id: e.approvalId, title: e.title, ...(e.detail ? { detail: e.detail } : {}), ...(e.more ? { more: e.more } : {}), ...(e.folder ? { folder: true as const } : {}) }] });
+      return activity({ asks: [...a.asks, { id: e.approvalId, title: e.title, ...(e.says ? { says: e.says } : {}), ...(e.detail ? { detail: e.detail } : {}), ...(e.more ? { more: e.more } : {}), ...(e.folder ? { folder: true as const } : {}) }] });
     case "question.needed":
       return activity({ asks: [...a.asks, { id: e.approvalId, title: e.questions.map((q) => q.question).join(" "), questions: e.questions }] });
     case "edit.landed":
@@ -59,7 +59,7 @@ export function applyAgentEvent(m: ChatMessage, e: ProviderEvent, by?: ProviderI
       // Whatever was still running or unanswered ended with the turn.
       return activity({
         status: ENDED[e.status],
-        steps: a.steps.map(({ at: _, ...s }) => (s.state === "running" ? { ...s, state: e.status === "completed" ? "done" : "failed" } : s)),
+        steps: a.steps.map(({ at: _, ...s }) => (s.state === "running" ? { ...s, state: e.status === "completed" ? "done" : "failed", ...(e.status === "interrupted" ? { why: "stopped" as const } : {}) } : s)),
         asks: a.asks.map((q) => (q.answer ? q : { ...q, answer: "declined" })),
         ...(e.error ? { error: e.error } : {}),
         ...(by && (e.rejected === "signIn" || e.rejected === "plan") ? { refused: { by, why: e.rejected } } : {}),
