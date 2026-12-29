@@ -26,7 +26,7 @@ if (process.argv[2] !== "app-server") { console.log("codex-cli 0.181.0"); proces
 const out = (m) => process.stdout.write(JSON.stringify(m) + "\\n"), id = "thread-1";
 let turn = 0;
 const answer = {
-  initialize: () => ({ userAgent: "tomada/0.999.0 (Windows 10.0; x86_64) (tomada; 0)" }),
+  initialize: () => ({ userAgent: "tomada/0.998.0 (Windows 10.0; x86_64) (tomada; 0)" }),
   "config/read": () => ({ config: {}, origins: {} }),
   "model/list": () => ({ data: [{ model: "stand-in", displayName: "Stand-in", hidden: false, isDefault: true, supportedReasoningEfforts: [], defaultReasoningEffort: "medium" }], nextCursor: null }),
   "thread/start": () => ({ thread: { id } }),
