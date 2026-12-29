@@ -1,8 +1,8 @@
 {
-  "old": "v0.9.3",
-  "old_sha256": "a07392af3427bd765998d50dec61a52898bf59a749187f6f4533d1790ad79be5",
-  "version": "0.9.4",
-  "run": "",
-  "public": true,
-  "says": "Exports of video are faster with a graphics card: on one laptop, four test films took between a fifth and a third less time. And your agent can now make Blender shots on a Mac with Apple silicon."
+  "old": "v0.9.4",
+  "old_sha256": "b007cad0518d905918f683421b025428c3cde48c09227b4f4fa377a8de9b442a",
+  "version": "0.9.5",
+  "run": "52555914690",
+  "public": false,
+  "says": "Keep several versions of a film side by side, and switch between them beside your project's name. And choose how sharp the preview is while it plays, so that 4K and heavy scenes run more smoothly."
 }

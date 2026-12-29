@@ -98,7 +98,7 @@ const S = {
       const kind = now.replace(/\d+%/g, "N%"); if (!seen.some((x) => x.kind === kind)) { seen.push({ kind, now }); await shot(`press-${mode}-${seen.length}`).catch(() => {}); }
       if (then === "Stop" && /[1-9]\d%/.test(now)) { await card.getByRole("button", { name: "Stop" }).click(); await wait(1200); seen.push({ now: "after Stop: " + (await say()) }); break; }
       if (then === "leave" && /[1-9]\d?%/.test(now)) break;
-      if ((seen.length > 1 || mode === "none") && /Nothing was changed|Restart now/.test(now)) break; await wait(80);
+      if ((seen.length > 1 || mode === "none") && /Nothing was changed|Restart now/.test(now)) break; await wait(80).catch(() => {});
     }
     return `${mode}, ${Date.now() - t0} ms: ${seen.map((x) => x.now).join(" >> ")}`;
   },
