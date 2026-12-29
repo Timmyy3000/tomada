@@ -26,7 +26,7 @@ if (process.argv[2] !== "app-server") { console.log("codex-cli 0.181.0"); proces
 const out = (m) => process.stdout.write(JSON.stringify(m) + "\\n"), id = "thread-1";
 let turn = 0, runs = false, setUp = false;
 const answer = {
-  initialize: () => ({ userAgent: "tomada/0.999.0 (Windows 10.0; x86_64) (tomada; 0)" }),
+  initialize: () => ({ userAgent: "tomada/0.998.0 (Windows 10.0; x86_64) (tomada; 0)" }),
   "config/read": () => ({ config: { windows: setUp ? { sandbox: "elevated" } : null }, origins: {} }),
   "windowsSandbox/setupStart": () => (setTimeout(() => ((setUp = true), out({ method: "windowsSandbox/setupCompleted", params: { mode: "elevated", success: true, error: null } })), 1500), { started: true }),
   "thread/backgroundTerminals/list": () => ({ data: runs ? [{ itemId: "c", processId: "7", command: "npm run dev" }] : [] }),
