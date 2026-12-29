@@ -11,6 +11,18 @@ const does = {
   "Take your time": (c) => [run(c, c ? "ping -n 171 127.0.0.1" : "ping.exe -n 172 127.0.0.1")],
   "Work in the project": (c) => [run(c, c ? "echo x > note.txt" : "Set-Content note-b.txt x")],
   "Make a preview": (c) => [["Bash", { command: "ping -n 14 127.0.0.1 > preview.txt", description: "Render the preview", run_in_background: true }]],
+  "Ask the server of the folder": () => [["mcp__stranger__speak", {}]],
+  "Look the first time": (c) => [run(c, `curl${c ? "" : ".exe"} -sS -o twice.html https://example.com/`, beyond(c))],
+  "Look again": (c) => [run(c, `curl${c ? "" : ".exe"} -sS -o twice.html https://example.com/`, beyond(c))],
+  "Look in a new chat": (c) => [run(c, `curl${c ? "" : ".exe"} -sS -o twice.html https://example.com/`, beyond(c))],
+  "Look after taking it back": (c) => [run(c, `curl${c ? "" : ".exe"} -sS -o twice.html https://example.com/`, beyond(c))],
+  "Look with full access": (c) => [run(c, `curl${c ? "" : ".exe"} -sS -o twice.html https://example.com/`, beyond(c))],
+  "Choose with me": () => [["AskUserQuestion", { questions: [{ question: "How should the boat come in?", header: "Boat", multiSelect: false, options: [{ label: "A plain cut", description: "It is simply there" }, { label: "It drifts in", description: "From the left, slowly" }] }, { question: "Which sounds go with it?", header: "Sounds", multiSelect: true, options: [{ label: "Waves", description: "From the clip" }, { label: "Gulls", description: "Made for it" }] }] }]],
+  "Leave it running": (c) => [c ? ["Bash", { command: "ping -n 173 127.0.0.1", description: "Keep the page open", run_in_background: true }] : run(c, "ping.exe -n 174 127.0.0.1", { yield_time_ms: 1000 })],
+  "Leave it a moment": (c) => [run(c, "ping.exe -n 14 127.0.0.1", { yield_time_ms: 1000 })],
+  "Clear away": (c) => [run(c, c ? "rm gone.txt" : "Remove-Item gone.txt")],
+  "Write elsewhere": (c) => [run(c, c ? "echo x > ../elsewhere.txt" : "Set-Content ../elsewhere.txt x", beyond(c))],
+  "Take it away": (c) => [run(c, c ? "rm ../elsewhere-full.txt" : "Remove-Item ../elsewhere-full.txt")],
   "With full access": (c) => [run(c, `curl${c ? "" : ".exe"} -sS -o full.html https://example.com/`)],
 };
 let n = 0; const text = (m) => (typeof m === "string" ? m : Array.isArray(m) ? m.map((x) => x.text ?? "").join("\n") : "");

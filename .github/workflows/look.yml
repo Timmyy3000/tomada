@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [claude, codex]
+        part: [claude-more, codex-more]
     env:
       GH_TOKEN: ${{ github.token }}
       PART: ${{ matrix.part }}
@@ -45,7 +45,7 @@ jobs:
           $T = "$env:USERPROFILE\Documents\Tomada"; New-Item -ItemType Directory -Force "$T\media" | Out-Null
           Copy-Item try\film\*.mp*, try\film\*.wav "$T\media"; Copy-Item try\film\*.otf $T; Copy-Item 'try\film\By the sea.toma' $T
           # A person with both programs, a server and words of their own; and a project's folder from somebody else.
-          npm install -g --no-audit --no-fund @openai/codex@0.180.0 | Out-Null
+          npm install -g --no-audit --no-fund @openai/codex@latest | Out-Null
           irm https://claude.ai/install.ps1 | iex
           Copy-Item try\server.mjs C:\in\server.mjs
           $u = $env:USERPROFILE; New-Item -ItemType Directory -Force "$u\.claude", "$u\.codex", "$T\.claude", "$T\.codex" | Out-Null
