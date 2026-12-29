@@ -239,7 +239,14 @@ const parts = {
     const [a, b] = [size(file), size(`${file}.child`)];
     await sleep(1500);
     say(!left().length && a > 0 && a === size(file) && b === size(`${file}.child`), "it can be ended, with its child");
-    if (!claude) return;
+    if (!claude) {
+      const at = s.out.length;
+      await s.turn([does.leave(`${node} -e "setTimeout(() => console.log('READY'), 5000)"`)], "once", { access: "full" });
+      const known = left().length;
+      await sleep(12_000);
+      const own = s.out.slice(at).filter((o) => o.outside).map((o) => `${o.type}${o.tasks ? ` ${o.tasks.length}` : ""}`);
+      return say(!own.some((o) => o.startsWith("turn")), `Codex doesn't go on by itself once one has ended, as its introduction says: ${known} left, then ${own.join(", ") || "nothing"}`);
+    }
     const from = s.out.length;
     await s.turn([does.leave(`${node} "${slashes(touch)}" "${slashes(join(s.w, "quick"))}"`)], "once", { access: "full" });
     await until(() => s.out.slice(from).some((o) => o.outside && o.type === "turn.done"));

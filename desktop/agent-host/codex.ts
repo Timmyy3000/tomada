@@ -10,6 +10,9 @@ import { version as VERSION } from "../package.json";
  * can't start a chat says so itself.
  */
 
+/** Claude Code goes on by itself once something it left running has ended. Codex doesn't (0.180), and would promise it all the same. */
+const NOT_WOKEN = "Nothing wakes you when a command you left running ends. So don't promise to say when it is done: wait for it, or tell the user that it goes on and that they can ask you about it.";
+
 /** A started `codex app-server`: its stdio as lines, and a way to stop it with all it started. */
 export type CodexProcess = LineIO & { kill(): void };
 
@@ -400,13 +403,15 @@ class CodexSession implements AgentSession {
         // Its own rule for the terminal, kept in the user's Codex settings: commands that begin like this.
         const begins = host ? undefined : q.proposedExecpolicyAmendment;
         const command = bare(q.command ?? "");
-        // Its rule can be for the whole command, as it is or with its shell.
-        const exact = !begins?.length || begins.join(" ") === command || begins.at(-1) === command;
+        // Its rule is a beginning, also where that is all of the command: "git push" lets "git push --force" through. Only
+        // the shell with its whole script is for this one alone, as nothing that follows a script changes it.
+        const exact = !begins?.length || (begins.length > 1 && begins.at(-1) === command);
+        const whole = exact || begins.join(" ") === command;
         const reply = await ask({
           title: host ? `Open ${host}` : q.kind === "writeStdin" ? "Type into a running command" : "Run a command",
           says: reason,
           detail: command || undefined,
-          more: !host && exact && onceOnly(command) ? undefined : open ? { for: "always", what: `pages on ${open.host}` } : begins?.length ? { for: "always", what: exact ? "this command" : `commands that begin with ${begins.join(" ")}` } : { for: "chat", what: host ? `pages on ${host}` : "this command" },
+          more: !host && whole && onceOnly(command) ? undefined : open ? { for: "always", what: `pages on ${open.host}` } : begins?.length ? { for: "always", what: exact ? "this command" : `commands that begin with ${begins.join(" ")}` } : { for: "chat", what: host ? `pages on ${host}` : "this command" },
         });
         if (reply !== "always") return { decision: reply === "once" ? "accept" : "decline" };
         if (open) return { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: open } } };
@@ -548,7 +553,7 @@ export class CodexProvider implements AgentProvider {
         ...asking(options.access ?? "ask", config),
         ...(options.model ? { model: options.model } : {}),
         // The user's own come first: this takes their place otherwise.
-        developerInstructions: [config.developer_instructions, INTRODUCTION].filter(Boolean).join("\n\n"),
+        developerInstructions: [config.developer_instructions, `${INTRODUCTION} ${NOT_WOKEN}`].filter(Boolean).join("\n\n"),
         config: sessionConfig(options.mcp, options.cwd, options.folder === true),
       };
       const r = await (options.resume ? peer.request<ThreadStarted>("thread/resume", { threadId: options.resume, ...params }) : peer.request<ThreadStarted>("thread/start", params));
