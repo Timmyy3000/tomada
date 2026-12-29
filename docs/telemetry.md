@@ -96,3 +96,5 @@ It goes to a server of our own, with no other company's service in between. Like
 - **Feedback** is kept with its day, without the time or an order, and deleted after 12 months. Only Tomada's makers read it. It isn't published.
 
 The list of words is made from [SCOWL](../src/telemetry/words-license.txt). The code that sends it is in [`src/telemetry.rs`](../src/telemetry.rs), the cleaning in [`src/telemetry/clean.rs`](../src/telemetry/clean.rs).
+
+The style directory is a website, and not part of the above. When your agent opens directory.tomada.video, that site sees your internet address, as every website does, and so does Cloudflare, which it runs behind. We don't log it.
