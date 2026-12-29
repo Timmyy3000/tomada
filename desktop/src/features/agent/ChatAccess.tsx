@@ -11,7 +11,7 @@ import styles from "./ChatAccess.module.css";
 
 const ACCESS: Record<Access, { label: string; says: string }> = {
   ask: { label: "Ask first", says: "The chat works freely in this project’s folder. It asks before other commands, before it writes elsewhere, and before a new website." },
-  full: { label: "Full access", says: "The chat never asks." },
+  full: { label: "Full access", says: "The chat never asks, except once about what a project’s folder brings along." },
 };
 /** Said once, before the first time. */
 const MEANS =
@@ -166,7 +166,7 @@ export function AccessSettings() {
           ))}
         </>
       )}
-      <p className={styles.note}>These are for Claude Code. Codex keeps what you always allow in its own settings, for all your work with it.</p>
+      <p className={styles.note}>Codex keeps what you always allow in its own settings, for all your work with it.</p>
     </section>
   );
 }

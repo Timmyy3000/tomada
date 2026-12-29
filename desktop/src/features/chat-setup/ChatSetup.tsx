@@ -192,7 +192,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
         <>
           <p className={styles.fine}>
             {working.length === 0
-              ? "The chat works with one of these two. Both do the same in Tomada, so take the one you have."
+              ? "The chat works with one of these two. Both can edit your film, so take the one you have."
               : working.length === 1
                 ? `The chat works with ${MAKERS[working[0]!].name}. Add the other one, or choose ${MAKERS[working[0]!].name} to sign in with another account.`
                 : "The chat works with both. Choose one to sign in again, or with another account."}
@@ -209,7 +209,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
               </label>
             ))}
           </div>
-          <p className={styles.fine}>You pay them, not Tomada. What you write in the chat goes to them, and so do the pictures and words of your film that it looks at.</p>
+          <p className={styles.fine}>You pay them, not Tomada. What you write in the chat goes to them, and so does what it looks at: pictures and words of your film, and files it reads.</p>
         </>
       ),
       foot: (
@@ -356,7 +356,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
               <li key={t}>{t}</li>
             ))}
           </ul>
-          <p className={styles.fine}>Undo takes back anything it does.</p>
+          <p className={styles.fine}>Undo takes back its edits to your film, but not what it does to other files.</p>
         </>
       ),
       foot: (
