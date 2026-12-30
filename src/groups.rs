@@ -639,18 +639,21 @@ pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Op
             } else if let Some(g) = state
                 .layer_groups
                 .iter()
-                .find(|g| g.group == *group && (g.hidden || g.locked || !g.keyframes.is_empty() || !g.effects.is_empty()))
+                .find(|g| g.group == *group && (g.hidden || g.locked || live && g.shutter.is_some() || !g.keyframes.is_empty() || !g.effects.is_empty()))
             {
-                // An anchor alone does nothing, and goes with the name.
+                // An anchor alone does nothing, and goes with the name. A shutter once went with it too:
+                // only a new edit is refused, so that films with an old one still open.
                 let set = if !g.effects.is_empty() {
                     "drawn with effects"
-                } else if g.keyframes.is_empty() {
+                } else if !g.keyframes.is_empty() {
+                    "moved by keyframes of its own"
+                } else if g.hidden || g.locked {
                     "hidden or locked"
                 } else {
-                    "moved by keyframes of its own"
+                    "drawn with a shutter of its own"
                 };
                 return Err(invalid(format!(
-                    "group {group:?} is {set}, and without it its layers would look or act otherwise; clear that first with set_group, or its effects with remove_effect"
+                    "group {group:?} is {set}, and without it its layers would look or act otherwise; clear that first with set_group, its effects with remove_effect, or its shutter with set_shutter 0"
                 )));
             }
             // What is left of a path below the group, on its new place.
