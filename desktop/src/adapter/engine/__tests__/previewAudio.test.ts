@@ -6,6 +6,26 @@ import { FakeTransport, initResult, toolResult } from "./fakeTransport";
 
 const pin: PreviewPin = { project: "cut.toma", revision: 3, fps: { n: 30n, d: 1n }, rate: 48_000, total: 48_000 * 60 };
 
+describe("preview audio closed while it starts", () => {
+  it("ends the engine that comes up after, and leaves the next one alone", async () => {
+    const [late, next] = [new FakeTransport(), new FakeTransport()];
+    next.responder = (m) => (m.method === "initialize" ? initResult(m.id!) : undefined);
+    let up!: (t: FakeTransport) => void;
+    const starts = [new Promise<FakeTransport>((r) => (up = r)), Promise.resolve(next)];
+    let started = 0;
+    const audio = new PreviewAudio(() => starts[started++]!, ENGINE_CONTRACT);
+    const first = audio.open();
+    audio.close();
+    const second = audio.open();
+    up(late);
+    await expect(first).rejects.toMatchObject({ code: "cancelled" });
+    await second;
+    expect([late.closed, next.closed]).toEqual([true, false]);
+    await audio.open();
+    expect(started).toBe(2);
+  });
+});
+
 describe("preview audio warm", () => {
   it("goes on from end_sample when the engine gives way to a window (0.34), until the range is warm", async () => {
     const t = new FakeTransport();

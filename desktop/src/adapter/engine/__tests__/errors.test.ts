@@ -55,6 +55,11 @@ describe("engine errors in plain words", () => {
     ]);
   });
 
+  it("says how to ungroup what has motion blur of its own", () => {
+    const refusal = 'group "Intro" is drawn with a shutter of its own, and without it its layers would look or act otherwise; clear that first with set_group, its effects with remove_effect, or its shutter with set_shutter 0';
+    expect(plainEngineError("invalid_op", `ops[0]: ${refusal}${FOOTER}`).text).toBe("“Intro” has motion blur of its own. Ask the chat to remove it, then ungroup.");
+  });
+
   it("says what a group shown as one picture doesn't take, and that the memory ran out (0.54.0, 0.56.0)", () => {
     const why = (w: string) => plainEngineError("invalid_op", `group "Intro" has opacity keys, so it is drawn as one picture, and nothing else can lie inside a picture: ${w}${FOOTER}`).text;
     const out = [

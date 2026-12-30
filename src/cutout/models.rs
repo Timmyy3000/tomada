@@ -312,6 +312,13 @@ fn fetch(dir: &Path, files: &[&Source], runtime: Option<&Runtime>, progress: &dy
     Ok(())
 }
 
+/// The hash so far of all there is to read, and how much that is.
+fn hashed(mut from: impl Read) -> std::io::Result<(Sha256, u64)> {
+    let mut hash = Sha256::new();
+    let got = std::io::copy(&mut from, &mut hash)?;
+    Ok((hash, got))
+}
+
 /// Downloads into `to`, on from what is in it already.
 fn download(s: &Source, to: &Path, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool, patience: Duration) -> Result<()> {
     let failed = |e: String| Error::new(Code::Io, format!("downloading {}: {e}", s.url));
@@ -319,15 +326,9 @@ fn download(s: &Source, to: &Path, progress: &dyn Fn(u64), cancelled: &dyn Fn() 
     // stall noticed whatever the server does. That thread ends by its own
     // timeouts, and keeps nothing.
     let (mut hash, mut got) = (Sha256::new(), 0u64);
-    if let Ok(mut before) = std::fs::File::open(to) {
-        let mut piece = vec![0u8; 1 << 20];
-        while let Ok(n @ 1..) = before.read(&mut piece) {
-            hash.update(&piece[..n]);
-            got += n as u64;
-        }
-    }
-    if got > s.bytes {
-        (hash, got) = (Sha256::new(), 0);
+    // What can't be read to its end is not gone on from: the rest would land behind bytes that were never checked.
+    if let Some(before) = std::fs::File::open(to).ok().and_then(|f| hashed(f).ok()).filter(|b| b.1 <= s.bytes) {
+        (hash, got) = before;
     }
     let from = got;
     let (send, pieces) = sync_channel::<std::result::Result<Vec<u8>, String>>(8);
@@ -952,6 +953,19 @@ mod tests {
         assert!(get(&[&second], false).unwrap_err().message.contains("It was not kept"));
         get(&[&second], false).unwrap();
         fresh();
+    }
+
+    #[test]
+    fn a_part_that_cannot_be_read_to_its_end_is_not_gone_on_from() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("bad sector"))
+            }
+        }
+        assert!(hashed((&b"first"[..]).chain(Broken)).is_err());
+        let (hash, got) = hashed(&b"first"[..]).unwrap();
+        assert_eq!((hash.finalize(), got), (Sha256::digest(b"first"), 5));
     }
 
     /// A server that hangs up after 300,000 bytes, and one that knows ranges:

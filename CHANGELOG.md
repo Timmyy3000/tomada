@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Importing a file with damaged sound no longer makes Tomada hang.
+- Ungrouping no longer drops a group's motion blur without a word. Your agent is told to turn it off first.
+- Automatic captions no longer join words with a long pause between them.
+- A download of the cutout's files that can't be read back starts over, and doesn't go on behind damaged bytes.
+- `npx tomada` says why a download couldn't be written, and leaves nothing half done.
+- Closing a project while its sound is starting leaves no engine running.
+- An export that is done no longer shows as failed when you have another project open.
+- The chat goes on when Codex stops just as it is written to.
+
 ## 0.9.6 (29 December 2026)
 
 The chat can now do what your Claude Code or Codex can do: run commands, open web pages and use your own tools. You choose whether it asks first. And your agent can look up styles from real films before it plans one.
