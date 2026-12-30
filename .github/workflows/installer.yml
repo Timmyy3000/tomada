@@ -320,9 +320,10 @@ jobs:
         run: python3 scripts/draft_release.py --tag "$GITHUB_REF_NAME" --dir out --dry-run
 
   # Signs the finished installer, so that installed Tomadas take it (docs/updates.md). The file itself stays as it is. The
-  # key is in the environment "updates", where a person says yes first, and this is the only job that ever has it: it
-  # checks out three files, installs one pinned program and runs nothing else. Until UPDATES_SIGNED is set to "yes" in the
-  # repository's variables, releases go out without it.
+  # key is in the environment "updates", which only v* tags can use. Nobody is asked: a v* tag is signed as soon as the
+  # checks above passed, so never push one as a trial. This is the only job that ever has the key: it checks out three
+  # files, installs one pinned program and runs nothing else. Until UPDATES_SIGNED is set to "yes" in the repository's
+  # variables, releases go out without it.
   sign:
     needs: release-check
     if: ${{ !cancelled() && needs.release-check.result == 'success' && startsWith(github.ref, 'refs/tags/v') && vars.UPDATES_SIGNED == 'yes' }}

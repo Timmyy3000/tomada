@@ -2,7 +2,8 @@ name: Publish to npm
 
 # Publishes the packages that a run of npm.yml made and tried: the same files, nothing is built here. Started by hand, on
 # main only. npm trusts this workflow by name (its "trusted publisher"), so there is no token to keep, and npm shows for
-# each package which commit it was made from. The environment "npm" is where a person has to say yes first.
+# each package which commit it was made from. It publishes at once, nobody is asked again. The environment "npm" lets
+# only main do it.
 on:
   workflow_dispatch:
     inputs:
