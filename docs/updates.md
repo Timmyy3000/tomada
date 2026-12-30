@@ -17,13 +17,13 @@ The app asks the release for `latest.json`, which names the version, the install
 
 The browser's way has no such check, as with the first install: whoever can change a release on GitHub could take `latest.json` away and put another installer there. Windows and macOS then warn as they do for every version of ours.
 
-`.github/workflows/installer.yml` signs the finished installer on a version tag, in a job of its own (`sign`), after a person says yes. The installer itself isn't changed. `scripts/update_manifest.py` writes `latest.json`, and refuses a signature made with another key than the one the app asks for.
+`.github/workflows/installer.yml` signs the finished installer on a version tag, in a job of its own (`sign`), as soon as the checks before it passed. Nobody is asked, so **a tag `v…` is a release: never push one as a trial.** The installer itself isn't changed. `scripts/update_manifest.py` writes `latest.json`, and refuses a signature made with another key than the one the app asks for.
 
 ## The key
 
 A script made the key on a maintainer's own computer. It never showed the key or its password. Neither is in this repository, in a log or in an agent's conversation, and the workflow is the only other place that has them:
 
-- The private half and its password are the secrets `UPDATES_KEY` and `UPDATES_KEY_PASSWORD` of the GitHub environment `updates`. Only version tags (`v*`) can use it, and a maintainer says yes before each signing.
+- The private half and its password are the secrets `UPDATES_KEY` and `UPDATES_KEY_PASSWORD` of the GitHub environment `updates`. Only version tags (`v*`) can use it.
 - The variable `UPDATES_SIGNED` is `yes`. Without it, releases go out unsigned and no installed Tomada can take them by itself.
 - The public half is `pubkey` in `desktop/src-tauri/tauri.conf.json`. Everyone may see that one. A test holds it to exactly this key, and fails for a test build's key or address.
 
