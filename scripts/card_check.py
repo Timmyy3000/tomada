@@ -6,6 +6,12 @@ the frames are the same, how much of the card's memory they take, and whether th
 About 15 minutes. It makes its own films in a folder of its own (--work) and deletes them, and needs nothing but
 Python. Without --old the new engine is held against itself with TOMADA_PLANES=0, where FFmpeg makes the colours.
 When exports of one film differ, it looks for the part that does it: the files, a plain clip, a dissolve, a blur...
+
+    python scripts/card_check.py --new tomada-mcp.exe --ffmpeg ffmpeg.exe --ffprobe ffprobe.exe --fast --film street.mp4
+
+About 20 minutes with films of 20 seconds: only `fast` of render_range, against the usual export. Whether it is offered,
+how long both take, how large the files are, how near they come to the film (PSNR, and VMAF where FFmpeg has it), and
+that an export whose encoder is ended half-way is the usual file. --film: a film of your own to try, beside those made.
 """
 import argparse
 import hashlib
@@ -18,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+from fractions import Fraction
 from pathlib import Path
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -29,6 +36,8 @@ ap.add_argument("--work", help="a folder with 6 GB of room; default the temporar
 ap.add_argument("--seconds", type=int, default=20, help="of each film")
 ap.add_argument("--turns", type=int, default=2)
 ap.add_argument("--sizes", default="1920x1080,3840x2160")
+ap.add_argument("--fast", action="store_true", help="only the card's encoder, against the usual one")
+ap.add_argument("--film", action="append", default=[], help="with --fast: also this film, as it is")
 ap.add_argument("--closer", action="store_true", help="look for the part that differs, also when all are the same")
 a = ap.parse_args()
 WORK = Path(tempfile.mkdtemp(prefix="tomada-card-", dir=a.work))
@@ -101,6 +110,91 @@ class Memory:
         self.on = False
         self.thread.join()
         self.over = None if self.before is None else max(0, self.most - self.before)
+
+
+def near(made, film, size):
+    """How near an export comes to the frames before encoding, and by VMAF also its worst hundredth: every third frame."""
+    matrix = "bt709" if int(size.split("x")[1]) >= 720 else "smpte170m"
+    pair = f"[0:v]setpts=PTS-STARTPTS[a];[1:v]setpts=PTS-STARTPTS,scale=out_color_matrix={matrix}:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_inp,format=yuv420p[b];[a][b]"
+    run = lambda graph, cwd=None: subprocess.run([FFMPEG, "-v", "info", "-i", str(WORK / made), "-i", str(WORK / film), "-lavfi", pair + graph, "-f", "null", "-"], capture_output=True, text=True, cwd=cwd)
+    said = next((l.split("PSNR", 1)[1] for l in run("psnr").stderr.splitlines() if "PSNR" in l), "")
+    psnr = {k: float(v) for k, v in (w.split(":") for w in said.split() if ":" in w)}
+    # Where a path would need escaping, the name alone does.
+    (WORK / "vmaf.json").unlink(missing_ok=True)
+    run(f"libvmaf=log_fmt=json:log_path=vmaf.json:n_subsample=3:n_threads={max(1, (os.cpu_count() or 2) - 2)}", WORK)
+    try:
+        each = sorted(f["metrics"]["vmaf"] for f in json.loads((WORK / "vmaf.json").read_text())["frames"])
+        worst = each[: max(1, len(each) // 100)]
+        vmaf = (sum(each) / len(each), sum(worst) / len(worst))
+    except (OSError, KeyError, ValueError):
+        vmaf = None
+    return psnr.get("average"), psnr.get("y"), vmaf
+
+
+def end_encoder():
+    """End the FFmpeg that encodes on the card for this folder, and no other. Whether there was one."""
+    if os.name == "nt":
+        find = f"Get-CimInstance Win32_Process -Filter \"Name like 'ffmpeg%'\" | Where-Object {{ $_.CommandLine -like '*h264_nvenc*' -and $_.CommandLine -like '*{WORK.name}*' -and $_.CommandLine -notlike '*lavfi*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; 'ended' }}"
+        return "ended" in subprocess.run(["powershell", "-NoProfile", "-Command", find], capture_output=True, text=True).stdout
+    for p in Path("/proc").glob("[0-9]*"):
+        try:
+            said = (p / "cmdline").read_bytes().split(b"\0")
+            if b"rawvideo" in said and any(b"h264_nvenc" in w for w in said) and any(WORK.name.encode() in w for w in said):
+                os.kill(int(p.name), 9)
+                return True
+        except (OSError, IndexError):
+            pass
+    return False
+
+
+def fast(size, name):
+    e = Engine(a.new)
+    begun = time.time()
+    check = e("fast_check", project=name)
+    print(f"  offered: {check['works']} after {time.time() - begun:.1f} s {check.get('why', '')}", flush=True)
+    made = {"usual": [], "fast": []}
+
+    def one(way, out):
+        with Memory() as memory:
+            begun = time.time()
+            r = e("render_range", project=name, output=out, overwrite=True, clean=True, minutes=0, **({"fast": True} if way == "fast" else {}))
+        return {**r, "took": time.time() - begun, "bytes": (WORK / out).stat().st_size, "memory": memory.over}
+
+    if not check["works"]:
+        r = one("fast", "fast.mp4")
+        same = r["file_sha256"] == one("usual", "usual.mp4")["file_sha256"]
+        print(f"  asked for all the same: fast {r['fast']}, the usual file: {same}; {[w for w in r['warnings'] if w.startswith('fast: ')]}")
+        return e.close()
+    for turn in range(a.turns):
+        # Each first as often as the other: a laptop gets warm.
+        for way in ("usual", "fast") if turn % 2 == 0 else ("fast", "usual"):
+            made[way].append(one(way, f"{way}.mp4"))
+    e("render_range", project=name, output="film.mkv", overwrite=True, minutes=0)
+    took = {way: statistics.median(r["took"] for r in runs) for way, runs in made.items()}
+    for way, runs in made.items():
+        average, bright, vmaf = near(f"{way}.mp4", "film.mkv", size)
+        worst = f"VMAF {vmaf[0]:.2f}, its worst hundredth {vmaf[1]:.2f}" if vmaf else "VMAF not measured, this FFmpeg has none"
+        print(f"  {way:6} {took[way]:6.1f} s ({', '.join(format(r['took'], '.1f') for r in runs)})  {runs[-1]['bytes'] / 1e6:7.1f} MB  PSNR {average} / {bright}  {worst}  card memory {runs[-1]['memory']} MB more", flush=True)
+    print(f"  fast takes {100 * (1 - took['fast'] / took['usual']):.0f} % less time, and its file is {100 * (made['fast'][-1]['bytes'] / made['usual'][-1]['bytes'] - 1):+.1f} %")
+    runs = made["usual"] + made["fast"]
+    print(f"  by the card every time: {all(r['fast'] for r in made['fast'])}; the same frames before encoding: {len({r['frames_sha256'] for r in runs}) == 1}")
+    # Ended half-way: a second of film is encoded by then, and more is to come.
+    hit = []
+
+    def later():
+        time.sleep(took["fast"] * 0.5)
+        for _ in range(50):
+            if end_encoder():
+                return hit.append(True)
+            time.sleep(0.1)
+
+    thread = threading.Thread(target=later)
+    thread.start()
+    r = one("fast", "ended.mp4")
+    thread.join()
+    left = [p.name for p in WORK.iterdir() if p.name.endswith(".tmp")]
+    print(f"  its encoder ended half-way: {bool(hit)}; then fast {r['fast']}, the usual file: {r['file_sha256'] == made['usual'][0]['file_sha256']}, {r['took']:.1f} s, left over: {left}; {[w for w in r['warnings'] if w.startswith('fast: ')]}", flush=True)
+    e.close()
 
 
 def project(name, size, seconds, ops):
@@ -197,6 +291,10 @@ try:
             if made.returncode:
                 raise SystemExit(f"FFmpeg could not make a film: {made.stderr[-600:]}")
         project("film.toma", size, a.seconds, whole)
+        if a.fast:
+            print(f"\n{size}, {a.seconds} s, {a.turns} times each, in turns", flush=True)
+            fast(size, "film.toma")
+            continue
         ways = {"new": (a.new, {}), "new, FFmpeg's colours": (a.new, {"TOMADA_PLANES": "0"})}
         if a.old:
             ways["old"] = (a.old, {})
@@ -227,6 +325,21 @@ try:
         print(f"  the card's trial: {'passed, and the card made the colours' if used else 'the card did NOT make the colours: ' + ('; '.join(why) or 'it is a processor, or the film is too short or too small to be worth it')}")
         if off or a.closer:
             look_closer(size)
+    for n, own in enumerate(a.film if a.fast else []):
+        shutil.copy(own, WORK / f"own-{n}{Path(own).suffix}")
+        e = Engine(a.new)
+        e("project_create", project=f"own-{n}.toma", width=16, height=16, frame_rate=30)
+        media = e("media_import", project=f"own-{n}.toma", path=f"own-{n}{Path(own).suffix}")
+        video = media["video"]
+        (WORK / f"own-{n}.toma").unlink()
+        e("project_create", project=f"own-{n}.toma", width=video["width"], height=video["height"], frame_rate=video["frame_rate"])
+        media = e("media_import", project=f"own-{n}.toma", path=f"own-{n}{Path(own).suffix}")
+        seconds = min(a.seconds, int(video["frames"] / float(Fraction(video["frame_rate"]))))
+        e("edit_apply", project=f"own-{n}.toma", expected_revision=0, ops=[clip("a", media["hash"], 0, 0, seconds)])
+        e.close()
+        size = f"{video['width']}x{video['height']}"
+        print(f"\nyour film {n + 1}, {size}, {seconds} s, {a.turns} times each, in turns", flush=True)
+        fast(size, f"own-{n}.toma")
 finally:
     shutil.rmtree(WORK, ignore_errors=True)
     print("\nThe films are deleted.")

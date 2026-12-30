@@ -484,7 +484,7 @@ export interface EditorActions {
    * folder. Progress, the result and any refusal show in the action status.
    * Resolves the result, or null when it was refused or failed.
    */
-  exportVideo(options?: { name?: string; settings?: ExportSettings; quality?: ExportQuality }): Promise<ExportResult | null>;
+  exportVideo(options?: { name?: string; settings?: ExportSettings; quality?: ExportQuality; fast?: boolean }): Promise<ExportResult | null>;
   /** Show or close the Export dialog (20). Closing never stops a running export. */
   openExport(): void;
   closeExport(): void;
@@ -595,6 +595,9 @@ const EXPORT_FAILED: Record<string, string> = {
   cancelled: "Export cancelled. Nothing was saved.",
 };
 /** In an engine of its own, a timeout stops that engine: nothing will finish later. */
+/** Said of an export asked for as fast that the graphics card didn't make. */
+export const NOT_FAST = "Your graphics card couldn’t make it, so it was exported the usual way.";
+
 const EXPORT_FAILED_APART: Record<string, string> = {
   ...EXPORT_FAILED,
   timeout: "The export took too long and was stopped. Nothing was saved.",
@@ -1892,7 +1895,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           // The dialog shows it on its own project; the status says so wherever the user is by now.
           if (get().project?.id === p.id) set({ lastExport: r });
           const notes = r.warnings.length ? `\n\nNotes from the engine:\n${r.warnings.join("\n")}` : "";
-          sayOutcome("ok", p.id, `Exported ${r.fileName}.`, `Exported ${r.fileName}.`, {
+          const said = `Exported ${r.fileName}.${r.fast === false ? ` ${NOT_FAST}` : ""}`;
+          sayOutcome("ok", p.id, said, said, {
             detail: `${r.path}\n\n${r.width}×${r.height}, ${formatSeconds(r.seconds)}, rendered in ${formatSeconds(r.elapsedMs / 1000)}.${notes}`,
             detailLabel: "Saved to:",
           });

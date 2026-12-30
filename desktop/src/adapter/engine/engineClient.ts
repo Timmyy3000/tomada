@@ -1383,9 +1383,10 @@ export class EngineClient implements TomadaClient {
       name,
       output = `${EXPORTS_DIR}/${exportFileNameFor(projectId, name)}`,
       quality,
+      fast,
       signal,
       onProgress,
-    }: { name?: string; output?: string; quality?: ExportQuality; signal?: AbortSignal; onProgress?: (p: Progress) => void } = {},
+    }: { name?: string; output?: string; quality?: ExportQuality; fast?: boolean; signal?: AbortSignal; onProgress?: (p: Progress) => void } = {},
   ): Promise<ExportResult> {
     const p = await this.require(projectId);
     if (sequenceDuration(p.seq) === 0) throw new EngineError("invalid_request", "There’s nothing on the timeline to export yet.");
@@ -1405,7 +1406,7 @@ export class EngineClient implements TomadaClient {
     const seconds = sequenceDuration(p.seq) / p.seq.fps;
     const started = this.now();
     // The person started it and sees how far it is: it takes as long as it takes. The limit is for agents.
-    const args = { project: p.rel, output, revision, overwrite: false, minutes: 0, ...(quality ? { quality } : {}) };
+    const args = { project: p.rel, output, revision, overwrite: false, minutes: 0, ...(quality ? { quality } : {}), ...(fast ? { fast } : {}) };
     // A render can take a while; a timeout here doesn't stop the engine, so be generous.
     const timeout = Math.min(4 * 3600_000, Math.max(10 * 60_000, seconds * 30_000));
     const call = { timeoutMs: timeout, ...(onProgress ? { onProgress } : {}), ...(signal ? { signal } : {}) };
@@ -1414,6 +1415,7 @@ export class EngineClient implements TomadaClient {
         ? this.exportApart<EngineRangeRender>(this.options.exportEngine, "render_range", args, call, output)
         : this.mcp.callTool<EngineRangeRender>("render_range", args, call),
     );
+    if (r.fast === false) this.fastAt.clear();
     const fps = parseTime(r.frame_rate);
     const frames = r.end_frame - r.first_frame;
     return {
@@ -1426,7 +1428,22 @@ export class EngineClient implements TomadaClient {
       height: r.height,
       elapsedMs: this.now() - started,
       warnings: r.warnings ?? [],
+      ...(r.fast === undefined ? {} : { fast: r.fast }),
     };
+  }
+
+  /** Sizes the graphics card has shown that it can encode, until an export finds otherwise. */
+  private readonly fastAt = new Set<string>();
+
+  /** Whether the graphics card can encode this project's export: the engine gives it a few frames. An older engine can't say. */
+  async canExportFast(projectId: Id): Promise<boolean> {
+    const p = await this.require(projectId);
+    const { width, height } = p.seq.frame;
+    const size = `${width}x${height}@${p.seq.fps}`;
+    if (this.fastAt.has(size)) return true;
+    const works = await this.mcp.callTool<{ works: boolean }>("fast_check", { project: p.rel }).then((r) => r.works, () => false);
+    if (works) this.fastAt.add(size);
+    return works;
   }
 
   /** How big an Editable project copy would be: every original it takes along. */

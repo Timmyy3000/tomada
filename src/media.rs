@@ -12,7 +12,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -2116,13 +2116,15 @@ pub enum Format {
     Mkv,
     /// MP4 with H.264 and AAC, for viewing.
     Mp4(Quality),
+    /// The same as `standard`, its H.264 made by an NVIDIA card. See [`card_encodes`].
+    Fast,
 }
 
 impl Format {
     pub fn extension(self) -> &'static str {
         match self {
             Format::Mkv => "mkv",
-            Format::Mp4(_) => "mp4",
+            Format::Mp4(_) | Format::Fast => "mp4",
         }
     }
 }
@@ -2137,10 +2139,71 @@ fn x264(quality: Quality) -> (&'static str, &'static str) {
     }
 }
 
+/// The encoder of an NVIDIA card, near `standard` in quality by VMAF and PSNR. With `cq` it takes the bytes it needs.
+const NVENC: [&str; 10] = ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "25", "-b:v", "0"];
+/// So long the card may take for one step before it counts as hung, and for the few frames it is tried with.
+const HUNG: Duration = Duration::from_secs(60);
+const TRYING: Duration = Duration::from_secs(20);
+
+/// How the picture of an `.mp4` is made. The colours are made with the matrix players expect at this size and the
+/// file says so, for players that ask and for those that guess. FFmpeg's own choice is BT.601, unsaid.
+fn h264(c: &mut Command, format: Format, height: u32) {
+    let matrix = if height >= HD { "bt709" } else { "smpte170m" };
+    c.args(["-vf", &format!("scale=out_color_matrix={matrix}:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_inp,format=yuv420p,setparams=range=tv:colorspace={matrix}:color_primaries=bt709:color_trc=bt709")]);
+    c.args(["-colorspace", matrix, "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]);
+    match format {
+        Format::Mp4(quality) => c.args(["-c:v", "libx264", "-preset", x264(quality).0, "-crf", x264(quality).1]),
+        _ => c.args(NVENC),
+    };
+    c.args(["-pix_fmt", "yuv420p"]);
+}
+
+/// Whether [`Format::Fast`] works on this computer for frames of this size: the encoder is given a few. An error says
+/// why not. What the card is called does not tell: the driver, FFmpeg and the size have a say as well.
+pub fn card_encodes(width: u32, height: u32, frame_rate: Time, go_on: &dyn Fn() -> Result<()>) -> Result<()> {
+    let mut c = ffmpeg();
+    c.args(["-f", "lavfi", "-i", &format!("testsrc2=size={width}x{height}:rate={}/{}", frame_rate.num(), frame_rate.den()), "-frames:v", "8", "-flags:v", "+bitexact"]);
+    h264(&mut c, Format::Fast, height);
+    c.args(["-f", "null", "-"]);
+    let begun = Instant::now();
+    watched(c, "trying the card's encoder", &|| if begun.elapsed() > TRYING { Err(err("the card's encoder did not answer")) } else { go_on() })
+}
+
+/// How many frames the video of a finished `.mp4` has, as the file itself says.
+pub fn frames_in(file: &Path) -> Result<i64> {
+    let said = output_of(ffprobe(&["-select_streams", "v:0", "-show_entries", "stream=nb_frames", "-of", "csv=p=0"], file), "reading back", Some(file))?;
+    String::from_utf8_lossy(&said).trim().trim_end_matches(',').parse().map_err(|_| err("the file does not say how many frames it has"))
+}
+
+/// Ends an encoder that takes nothing for too long, as with a graphics driver that hangs: who waits for it then hears
+/// that it has ended, and need not wait for ever.
+struct Watch {
+    /// Since when it has been waited for.
+    waits: Arc<Mutex<Option<Instant>>>,
+    _alive: std::sync::mpsc::Sender<()>,
+}
+
+impl Watch {
+    fn over(child: Arc<Mutex<Child>>, most: Duration) -> Result<Watch> {
+        let (waits, (alive, gone)) = (Arc::new(Mutex::new(None::<Instant>)), std::sync::mpsc::channel::<()>());
+        let since = waits.clone();
+        crate::memory::thread(move || {
+            while gone.recv_timeout(most / 20) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                if held(&since).is_some_and(|since| since.elapsed() > most) {
+                    let _ = held(&child).kill();
+                }
+            }
+        })?;
+        Ok(Watch { waits, _alive: alive })
+    }
+}
+
 /// Encodes RGB8 frames written one by one, with a finished PCM file as sound.
 pub struct Encoder {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     stdin: Option<ChildStdin>,
+    /// Of one that can hang.
+    watch: Option<Watch>,
     /// The time of the last grey frame, in milliseconds.
     last: Option<i64>,
 }
@@ -2151,19 +2214,32 @@ impl Encoder {
         c.args(["-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{width}x{height}"), "-framerate", &format!("{}/{}", frame_rate.num(), frame_rate.den()), "-i", "-"]);
         c.args(["-f", "f32le", "-ar", &audio_rate.to_string(), "-ac", "2", "-i"]).arg(pcm);
         c.args(["-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact"]);
-        let matrix = if height >= HD { "bt709" } else { "smpte170m" };
-        match format {
-            Format::Mkv => c.args(["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0", "-c:a", "pcm_f32le", "-f", "matroska"]),
-            // The colours are made with the matrix players expect at this size and the file says so,
-            // for players that ask and for those that guess. FFmpeg's own choice is BT.601, unsaid.
-            Format::Mp4(quality) => c.args(["-vf", &format!("scale=out_color_matrix={matrix}:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_inp,format=yuv420p,setparams=range=tv:colorspace={matrix}:color_primaries=bt709:color_trc=bt709")])
-                .args(["-colorspace", matrix, "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"])
-                .args(["-c:v", "libx264", "-preset", x264(quality).0, "-crf", x264(quality).1, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"]),
-        };
+        if format == Format::Mkv {
+            c.args(["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0", "-c:a", "pcm_f32le", "-f", "matroska"]);
+        } else {
+            h264(&mut c, format, height);
+            c.args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"]);
+        }
         c.arg(output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        Encoder::of(c, (format == Format::Fast).then_some(HUNG))
+    }
+
+    fn of(c: Command, hung: Option<Duration>) -> Result<Encoder> {
         let mut child = spawn(c)?;
         let stdin = child.stdin.take();
-        Ok(Encoder { child, stdin, last: None })
+        let child = Arc::new(Mutex::new(child));
+        let watch = hung.map(|most| Watch::over(child.clone(), most)).transpose();
+        // Made first: without the watch it is ended here.
+        let mut e = Encoder { child, stdin, watch: None, last: None };
+        e.watch = watch?;
+        Ok(e)
+    }
+
+    /// From now on it is waited for, or no longer.
+    fn waits(&self, now: bool) {
+        if let Some(watch) = &self.watch {
+            *held(&watch.waits) = now.then(Instant::now);
+        }
     }
 
     /// Encodes packed 8-bit grey frames, losslessly and without sound, to
@@ -2176,9 +2252,7 @@ impl Encoder {
         c.args(["-enc_time_base", "1:1000"]);
         c.args(["-map_metadata", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-c:v", "ffv1", "-level", "3", "-pix_fmt", "gray", "-f", "matroska"]);
         c.arg(output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-        let mut child = spawn(c)?;
-        let stdin = child.stdin.take();
-        let mut e = Encoder { child, stdin, last: None };
+        let mut e = Encoder::of(c, None)?;
         e.frame(&grey_head(width, height))?;
         Ok(e)
     }
@@ -2204,7 +2278,10 @@ impl Encoder {
 
     /// Give the encoder more. When it has ended, as on a full disk, this says why.
     pub fn frame(&mut self, bytes: &[u8]) -> Result<()> {
-        match self.stdin.as_mut().map(|s| s.write_all(bytes)) {
+        self.waits(true);
+        let taken = self.stdin.as_mut().map(|s| s.write_all(bytes));
+        self.waits(false);
+        match taken {
             Some(Ok(())) => Ok(()),
             _ => Err(self.ended().err().unwrap_or_else(|| err("encoding failed: the encoder stopped early"))),
         }
@@ -2214,10 +2291,15 @@ impl Encoder {
     fn ended(&mut self) -> Result<()> {
         drop(self.stdin.take());
         let mut stderr = String::new();
-        if let Some(mut e) = self.child.stderr.take() {
-            let _ = e.read_to_string(&mut stderr);
+        let said = held(&self.child).stderr.take();
+        self.waits(true);
+        if let Some(mut said) = said {
+            // To its end, which is the encoder's.
+            let _ = said.read_to_string(&mut stderr);
         }
-        let status = self.child.wait().map_err(|e| err(format!("encoding: {e}")))?;
+        let status = held(&self.child).wait().map_err(|e| err(format!("encoding: {e}")));
+        self.waits(false);
+        let status = status?;
         if !status.success() {
             return Err(encoding_error(&stderr, &status));
         }
@@ -2293,8 +2375,7 @@ fn grey_head(width: u32, height: u32) -> Vec<u8> {
 impl Drop for Encoder {
     fn drop(&mut self) {
         drop(self.stdin.take());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        end(&mut held(&self.child));
     }
 }
 
@@ -2450,7 +2531,9 @@ mod probe_tests {
             }
         }
         let encoder = media.find("impl Encoder").unwrap();
-        assert_eq!(media[..encoder].matches("\"-i\"").count(), 3, "`input`, `still_input`, and the trial frame the engine makes itself, on a pipe");
+        assert_eq!(media[..encoder].matches("\"-i\"").count(), 4, "`input`, `still_input`, the trial frame the engine makes itself, on a pipe, and the test picture the card's encoder is tried with");
+        // That one is made by FFmpeg and is no file: only its size and rate are the project's, and those are numbers.
+        assert_eq!(media[..encoder].matches("\"-f\", \"lavfi\", \"-i\", &format!(\"testsrc2=size={width}x{height}:rate={}/{}\", frame_rate.num(), frame_rate.den()), ").count(), 1);
         assert_eq!(media[..encoder].matches("\"-f\", \"rawvideo\", \"-pix_fmt\", &says.pix_fmt, \"-s\", \"162x91\", \"-protocol_whitelist\", \"pipe,fd\", \"-i\", \"-\"").count(), 1);
         // Both read from the disk and from nowhere else, and a picture as what was found in it.
         assert_eq!(media[..encoder].matches("\"-protocol_whitelist\", \"file\", \"-i\"]").count(), 2);
@@ -2555,6 +2638,29 @@ mod probe_tests {
         assert!(reader.frame(40).unwrap() == want);
         assert_eq!(reader.aside.as_ref().unwrap().again, 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A driver that hangs holds nobody for ever: the encoder is ended, whether it takes no more or never finishes.
+    #[cfg(unix)]
+    #[test]
+    fn an_encoder_that_hangs_is_ended() {
+        let hangs = |script: &str| {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", script]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+            Encoder::of(c, Some(Duration::from_millis(400))).unwrap()
+        };
+        let begun = Instant::now();
+        let mut e = hangs("exec sleep 60");
+        assert!((0..100).any(|_| e.frame(&[0; 1 << 20]).is_err()), "it takes no more");
+        assert!(hangs("exec 0<&-; exec sleep 60").finish().is_err());
+        assert!(begun.elapsed() < Duration::from_secs(20), "{:?}", begun.elapsed());
+        // One that is slow to be asked, and quick to answer, goes on.
+        let mut e = hangs("cat > /dev/null");
+        for _ in 0..3 {
+            e.frame(&[0; 100]).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        e.finish().unwrap();
     }
 
     #[test]

@@ -28,7 +28,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `timeline_inspect` | Where each clip and caption cue lands on the output grid and which source frames and samples each run uses. No rendering. |
 | `render_png` | See a revision in the reply, or with `output` write it to a PNG inside the workspace ([looking](looking.md)): the layers at rest, or with `frame` one output frame of the timeline, motion included. `clean` draws it without the cache. `only` draws some layers and clips on a transparent background and `without` leaves them out, for [editing by hand](engine-process.md#editing-by-hand). |
 | `render_sheet` | Many frames of the timeline on one sheet, each with its time, in the reply or a file. See [looking](looking.md). |
-| `render_range` | Render a time range with sound to `.mp4`, the file for YouTube, other sites and watching, or to `.mkv`, which is lossless and very large: for checking, not for uploading. `quality` of an `.mp4` is `draft`, `standard` (the default) or `high`: see [the quality of an export](#the-quality-of-an-export). Reports which frames were reused and which drawn. `clean` draws every frame. `branch` renders a branch's tip. `loudness_target`, `peak_ceiling` and `limiter` finish the sound as in `render_audio` (contract 0.50.0). With an MCP progress token it reports progress, and an MCP cancel stops it and removes the file ([docs/engine-process.md](engine-process.md)). |
+| `render_range` | Render a time range with sound to `.mp4`, the file for YouTube, other sites and watching, or to `.mkv`, which is lossless and very large: for checking, not for uploading. `quality` of an `.mp4` is `draft`, `standard` (the default) or `high`: see [the quality of an export](#the-quality-of-an-export). `fast` has an NVIDIA card encode it: see [a fast export](#a-fast-export). Reports which frames were reused and which drawn. `clean` draws every frame. `branch` renders a branch's tip. `loudness_target`, `peak_ceiling` and `limiter` finish the sound as in `render_audio` (contract 0.50.0). With an MCP progress token it reports progress, and an MCP cancel stops it and removes the file ([docs/engine-process.md](engine-process.md)). |
 | `render_compare` | Render two revisions and report differing frames, affected frames and whether the sound is identical. |
 | `render_verify` | Render a range incrementally and clean, and report whether every frame is identical. |
 | `guide` | For an agent: how to do the common things, a `topic` at a time, and `trouble` for what people run into. Without a topic it lists them. The same text is in [Tomada for agents](agent-guide.md). |
@@ -163,6 +163,25 @@ Measured on made-up films of 1920 × 1080 at 30 frames a second, against the pic
 | Small text, scrolling | 0.6, 0.9967 | 1.0, 0.9993 | 1.6, 0.9996 |
 
 Slower x264 presets took up to five times the processor time. They made the small files, titles and text, a little smaller and the large ones no better for their size, so `high` doesn't use one. An `.mkv` has no `quality`: it is lossless, and very large.
+
+### A fast export
+
+`render_range` to an `.mp4` in `standard` quality takes `fast` (contract 0.999.0). An NVIDIA card then encodes the picture: FFmpeg's `h264_nvenc`, preset `p4`, with `-rc vbr -cq 25 -b:v 0`. Left out, exports are what they always were, on every computer.
+
+It is a trade. Measured on one laptop with an RTX 3060, one film for each size, against `standard`:
+
+| film | time | file | VMAF | PSNR |
+| --- | --- | --- | --- | --- |
+| 1920 × 1080, live action | about 20 % less | 8 % smaller | 97.6, not 97.2 | the same, 46.85 dB |
+| 3840 × 2160, animation | 27 to 30 % less | 15 % larger | 98.8, not 98.7 | 0.2 dB less, 49.0 dB |
+
+- **It is tried first.** The encoder gets eight frames of the film's size. Only if it takes them does the card make the file: what the card is called doesn't tell, as the driver, FFmpeg and the size have a say too.
+- **Without it the file is made as usual:** the same bytes as without `fast`. That is so where there is no such card, and also when it gives up half-way, takes nothing for a minute, or the finished file lacks a frame. Then the export begins again with the frames it has kept, and no part of the first file stays.
+- **The reply says which it was:** `fast` is true or false, and when false one sentence of `warnings` says so.
+- The frames and the sound are the same before encoding. The file is not the same from one card or driver to another.
+- AMD and Intel cards and Macs have encoders as well. They are not used, because they were not measured.
+
+An app asks with `fast_check` whether to offer it: `works`, and if not, `why`. It gives the encoder the same eight frames and writes nothing.
 
 ### A long export
 

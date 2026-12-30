@@ -306,6 +306,7 @@
         "branch": {"type": "string"},
         "clean": {"type": "boolean"},
         "end": {"type": ["string", "integer"], "description": "Exclusive"},
+        "fast": {"type": "boolean", "description": "mp4: encoded by an NVIDIA card, if there is one. Quicker; 4K files are larger"},
         "frame_hashes": {"type": "boolean", "description": "One hash per frame"},
         "limiter": {"type": "boolean"},
         "loudness_target": {"type": "number", "description": "These as in render_audio"},

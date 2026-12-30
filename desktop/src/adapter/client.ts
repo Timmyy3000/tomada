@@ -140,6 +140,8 @@ export interface ExportResult {
   elapsedMs: number;
   /** The engine's notes about the render, as it wrote them. */
   warnings: string[];
+  /** Of one asked for with `fast`: whether the graphics card made it. If not, it was made as usual. */
+  fast?: boolean;
 }
 
 export interface AgentSendResult {
@@ -338,8 +340,10 @@ export interface TomadaClient {
    */
   exportVideo?(
     projectId: Id,
-    options?: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void; name?: string; settings?: ExportSettings; quality?: ExportQuality },
+    options?: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void; name?: string; settings?: ExportSettings; quality?: ExportQuality; fast?: boolean },
   ): Promise<ExportResult>;
+  /** Whether `fast` of exportVideo, in standard quality, works for this project on this computer: its graphics card is tried. */
+  canExportFast?(projectId: Id): Promise<boolean>;
   /** Whether exportVideo can be cancelled, and edits go on while it renders. */
   readonly backgroundExport?: boolean;
   /**

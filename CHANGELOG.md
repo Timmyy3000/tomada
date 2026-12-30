@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Fast export**, if you have an NVIDIA graphics card: switch it on in the Export dialog, or ask your agent for it, and the card makes the video file. On one laptop that took about 20 % less time at 1080p and 27 to 30 % less at 4K, where the files got about 15 % larger. It is off unless you choose it, and offered only where it works on your computer. If the card gives up on the way, Tomada makes the file as usual and tells you. See [a fast export](docs/reference.md#a-fast-export).
+
 ## 0.9.6 (29 December 2026)
 
 The chat can now do what your Claude Code or Codex can do: run commands, open web pages and use your own tools. You choose whether it asks first. And your agent can look up styles from real films before it plans one.

@@ -34,9 +34,14 @@ export const QUALITIES: { value: ExportQuality; label: string; size: number }[] 
   { value: "high", label: "High, for uploading", size: 1.6 },
 ];
 
+/** Said beside the switch: measured on one laptop with an RTX 3060, one film for each size (docs/reference.md, "A fast export"). */
+export const FAST = "Your graphics card makes the file. On one laptop that took about 20% less time at 1080p, and 27 to 30% less at 4K, where files were about 15% larger.";
+/** Against a standard file, from 4K up. */
+const FAST_4K = 1.15;
+
 /** Bytes a video of these settings, length and quality takes, from its video bitrate. */
-export const videoBytes = (s: ExportSettings, seconds: number, quality: ExportQuality = "standard") =>
-  Math.round((s.bitrateMbps * 1_000_000 * seconds * QUALITIES.find((q) => q.value === quality)!.size) / 8);
+export const videoBytes = (s: ExportSettings, seconds: number, quality: ExportQuality = "standard", fast = false) =>
+  Math.round((s.bitrateMbps * 1_000_000 * seconds * QUALITIES.find((q) => q.value === quality)!.size * (fast && s.width * s.height >= 3840 * 2160 ? FAST_4K : 1)) / 8);
 
 /** "49 MB", "1.2 GB". */
 export function formatBytes(n: number): string {

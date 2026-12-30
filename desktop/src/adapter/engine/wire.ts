@@ -401,6 +401,8 @@ export interface EngineRangeRender {
   first_frame: number;
   end_frame: number;
   warnings: string[];
+  /** With `fast` (0.999.0): whether the graphics card encoded it. */
+  fast?: boolean;
   reuse?: unknown;
   adapter?: unknown;
 }

@@ -7,7 +7,7 @@ import { FixtureClient } from "../../../adapter/fixtureClient";
 import { captionTrack } from "../../../domain/captions";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { ExportHost } from "../ExportDialog";
-import { formatBytes, presetOf, presets, timeLeft } from "../exportMath";
+import { formatBytes, presetOf, presets, timeLeft, videoBytes } from "../exportMath";
 
 vi.setConfig({ testTimeout: 20_000 });
 /** A job runs on a timer: on a busy PC it takes more than the second a find waits by itself. */
@@ -92,6 +92,60 @@ describe("Export: a video (20)", () => {
     expect(asked.mock.lastCall![1]).toMatchObject({ quality: "standard" });
     await waitFor(() => expect(store.getState().exporting).toBe(false), SLOW);
     asked.mockRestore();
+  });
+
+  it("offers a fast export only where the graphics card can, off until it is switched on, in Standard quality only", async () => {
+    class Card extends EngineLike {
+      asked: unknown[] = [];
+      byCard = true;
+      canExportFast = async () => true;
+      override async exportVideo(...args: Parameters<FixtureClient["exportVideo"]>) {
+        this.asked.push(args[1]);
+        return { ...(await super.exportVideo(...args)), fast: this.byCard };
+      }
+    }
+    const client = new Card({ exportTick: 5 });
+    const { store, user } = await setup(client);
+    const fast = await screen.findByRole("switch", { name: "Fast export" });
+    expect(fast).not.toBeChecked();
+    // The trade is said before anybody chooses.
+    expect(dialog()).toHaveTextContent("about 20% less time at 1080p, and 27 to 30% less at 4K, where files were about 15% larger");
+    await user.click(fast);
+    await pick(user, "Quality", "High, for uploading");
+    expect(fast).toBeDisabled();
+    expect(fast).not.toBeChecked();
+    expect(dialog()).toHaveTextContent("Only in Standard quality.");
+    await pick(user, "Quality", "Standard");
+    expect(fast).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    expect(client.asked[0]).toMatchObject({ quality: "standard", fast: true });
+    await screen.findByRole("heading", { name: "Exported" }, SLOW);
+    expect(dialog()).not.toHaveTextContent("the usual way");
+
+    // The next one is as always, and one that the card gave up on says so.
+    client.byCard = false;
+    act(() => store.getState().openExport());
+    expect(await screen.findByRole("switch", { name: "Fast export" })).not.toBeChecked();
+    await user.click(screen.getByRole("switch", { name: "Fast export" }));
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    await screen.findByRole("heading", { name: "Exported" }, SLOW);
+    expect(dialog()).toHaveTextContent("Your graphics card couldn’t make it, so it was exported the usual way.");
+    act(() => store.getState().openExport());
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    expect(client.asked[2]).not.toHaveProperty("fast");
+    await waitFor(() => expect(store.getState().exporting).toBe(false), SLOW);
+  });
+
+  it("says nothing of a fast export where the graphics card can't, or the engine doesn't know", async () => {
+    class NoCard extends FixtureClient {
+      canExportFast = vi.fn(async () => false);
+    }
+    const client = new NoCard();
+    await setup(client);
+    await waitFor(() => expect(client.canExportFast).toHaveBeenCalledWith("p-walkthrough"));
+    await act(async () => {});
+    expect(screen.queryByRole("switch", { name: "Fast export" })).toBeNull();
+    expect(dialog()).not.toHaveTextContent("Fast export");
   });
 
   it("marks a manual change Custom, and a preset puts its settings back", async () => {
@@ -443,6 +497,9 @@ describe("export arithmetic (20)", () => {
   it("estimates, names presets and counts time left from progress, never the clock alone", async () => {
     expect(formatBytes(48_750_000)).toBe("49 MB");
     expect(formatBytes(1_200_000_000)).toBe("1.2 GB");
+    // Made by the graphics card, a file is larger in 4K and not below it.
+    const sized = (width: number, height: number, fast: boolean) => videoBytes({ width, height, fps: 30, format: "mp4-h264", audio: "aac-stereo", captions: "off", bitrateMbps: 10 }, 8, "standard", fast);
+    expect([sized(1920, 1080, true), sized(3840, 2160, false), sized(3840, 2160, true)]).toEqual([10_000_000, 10_000_000, 11_500_000]);
     expect(timeLeft(61, 19_000)).toBe("About 13 seconds left");
     expect(timeLeft(2, 1000)).toBeNull();
     expect(timeLeft(10, 60_000)).toBe("About 9 minutes left");

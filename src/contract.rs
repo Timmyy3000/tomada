@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.83.0";
+pub const CONTRACT_VERSION: &str = "0.999.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -3235,6 +3235,10 @@ pub enum Request {
         /// For `.mp4` only. Left out: `standard`.
         #[serde(default)]
         quality: Option<Quality>,
+        /// For `.mp4` in `standard` quality only: have an NVIDIA card encode it, which takes less time and in 4K makes
+        /// larger files. Where that does not work the file is made as without it, and the reply says so.
+        #[serde(default)]
+        fast: bool,
         /// From 0.1 to 1. Below 1 a draft, so many times as wide and high, with coarser 3D scenes.
         #[serde(default)]
         scale: Option<f64>,
@@ -3256,6 +3260,11 @@ pub enum Request {
         start: Option<Time>,
         #[serde(default)]
         end: Option<Time>,
+    },
+    /// Whether `fast` of `render_range` works on this computer for this project's size, for an app that offers it: the
+    /// encoder is given a few frames. Nothing is written.
+    FastCheck {
+        project: String,
     },
     CacheStatus {},
     /// How to use Tomada, a topic at a time; without one, the topics.
@@ -3539,7 +3548,7 @@ pub struct Guide {
 
 /// Tools an app calls by name and an agent has no use for: served like the
 /// others, and left out of `tools/list`.
-pub const FOR_APPS: &[&str] = &["render_pcm_window", "audio_prewarm", "effect_allow", "project_watch", "project_unwatch", "timeline_diff", "telemetry"];
+pub const FOR_APPS: &[&str] = &["render_pcm_window", "audio_prewarm", "effect_allow", "project_watch", "project_unwatch", "timeline_diff", "fast_check", "telemetry"];
 
 /// MCP tool names, one per [`Request`] variant. Those in `tools/list`, which
 /// are all but [`FOR_APPS`], are listed in this order.
@@ -3591,6 +3600,7 @@ pub const TOOLS: &[&str] = &[
     "project_watch",
     "project_unwatch",
     "timeline_diff",
+    "fast_check",
     "guide",
     "feedback",
     "telemetry",
@@ -5509,6 +5519,9 @@ pub struct RangeRender {
     /// With `scale`: that this is not the finished film, and what differs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<String>,
+    /// With `fast`: whether the graphics card encoded it. If not, `warnings` says so, and the file is as without `fast`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
     pub frame_rate: Time,
     pub first_frame: i64,
     pub end_frame: i64,
@@ -5539,6 +5552,15 @@ pub struct RangeRender {
     pub adapter: Option<Adapter>,
     /// Which frames were reused and which were drawn.
     pub reuse: Reuse,
+}
+
+/// What [`Request::FastCheck`] found.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FastCheck {
+    pub works: bool,
+    /// Why not, as the encoder said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// How a render obtained its frames.
