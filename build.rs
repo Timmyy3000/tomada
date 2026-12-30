@@ -20,6 +20,8 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 fn main() {
     let mut files = vec![PathBuf::from("Cargo.lock"), PathBuf::from("build.rs")];
     walk(Path::new("src"), &mut files);
+    // Drawn with, and built in (src/captions.rs).
+    walk(Path::new("assets/fonts"), &mut files);
     files.sort();
     // FNV-1a, 64 bits. It names a build; it does not defend against anyone.
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -42,6 +44,7 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     }
     println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=assets/fonts");
     println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rerun-if-changed=build.rs");
 }
