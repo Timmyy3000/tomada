@@ -930,12 +930,26 @@ fn count_samples(file: &Path, channels: u32) -> Result<u64> {
     count_samples_until(file, channels, &std::sync::atomic::AtomicBool::new(false))
 }
 
+/// FFmpeg's messages, read aside so a chatty decoder cannot stall on a full pipe.
+fn messages(child: &mut Child) -> std::thread::JoinHandle<Vec<u8>> {
+    let mut stderr = child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stderr.read_to_end(&mut text);
+        text
+    })
+}
+
 /// [`count_samples`] that stops, ending its FFmpeg process, once `stop` is set.
 fn count_samples_until(file: &Path, channels: u32, stop: &std::sync::atomic::AtomicBool) -> Result<u64> {
-    let mut c = audio_command(file, None);
+    count_from(audio_command(file, None), file, channels, stop)
+}
+
+fn count_from(mut c: Command, file: &Path, channels: u32, stop: &std::sync::atomic::AtomicBool) -> Result<u64> {
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn(c)?;
     let mut stdout = child.stdout.take().unwrap();
+    let errors = messages(&mut child);
     let (mut total, mut buf) = (0u64, vec![0u8; 1 << 16]);
     loop {
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -953,9 +967,10 @@ fn count_samples_until(file: &Path, channels: u32, stop: &std::sync::atomic::Ato
             }
         }
     }
-    let out = child.wait_with_output().map_err(|e| err(format!("decoding audio: {e}")))?;
-    if !out.status.success() {
-        return Err(failed("decoding audio of", Some(file), &out.status, &out.stderr));
+    let status = child.wait().map_err(|e| err(format!("decoding audio: {e}")))?;
+    let text = errors.join().unwrap_or_default();
+    if !status.success() {
+        return Err(failed("decoding audio of", Some(file), &status, &text));
     }
     Ok(total / (4 * channels as u64))
 }
@@ -969,13 +984,7 @@ pub fn stream_audio(file: &Path, channels: u32, mut each: impl FnMut(&[f32]) -> 
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn(c)?;
     let mut stdout = child.stdout.take().unwrap();
-    // FFmpeg's messages, read aside so a chatty decoder cannot stall on a full pipe.
-    let mut stderr = child.stderr.take().unwrap();
-    let errors = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stderr.read_to_string(&mut text);
-        text
-    });
+    let errors = messages(&mut child);
     let per = channels.max(1) as usize * 4;
     let mut buf = vec![0u8; per * 16384];
     let mut floats = Vec::with_capacity(buf.len() / 4);
@@ -1002,7 +1011,7 @@ pub fn stream_audio(file: &Path, channels: u32, mut each: impl FnMut(&[f32]) -> 
     fed?;
     let status = status?;
     if !status.success() {
-        return Err(failed("decoding audio of", Some(file), &status, text.as_bytes()));
+        return Err(failed("decoding audio of", Some(file), &status, &text));
     }
     Ok(())
 }
@@ -2466,6 +2475,16 @@ mod probe_tests {
         }
         assert_eq!(media.matches(".spawn().map_err").count(), 1, "all in `spawn_at`");
         assert_eq!(media.matches("Command::new(").count(), 4, "ffmpeg, ffprobe twice and the decoder's version");
+    }
+
+    /// Its messages come before its sound here, and are more than a pipe holds.
+    #[test]
+    fn a_decoder_with_much_to_say_is_counted_to_its_end() {
+        let mut c = Command::new(program("TOMADA_FFMPEG", "ffmpeg"));
+        c.args(["-v", "trace", "-f", "lavfi", "-i", "sine=r=48000:d=20", "-af", "asetnsamples=64,ashowinfo", "-f", "f32le", "-"]);
+        let (send, counted) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(count_from(c, "sine".as_ref(), 1, &std::sync::atomic::AtomicBool::new(false))));
+        assert_eq!(counted.recv_timeout(std::time::Duration::from_secs(60)).expect("it hangs").unwrap(), 960_000);
     }
 
     #[test]
