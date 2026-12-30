@@ -231,7 +231,7 @@ fn a_group_blurs_the_layers_in_it() {
     s.refused(json!({ "op": "set_shutter", "group": "logo", "shutter": 90 }), "locked");
     s.undo();
     // Taken apart, the layers would lose the blur without a word: it has to be cleared first.
-    s.edit(json!([{ "op": "set_group", "group": "logo", "keyframes": [] }, { "op": "set_shutter", "group": "logo", "shutter": 180 }]));
+    s.edit(json!([{ "op": "set_group", "group": "logo", "keyframes": [{ "property": "position", "keys": [] }] }, { "op": "set_shutter", "group": "logo", "shutter": 180 }]));
     s.refused(json!({ "op": "rename_group", "group": "logo", "to": null }), "a shutter of its own");
     s.edit(json!([{ "op": "set_shutter", "group": "logo", "shutter": 0 }, { "op": "rename_group", "group": "logo", "to": null }]));
 }

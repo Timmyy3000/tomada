@@ -250,6 +250,20 @@ mod tests {
         assert_eq!(texts, ["Hold on", "we go"]);
     }
 
+    /// A pause too short to end a cue still says where its lines break, also behind a word that ends late.
+    #[test]
+    fn a_line_breaks_at_a_pause_behind_a_word_that_ends_late() {
+        let mut words = said("blue cars pass slow near home");
+        assert_eq!(cut(&words, &[], &rules(20))[0].text, "blue cars pass\nslow near home");
+        // Said from 1350 on: it ends by 2850 at the latest, so 450 ms are quiet and not 50.
+        words[1].end = 3250;
+        for w in &mut words[2..] {
+            (w.start, w.end) = (w.start + 1600, w.end + 1600);
+        }
+        assert_eq!(words[2].start, 3300);
+        assert_eq!(cut(&words, &[], &rules(20))[0].text, "blue cars\npass slow near home");
+    }
+
     /// Words of a text, 300 ms each and 50 ms apart; `|` is a pause of half a second, `||` one of two.
     fn said(text: &str) -> Vec<Word> {
         let mut at = 1000;
