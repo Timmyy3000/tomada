@@ -136,6 +136,8 @@ export class PreviewAudio {
   private warm: AbortController | null = null;
   /** The warm in flight was asked for while playing: windows queue behind it rather than cancel it. */
   private keepWarm = false;
+  /** Goes up with each close: a start that began before one must not leave its engine running. */
+  private closes = 0;
 
   constructor(
     private readonly start: () => Promise<LineTransport>,
@@ -143,8 +145,13 @@ export class PreviewAudio {
   ) {}
 
   private client(): Promise<McpClient> {
+    const began = this.closes;
     this.ready ??= (async () => {
       const mcp = new McpClient(await this.start(), { clientName: "tomada-desktop-preview", timeoutMs: CALL_MS });
+      if (began !== this.closes) {
+        mcp.close();
+        throw new EngineError("cancelled", "The preview was closed while its engine started.");
+      }
       this.mcp = mcp;
       const info = await mcp.initialize();
       if (info.contract !== this.contract) {
@@ -156,7 +163,7 @@ export class PreviewAudio {
       });
       return mcp;
     })().catch((e) => {
-      this.ready = null;
+      if (began === this.closes) this.ready = null;
       throw e;
     });
     return this.ready;
@@ -220,6 +227,7 @@ export class PreviewAudio {
   }
 
   close(): void {
+    this.closes++;
     this.warm?.abort();
     this.mcp?.close();
     this.ready = this.mcp = null;
