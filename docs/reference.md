@@ -173,7 +173,7 @@ It is a trade. Measured on one laptop with an RTX 3060, one film for each size, 
 | film | time | file | VMAF | PSNR |
 | --- | --- | --- | --- | --- |
 | 1920 × 1080, live action | about 20 % less | 8 % smaller | 97.6, not 97.2 | the same, 46.85 dB |
-| 3840 × 2160, animation | 27 to 30 % less | 15 % larger | 98.8, not 98.7 | 0.2 dB less, 49.0 dB |
+| 3840 × 2160, animation | about 27 % less | 15 % larger | 98.8, not 98.7 | 0.2 dB less, 49.0 dB |
 
 - **It is tried first.** The encoder gets eight frames of the film's size. Only if it takes them does the card make the file: what the card is called doesn't tell, as the driver, FFmpeg and the size have a say too.
 - **Without it the file is made as usual:** the same bytes as without `fast`. That is so where there is no such card, and also when it gives up half-way, takes nothing for a minute, or the finished file lacks a frame. Then the export begins again with the frames it has kept, and no part of the first file stays.
