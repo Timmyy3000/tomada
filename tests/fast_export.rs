@@ -213,4 +213,30 @@ exec ffmpeg "$@"
         let mut s = Studio::new("short", Some(&|root| ffmpeg(root, r#"[ $trying ] || { { head -c $bytes; cat > /dev/null; } | (head -c $bytes | ffmpeg "$@"); exit 0; }"#)));
         s.falls_back();
     }
+
+    /// Another encoder needs the disk as well, so nothing is tried again.
+    #[test]
+    fn a_full_disk_is_said_and_not_tried_again() {
+        let mut s = Studio::new("full", Some(&|root| ffmpeg(root, r#"[ $trying ] || { head -c $bytes > /dev/null; echo 'No space left on device' >&2; exit 1; }"#)));
+        let e = s.export("fast.mp4", json!({ "fast": true })).unwrap_err();
+        assert!(e.contains("the disk is full"), "{e}");
+        s.nothing_left(&[]);
+    }
+
+    #[test]
+    fn a_cancel_ends_a_trial_that_hangs() {
+        let mut s = Studio::new("cancel", Some(&|root| ffmpeg(root, "[ $trying ] && exec sleep 60")));
+        s.id += 1;
+        let (id, begun) = (s.id, std::time::Instant::now());
+        let call = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "render_range", "arguments": { "project": P, "output": "fast.mp4", "fast": true } } });
+        writeln!(s.to.as_mut().unwrap(), "{call}").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        writeln!(s.to.as_mut().unwrap(), "{}", json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id } })).unwrap();
+        let mut line = String::new();
+        s.from.read_line(&mut line).unwrap();
+        let said: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!((&said["id"], &said["result"]["structuredContent"]["error"]["code"]), (&json!(id), &json!("cancelled")), "{said}");
+        assert!(begun.elapsed().as_secs() < 15, "{:?}", begun.elapsed());
+        s.nothing_left(&[]);
+    }
 }
