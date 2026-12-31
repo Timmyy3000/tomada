@@ -290,7 +290,8 @@ export function useWatchAgentWork(): void {
     const events = ["wheel", "pointerdown", "pointerup", "touchmove"] as const;
     for (const e of events) window.addEventListener(e, inTimeline, { capture: true, passive: true });
     const stop = api.subscribe((s, was) => {
-      if (s.project?.id !== was.project?.id) {
+      // Another project, or another film in its file: what was done in the last one isn't there.
+      if (s.project?.id !== was.project?.id || s.replaced !== was.replaced) {
         landings = [];
         forgetEdits();
         ended++;
@@ -311,7 +312,7 @@ export function useWatchAgentWork(): void {
         if (!s.playing) return show(Date.now() >= looking && !dragging() && !document.querySelector(":active"));
         // Playing, the picture comes first.
         const before = ended;
-        return whenIdle(() => !gone && api.getState().project?.id === project!.id && show(false, { late: true, over: ended !== before }));
+        return whenIdle(() => !gone && api.getState().project?.id === project!.id && api.getState().replaced === s.replaced && show(false, { late: true, over: ended !== before }));
       }
       if (s.project && s.project.sequence !== was.project!.sequence && s.project.sequence !== s.landed?.to) end();
     });
