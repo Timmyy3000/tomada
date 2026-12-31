@@ -601,13 +601,14 @@ impl Answered {
 #[allow(clippy::too_many_arguments)]
 fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32, revision: i64, view: Asks, heard: f64) -> Result<()> {
     opened.played = None;
+    // Before anything else: what is under way needs a moment until it stands still.
+    ws.live_copies_wait(opened.copies == Copies::Made);
     let to = Answered::new(ws, &opened.project, id, revision, view, heard)?;
     ws.live_arrive(&to.film, i64::from(frame))?;
     if desk.past(id) {
         return Ok(());
     }
     let Some(soft_at) = to.soft(ws, &mut opened.way, desk, frame)? else { return Ok(()) };
-    ws.live_copies_wait(opened.copies == Copies::Made);
     if soft_at > 0.0 && !desk.rests(id, SETTLED) {
         return Ok(());
     }
@@ -615,7 +616,7 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i
     // The first picture of a film: while its clips are read, what an earlier time left on disk is, for the next place.
     if opened.copies == Copies::None {
         opened.copies = Copies::Read;
-        let _ = ws.live_copies(&to.film, i64::from(frame), false);
+        let _ = ws.live_copies_first(&to.film, i64::from(frame), false);
     }
     let pixels = one(ws, desk, &to, frame, to.view)?;
     if !opened.way.put(desk, &to.head(frame, 1, to.view), &pixels, i32::MIN)? {
@@ -626,7 +627,7 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i
     // And once one is on the screen, those that are missing are made, below the priority of everything else.
     if opened.copies == Copies::Read {
         opened.copies = Copies::Made;
-        let _ = ws.live_copies(&to.film, i64::from(frame), true);
+        let _ = ws.live_copies_first(&to.film, i64::from(frame), true);
     }
     // With the frame on the screen: what playing on from here will need.
     if desk.rests(id, RESTED) {
@@ -637,7 +638,7 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i
         opened.compile(ws, &to.film, || desk.past(id));
     }
     if !desk.past(id) {
-        let _ = ws.live_copies(&to.film, i64::from(frame), true);
+        let _ = ws.live_copies(&to.film, i64::from(frame));
     }
     // Nobody steps from picture to picture any more: the next is to play.
     if desk.rests(id, STEPPED) && ws.live_swap(&to.film, i64::from(frame)) {
@@ -731,7 +732,7 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
         let mut soft_at = 0.0;
         if start {
             ws.live_arrive(&to.film, i64::from(k))?;
-            let _ = ws.live_copies(&to.film, i64::from(k), true);
+            let _ = ws.live_copies(&to.film, i64::from(k));
             goes_on = goes_on && ws.live_goes_on(&to.film, i64::from(k));
             if !goes_on {
                 match to.soft(ws, &mut opened.way, desk, k)? {
@@ -768,7 +769,7 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
                 // A clip that cannot be opened is told by the frame that needs it.
                 let _ = ws.live_ahead(&to.film, i64::from(k), || desk.past(id));
             }
-            let _ = ws.live_copies(&to.film, i64::from(k), true);
+            let _ = ws.live_copies(&to.film, i64::from(k));
             looked = Some(k);
         }
         k += 1;

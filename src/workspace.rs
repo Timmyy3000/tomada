@@ -1316,7 +1316,7 @@ pub struct Workspace {
     /// Small copies of footage, for the first look at a new place of a live preview.
     small: Small,
     /// Which of them the film needs and at which of its frames: by project and revision.
-    small_plan: Option<(String, i64, Option<(u32, u32)>, live::Plan)>,
+    small_plan: Option<(String, i64, Option<(u32, u32)>, (i64, i64), live::Plan)>,
     /// Set for one frame of a live preview: the source frames to draw it from.
     soft: Option<HashMap<(String, i64), Arc<image::Rgba>>>,
 }

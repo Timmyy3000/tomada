@@ -13,6 +13,9 @@ const COPIED_SOON: i64 = 10;
 /// And where there is none of a clip that comes in within so many, one picture of it is copied before all else. Not
 /// sooner: a file with one key frame is read from its start for it, which takes half as long as all of its copies.
 const NOTHING_YET: i64 = 1;
+/// Of a film that was just opened, what shows within so many seconds of the playhead is copied before the rest is looked at:
+/// about as much as there is room for.
+const COPIED_FIRST: i64 = 60;
 
 /// Pixels of a picture that is read whole, and of a canvas that is drawn whole, while the film plays in the viewer's full size.
 pub(super) const FULL_HD: u64 = 1920 * 1088;
@@ -701,17 +704,29 @@ impl Workspace {
 
     /// Have small copies made of the footage the film shows, what is nearest to `frame` first.
     /// While it plays, only of what clips come to that play from them. Those come first at any time.
-    /// Without `make` none are made, and only those that are on disk are read.
-    pub fn live_copies(&mut self, film: &Film, frame: i64, make: bool) -> Result<()> {
+    pub fn live_copies(&mut self, film: &Film, frame: i64) -> Result<()> {
+        self.copies_of(film, frame, (0, film.frames), true)
+    }
+
+    /// The same for a film that was just opened, when somebody waits for its pictures: only what shows within
+    /// [`COPIED_FIRST`] of `frame`, for to look a long film through takes a tenth of a second. Without `make`
+    /// none are made, and only those that are on disk are read.
+    pub fn live_copies_first(&mut self, film: &Film, frame: i64, make: bool) -> Result<()> {
+        let around = Time::int(COPIED_FIRST).times(film.frame_rate)?.ceil();
+        let first = (frame - around).clamp(0, film.frames);
+        self.copies_of(film, frame, (first, (frame + around).clamp(first, film.frames)), make)
+    }
+
+    fn copies_of(&mut self, film: &Film, frame: i64, span: (i64, i64), make: bool) -> Result<()> {
         let clock = crate::timing::start();
         let tl = timeline::of(&film.state)?;
         let playing = self.warm.playing;
         if playing && self.from_small.is_empty() && !tl.clips.iter().any(|c| c.stream == Stream::Video && c.backwards()) {
             return Ok(());
         }
-        if !self.small_plan.as_ref().is_some_and(|(p, r, v, _)| (p, *r, *v) == (&film.project, film.revision, self.live_view)) {
+        if !self.small_plan.as_ref().is_some_and(|(p, r, v, s, _)| (p, *r, *v, *s) == (&film.project, film.revision, self.live_view, span)) {
             let mut plan = Plan::new();
-            for (k, stack) in (0..).zip(timeline::stacks(tl, &film.library, film.state.canvas, 0, film.frames)?) {
+            for (k, stack) in (span.0..).zip(timeline::stacks(tl, &film.library, film.state.canvas, span.0, span.1)?) {
                 for (clip, source) in stack {
                     let c = &tl.clips[clip];
                     // A small copy has no transparency: a video with some is waited for.
@@ -722,7 +737,7 @@ impl Workspace {
                     }
                 }
             }
-            self.small_plan = Some((film.project.clone(), film.revision, self.live_view, plan));
+            self.small_plan = Some((film.project.clone(), film.revision, self.live_view, span, plan));
         }
         if !playing && make {
             self.live_pictures(film, frame)?;
