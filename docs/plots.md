@@ -15,6 +15,7 @@ The first makes a graph that draws itself, the second changes its formula and no
 | `range` | the lowest and highest value shown | what the curve needs |
 | `frame` | `x`, `y`, `width`, `height` of the axes, in canvas pixels | the middle of the canvas |
 | `start`, `duration` | timeline seconds | 0, to the end |
+| `index` | the place of its lowest layer in the paint order, from 0 | on top |
 | `draw` | seconds the curve takes. The axes come in the second before | 5 |
 | `color`, `ink` | of the curve; of the axes and words | `#4cc9f0`, white |
 

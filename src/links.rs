@@ -135,7 +135,7 @@ impl<'a> Links<'a> {
     pub fn spread(&mut self, state: &State, op: &Op, rev: i64, nth: usize, check: &dyn AssetCheck) -> Result<Vec<Step>> {
         let only = |op: Op| vec![Step { op, partner: None }];
         let set = |field: &str| Err(invalid(format!("{field} is set by the engine; to link clips use sound in add_clip, or link_clips")));
-        if let Some(steps) = placed_in_order(state, op) {
+        if let Some(steps) = placed_in_order(state, op, rev, nth, check) {
             return Ok(steps);
         }
         let Some(tl) = &state.timeline else { return Ok(only(op.clone())) };
@@ -455,9 +455,10 @@ pub(crate) fn apply(tl: &mut Timeline, clips: &[String], linked: Option<bool>, l
     let op = |links: Vec<Option<String>>| Op::LinkClips { clips: clips.to_vec(), linked: None, links: Some(links) };
     Ok((op(new), op(was)))
 }
-/// A change of a layer that also says its place in the paint order: the change, and the move.
-/// `None`: it says none, or nothing else, or the layer is new.
-fn placed_in_order(state: &State, op: &Op) -> Option<Vec<Step>> {
+
+/// A change of a layer that also says its place in the paint order: the change, and the move, which comes
+/// first where the change locks it. `None`: it says none, or nothing else, or the layer is new.
+fn placed_in_order(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn AssetCheck) -> Option<Vec<Step>> {
     let mut rest = op.clone();
     let (layer, to) = match &mut rest {
         Op::SetLayer { layer, index, .. } | Op::SetScene { layer, index, .. } => (layer.clone(), index.take()?),
@@ -468,7 +469,15 @@ fn placed_in_order(state: &State, op: &Op) -> Option<Vec<Step>> {
     if rest == moved(None) {
         return None;
     }
-    let step = |op| Step { op, partner: None };
-    Some(std::iter::once(step(rest)).chain((now != to).then(|| step(moved(Some(to))))).collect())
+    let mut ops = vec![rest];
+    if now != to {
+        // Where all else is so already, only the move is left.
+        if state::apply(&mut state.clone(), &ops[0], rev, nth, Some(check)).is_err_and(|e| state::unchanged(&e)) {
+            ops.clear();
+        }
+        let first = matches!(ops.first(), Some(Op::SetLayer { locked: Some(true), .. }));
+        ops.insert(if first { 0 } else { ops.len() }, moved(Some(to)));
+    }
+    Some(ops.into_iter().map(|op| Step { op, partner: None }).collect())
 }
 

@@ -38,9 +38,10 @@ impl Stage {
         self.ws.execute(serde_json::from_value::<Request>(json!({ "tool": tool, "args": args })).unwrap_or_else(|e| panic!("{e}: {args}")))
     }
 
-    fn edit(&mut self, ops: Value) {
+    fn edit(&mut self, ops: Value) -> Value {
         let done = self.call("edit_apply", json!({ "expected_revision": self.head, "ops": ops })).unwrap_or_else(|e| panic!("{e}: {ops}"));
         self.head = done["revision"].as_i64().unwrap();
+        done
     }
 
     fn refused(&mut self, op: Value, needle: &str) {
@@ -62,7 +63,7 @@ impl Stage {
 }
 
 fn scene() -> Value {
-    json!({ "parts": { "ball": { "shape": "sphere" } } })
+    json!({ "parts": { "ball": { "shape": "ball" } } })
 }
 
 #[test]
@@ -129,4 +130,19 @@ fn a_layer_moves_in_one_step_and_back() {
     s.refused(json!({ "op": "set_layer", "layer": "a", "index": order.len() - 3 }), "changes nothing");
     s.edit(json!([{ "op": "set_layer", "layer": "a", "locked": true }]));
     s.refused(json!({ "op": "set_layer", "layer": "a", "index": 0 }), "locked");
+
+    // In one op it is moved and then locked, or unlocked and then moved.
+    let own = |s: &mut Stage, id: &str| (s.order().iter().position(|o| o == id).unwrap(), s.state()["layers"].as_array().unwrap().iter().find(|l| l["id"] == id).unwrap()["locked"] == true);
+    s.edit(json!([{ "op": "set_layer", "layer": "b", "locked": true, "index": 0 }]));
+    assert_eq!(own(&mut s, "b"), (0, true));
+    s.edit(json!([{ "op": "set_layer", "layer": "b", "locked": false, "index": 1 }]));
+    assert_eq!(own(&mut s, "b"), (1, false));
+
+    // What is so already isn't told as left out when the layer did move.
+    s.edit(json!([{ "op": "set_layer", "layer": "b", "hidden": true }]));
+    for op in [json!({ "op": "set_layer", "layer": "b", "hidden": true, "index": 0 }), json!({ "op": "set_scene", "layer": "stage", "scene": {}, "index": 0 })] {
+        let said = s.edit(json!([op])).to_string();
+        assert!(!said.contains("left out"), "{said}");
+        assert_eq!(s.order()[0], op["layer"]);
+    }
 }
