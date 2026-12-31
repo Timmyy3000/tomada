@@ -56,6 +56,7 @@ mod tests {
             "titles",
             "effects",
             "3d",
+            "3d copies",
             "characters",
             "maths",
             "captions",
@@ -100,8 +101,11 @@ mod tests {
         // Sorted, one to a line: two branches that each add one then seldom clash.
         let known = "
             all
+            along
+            arc
             audio
             author
+            axis
             back
             ball
             blur
@@ -109,10 +113,15 @@ mod tests {
             box
             bunx
             camera
+            cell
             cell_width
             coat
             color
+            colors
+            columns
+            copies
             corner
+            count
             cuts
             cylinder
             depth
@@ -121,7 +130,9 @@ mod tests {
             effect_not_allowed
             eye
             eyes
+            face
             false
+            ffmpeg
             fill
             fit
             fov
@@ -132,6 +143,7 @@ mod tests {
             gpu_memory
             grade
             green_screen
+            grid
             ground
             hash
             height
@@ -163,19 +175,25 @@ mod tests {
             npm
             npx
             open
+            out
             out_of_memory
             outline
             outline_bounds
             params
             picture
+            places
             position
             profile
+            radius
             require
             rest
             revision
             right
+            ring
             rough
             round
+            rows
+            same
             screen
             seconds
             shade
@@ -192,6 +210,7 @@ mod tests {
             spring
             stale_revision
             start
+            step
             strength
             svg
             table

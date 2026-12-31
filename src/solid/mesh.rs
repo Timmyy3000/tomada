@@ -26,6 +26,9 @@ impl Mesh {
 }
 
 pub fn rounded(hw: f64, hh: f64, r: f64) -> Vec<P> {
+    if r <= 0.0 {
+        return vec![[hw, hh], [-hw, hh], [-hw, -hh], [hw, -hh]];
+    }
     let corner = 24;
     let mut out = Vec::new();
     for (cx, cy, from) in [(hw - r, hh - r, 0.0), (r - hw, hh - r, 0.25), (r - hw, r - hh, 0.5), (hw - r, r - hh, 0.75)] {
@@ -211,7 +214,9 @@ pub fn extrude(outlines: &[Vec<P>], depth: f64, wanted: f64) -> Option<Mesh> {
     let steps = 6;
     // Down the front edge, along the side and round to the back.
     let profile: Vec<(f64, f64, f64, f64)> = (0..=steps).map(|k| k as f64 / steps as f64 * 90.0).map(|a| (sine(a), cosine(a))).map(|(s, c)| (bevel * (1.0 - s), depth / 2.0 - bevel * (1.0 - c), s, c)).collect();
-    let profile: Vec<_> = profile.iter().copied().chain(profile.iter().rev().map(|&(i, z, s, c)| (i, -z, s, -c))).collect();
+    // A sharp edge has no way round it: only the side.
+    let round_edge = if bevel > 0.0 { &profile[..] } else { &profile[steps..] };
+    let profile: Vec<_> = round_edge.iter().copied().chain(round_edge.iter().rev().map(|&(i, z, s, c)| (i, -z, s, -c))).collect();
     for (r, ring) in rings.iter().enumerate() {
         for i in 0..ring.len() {
             let j = (i + 1) % ring.len();

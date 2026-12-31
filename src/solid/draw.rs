@@ -13,6 +13,7 @@ use std::sync::Arc;
 use wgpu::util::DeviceExt;
 use wgpu::TextureFormat as F;
 
+use super::copies::{moved_by, Crowd, ALONE, ROW};
 use super::glb::Pic;
 use super::math::{across, add, cosine, dot, facing, flat, looking, mirror, moved, mul, perspective, point, scaled, sine, sub, times, turned, unit, M4, V3};
 use super::{GroundKind, Shape};
@@ -39,6 +40,12 @@ pub struct Thing {
     pub print: bool,
     /// Which of the shape's pictures count.
     pub pics: [bool; 4],
+    /// How brightly a copy glows in the colour of its own.
+    pub tints: f64,
+    /// Columns and rows of cells in its picture, and how many cells it has gone on.
+    pub sheet: Option<V3>,
+    /// Drawn at each of these places within its own.
+    pub copies: Option<Arc<Crowd>>,
 }
 
 /// The scene at one moment.
@@ -126,16 +133,26 @@ const SKY: V3 = [0.5, 0.52, 0.56];
 /// How brightly the table glows.
 const GLOW: f64 = 0.75;
 
+/// A picture on the card, and its bytes there: with its smaller sizes it takes a third more.
+struct OnCard {
+    view: wgpu::TextureView,
+    bytes: u64,
+}
+
 /// A shape on the card.
 struct Held {
     key: String,
+    /// Of its triangles.
     bytes: u64,
+    /// The drawing that used it last: see [`Gpu::drawn`].
+    used: u64,
+    passing: bool,
     verts: wgpu::Buffer,
     index: wgpu::Buffer,
     count: u32,
     pics: wgpu::BindGroup,
     /// Kept for as long as the shape: see [`Gpu::pics`].
-    _views: Vec<Arc<wgpu::TextureView>>,
+    views: Vec<Arc<OnCard>>,
     has: [bool; 4],
 }
 
@@ -150,15 +167,43 @@ struct Targets {
     sum: wgpu::TextureView,
 }
 
-/// Most bytes of shapes kept for the next frame.
+/// Most bytes of shapes and pictures kept for later, and of those that the last drawings used: a frame may
+/// show several scenes, and none of them may throw out what the next frame needs of the others.
 const KEEP: u64 = 256 << 20;
+const KEEP_USED: u64 = 1536 << 20;
+const LAST: u64 = 16;
+/// One frame of a video may show for longer than one of the film.
+const LAST_FILM: u64 = 3;
+
+/// The card has once had too little memory: from then on no more is kept than for later.
+static SHORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Said by whoever hears it from the card. The renderer that was at work is let go with all it kept.
+pub fn memory_was_short() {
+    SHORT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Which of these, the oldest first, are let go: each with its bytes, the drawing that used it last, and
+/// whether it is one frame of a video, which is soon over. `short`: see [`memory_was_short`].
+fn let_go(held: &[(u64, u64, bool)], now: u64, short: bool) -> Vec<bool> {
+    let mut all: u64 = held.iter().map(|h| h.0).sum();
+    let gone = held.iter().map(|(bytes, used, passing)| {
+        let lately = used + if *passing { LAST_FILM } else { LAST } > now;
+        let go = *used < now && all > if lately && !short { KEEP_USED } else { KEEP };
+        if go { all -= bytes; }
+        go
+    });
+    gone.collect()
+}
 
 pub struct Gpu {
     /// Those used last are at the end.
     shapes: Vec<Held>,
     targets: Option<Targets>,
     /// The pictures of the shapes above: many shapes may share one, and it goes with the last of them.
-    pics: Vec<(std::sync::Weak<Pic>, bool, std::sync::Weak<wgpu::TextureView>)>,
+    pics: Vec<(std::sync::Weak<Pic>, bool, std::sync::Weak<OnCard>)>,
+    /// How many scenes have been drawn.
+    drawn: u64,
     look_bgl: wgpu::BindGroupLayout,
     thing_bgl: wgpu::BindGroupLayout,
     pics_bgl: wgpu::BindGroupLayout,
@@ -174,6 +219,8 @@ pub struct Gpu {
     blank: Vec<wgpu::TextureView>,
     /// The pictures of what has none.
     bare: wgpu::BindGroup,
+    /// The one place of what has no copies.
+    alone: wgpu::Buffer,
     /// Two triangles on the ground.
     ground: wgpu::Buffer,
     /// Seconds of the second look of each scene drawn as a [`Coarse::Taste`], and of all of one drawn as a
@@ -184,7 +231,7 @@ pub struct Gpu {
 /// Bytes from one look or thing to the next, and what the shader reads of each.
 const LOOK: u64 = 768;
 const LOOK_READ: u64 = 640;
-const THING_READ: u64 = 176;
+const THING_READ: u64 = 208;
 const THING: u64 = 256;
 const D: F = F::Depth32Float;
 const HDR: F = F::Rgba16Float;
@@ -215,9 +262,10 @@ impl Gpu {
         let maps_bgl = group(&[entry(0, tex(wgpu::TextureSampleType::Depth)), entry(1, tex(wgpu::TextureSampleType::Depth)), entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)), entry(3, tex(hard))]);
         let sum_bgl = group(&[entry(0, tex(hard))]);
         let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
+        let copy = wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32];
         let pipe = |vs: &str, fs: Option<(&str, F, Option<wgpu::BlendState>)>, groups: &[&wgpu::BindGroupLayout], depth: Option<i32>| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: groups, push_constant_ranges: &[] });
-            let buffers = [wgpu::VertexBufferLayout { array_stride: 32, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs }];
+            let buffers = [wgpu::VertexBufferLayout { array_stride: 32, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs }, wgpu::VertexBufferLayout { array_stride: 4 * ROW as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &copy }];
             let targets = fs.map(|(_, format, blend)| [Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })]);
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(vs),
@@ -247,6 +295,7 @@ impl Gpu {
             shadow: pipe("vs_thing", Some(("fs_shadow", HDR, over)), &all, Some(0)),
             add: pipe("vs_full", Some(("fs_add", HDR, Some(wgpu::BlendState { color: add, alpha: add }))), &[&look_bgl, &sum_bgl], None),
             out: pipe("vs_full", Some(("fs_out", HDR, None)), &[&look_bgl, &sum_bgl], None),
+            alone: device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("3D copies"), contents: bytemuck::cast_slice(&ALONE), usage: wgpu::BufferUsages::VERTEX }),
             ground: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("3D ground"),
                 contents: bytemuck::cast_slice(&[[-1.0f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|p| [p[0], 0.0, p[1], 0.0, 1.0, 0.0, 0.0, 0.0])),
@@ -254,6 +303,7 @@ impl Gpu {
             }),
             tasted: Vec::new(),
             shapes: Vec::new(),
+            drawn: 0,
             targets: None,
             pics: Vec::new(),
             bare,
@@ -276,15 +326,15 @@ impl Gpu {
     fn held(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, shape: &Shape) -> Held {
         let buffer = |contents: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("3D shape"), contents, usage });
         self.pics.retain(|(pic, _, view)| pic.strong_count() > 0 && view.strong_count() > 0);
-        let mut views: Vec<Arc<wgpu::TextureView>> = Vec::new();
+        let mut views: Vec<Arc<OnCard>> = Vec::new();
         for i in 0..4 {
             let encoded = i % 3 == 0;
             views.push(match &shape.pics[i] {
-                None => Arc::new(self.blank[i].clone()),
+                None => Arc::new(OnCard { view: self.blank[i].clone(), bytes: 0 }),
                 Some(p) => match self.pics.iter().find(|(there, e, _)| *e == encoded && std::ptr::eq(there.as_ptr(), Arc::as_ptr(p))).and_then(|(.., view)| view.upgrade()) {
                     Some(view) => view,
                     None => {
-                        let view = Arc::new(texture(device, queue, p, encoded));
+                        let view = Arc::new(OnCard { view: texture(device, queue, p, encoded), bytes: p.data.len() as u64 / 3 * 4 });
                         self.pics.push((Arc::downgrade(p), encoded, Arc::downgrade(&view)));
                         view
                     }
@@ -294,18 +344,18 @@ impl Gpu {
         let (repeat, linear) = (wgpu::AddressMode::Repeat, wgpu::FilterMode::Linear);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { address_mode_u: repeat, address_mode_v: repeat, mag_filter: linear, min_filter: linear, mipmap_filter: linear, anisotropy_clamp: 8, ..Default::default() });
         let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Sampler(&sampler) }];
-        entries.extend(views.iter().enumerate().map(|(i, v)| wgpu::BindGroupEntry { binding: i as u32 + 1, resource: wgpu::BindingResource::TextureView(v) }));
+        entries.extend(views.iter().enumerate().map(|(i, v)| wgpu::BindGroupEntry { binding: i as u32 + 1, resource: wgpu::BindingResource::TextureView(&v.view) }));
         let (verts, index): (&[u8], &[u8]) = (bytemuck::cast_slice(&shape.mesh.verts), bytemuck::cast_slice(&shape.mesh.index));
-        // With its smaller sizes a picture takes a third more.
-        let pics: usize = shape.pics.iter().flatten().map(|p| p.data.len() / 3 * 4).sum();
         Held {
             key: shape.key.clone(),
-            bytes: (verts.len() + index.len() + pics) as u64,
+            bytes: (verts.len() + index.len()) as u64,
+            used: self.drawn,
+            passing: shape.passing,
             verts: buffer(verts, wgpu::BufferUsages::VERTEX),
             index: buffer(index, wgpu::BufferUsages::INDEX),
             count: shape.mesh.index.len() as u32,
             pics: device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("3D pictures"), layout: &self.pics_bgl, entries: &entries }),
-            _views: views,
+            views,
             has: [0, 1, 2, 3].map(|i| shape.pics[i].is_some()),
         }
     }
@@ -320,23 +370,28 @@ impl Gpu {
         let parts = [w as f64 / full.0 as f64, h as f64 / full.1 as f64];
         let clock = crate::timing::start();
         // The shapes of this frame go last, then the oldest are let go.
+        self.drawn += 1;
         let mut seen = std::collections::HashSet::new();
-        for shape in frame.moments.iter().flat_map(|m| &m.things).map(|t| &t.shape).filter(|s| seen.insert(s.key.as_str())) {
-            match self.shapes.iter().position(|s| s.key == shape.key) {
-                Some(at) => {
-                    let there = self.shapes.remove(at);
-                    self.shapes.push(there);
-                }
+        let wanted: Vec<&Arc<Shape>> = frame.moments.iter().flat_map(|m| &m.things).map(|t| &t.shape).filter(|s| seen.insert(s.key.as_str())).collect();
+        // A model may have a thousand pieces: each is found at once and not by going through all.
+        let there: HashMap<&str, usize> = self.shapes.iter().enumerate().map(|(i, s)| (s.key.as_str(), i)).collect();
+        let found: Vec<Option<usize>> = wanted.iter().map(|s| there.get(s.key.as_str()).copied()).collect();
+        for (shape, at) in wanted.into_iter().zip(found) {
+            match at {
+                Some(at) => self.shapes[at].used = self.drawn,
                 None => {
                     let made = self.held(device, queue, shape);
                     self.shapes.push(made);
                 }
             }
         }
-        let needed = |s: &Held| seen.contains(s.key.as_str());
-        while self.shapes.iter().map(|s| s.bytes).sum::<u64>() > KEEP && self.shapes.first().is_some_and(|s| !needed(s)) {
-            self.shapes.remove(0);
-        }
+        self.shapes.sort_by_key(|s| s.used);
+        // A picture that several shapes have counts with the last of them: it goes with that.
+        let mut pictures = std::collections::HashSet::new();
+        let mut held: Vec<(u64, u64, bool)> = self.shapes.iter().rev().map(|s| (s.bytes + s.views.iter().filter(|v| pictures.insert(Arc::as_ptr(v))).map(|v| v.bytes).sum::<u64>(), s.used, s.passing)).collect();
+        held.reverse();
+        let mut gone = let_go(&held, self.drawn, SHORT.load(std::sync::atomic::Ordering::Relaxed)).into_iter();
+        self.shapes.retain(|_| !gone.next().unwrap_or(false));
         let clock = crate::timing::add("gpu: give a 3D scene its shapes and pictures", clock);
         let index: HashMap<&str, usize> = self.shapes.iter().enumerate().map(|(i, s)| (s.key.as_str(), i)).collect();
         if self.targets.as_ref().is_none_or(|t| t.size != (w, h)) {
@@ -366,6 +421,11 @@ impl Gpu {
             let resource = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size: NonZeroU64::new(size) });
             device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("3D numbers"), layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource }] })
         };
+        // The places of copies are the same in all moments: what moves is their part, and which cell they show.
+        let mut crowds: HashMap<*const Crowd, wgpu::Buffer> = HashMap::new();
+        for (crowd, place, eye) in frame.moments.iter().flat_map(|m| m.things.iter().filter_map(|t| Some((t.copies.as_ref()?, t.place, m.eye)))) {
+            crowds.entry(Arc::as_ptr(crowd)).or_insert_with(|| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("3D copies"), contents: bytemuck::cast_slice(&nearest_first(crowd, place, eye)), usage: wgpu::BufferUsages::VERTEX }));
+        }
         let of = |moment: &Moment| {
             let held: Vec<&Held> = moment.things.iter().map(|t| &self.shapes[index[t.shape.key.as_str()]]).collect();
             let thing = bind(&self.thing_bgl, &uniform(&numbers(frame, moment, &held)), THING_READ);
@@ -401,7 +461,7 @@ impl Gpu {
                 if let Some(maps) = maps {
                     pass.set_bind_group(3, maps, &[]);
                 }
-                for (k, shape) in held.iter().enumerate() {
+                for (k, (shape, thing_of)) in held.iter().zip(&moment.things).enumerate() {
                     if (shape.key == "table") != slab {
                         continue;
                     }
@@ -411,7 +471,9 @@ impl Gpu {
                     }
                     pass.set_vertex_buffer(0, shape.verts.slice(..));
                     pass.set_index_buffer(shape.index.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..shape.count, 0, 0..1);
+                    let (places, many) = thing_of.copies.as_ref().map_or((&self.alone, 1), |c| (&crowds[&Arc::as_ptr(c)], c.rows.len() as u32));
+                    pass.set_vertex_buffer(1, places.slice(..));
+                    pass.draw_indexed(0..shape.count, 0, 0..many);
                 }
             };
             // The table keeps no light from what stands on it, and is not on itself.
@@ -434,6 +496,7 @@ impl Gpu {
                 p.set_bind_group(2, &self.bare, &[]);
                 p.set_bind_group(3, &maps_main, &[]);
                 p.set_vertex_buffer(0, self.ground.slice(..));
+                p.set_vertex_buffer(1, self.alone.slice(..));
                 p.draw(0..6, 0..1);
                 // The slab last: what its own light covers, which is nearly all of it, need not be worked out.
                 if moment.ground == GroundKind::Table {
@@ -498,10 +561,19 @@ impl Targets {
     }
 }
 
+/// Copies in the order in which they are drawn: what lies behind others is then not worked out, however many of
+/// them fill the picture.
+fn nearest_first(crowd: &Crowd, place: M4, eye: V3) -> Vec<[f32; ROW]> {
+    let far = |row: &[f32; ROW]| { let to = sub(point(mul(place, moved_by(row)), [0.0; 3]), eye); dot(to, to) };
+    let mut order: Vec<(f64, &[f32; ROW])> = crowd.rows.iter().map(|r| (far(r), r)).collect();
+    order.sort_by(|a, b| a.0.total_cmp(&b.0));
+    order.into_iter().map(|(_, row)| *row).collect()
+}
+
 /// What the shaders take of each thing of a moment, and last of the ground.
 fn numbers(frame: &Frame, moment: &Moment, held: &[&Held]) -> Vec<f32> {
     let mut data: Vec<f32> = Vec::with_capacity((moment.things.len() + 1) * THING as usize / 4);
-    let mut put = |place: M4, rest: [f64; 16]| {
+    let mut put = |place: M4, rest: [f64; 24]| {
         data.extend(place.iter().flatten().map(|v| *v as f32));
         facing(place).iter().map(|c| unit_or(*c)).for_each(|c| data.extend([c[0] as f32, c[1] as f32, c[2] as f32, 0.0]));
         data.extend(rest.map(|v| v as f32));
@@ -510,13 +582,15 @@ fn numbers(frame: &Frame, moment: &Moment, held: &[&Held]) -> Vec<f32> {
     let yes = |v: bool| if v { 1.0 } else { 0.0 };
     for (t, shape) in moment.things.iter().zip(held) {
         let [a, b, c, d] = [0, 1, 2, 3].map(|i| yes(shape.has[i] && t.pics[i]));
-        put(t.place, [t.base[0], t.base[1], t.base[2], t.base[3], t.metal, t.rough, t.coat, yes(t.screen), t.glow[0], t.glow[1], t.glow[2], yes(t.print && shape.has[0]), a, b, c, d]);
+        let [columns, rows, on] = t.sheet.filter(|_| shape.has[0]).unwrap_or_default();
+        let [across, down, levels] = t.shape.cells;
+        put(t.place, [t.base[0], t.base[1], t.base[2], t.base[3], t.metal, t.rough, t.coat, yes(t.screen), t.glow[0], t.glow[1], t.glow[2], yes(t.print && shape.has[0]), a, b, c, d, columns, rows, on, t.tints, across, down, levels, 0.0]);
     }
     let place = match moment.ground {
         GroundKind::Shadow => mul(moved(frame.middle[0], 0.0, frame.middle[2]), scaled(6.0 * frame.size, 1.0, 6.0 * frame.size)),
         _ => scaled(moment.ground_size, 1.0, moment.ground_size),
     };
-    put(place, [0.0; 16]);
+    put(place, [0.0; 24]);
     data
 }
 
@@ -649,4 +723,40 @@ fn texture(device: &wgpu::Device, queue: &wgpu::Queue, pic: &Pic, encoded: bool)
         );
     }
     t.create_view(&Default::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scene_keeps_its_pictures_while_another_is_drawn() {
+        const MB: u64 = 1 << 20;
+        let gone = |held: &[(u64, u64, bool)], now| let_go(held, now, false).into_iter().filter(|g| *g).count();
+        // A wheel of 40 pictures, 500 MB, and a small thing in a scene of its own: drawn in turn, all stay.
+        let wheel = |used| vec![(12 * MB + MB / 2, used, false); 40];
+        assert_eq!(gone(&[wheel(7), vec![(MB, 8, false)]].concat(), 8), 0);
+        // Not drawn for a while, as many go as have to.
+        assert_eq!(gone(&[wheel(7), vec![(MB, 40, false)]].concat(), 40), 20);
+        // The frames of a video that have been shown go soon, and what lies between them stays.
+        let film = [vec![(12 * MB, 4, true)], wheel(7), vec![(12 * MB, 5, true), (12 * MB, 7, true), (12 * MB, 8, true)]].concat();
+        let let_go_of = let_go(&film, 8, false);
+        assert!(let_go_of[0] && let_go_of[41] && !let_go_of[42] && gone(&film, 8) == 2);
+        // On a card that had too little memory no more stays than for later, but for what is being drawn.
+        assert_eq!(let_go(&[wheel(7), vec![(MB, 8, false)]].concat(), 8, true).iter().filter(|g| **g).count(), 20);
+        assert!(let_go(&wheel(8), 8, true).iter().all(|g| !g));
+        // What was drawn lately goes too when there is far too much, and what is being drawn never.
+        assert_eq!(gone(&[(900 * MB, 1, false), (900 * MB, 2, false)], 2), 1);
+        assert_eq!(gone(&[(9000 * MB, 2, false)], 2), 0);
+    }
+
+    #[test]
+    fn copies_are_drawn_from_the_nearest_on() {
+        let copies: crate::solid::Part = serde_json::from_value(serde_json::json!({ "shape": "box", "copies": { "places": [{ "at": [0, 0, -5] }, { "at": [0, 0, 3] }, { "at": [1, 0, 0] }] } })).unwrap();
+        let crowd = copies.copies.unwrap().laid(None, super::super::math::ONE, 1.0);
+        let z = |place: M4| nearest_first(&crowd, place, [0.0, 0.0, 10.0]).iter().map(|r| r[11]).collect::<Vec<_>>();
+        assert_eq!(z(super::super::math::ONE), [3.0, 0.0, -5.0]);
+        // Turned round, the last is the first.
+        assert_eq!(z(turned(1, 180.0)), [-5.0, 0.0, 3.0]);
+    }
 }
