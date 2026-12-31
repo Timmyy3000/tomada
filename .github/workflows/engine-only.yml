@@ -1,0 +1,44 @@
+name: One engine
+# Throwaway: the engine of one commit, built as the installer builds it, to be measured.
+on:
+  push:
+    branches: [ci/mend-engine]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  TRIPLE: x86_64-pc-windows-msvc
+jobs:
+  engine:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: 7f4f37bd6ca6829aa9237e5c5158b6a7300e4ffc
+          path: engine-pin
+          persist-credentials: false
+      - run: rustup toolchain install 1.91.1 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine-pin -> target
+          shared-key: pinned-engine
+          cache-bin: false
+          save-if: false
+      - working-directory: engine-pin
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static -C link-arg=/NODEFAULTLIB:libucrt.lib -C link-arg=/DEFAULTLIB:ucrt.lib
+        run: |
+          git rev-parse HEAD
+          cargo build --locked --release --bin tomada-mcp --target $env:TRIPLE
+          if ($LASTEXITCODE) { throw "the engine didn't build" }
+          (Get-FileHash "target/$env:TRIPLE/release/tomada-mcp.exe").Hash.ToLower()
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine
+          path: engine-pin/target/x86_64-pc-windows-msvc/release/tomada-mcp.exe
+          retention-days: 3
