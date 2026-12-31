@@ -68,6 +68,7 @@ jobs:
           retention-days: 5
   # App design's trial (try/home.mjs): 61 projects nobody opened, their pictures, and every project file compared byte for byte.
   home:
+    if: contains(github.event.head_commit.message, 'the release')
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:

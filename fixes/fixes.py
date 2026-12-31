@@ -114,8 +114,8 @@ def sound():
     os.makedirs(root)
     ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=12", "-f", "lavfi", "-i", "anoisesrc=r=48000:a=0.3", "-t", 900, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", root + "/whole.mp4")
     ff("-i", root + "/whole.mp4", "-map", "0", "-c", "copy", "-bsf:a", "noise=amount=40", root + "/damaged.mp4")
-    # Every fourth packet: most of it can still be heard.
-    ff("-i", root + "/whole.mp4", "-map", "0", "-c", "copy", "-bsf:a", "noise=amount=40*not(mod(n\\,4))", root + "/partly.mp4")
+    # Every fortieth packet: most of it can still be heard, and FFmpeg reads it to its end.
+    ff("-i", root + "/whole.mp4", "-map", "0", "-c", "copy", "-bsf:a", "noise=amount=60*not(mod(n\\,40))", root + "/partly.mp4")
     code, said = ff("-v", "error", "-i", root + "/damaged.mp4", "-map", "0:a:0", "-f", "f32le", root + "/x.raw")
     os.path.exists(root + "/x.raw") and os.remove(root + "/x.raw")
     say(len(said) > 70000, "FFmpeg says more about the damaged file than a pipe holds", f"{len(said)} characters, ends with {code}")
@@ -189,7 +189,7 @@ def groups():
 def captions():
     """Real speech with a pause of four seconds under music. Whether a word ends late there is up to the model."""
     import base64
-    voice = "$ProgressPreference = 'SilentlyContinue'; Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; foreach ($x in @('a','Here is what we do now. First we hold on'), @('b','we wait for the light and then we go')) { $s.SetOutputToWaveFile(\"$PWD\\$($x[0]).wav\"); $s.Speak($x[1]) }; $s.Dispose()"
+    voice = "$ProgressPreference = 'SilentlyContinue'; Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; foreach ($x in @('a','Here is what we do now, and then we wait for the'), @('b','light over the water before we go')) { $s.SetOutputToWaveFile(\"$PWD\\$($x[0]).wav\"); $s.Speak($x[1]) }; $s.Dispose()"
     root = f"{WORK}/captions"
     os.makedirs(root)
     subprocess.run(["powershell", "-NoProfile", "-EncodedCommand", base64.b64encode(voice.encode("utf-16le")).decode()], cwd=root, check=True)

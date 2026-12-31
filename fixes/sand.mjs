@@ -596,7 +596,7 @@ const pick = (to) => execSync(`powershell -NoProfile -ExecutionPolicy Bypass -Fi
       await p.evaluate((ms) => { const look = () => { const b = document.querySelector('[aria-label="Back to projects"]'); if (!b) return void requestAnimationFrame(look); setTimeout(() => b.click(), ms); }; look(); }, ms);
       start(path); await wait(5000); const h = p.getByLabel("Back to projects"); if (await h.count()) { await h.first().click(); await wait(1500); soon.push(`${ms}:still open`); } else soon.push(`${ms}:${count()}`);
     }
-    await wait(12000); const end = count(), all = ps("(Get-CimInstance Win32_Process -Filter \\\"name='tomada-mcp.exe'\\\" | ForEach-Object { $_.CommandLine -replace '^.*tomada-mcp.exe.? *', '' }) -join ' ; '");
+    await wait(12000); const end = count(), all = ps("(Get-CimInstance Win32_Process -Filter \\\"name='tomada-mcp.exe'\\\" | ForEach-Object { [string][int]($_.WorkingSetSize/1MB) + ' MB ' + ($_.CommandLine -replace '^.*tomada-mcp.exe.? *', '') }) -join ' ; '");
     return `${calm} engines after a calm look; ms and engines: ${soon.join(" ")}; at the end ${end}: ${end <= calm ? "good  none is left over" : "LEFT OVER"}; they are: ${all.slice(0, 500)}`;
   },
   close: async () => {
