@@ -249,7 +249,7 @@ A scene is a timeline of its own inside the film, with its own clips, sound, cap
 
 **When to use it:** a film of several minutes with parts that stand alone, or two agents at work in one film. A change in a scene is quicker, its undo takes back nothing elsewhere, and nobody has to wait. For a short film, or to move a stretch once, take groups: topic `parts`.
 
-1. **Make it** with `set_sequence`: `id`, and the `name` people see.
+1. **Make it** with `set_sequence`: `id`, and the `name` people see. With `file`, a `.toma` of the same size and rates, it is a copy of that film.
 2. **Fill it** with `edit_apply` and `sequence`. Times count from the start of the scene.
 3. **Place it** in the film, without `sequence`: `add_clip` with media `sequence:<id>` and `sound: true`. Do this once its sound is in it, or the film gets its picture alone.
 4. **Look at it** alone with `sequence` in `render_sheet`, `render_png`, `timeline_inspect` or `render_range`; then in the film, without.

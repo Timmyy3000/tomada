@@ -23,7 +23,7 @@ impl Drop for Desk {
 }
 
 fn tint(red: f32) -> String {
-    format!("/* tomada effect {{ \"name\": \"tint\", \"version\": \"1\", \"description\": \"One colour over all.\", \"params\": [{{ \"name\": \"much\", \"type\": \"number\", \"min\": 0, \"max\": 1, \"default\": 0.5, \"description\": \"How much.\" }}] }} */\nfn effect(uv: vec2f) -> vec4f {{\n    let c = source(uv);\n    return vec4f(mix(c.rgb, vec3f({red:?}, 0.0, 0.0) * c.a, params.much), c.a);\n}}\n")
+    format!("/* tomada effect\n{{ \"name\": \"tint\", \"version\": \"1\", \"description\": \"d\", \"use_when\": \"u\", \"fails_when\": \"f\", \"kind\": \"filter\", \"inputs\": [\"picture\"], \"params\": [{{ \"name\": \"much\", \"type\": \"number\", \"label\": \"Much\", \"unit\": \"fraction\", \"min\": 0, \"max\": 1, \"default\": 0.5 }}] }}\n*/\nfn effect(uv: vec2f) -> vec4f {{\n    let c = sample(uv);\n    return vec4f(mix(c.rgb, vec3f({red:?}, 0.0, 0.0) * c.a, params.much), c.a);\n}}\n")
 }
 
 impl Desk {
@@ -73,7 +73,7 @@ impl Desk {
             { "op": "add_transition", "id": "fade", "transition": "dissolve", "from": "one", "to": "two", "before": "1/2", "after": "1/2" },
             clip("small", 1, 1, 0, 3),
             { "op": "set_transform", "clip": "small", "scale": 0.4, "x": 30, "y": 10 },
-            { "op": "set_mask", "clip": "small", "mask": { "shape": "ellipse" } },
+            { "op": "set_mask", "clip": "small", "mask": { "path": "M40 10H120V80H40Z", "feather": 4 } },
             { "op": "add_effect", "id": "red", "clip": "small", "effect": "tint", "params": { "much": 0.7 } },
             { "op": "set_keyframes", "clip": "small", "property": "opacity", "keys": [{ "at": 0, "value": 0 }, { "at": 1, "value": 1 }] },
             { "op": "add_text", "id": "title", "text": "Scene", "font": "DM Sans 700", "size_px": 24, "x": 8, "y": 20, "color": "#ffffff", "start": 0, "duration": 4 },
@@ -219,6 +219,8 @@ fn names_in_the_film_mean_what_they_meant() {
     let before = hash(&mut d);
     let made = d.bring("talk").unwrap();
     assert!(made["notes"].to_string().contains("effect \\\"tint\\\" is another"), "{made}");
+    // The engine's own font is no other than the film's.
+    assert!(!made["notes"].to_string().contains("font"), "{made}");
     assert_eq!(hash(&mut d), before);
     let film = d.state(FILM);
     let own = film["sequences"][0]["clips"].as_array().unwrap().iter().find(|c| c["id"] == "small").unwrap()["effects"][0]["hash"].clone();

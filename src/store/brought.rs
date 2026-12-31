@@ -170,7 +170,7 @@ impl Brought {
                 (Some(kind), _) if kind == a.kind => {}
                 (None, Some(theirs)) => {
                     let bytes = asset_bytes(theirs, &a.hash)?;
-                    let name = if a.kind == AssetKind::Font { self.font_beside(conn, &a.name, &mut notes)? } else { a.name.clone() };
+                    let name = if a.kind == AssetKind::Font { self.font_beside(conn, a, &mut notes)? } else { a.name.clone() };
                     let name: String = name.chars().filter(|c| !c.is_control()).take(200).collect();
                     embed(conn, &name, a.kind, &bytes).map_err(|e| Error::new(e.code, format!("{name:?}: {}", e.message)))?;
                 }
@@ -193,13 +193,18 @@ impl Brought {
     }
 
     /// The name a font of it gets, so that no name an edit gives comes to mean another font than before.
-    fn font_beside(&self, conn: &Connection, name: &str, notes: &mut Vec<String>) -> Result<String> {
+    fn font_beside(&self, conn: &Connection, font: &AssetInfo, notes: &mut Vec<String>) -> Result<String> {
+        let name = &font.name;
         let (family, whole) = (crate::captions::font_name(name).0, crate::captions::plain_name(name));
+        // One that comes with the engine is what the name means anyway.
+        if crate::captions::bundled_named(&whole).is_some_and(|(_, bytes)| crate::state::sha256_hex(bytes) == font.hash) {
+            return Ok(name.clone());
+        }
         let here = infos(conn, None, false)?;
         let taken = |n: &str| crate::captions::font_name(n).0 == family || crate::captions::plain_name(n) == whole;
         let bundled = crate::captions::bundled_named(&family).is_some();
         if !bundled && !here.iter().any(|a| a.kind == AssetKind::Font && taken(&a.name)) {
-            return Ok(name.into());
+            return Ok(name.clone());
         }
         let short: String = self.called().chars().take(60).collect();
         let kept = format!("{short} {name}");

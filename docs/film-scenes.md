@@ -23,6 +23,25 @@ What it is good for:
 - Two clips can show the same scene. An edit in it shows in both.
 - `remove_sequence` is refused while a clip shows it. Take the clip off in the same edit.
 
+## Bringing in a film you have
+
+```json
+{ "op": "set_sequence", "id": "talk", "file": "parts/talk.toma" }
+{ "op": "add_clip", "media": "sequence:talk", "stream": "video", "track": 0, "start": 12, "duration": 60, "sound": true }
+```
+
+With `file` the new scene is a copy of another project as its `main` is now: layers, clips, tracks, transitions, groups, captions and moments. It has the project's name unless you give `name`. The project is only read, and later edits in either don't reach the other.
+
+- It needs the size, frame rate and audio rate of the film. A project with scenes of its own, or with a background picture, is refused.
+- The videos and sounds it plays stay where they are and have to be readable from here. Pictures, fonts, models, drawings and effects are copied into the film.
+- Names keep their meaning. Where the project has another effect, sound or font under a name that the film has too, both are kept, a name in an edit means the film's, and the notes say so.
+- An effect that came with it is off until the person allows it, as in any project from elsewhere.
+- The target length is not taken over. Nor is the level of the whole mix: if there is one, the notes give the gain for the clip.
+
+The project may be from anybody, so what it says is checked as if each part of it were a new edit. If anything in it is wrong, nothing is brought in, and the message names it.
+
+An app can ask first: `project_fits` with `project`, the film, and `file` says the project's size, rates and length, how much is in it, which files are `missing`, and `why` it can't be brought in. Without `why` it can. It changes neither file.
+
 ## Working in one
 
 Give `sequence`, its id, to `edit_apply`, `edit_undo`, `edit_redo`, `render_png`, `render_sheet`, `render_range`, `render_audio`, `audio_measure`, `layer_inspect`, `timeline_inspect`, `transcribe`, `captions_make`, `speech_tighten` or `matte_make`. The scene is then all there is: times count from its start, and ids are its own, so two scenes can each have a `title`. Without `sequence` the same calls are for the film.
