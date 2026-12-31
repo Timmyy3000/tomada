@@ -22,7 +22,7 @@ def made(root):
     f = "cut.toma"; e.call("project_create", f, width=1280, height=720, frame_rate="24"); h = [e.call("media_import", f, path=f"shot{i}.mp4")["hash"] for i in (1, 2, 3)]
     clip = lambda i, at, d: {"op": "add_clip", "id": f"k{i}", "media": h[i - 1], "stream": "video", "track": 0, "start": at, "duration": d, "source_in": "1/2", "sound": True}
     text = lambda id, words, x, y, at, d, **k: {"op": "add_text", "id": id, "text": words, "font": "DM Sans 700", "size_px": 70, "x": x, "y": y, "align": "center", "color": "#ffffff", "start": at, "duration": d, **k}
-    ok(e, f, clip(1, 0, 3), clip(2, 3, 3), clip(3, 6, 3), {"op": "add_vector", "id": "bar", "path": "M0 0H900V110H0Z", "fill": "#103060", "x": 190, "y": 60, "start": 7, "duration": 2, "group": "Title"}, text("words", "One title", 640, 140, 7, 2, group="Title"), text("alone", "Alone", 640, 500, 1, 1))
+    ok(e, f, clip(1, 0, 3), clip(2, 3, 3), clip(3, 6, 3), *({"op": "add_clip", "id": f"m{t}", "media": h[m], "stream": "video", "track": t, "start": 4, "duration": 1, "source_in": 1} for t, m in ((1, 0), (2, 2))), {"op": "add_vector", "id": "bar", "path": "M0 0H900V110H0Z", "fill": "#103060", "x": 190, "y": 60, "start": 7, "duration": 2, "group": "Title"}, text("words", "One title", 640, 140, 7, 2, group="Title"), text("alone", "Alone", 640, 500, 1, 1))
     ok(e, f, {"op": "set_captions", "captions": {"cues": [{"id": "q1", "start": "1/2", "end": "2", "text": "Said in the first."}, {"id": "q2", "start": "7/2", "end": "5", "text": "Said in the second."}, {"id": "q3", "start": "29/4", "end": "17/2", "text": "Said with the title.", "group": "Title"}], "style": {"size": 48, "position": "bottom"}}})
     e.close(); print("made")
 def look(root, film, out):
