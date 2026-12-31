@@ -4269,6 +4269,9 @@ pub struct TextAsked {
     pub tracking_px: f64,
     #[serde(default)]
     pub direction: Direction,
+    /// Of a text with more than one line.
+    #[serde(default)]
+    pub line_height: Option<f64>,
     /// Of a counter, which gives every digit the same room: measured as it stands at `value`.
     #[serde(default)]
     pub number: Option<TextNumber>,
@@ -4287,13 +4290,14 @@ pub struct TextSize {
     pub text: String,
     /// The name of the font's file.
     pub font: String,
-    /// How far the line runs. Tracking lies between letters, so none is after the last.
+    /// How far the line runs, or the widest of them. Tracking lies between letters, so none is after the last.
     pub width: f64,
     /// How far from the start of this text the one that goes on from it starts: `width` and once the tracking.
     pub next: f64,
-    /// From the top of the line to its foot, the same for every text of the font and size.
+    /// From the top of the line to its foot, the same for every line of the font and size. Of more
+    /// lines, from the top of the first to the foot of the last.
     pub height: f64,
-    /// From the top of the line down to the baseline, which is the `y` of a text layer.
+    /// From the top of the first line down to its baseline, which is the `y` of a text layer.
     pub ascent: f64,
     /// The box round its letters, counted from the left end of the baseline: `y0` is negative
     /// above it. Absent when it shows nothing.

@@ -60,7 +60,7 @@ fn a_text_measures_as_its_layer_will() {
     ]);
     // Hebrew is in neither: said, with which of the texts it is.
     s.refused(json!({ "measure": asked }), Code::InvalidOp, "measure[2]");
-    let asked = json!([asked[0], asked[1], { "text": "{number} km", "number": { "value": 1111.5, "decimals": 1, "separator": "," }, "font": "DM Sans 700", "size_px": 60 }, { "text": "Ωmega", "font": "DM Sans 700", "fallback": ["Noto Sans 700"], "size_px": 60 }]);
+    let asked = json!([asked[0], asked[1], { "text": "{number} km", "number": { "value": 1111.5, "decimals": 1, "separator": "," }, "font": "DM Sans 700", "size_px": 60 }, { "text": "Cut the film\nnot corners", "line_height": 1.5, "font": "DM Sans 700", "size_px": 60 }, { "text": "Ωmega", "font": "DM Sans 700", "fallback": ["Noto Sans 700"], "size_px": 60 }]);
     let before = s.call("project_status", json!({ "detail": "full" })).unwrap();
     let sizes = s.measure(asked.clone());
     assert_eq!(s.call("project_status", json!({ "detail": "full" })).unwrap(), before);
@@ -127,6 +127,7 @@ fn what_cannot_be_measured_is_refused() {
     s.refused(json!({ "measure": vec![one("text", json!("a"))["measure"][0].clone(); 65] }), Code::InvalidRequest, "1 to 64");
     s.refused(one("size_px", json!(0)), Code::InvalidRequest, "size_px");
     s.refused(one("tracking_px", json!(1e7)), Code::InvalidRequest, "tracking_px");
+    s.refused(one("line_height", json!(0)), Code::InvalidRequest, "line_height");
     s.refused(one("font", json!("Nothing Sans")), Code::InvalidOp, "Nothing Sans");
     s.refused(one("text", json!("")), Code::InvalidOp, "measure[0]");
     s.refused(one("text", json!("{number} km")), Code::InvalidOp, "the layer has no number");
