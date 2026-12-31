@@ -400,7 +400,7 @@ impl Workspace {
         let state = crate::footage::shown(state);
         let frame_rate = timeline::of(&state)?.frame_rate;
         let frames = timeline::frames(&state)?;
-        let library = self.library(&conn)?;
+        let library = self.library_of(&conn, Some(path.clone()))?;
         // A film with pictures in it keeps room for them, taken from the decoders, and so does the project's own copy.
         let (decoders, pictures, _) = self.live_shares;
         let copy = stamp.map(|(bytes, _)| bytes).filter(|bytes| self.warm.live && *bytes <= budget::project(decoders)).unwrap_or(0);

@@ -85,10 +85,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/queue/') }}
+      # Each test of the live preview in a program of its own, as on Linux: some count what theirs has started.
+      - uses: ./.github/actions/nextest
       # The second: the card's encoder is asked, and where there is none, as here, the file is the usual one.
       # And the watch of a project's file, which must let others rename over it here.
       - run: cargo test --locked --test follow --test fast_export --test live_refresh
-      - run: cargo test --locked --test live -- replaced
+      - run: cargo nextest run --locked --no-fail-fast --test live
 
   # GitHub calls a job that took too long cancelled, and the run then as well. This makes it a no.
   passed:

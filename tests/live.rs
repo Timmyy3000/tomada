@@ -136,7 +136,13 @@ impl Live {
     fn any_frame(&mut self) -> (Got, bool) {
         let stream = self.stream.as_mut().unwrap();
         let mut head = [0; 64];
-        stream.read_exact(&mut head).unwrap();
+        if let Err(e) = stream.read_exact(&mut head) {
+            // Why none came is what the engine has said instead.
+            let _ = self.child.kill();
+            let mut said = String::new();
+            let _ = self.output.read_to_string(&mut said);
+            panic!("no picture came: {e}; the engine has said: {said:?}");
+        }
         assert_eq!(&head[..4], b"TMLV");
         let int = |i: usize| i32::from_le_bytes(head[i * 4..][..4].try_into().unwrap());
         let mut pixels = vec![0; (int(4) * int(5) * 4) as usize];
@@ -223,6 +229,7 @@ fn a_live_frame_is_the_engines_own_still() {
 /// A file that is gone, or is another one now, is noticed at the very next place that is asked for, at any quality, and so is its
 /// return.
 #[test]
+#[cfg_attr(windows, ignore = "a clip the preview has open can't be renamed on Windows")]
 fn a_file_that_changes_under_a_scrubbing_hand_is_noticed_at_once() {
     let root = Root::new("changes");
     let (plain, _) = build(&root);
@@ -430,6 +437,53 @@ fn an_engine_goes_on_in_another_folder() {
     ws.start_gpu_early();
     assert!(ws.live_move(&std::env::temp_dir()).unwrap() && ws.gpu_started());
     assert!(!ws.live_move(&std::env::temp_dir()).unwrap());
+}
+
+/// On Windows a film that rests goes on from a copy in memory, which has no folder of its own: footage beside the project is
+/// found from there all the same, and what leads out of the project's folder is refused from there as from the file.
+#[test]
+fn a_film_in_memory_takes_footage_from_its_own_folder_and_no_further() {
+    let root = Root::new("own-folder");
+    std::fs::create_dir(root.0.join("work")).unwrap();
+    std::fs::rename(root.0.join("two.mp4"), root.0.join("work/two.mp4")).unwrap();
+    let project = "work/film.toma";
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(project, W, H, Time::int(30), Some(48000)).unwrap();
+    let (out, beside) = (ws.media_import(project, "one.mp4").unwrap().hash, ws.media_import(project, "work/two.mp4").unwrap().hash);
+    let ops: Vec<Op> = [placed(0, &out, 0, 0, 1, 1.0), placed(1, &beside, 1, 0, 1, 1.0)].into_iter().flatten().collect();
+    ws.edit_apply(project, 0, &ops, None, None).unwrap();
+    let right = ws.render_frame_pixels_clean(project, None, 20).unwrap().1;
+    drop(ws);
+
+    // An engine that has read nothing yet, as after the app was started.
+    let start = || {
+        let mut ws = Workspace::without_cache(&root.0).unwrap();
+        ws.watch_live();
+        ws
+    };
+    let from_memory = |ws: &mut Workspace| {
+        let mut film = ws.live_film(project, None).unwrap();
+        film.let_go(|| false);
+        ws.live_keep(film);
+        let film = ws.live_film(project, None).unwrap();
+        assert_eq!(film.holds_file(), !cfg!(windows));
+        film
+    };
+    let mut ws = start();
+    let film = from_memory(&mut ws);
+    assert!(rgb(&ws.live_frame(&film, 20, (W, H)).unwrap()) == right);
+    drop((film, ws));
+
+    let full = root.0.join("one.mp4").to_string_lossy().into_owned();
+    for path in ["./../one.mp4", "./../work/two.mp4", "./sub/../../one.mp4", &format!("./{full}")] {
+        let conn = rusqlite::Connection::open(root.0.join(project)).unwrap();
+        assert_eq!(conn.execute("UPDATE media SET info = json_set(info, '$.path', ?1)", [path]).unwrap(), 2);
+        conn.close().unwrap();
+        let mut ws = start();
+        let film = from_memory(&mut ws);
+        let e = ws.live_frame(&film, 20, (W, H)).unwrap_err();
+        assert_eq!(e.code, tomada::Code::UnsafePath, "{path}: {e}");
+    }
 }
 
 /// The first look at a new place comes from small copies: the very frame that was asked for, only softer.
@@ -871,7 +925,7 @@ fn with_effects(ws: &mut Workspace, root: &Root, name: &str, (w, h): (u32, u32))
 /// the first time through.
 #[test]
 fn effects_and_transitions_play_as_they_are_drawn() {
-    let root = Root::new("effects");
+    let root = Root::new("effects-drawn");
     let mut ws = Workspace::without_cache(&root.0).unwrap();
     let head = with_effects(&mut ws, &root, P, (W, H));
     let mut live = Workspace::without_cache(&root.0).unwrap();
@@ -934,6 +988,9 @@ fn a_film_can_be_replaced_while_its_picture_is_shown() {
     ws.live_keep(of);
     let of = ws.live_film(P, Some(plain)).unwrap();
     assert_eq!(of.holds_file(), holds, "the next request has it in memory");
+    // Footage beside the project is found from there as well: this clip has not been read yet.
+    let other = ws.render_frame_pixels_clean(P, Some(plain), 40).unwrap().1;
+    assert!(rgb(&ws.live_frame(&of, 40, (W, H)).expect("the clip beside the project")) == other);
     ws.live_keep(of);
     let more: Op = serde_json::from_value(json!({ "op": "update_cue", "id": "c", "text": "Bye" })).unwrap();
     let next = ws.edit_apply(P, words, &[more], None, None).unwrap().revision;
