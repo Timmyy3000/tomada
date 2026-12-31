@@ -151,12 +151,24 @@ A frame is the mean of 32 simple looks at the scene. Each is taken from another 
 
 A `.glb` of glTF 2.0: triangles with their materials' colour, metal, roughness, bumps and glow, and PNG or JPEG pictures inside the file. The model is stored in the project, so it goes where the project goes.
 
-- At most 16 MB a file. A scene, all its parts together: 1,000,000 triangles and 3,000,000 corners in 1,000 pieces, and pictures of 80 million pixels, as they are used. Those in a model may have 8192 pixels a side and are used at up to 2048, a `picture` of your own at up to 4096, a sheet at up to 8192.
+- At most 16 MB a file. How much a scene takes of all its models: [below](#how-much-a-scene-holds).
 - One model in several places is read and kept once.
 - Refused: compressed geometry (Draco, meshopt), KTX2 pictures, sparse accessors.
 - Not shown: animation, skins and morphs, lights and cameras in the file, clear materials.
 
 **A file from somewhere else** can only be refused. Every place in it is checked before it is read, what it asks for is counted before room is made, nothing in it is run, and links to other files or the web aren't followed.
+
+## How much a scene holds
+
+| | For all parts of a scene together |
+| --- | --- |
+| Triangles | 1,000,000, and 3,000,000 corners of models, in 1,000 pieces. With copies 4,000,000 are drawn, each as often as it has copies. |
+| Pictures | 80 million pixels, as large as they are used, and 400 million as they are in their files. A picture in a model may have 8192 pixels a side and is used at up to 2048, a `picture` of your own at up to 4096, a sheet at up to 8192. |
+| Copies | 20,000. |
+
+**What is made here is as fine as it is seen.** Balls, cylinders, profiles, words, outlines and round edges have as many triangles as their largest size in the film asks for: nothing lies more than a sixth of a pixel off. A ball half as high as the picture has about 20,000, one of 10 pixels about 300. It is worked out from the size of the film, the camera, and the keys of the camera, the part and the layer, once for all of the layer's time, so nothing changes on the way. Models keep their triangles.
+
+**When it is full** a scene is drawn all the same, if its shapes can be made coarser: round things are a little less round then. The reply to the edit says so, and what to do. From half of anything on it says how much is used. `layer_inspect` has all of it in `scene_use`: what is used, and what is left. Only what doesn't fit as coarse as it can be is refused, and the parts with the most triangles are named. Pictures keep their size: too many are refused, with how much there is room for. Save them no larger than they are seen, or put many small ones into one sheet.
 
 ## Not yet
 

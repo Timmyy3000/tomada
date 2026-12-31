@@ -1319,6 +1319,15 @@ fn kind_of(stored: &str) -> AssetKind {
 
 struct Check<'a>(&'a Connection);
 
+/// What the 3D scenes that an edit changed take of what there is for one, where that is much.
+fn scenes_filled(conn: &Connection, before: &State, after: &State) -> Vec<String> {
+    let of = |l: &'_ Layer| if let Layer::Scene(s) = l { Some(s.clone()) } else { None };
+    // Only what is in it, and what moves in it: not when it is there.
+    let as_it_was = |s: &crate::contract::Scene| before.layers.iter().filter(|l| l.id() == s.id).filter_map(of).any(|b| b.scene == s.scene && b.staging.keyframes == s.staging.keyframes);
+    let changed = after.layers.iter().filter_map(of).filter(|s| !as_it_was(s));
+    changed.filter_map(|s| crate::solid::Laid::measured(&s.scene, &s.staging.keyframes, crate::solid::canvas(after, &s), |hash| Ok(std::sync::Arc::new(asset_bytes(conn, hash)?))).ok()?.note(&s.id)).collect()
+}
+
 /// What was heard in a project's files.
 struct Listened<'a>(&'a Connection, std::cell::RefCell<HashMap<String, Words>>);
 
@@ -1384,8 +1393,8 @@ impl AssetCheck for Check<'_> {
     fn svg(&self, hash: &str) -> Result<Vec<u8>> {
         asset_bytes(self.0, hash)
     }
-    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<()> {
-        crate::solid::Laid::with(scene, &[], |hash| Ok(std::sync::Arc::new(asset_bytes(self.0, hash)?)), Some(&crate::solid::shelf::Files::nowhere())).map(|_| ())
+    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<bool> {
+        crate::solid::Laid::with(scene, &[], crate::solid::seen::Canvas::LARGE, |hash| Ok(std::sync::Arc::new(asset_bytes(self.0, hash)?)), Some(&crate::solid::shelf::Files::nowhere())).map(|laid| laid.large)
     }
     fn effect(&self, name: &str) -> Result<Option<(String, crate::effects::file::Manifest)>> {
         let row = effects::find(self.0, name)?;
@@ -1703,6 +1712,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
     said.extend(crate::notes::of(&base.state, &state));
     said.extend(crate::notes::upside_down(&base.state, &state, |hash| Ok(std::sync::Arc::new(asset_bytes(&tx, hash)?))));
     said.extend(crate::bare::notes(&base.state, &state, &Check(&tx)));
+    said.extend(crate::notes::few(scenes_filled(&tx, &base.state, &state)));
     if let Some(m) = measured {
         said.extend(m.notes.iter().cloned());
     }

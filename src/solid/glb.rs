@@ -335,7 +335,10 @@ impl Room {
     }
 
     pub fn keep(&mut self, (width, height): (u32, u32)) -> Result<(), String> {
-        self.kept = self.kept.checked_sub(width as u64 * height as u64).ok_or("the scene has more pictures than fit on a graphics card: use fewer or smaller ones")?;
+        self.kept = self.kept.checked_sub(width as u64 * height as u64).ok_or_else(|| {
+            let (this, most) = (width as u64 * height as u64, Room::default().kept);
+            format!("the scene has no room for its pictures: with this one of {:.1} million pixels they are {:.1} million, and {} million fit, as large as they are used. Save them no larger than they are seen, or put many small ones into one sheet: see sheet and copies", this as f64 / 1e6, (most - self.kept + this) as f64 / 1e6, most / 1_000_000)
+        })?;
         Ok(())
     }
 }

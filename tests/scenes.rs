@@ -607,3 +607,23 @@ fn a_camera_over_the_top_is_the_same_alone_and_in_a_range() {
     s.edit(json!([{ "op": "set_scene", "layer": "street", "scene": { "camera": { "roll": 0 } } }]));
     assert_eq!(s.frame(5).0, turned);
 }
+
+/// What an engine before this one had no room for is stored with a field that it doesn't know, so that it refuses
+/// the project and doesn't fail when it draws. A scene that would fit there is stored as it always was.
+#[test]
+fn a_scene_too_large_for_older_engines_says_so_in_the_project() {
+    let mut s = Studio::new("large");
+    let balls = |n: usize| (0..n).map(|i| (format!("b{i}"), json!({ "shape": "ball", "scale": 0.1, "at": [i % 8, i / 8, 0] }))).collect::<serde_json::Map<String, Value>>();
+    let large = |s: &mut Studio| s.call("project_status", json!({ "detail": "full" })).unwrap()["state"].to_string().contains("\"large\"");
+    s.edit(json!([{ "op": "set_scene", "layer": "crowd", "scene": { "parts": balls(40) } }, { "op": "set_layer", "layer": "crowd", "start": 0, "duration": 2 }]));
+    assert!(!large(&mut s));
+    // 64 balls as fine as they once were have 1.3 million triangles. What the agent says of it itself doesn't count.
+    let done = s.edit(json!([{ "op": "set_scene", "layer": "crowd", "scene": { "parts": balls(64), "large": false } }]));
+    assert!(large(&mut s) && done["ops"][0]["scene"]["large"] == json!(true), "{done}");
+    let used = s.call("layer_inspect", json!({ "layer": "crowd" })).unwrap()["scene_use"].clone();
+    assert!(used["triangles"].as_u64().unwrap() < 100_000 && used["full"].is_null(), "{used}");
+    s.frame(3);
+    let none: serde_json::Map<String, Value> = (40..64).map(|i| (format!("b{i}"), Value::Null)).collect();
+    s.edit(json!([{ "op": "set_scene", "layer": "crowd", "scene": { "parts": none } }]));
+    assert!(!large(&mut s));
+}

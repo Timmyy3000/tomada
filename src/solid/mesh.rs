@@ -1,6 +1,7 @@
 //! Shapes made in place: outlines given depth with a round edge, and profiles turned about an axis.
 
 use super::math::{cosine, sine, unit, V3};
+use super::seen::Fine;
 use crate::text::Cmd;
 
 #[derive(Clone, Default)]
@@ -8,6 +9,10 @@ pub struct Mesh {
     /// Place, direction it faces, place in its pictures.
     pub verts: Vec<[f32; 8]>,
     pub index: Vec<u32>,
+    /// Triangles an engine before 0.999.0 made of an outline: see [`super::Space::large`].
+    pub before: usize,
+    /// What it took to fill its outlines, of [`MAX_CROSSINGS`] each time.
+    pub work: usize,
 }
 
 type P = [f64; 2];
@@ -29,15 +34,28 @@ impl Mesh {
     }
 }
 
-pub fn rounded(hw: f64, hh: f64, r: f64) -> Vec<P> {
+/// Where a bend of `count` pieces is parted, from 0, which is left out, to 1. With fewer than `most` its first and last
+/// piece are as short as they are then: what is flat beside a bend is shaded towards the piece it meets, and would
+/// mirror something else all over with a longer one.
+fn steps(count: usize, most: usize) -> Vec<f64> {
+    if count >= most {
+        return (1..=most).map(|k| k as f64 / most as f64).collect();
+    }
+    let (first, last) = (1.0 / most as f64, 1.0 - 1.0 / most as f64);
+    let between = (1..count).map(|k| k as f64 / count as f64).filter(|t| *t > first && *t < last);
+    [first].into_iter().chain(between).chain([last, 1.0]).collect()
+}
+
+pub fn rounded(hw: f64, hh: f64, r: f64, fine: Fine) -> Vec<P> {
     if r <= 0.0 {
         return vec![[hw, hh], [-hw, hh], [-hw, -hh], [hw, -hh]];
     }
-    let corner = 24;
+    // Never so few that a bend would be taken for corners, where it can be seen.
+    let corner = steps(if r <= fine.0 { 1 } else { fine.bend(r, 90.0, 3, 24) }, 24);
     let mut out = Vec::new();
     for (cx, cy, from) in [(hw - r, hh - r, 0.0), (r - hw, hh - r, 0.25), (r - hw, r - hh, 0.5), (hw - r, r - hh, 0.75)] {
-        for k in 0..=corner {
-            let a = (from + 0.25 * k as f64 / corner as f64) * 360.0;
+        for k in [0.0].iter().chain(&corner) {
+            let a = (from + 0.25 * k) * 360.0;
             out.push([cx + r * cosine(a), cy + r * sine(a)]);
         }
     }
@@ -87,7 +105,7 @@ const MAX_PIECES: usize = 100_000;
 /// bottom left, bottom right, top right, top left. Lines may cross and lie over each other as
 /// they like. With it the share of the area that lies to the right of more lines: something is
 /// turned inside out there. The work is counted, and `None` is too much of it.
-fn filled(rings: &[Vec<P>]) -> Option<(Vec<[P; 4]>, f64)> {
+fn filled(rings: &[Vec<P>]) -> Option<(Vec<[P; 4]>, f64, [usize; 2])> {
     struct Edge {
         low: P,
         high: P,
@@ -112,8 +130,11 @@ fn filled(rings: &[Vec<P>]) -> Option<(Vec<[P; 4]>, f64)> {
     levels.dedup();
     // Each piece reaches this far into the next, so that no light shows between them.
     let lap = levels.last().zip(levels.first()).map_or(0.0, |(a, b)| (a - b) * 1e-5);
-    let (mut coming, mut open, mut work, mut out) = (edges.iter().peekable(), Vec::<&Edge>::new(), 0, Vec::new());
-    let (mut inside, mut inverted) = (0.0, 0.0);
+    let (mut coming, mut open, mut work, mut out) = (edges.iter().peekable(), Vec::<&Edge>::new(), 0, Vec::<[P; 4]>::new());
+    let (mut inside, mut inverted, mut single) = (0.0, 0.0, 0);
+    // The pieces that end where the next band begins, by the lines on both sides: one that goes on between
+    // the same lines is one piece.
+    let mut below: std::collections::HashMap<(*const Edge, *const Edge), usize> = Default::default();
     for band in levels.windows(2) {
         let (low, high) = (band[0], band[1]);
         open.retain(|e| e.high[1] > low);
@@ -139,7 +160,7 @@ fn filled(rings: &[Vec<P>]) -> Option<(Vec<[P; 4]>, f64)> {
             cuts.dedup();
         }
         work += across.len() * (cuts.len() - 1);
-        if work > MAX_CROSSINGS || out.len() > MAX_PIECES {
+        if work > MAX_CROSSINGS || single > MAX_PIECES {
             return None;
         }
         for cut in cuts.windows(2) {
@@ -149,6 +170,7 @@ fn filled(rings: &[Vec<P>]) -> Option<(Vec<[P; 4]>, f64)> {
             let mut depth = 0;
             let mut from: Option<&Edge> = None;
             let mut last = 0.0;
+            let mut ending = std::collections::HashMap::new();
             for (x, e) in across {
                 match depth {
                     0 => {}
@@ -161,20 +183,34 @@ fn filled(rings: &[Vec<P>]) -> Option<(Vec<[P; 4]>, f64)> {
                     None if depth > 0 => from = Some(e),
                     Some(left) if depth <= 0 => {
                         let (a, b) = (low - lap, high + lap);
-                        out.push([[left.x(a), a], [e.x(a), a], [e.x(b), b], [left.x(b), b]]);
+                        single += 1;
+                        let sides: (*const Edge, *const Edge) = (left, e);
+                        let at = match below.get(&sides) {
+                            Some(at) => {
+                                (out[*at][2], out[*at][3]) = ([e.x(b), b], [left.x(b), b]);
+                                *at
+                            }
+                            None => {
+                                out.push([[left.x(a), a], [e.x(a), a], [e.x(b), b], [left.x(b), b]]);
+                                out.len() - 1
+                            }
+                        };
+                        ending.insert(sides, at);
                         from = None;
                     }
                     _ => {}
                 }
             }
+            below = ending;
         }
     }
-    Some((out, inverted / (inside + inverted + 1e-300)))
+    Some((out, inverted / (inside + inverted + 1e-300), [single, work]))
 }
 
 /// Outlines given `depth` about z = 0 and an edge of radius `bevel`. A hole is one that goes round the
 /// other way, as in SVG and fonts. Empty: they enclose nothing. `None`: they are too detailed.
-pub fn extrude(outlines: &[Vec<P>], depth: f64, wanted: f64) -> Option<Mesh> {
+pub fn extrude(outlines: &[Vec<P>], depth: f64, wanted: f64, fine: Fine) -> Option<Mesh> {
+    let wanted = if wanted <= fine.0 { 0.0 } else { wanted };
     let mut rings: Vec<Vec<P>> = outlines.iter().map(|c| {
         let mut c = c.clone();
         c.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-9);
@@ -194,18 +230,21 @@ pub fn extrude(outlines: &[Vec<P>], depth: f64, wanted: f64) -> Option<Mesh> {
     let mut m = Mesh::default();
     // Where a stroke is thinner than two edges it would turn inside out: then the edge is less round.
     let inner = |bevel: f64| filled(&(0..rings.len()).map(|r| (0..rings[r].len()).map(|i| moved_in(r, i, bevel)).collect()).collect::<Vec<Vec<P>>>());
-    let (_, own) = inner(0.0)?;
+    let (_, own, [_, mut work]) = inner(0.0)?;
     let mut bevel = wanted;
-    let front = loop {
-        let (front, inverted) = inner(bevel)?;
+    let (front, single) = loop {
+        let (front, inverted, [single, more]) = inner(bevel)?;
+        work += more;
         if bevel == 0.0 || (inverted <= own + 1e-3 && !front.is_empty()) {
-            break front;
+            break (front, single);
         }
         bevel = if bevel > wanted / 16.0 { bevel / 2.0 } else { 0.0 };
     };
     if front.is_empty() {
         return Some(m);
     }
+    m.work = work;
+    m.before = 4 * single + 26 * rings.iter().map(Vec::len).sum::<usize>();
     for side in [1.0, -1.0] {
         for piece in &front {
             let first = m.verts.len() as u32;
@@ -215,7 +254,7 @@ pub fn extrude(outlines: &[Vec<P>], depth: f64, wanted: f64) -> Option<Mesh> {
             m.index.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
         }
     }
-    let steps = 6;
+    let steps = fine.bend(bevel, 90.0, 1, 6);
     // Down the front edge, along the side and round to the back.
     let profile: Vec<(f64, f64, f64, f64)> = (0..=steps).map(|k| k as f64 / steps as f64 * 90.0).map(|a| (sine(a), cosine(a))).map(|(s, c)| (bevel * (1.0 - s), depth / 2.0 - bevel * (1.0 - c), s, c)).collect();
     // A sharp edge has no way round it: only the side.
@@ -246,8 +285,9 @@ pub const BARE: P = [-10.0; 2];
 /// A closed or open line of (radius, height) turned about y. Bends sharper than 37 degrees stay edges.
 /// A picture lies on the outside: as it is seen from the front, as wide and high as the whole, or with
 /// `wrap` all the way round, its middle in front and its ends meeting at the back.
-pub fn lathe(line: &[P], wrap: bool) -> Mesh {
-    let around = 160;
+pub fn lathe(line: &[P], wrap: bool, fine: Fine) -> Mesh {
+    // As wide and as deep as it is, and one half like the other.
+    let around = fine.bend(line.iter().map(|p| p[0]).fold(0.0, f64::max), 360.0, 12, 160).next_multiple_of(4);
     let mut m = Mesh::default();
     let facing = |a: P, b: P| { let d = [b[1] - a[1], a[0] - b[0]]; let l = d[0].hypot(d[1]).max(1e-12); [d[0] / l, d[1] / l] };
     let smooth = |own: P, other: Option<P>| other.filter(|o| own[0] * o[0] + own[1] * o[1] > 0.8).map_or(own, |o| [own[0] + o[0], own[1] + o[1]]);
@@ -281,7 +321,7 @@ pub fn lathe(line: &[P], wrap: bool) -> Mesh {
                     m.push([p[0] * c, p[1], p[0] * s], [n[0] * c, n[1], n[0] * s], uv);
                 }
             }
-            for a in 0..around / 2 {
+            for a in 0..(around / 2) as u32 {
                 let i = first + 2 * a;
                 m.index.extend([i, i + 1, i + 2, i + 2, i + 1, i + 3]);
             }
@@ -303,8 +343,8 @@ pub fn stretched(mut m: Mesh, by: V3) -> Mesh {
 }
 
 /// SVG path data as closed outlines, curves in short straight pieces.
-pub fn outline(cmds: &[Cmd]) -> Vec<Vec<P>> {
-    let mut pen = Pen { out: Vec::new(), at: [0.0; 2], x: 0.0, s: 1.0, steps: OUTLINE_STEPS, count: 0 };
+pub fn outline(cmds: &[Cmd], fine: Fine) -> Vec<Vec<P>> {
+    let mut pen = Pen { out: Vec::new(), at: [0.0; 2], x: 0.0, s: 1.0, steps: OUTLINE_STEPS, fine, count: 0 };
     for c in cmds {
         match *c {
             Cmd::Move(x, y) => pen.start([x, y]),
@@ -323,10 +363,10 @@ pub fn outline(cmds: &[Cmd]) -> Vec<Vec<P>> {
 }
 
 /// The outlines of a word, one em high, in the middle of x with its line at y = 0.
-pub fn word(font: &[u8], text: &str) -> crate::contract::Result<Vec<Vec<P>>> {
+pub fn word(font: &[u8], text: &str, fine: Fine) -> crate::contract::Result<Vec<Vec<P>>> {
     let face = crate::text::face(font)?;
     let mut letters = crate::letters::Letters::new();
-    let mut pen = Pen { out: Vec::new(), at: [0.0; 2], x: 0.0, s: 1.0 / face.units_per_em() as f64, steps: 10, count: 0 };
+    let mut pen = Pen { out: Vec::new(), at: [0.0; 2], x: 0.0, s: 1.0 / face.units_per_em() as f64, steps: 10, fine, count: 0 };
     for g in text.chars().filter_map(|c| face.glyph_index(c)) {
         letters.draw(&face, g, &mut pen)?;
         pen.x += face.glyph_hor_advance(g).unwrap_or(0) as f64 * pen.s;
@@ -348,9 +388,15 @@ struct Pen {
     at: P,
     x: f64,
     s: f64,
-    /// Straight pieces of a curve.
+    /// Straight pieces of a curve, at most.
     steps: usize,
+    fine: Fine,
     count: usize,
+}
+
+/// How far the way from `a` to `b` is from that from `b` to `c`.
+fn turned(a: P, b: P, c: P) -> f64 {
+    (a[0] - 2.0 * b[0] + c[0]).hypot(a[1] - 2.0 * b[1] + c[1])
 }
 
 impl Pen {
@@ -373,18 +419,19 @@ impl Pen {
             None => self.out.push(vec![there]),
         }
     }
-    fn curve(&mut self, f: impl Fn(f64) -> P) {
-        for k in 1..=self.steps {
-            self.line(f(k as f64 / self.steps as f64));
+    /// `bends`: the length of its second derivative at most.
+    fn curve(&mut self, bends: f64, f: impl Fn(f64) -> P) {
+        for t in steps(self.fine.curve(bends * self.s, self.steps), self.steps) {
+            self.line(f(t));
         }
     }
     fn quad(&mut self, q: P, r: P) {
         let p = self.at;
-        self.curve(|t| std::array::from_fn(|i| (1.0 - t) * (1.0 - t) * p[i] + 2.0 * t * (1.0 - t) * q[i] + t * t * r[i]));
+        self.curve(2.0 * turned(p, q, r), |t| std::array::from_fn(|i| (1.0 - t) * (1.0 - t) * p[i] + 2.0 * t * (1.0 - t) * q[i] + t * t * r[i]));
     }
     fn cubic(&mut self, q: P, r: P, e: P) {
         let p = self.at;
-        self.curve(|t| {
+        self.curve(6.0 * turned(p, q, r).max(turned(q, r, e)), |t| {
             let u = 1.0 - t;
             std::array::from_fn(|i| u * u * u * p[i] + 3.0 * u * u * t * q[i] + 3.0 * u * t * t * r[i] + t * t * t * e[i])
         });

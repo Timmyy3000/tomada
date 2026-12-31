@@ -4422,6 +4422,24 @@ pub struct PathInspection {
     pub length: Option<f64>,
 }
 
+/// What a 3D scene takes, and what is left for more.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SceneUse {
+    pub triangles: usize,
+    pub triangles_left: usize,
+    /// Each as often as it has copies.
+    pub triangles_drawn: usize,
+    pub triangles_drawn_left: usize,
+    pub copies: usize,
+    pub copies_left: usize,
+    /// Of its pictures, as large as they are used.
+    pub picture_pixels: u64,
+    pub picture_pixels_left: u64,
+    /// What is used coarser or smaller than it is seen, as there is no room for more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<String>,
+}
+
 /// What the files of one part of a 3D scene say.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PartInspection {
@@ -4561,6 +4579,9 @@ pub struct Inspection {
     /// Of a 3D scene, what its files say of the parts that show a model or a video.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<PartInspection>,
+    /// Of a 3D scene: what it takes of what there is for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_use: Option<SceneUse>,
     pub adapter: Adapter,
     /// Present when a `frame` was asked for and the layer has a motion.
     /// Everything measured above is then the layer at that frame; `shaping`
