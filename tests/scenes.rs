@@ -595,6 +595,8 @@ fn an_effect_sees_through_the_camera_of_the_scene_it_follows() {
     assert!(refused(&mut s, json!([{ "op": "add_vector", "id": "dot", "effect": "mark", "follow": "room" }])).contains("there is no such layer"));
     assert!(refused(&mut s, json!([scene, { "op": "add_vector", "id": "dot", "effect": "sparks", "follow": "room" }])).contains("takes no camera"));
     s.edit(json!([{ "op": "add_vector", "id": "dot", "effect": "mark", "follow": "room" }, scene, keys, { "op": "set_layer", "layer": "room", "start": "1/2" }]));
+    // Over the scene, to be seen on its ball.
+    s.edit(json!([{ "op": "remove_layer", "id": "dot" }, { "op": "add_vector", "id": "dot", "effect": "mark", "follow": "room" }]));
     // Red lies on the blue ball all along the move, over the top too, before it begins and after it is done.
     let middle = |px: &[u8], of: usize| {
         let on: Vec<usize> = (0..W * H).filter(|i| px[i * 3 + of] > 120 && px[i * 3 + 2 - of] < 90).collect();
