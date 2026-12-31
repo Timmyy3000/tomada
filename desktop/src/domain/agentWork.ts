@@ -357,7 +357,7 @@ function settings(from: Sequence, now: Sequence): string | null {
   if (!same(from.tracks, now.tracks)) return onTracks(from, now) ?? "changed the tracks";
   const louder = (now.masterGainDb ?? 0) - (from.masterGainDb ?? 0);
   if (louder) return `made the whole film ${loudness(louder)}`;
-  const rest = ({ clips: _c, layers: _l, layerGroups: _g, graphicsEnd: _e, moments: _m, ...r }: Sequence) => (r.captions ? { ...r, captions: { ...r.captions, cues: r.captions.cues.map(({ words: _w, ...c }) => c) } } : r);
+  const rest = ({ clips: _c, layers: _l, layerGroups: _g, graphicsEnd: _e, pictureEnd: _p, moments: _m, ...r }: Sequence) => (r.captions ? { ...r, captions: { ...r.captions, cues: r.captions.cues.map(({ words: _w, ...c }) => c) } } : r);
   if (!same(rest(from), rest(now))) return "changed the film’s settings";
   const [was, is] = [from.moments ?? [], now.moments ?? []];
   if (same(was, is)) return null;

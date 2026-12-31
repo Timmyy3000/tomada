@@ -6,9 +6,11 @@ import { Menu, MenuItem, MenuSeparator } from "../../components/Menu";
 import { Popover } from "../../components/Popover";
 import { Slider } from "../../components/Slider";
 import { Switch } from "../../components/Switch";
+import { Tabs } from "../../components/Tabs";
 import { TextField } from "../../components/TextField";
 import { beginItemDrag, useDropZone } from "../../app/dnd/itemDrag";
 import { formatDuration, formatRuler } from "../../domain/time";
+import { sceneOf } from "../../domain/versions";
 import type { Id, MediaAsset, MediaKind } from "../../domain/types";
 import type { ImportResult } from "../../adapter/client";
 import { selectUsedAssetIds, useEditor, useEditorApi } from "../../state/store";
@@ -39,6 +41,12 @@ const hasFiles = (dt: DataTransfer) => Array.from(dt.types).includes("Files");
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 /** How long "Imported 2 files." stays when nothing else happens. */
 const NOTICE_MS = 4000;
+
+/** In a scene: whose files. */
+const WHICH = [
+  { value: "scene" as const, label: "This scene" },
+  { value: "film" as const, label: "Whole film" },
+];
 
 type View = "grid" | "list";
 /** Panel widths (UX 341683178:3935/3357/4365): three columns from 456 px, two from 220 px, a list below. */
@@ -90,6 +98,8 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   const sourceAssetId = useEditor((s) => s.source?.assetId ?? null);
   const used = useEditor(useShallowSet(selectUsedAssetIds));
 
+  /** Chosen by hand, for the scene it was chosen in. */
+  const [which, setWhich] = useState<{ scene: Id; show: "scene" | "film" } | null>(null);
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [type, setType] = useState<TypeFilter>("all");
@@ -139,6 +149,9 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   };
   const report = (r: ImportResult | null) => {
     setResult(r && r.rejected.length > 0 ? r : null);
+    // Nothing in the scene uses them yet: they show among all files.
+    const at = api.getState().project;
+    if (r?.imported.length && at && sceneOf(at.id) !== null) setWhich({ scene: at.id, show: "film" });
     setNotice(r && r.imported.length > 0 ? { text: `Imported ${plural(r.imported.length, "file", "files")}.` } : null);
   };
   // The notice clears itself after 4 s, or on the next click or key press.
@@ -171,7 +184,11 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     setMediaCollapsed(true);
   };
 
-  const media = project?.media ?? [];
+  // In a scene, the files it uses, or all of the film's: one with nothing in it yet begins with those.
+  const scene = project ? sceneOf(project.id) : null;
+  const all = project?.media;
+  const inScene = scene !== null && (which?.scene === project!.id ? which.show : used.size ? "scene" : "film");
+  const media = useMemo(() => (inScene === "scene" ? (all ?? []).filter((m) => used.has(m.id)) : (all ?? [])), [all, used, inScene]);
   const folders = project?.folders ?? [];
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -526,9 +543,12 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
         </div>
       )}
 
+      {inScene && !!all?.length && <Tabs choice label="Files" className={styles.which} value={inScene} options={WHICH} onChange={(show) => setWhich({ scene: project!.id, show })} />}
       {visible.length === 0 ? (
         <div className={styles.empty}>
-          {media.length === 0 ? (
+          {inScene === "scene" && media.length === 0 ? (
+            <Blank title="Nothing is used here yet" actions={<Button onClick={() => setWhich({ scene: project!.id, show: "film" })}>Show the whole film’s files</Button>} />
+          ) : media.length === 0 ? (
             <Blank
               title="Start with your footage"
               actions={

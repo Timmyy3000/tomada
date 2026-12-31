@@ -475,7 +475,8 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut outpu
                     Ok((mut now, said, film)) => {
                         say(id, said)?;
                         // While the page hears it and asks for its first frame.
-                        ws.live_prepare(&film);
+                        ws.live_prepare(&film, || desk.waits());
+                        ws.live_effect_files(&film);
                         now.compile(ws, &film, || desk.waits());
                         opened = Some(now);
                     }
@@ -632,7 +633,10 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, to: &mut Answered
         opened.copies = Copies::Made;
         let _ = ws.live_copies_first(&to.film, i64::from(frame), true);
     }
-    // With the frame on the screen: what playing on from here will need.
+    // With the frame on the screen: what the next place, and playing on from here, will need.
+    if ws.live_prepare(&to.film, || desk.past(id)) {
+        ws.scenes_ahead(&to.film, i64::from(frame))?;
+    }
     if desk.rests(id, RESTED) {
         opened.copies = Copies::Rested;
         ws.live_ahead(&to.film, i64::from(frame), || desk.past(id))?;
@@ -654,6 +658,8 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, to: &mut Answered
 /// The frames from `frame` on, until something else is asked. True when the film has ended.
 fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, to: &mut Answered, frame: i32) -> Result<bool> {
     let (id, revision) = (to.id, to.film.revision());
+    // What was not laid out while it rested: playing does not stop for it on the way.
+    ws.live_prepare(&to.film, || desk.past(id));
     let second = to.film.frame_rate.as_f64().ceil().max(1.0) as i32;
     // It played here just now, and is asked for at another size or quality.
     let on = opened.played.take().filter(|(of, _, when)| *of == revision && when.elapsed() < Duration::from_secs(1)).and_then(|(_, at, _)| goes_on_at(at, frame, second));

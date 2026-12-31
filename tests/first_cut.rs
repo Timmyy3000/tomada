@@ -437,7 +437,7 @@ fn titles_scaling_and_ntsc_timing_share_the_same_path() {
     let spans: Vec<(i64, i64, Option<&str>)> = seen.video.iter().map(|s| (s.first_frame, s.end_frame, s.clip.as_deref())).collect();
     assert_eq!(spans, [(0, 5, None), (5, 30, Some("talk")), (30, 45, Some("small")), (45, 65, Some("talk"))]);
     assert_eq!((seen.audio[0].first_sample, seen.audio[0].source_first_sample), (6858, 6858 + 9142), "48000/7 rounds up; the source runs 16000 - 6857.14 samples ahead, rounded down");
-    assert!(seen.warnings.iter().any(|w| w.contains("no video clip covers frames 0 .. 5")) && seen.warnings.iter().any(|w| w.contains("between output frames")));
+    assert!(seen.warnings.iter().any(|w| w.contains("the picture is empty in frames 0 .. 5")) && seen.warnings.iter().any(|w| w.contains("between output frames")));
 
     let full = ws.render_range(p, "full.mkv", None, None, None, false, true).unwrap();
     assert!(full.adapter.is_some(), "the quarter-size insert goes through the compositor");

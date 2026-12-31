@@ -35,7 +35,7 @@ pub trait AssetCheck {
     fn svg(&self, hash: &str) -> Result<Vec<u8>>;
     /// Make the shapes of a 3D scene from its files. An error names what cannot be made.
     /// Whether an engine from before it could be larger has no room for it.
-    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<bool>;
+    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<crate::solid::Past>;
     /// Where the camera of a 3D scene is so many seconds after its layer appears.
     fn camera(&self, scene: &crate::contract::Scene, t: Time) -> Result<crate::effects::look::Camera>;
     /// A sound that is made, by its name or hash, with `given` over what `held` has of its
@@ -73,7 +73,7 @@ impl AssetCheck for OnSound<'_> {
     fn svg(&self, hash: &str) -> Result<Vec<u8>> {
         self.0.svg(hash)
     }
-    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<bool> {
+    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<crate::solid::Past> {
         self.0.lay_scene(scene)
     }
     fn camera(&self, scene: &crate::contract::Scene, t: Time) -> Result<crate::effects::look::Camera> {
@@ -1726,18 +1726,21 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                         pixels += of.width as u64 * of.height as u64;
                     }
                     crate::solid::videos_fit(new.videos().count(), pixels)?;
-                    new.large = check.lay_scene(&new)?;
+                    let past = check.lay_scene(&new)?;
+                    (new.large, new.more_pictures) = (past.large, past.more_pictures);
                 }
                 Ok(new)
             };
             // Whether it is large is worked out here and stored with the edit: whoever makes the project again
             // from its edits has no files to work it out from.
-            let stored = |was: bool, is: bool| {
+            let stored = |was: &crate::solid::Space, is: &crate::solid::Space| {
                 let mut scene = scene.clone();
                 if let Some(said) = scene.as_object_mut().filter(|_| check.is_some()) {
-                    said.remove("large");
-                    if was || is {
-                        said.insert("large".into(), if is { true.into() } else { serde_json::Value::Null });
+                    for (name, was, is) in [("large", was.large, is.large), ("more_pictures", was.more_pictures, is.more_pictures)] {
+                        said.remove(name);
+                        if was || is {
+                            said.insert(name.into(), if is { true.into() } else { serde_json::Value::Null });
+                        }
                     }
                 }
                 Op::SetScene { layer: id.clone(), scene, index: *index }
@@ -1745,7 +1748,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let Some(i) = state.layers.iter().position(|l| l.id() == id) else {
                 let (id, index) = new_layer_id(state, &Some(id.clone()), "scene", rev, index_in_batch, index)?;
                 let made = checked(crate::solid::patched(&Default::default(), scene)?)?;
-                let told = stored(false, made.large);
+                let told = stored(&Default::default(), &made);
                 let layer = Layer::Scene(crate::contract::Scene { kind: crate::contract::SceneKind::Scene, id: id.clone(), scene: made, staging: Default::default() });
                 staging::check(&layer)?;
                 state.layers.insert(index, layer);
@@ -1766,7 +1769,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if new == old {
                 return Err(invalid("set_scene changes nothing"));
             }
-            let told = stored(old.scene.large, new.scene.large);
+            let told = stored(&old.scene, &new.scene);
             let layer = Layer::Scene(new);
             staging::check(&layer)?;
             state.layers[i] = layer;
@@ -2965,8 +2968,8 @@ mod tests {
         fn svg(&self, _: &str) -> Result<Vec<u8>> {
             Ok(Vec::new())
         }
-        fn lay_scene(&self, _: &crate::solid::Space) -> Result<bool> {
-            Ok(false)
+        fn lay_scene(&self, _: &crate::solid::Space) -> Result<crate::solid::Past> {
+            Ok(Default::default())
         }
         fn camera(&self, _: &crate::contract::Scene, _: Time) -> Result<crate::effects::look::Camera> {
             Err(invalid("no cameras here"))

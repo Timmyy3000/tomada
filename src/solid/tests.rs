@@ -252,9 +252,6 @@ fn a_scene_has_limits_for_all_its_parts_together() {
     let keys: Vec<Value> = (0..=crate::contract::MAX_LAYER_KEYS).map(|i| json!({ "at": i, "value": 1 })).collect();
     let lane: Keyframes = serde_json::from_value(json!({ "property": "scene", "param": "p0.scale", "keys": keys })).unwrap();
     assert!(Laid::new(&of(1), &[lane], model(&good)).err().unwrap().message.contains("at most"));
-    // Pictures: as many as there is room for, and one more.
-    let mut room = glb::Room::default();
-    assert_eq!((0..8).filter(|_| room.keep((4096, 4096)).is_ok()).count(), 4);
 }
 
 /// Outlines made to take long, or to go wrong where triangles are cut by ears.
@@ -1040,27 +1037,107 @@ fn plain(w: u32, h: u32) -> Arc<Vec<u8>> {
 #[test]
 fn a_scene_says_what_it_takes_and_what_is_full() {
     let file = plain(4096, 4096);
-    let of = |n: usize| {
-        let parts: serde_json::Map<String, Value> = (0..n).map(|i| (format!("p{i}"), json!({ "shape": "box", "round": 0, "picture": format!("h{i}") }))).collect();
-        let scene = patched(&Space::default(), &json!({ "parts": parts })).unwrap();
-        let counted = Laid::measured(&scene, &[], HD, |_| Ok(file.clone()));
-        // What is only counted is what is laid.
-        assert!(n > 1 || counted.as_ref().unwrap() == &Laid::new(&scene, &[], |_| Ok(file.clone())).unwrap().used);
-        counted
+    let of = |n: usize, eye: f64| {
+        let parts: serde_json::Map<String, Value> = (0..n).map(|i| (format!("p{i}"), json!({ "shape": "box", "size": [1, 1, 0.001], "round": 0, "picture": format!("h{i}") }))).collect();
+        let scene = patched(&Space::default(), &json!({ "camera": { "eye": [0, 0.5, eye], "at": [0, 0.5, 0] }, "parts": parts })).unwrap();
+        Laid::with(&scene, &[], HD, |_| Ok(file.clone()), Some(&Files::nowhere()))
     };
-    assert!(of(1).unwrap().note("s").is_none());
-    let much = of(3).unwrap();
-    assert!(much.note("s").unwrap().contains("50 of 80 million pixels"), "{:?}", much.note("s"));
-    assert_eq!(much.told().picture_pixels_left, 80_000_000 - 3 * 4096 * 4096);
-    let said = of(5).unwrap_err().message;
-    assert!(said.contains("they are 83.9 million, and 80 million fit"), "{said}");
-    // A sheet is counted as it is laid out, and a model by the pictures in it.
-    let sheet = plain(300, 300);
-    let scene = patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "picture": "p", "sheet": { "columns": 7, "rows": 3 } } } })).unwrap();
-    assert_eq!(Laid::measured(&scene, &[], HD, |_| Ok(sheet.clone())).unwrap(), Laid::with(&scene, &[], HD, |_| Ok(sheet.clone()), None).unwrap().used);
-    let (json, bin) = triangle();
-    let model = Arc::new(glb(&json, &bin));
-    assert_eq!(Laid::measured(&patched(&Space::default(), &json!({ "parts": { "a": { "model": "m" } } })).unwrap(), &[], HD, |_| Ok(model.clone())).unwrap().pixels, 1);
+    // Seen small, twenty pictures of 16 million pixels take little. An engine that uses them whole has no room.
+    let far = of(20, 8.0).unwrap();
+    assert!(far.used.pixels == 20 * 1024 * 1024 && far.used.note("s").is_none() && far.past.more_pictures, "{:?}", far.used);
+    assert!(!of(4, 5.0).unwrap().past.more_pictures);
+    let near = of(3, 1.0).unwrap().used;
+    assert!(near.note("s").unwrap().contains("50 of 80 million pixels"), "{:?}", near.note("s"));
+    assert_eq!(near.told().picture_pixels_left, 80_000_000 - 3 * 4096 * 4096);
+    // Far more than there is room for: it is drawn all the same, and says so.
+    let full = of(20, 1.0).unwrap().used;
+    assert!(full.pixels <= 80_000_000 && full.pixels > 60_000_000 && full.smaller, "{full:?}");
+    assert!(full.note("s").unwrap().contains("may look soft"));
+    let said = of(25, 5.0).err().unwrap().message;
+    assert!(said.contains("419.4 million pixels in their files, and at most 400 million"), "{said}");
+}
+
+#[test]
+fn pictures_are_no_larger_than_they_are_seen() {
+    let of = |part: Value, keys: &[Keyframes], size: (u32, u32)| {
+        let mut p = json!({ "shape": "box", "round": 0, "picture": "p" });
+        p.as_object_mut().unwrap().extend(part.as_object().unwrap().clone());
+        let scene = patched(&Space::default(), &json!({ "camera": { "eye": [0, 0.5, 5], "at": [0, 0.5, 0] }, "parts": { "a": p } })).unwrap();
+        let laid = Laid::with(&scene, keys, HD, |_| Ok(plain(size.0, size.1)), None).unwrap();
+        let shape = laid.pieces["a"][0].shape.clone();
+        let pic = shape.pics[0].clone().unwrap();
+        assert_eq!(laid.used.pixels, pic.width as u64 * pic.height as u64);
+        ((pic.width, pic.height), shape)
+    };
+    let lane = |param: &str, keys: Value| -> Keyframes { serde_json::from_value(json!({ "property": "scene", "param": param, "keys": keys })).unwrap() };
+    assert_eq!((of(json!({}), &[], (600, 600)).0, of(json!({ "size": [1, 1, 0.001] }), &[], (4096, 4096)).0), ((600, 600), (2048, 2048)));
+    let small = of(json!({ "scale": 0.1 }), &[], (2048, 2048));
+    // Where a camera flies close by, however shortly, it is as large as there, all the time. And its name says so.
+    let past = [lane("camera.eye", json!([{ "at": 0, "value": [-20, 0.05, 0.2] }, { "at": 2, "value": [20, 0.05, 0.2] }])), lane("camera.at", json!([{ "at": 0, "value": [0, 0.05, -5] }]))];
+    let near = of(json!({ "scale": 0.1 }), &past, (2048, 2048));
+    assert_eq!(near.0, (2048, 2048));
+    assert_ne!(near.1.key, small.1.key);
+    // Where its sides are seen, which have the edge of the picture drawn out along them, it keeps what they need.
+    assert_eq!(of(json!({ "scale": 0.1, "size": [1, 1, 0.001] }), &[], (2048, 2048)).0, (128, 128));
+    assert_eq!(small.0, (512, 512));
+    // As fine as its longer way asks, and as the cell of a sheet, which stays apart from the next.
+    assert_eq!(of(json!({ "size": [0.1, 2, 0.1] }), &[], (1024, 1024)).0, (1024, 1024));
+    assert_eq!(of(json!({ "sheet": { "columns": 4, "rows": 4 } }), &[], (2048, 2048)).0, (2048, 2048));
+    let cells = of(json!({ "scale": 0.1, "size": [1, 1, 0.001], "sheet": { "columns": 4, "rows": 4 } }), &[], (2048, 2048));
+    assert_eq!((cells.0, cells.1.cells), ((512, 512), [1.0, 1.0, 5.0]));
+    // Small pictures on finely parted shapes stay, wrapped round them too.
+    for shape in ["ball", "cylinder"] {
+        for wrap in [false, true] {
+            assert_eq!(of(json!({ "shape": shape, "wrap": wrap }), &[], (64, 64)).0, (64, 64), "{shape} {wrap}");
+        }
+    }
+    // What is halved here is what the card would read of the whole one.
+    let data: Vec<u8> = (0..64 * 64 * 4u32).map(|i| (i * 37 % 251) as u8 | if i % 4 == 3 { 255 } else { 0 }).collect();
+    let file = crate::image::encode_rgba_png(64, 64, &data).unwrap();
+    let how = |halved| shelf::How { kind: shelf::Kind::Alone, halved }.unpacked(&file).unwrap();
+    assert!(how(2).data == how(0).half().half().data);
+}
+
+/// A picture on a model goes by its triangles, and two scenes may show it at two sizes.
+#[test]
+fn a_model_has_its_pictures_as_large_as_its_scene_shows_them() {
+    let (mut json, bin) = triangle();
+    let png = crate::image::encode_rgba_png(1024, 1024, &vec![200; 1024 * 1024 * 4]).unwrap();
+    let mut bin = bin[..44].to_vec();
+    // Where each corner lies in the picture.
+    let uv = |bin: &mut Vec<u8>, at: [[f32; 2]; 3]| { let from = bin.len(); bin.extend(at.iter().flatten().flat_map(|v| v.to_le_bytes())); from };
+    let spread = uv(&mut bin, [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
+    let one = uv(&mut bin, [[0.5, 0.5]; 3]);
+    let from = bin.len();
+    bin.extend(&png);
+    json["bufferViews"][2] = json!({ "buffer": 0, "byteOffset": from, "byteLength": png.len() });
+    json["bufferViews"].as_array_mut().unwrap().extend([json!({ "buffer": 0, "byteOffset": spread, "byteLength": 24 }), json!({ "buffer": 0, "byteOffset": one, "byteLength": 24 })]);
+    json["accessors"].as_array_mut().unwrap().extend([3, 4].map(|v| json!({ "bufferView": v, "componentType": 5126, "count": 3, "type": "VEC2" })));
+    json["nodes"] = json!([{ "mesh": 0 }]);
+    json["buffers"] = json!([{ "byteLength": bin.len() }]);
+    let files = Files::nowhere();
+    let mut wide = |uv: usize, eye: f64| {
+        json["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = json!(uv);
+        let file = Arc::new(glb(&json, &bin));
+        let scene = patched(&Space::default(), &json!({ "camera": { "eye": [0, 0.2, eye], "at": [0, 0.2, 0] }, "parts": { "a": { "model": format!("sized {uv}") }, "b": { "model": format!("sized {uv}") } } })).unwrap();
+        let laid = Laid::with(&scene, &[], HD, |_| Ok(file.clone()), Some(&files)).unwrap();
+        let width = |name: &str| laid.pieces[name][0].shape.pics[0].as_ref().unwrap().width;
+        assert_eq!(width("a"), width("b"));
+        (width("a"), laid)
+    };
+    let (near, far) = (wide(2, 1.2), wide(2, 60.0));
+    assert!(near.0 == 1024 && far.0 == 128, "{} {}", near.0, far.0);
+    // One model all the same: its triangles are there once.
+    assert!(Arc::ptr_eq(&near.1.pieces["a"][0].shape.mesh, &far.1.pieces["a"][0].shape.mesh));
+    // In one colour of it, that colour has to stay.
+    assert_eq!(wide(3, 60.0).0, 1024);
+    // However small a model is in its file, it is made as large as 1, and so are its pictures.
+    for by in [1e-7f32, 1e6] {
+        let mesh = |by: f32| mesh::Mesh { verts: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].map(|[x, y]| [x * by, y * by, 0.0, 0.0, 0.0, 1.0, x, y]).to_vec(), index: vec![0, 1, 2], ..Default::default() };
+        let (one, scaled) = (prints::stretched(&mesh(1.0), (512.0, 256.0), false), prints::stretched(&mesh(by), (512.0, 256.0), false));
+        assert!((scaled / by as f64 - one).abs() < 1e-5 && (one - 1.0 / 256.0).abs() < 1e-6, "{one} {scaled}");
+    }
+    assert_eq!(prints::stretched(&Default::default(), (8.0, 8.0), false), f64::INFINITY);
 }
 
 /// What is flat keeps the directions it faces however coarse the bends beside it are, or it would mirror something else.

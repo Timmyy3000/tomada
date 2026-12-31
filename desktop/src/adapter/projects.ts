@@ -1,4 +1,5 @@
 import type { Answers, ProviderEvent, Reply } from "../../agent-host/events";
+import { sequenceDuration } from "../domain/edits";
 import type { Frames, Id, Project, RecentProject } from "../domain/types";
 import { fileOf, MAIN, versionId, versionOf } from "../domain/versions";
 import type { FolderProblem, NewProject, TomadaClient } from "./client";
@@ -196,7 +197,7 @@ class Projects {
   }
 
   private named(project: Project, path: string): Project {
-    if (versionOf(path) === MAIN) this.seen.set(keyOf(path), { duration: project.sequence.clips.reduce((n, c) => Math.max(n, c.start + c.duration), project.sequence.graphicsEnd ?? 0), fps: project.sequence.fps });
+    if (versionOf(path) === MAIN) this.seen.set(keyOf(path), { duration: sequenceDuration(project.sequence), fps: project.sequence.fps });
     return { ...project, id: path };
   }
 

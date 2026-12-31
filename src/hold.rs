@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::contract::{Animated, Canvas, Code, Error, HeldInspection, KeyValue, Layer, Rect, Result, State, Time, MAX_SCALE};
+use crate::contract::{Animated, Canvas, Code, Error, HeldInspection, KeyValue, Keyframes, Layer, Rect, Result, State, Time, MAX_SCALE};
 use crate::effects::look::Camera;
 use crate::groups::{self, LayerGroup};
 use crate::pose::Poser;
@@ -140,10 +140,15 @@ pub(crate) fn valid(point: &ScenePoint) -> Result<()> {
     Ok(())
 }
 
+/// Whether position keys are among these.
+fn placed(lanes: &[Keyframes]) -> bool {
+    lanes.iter().any(|l| l.property == Animated::Position)
+}
+
 /// Whether something that followed a clip can hold on to a scene: the position keys measured for the clip
 /// would go on moving it there.
-pub(crate) fn unmeasured(who: &str, was: &Option<Follow>, now: &Option<Follow>, lanes: &[crate::contract::Keyframes]) -> Result<()> {
-    if matches!((was, now), (Some(Follow::Clip(_)), Some(Follow::Scene(_)))) && lanes.iter().any(|l| l.property == Animated::Position) {
+pub(crate) fn unmeasured(who: &str, was: &Option<Follow>, now: &Option<Follow>, lanes: &[Keyframes]) -> Result<()> {
+    if matches!((was, now), (Some(Follow::Clip(_)), Some(Follow::Scene(_)))) && placed(lanes) {
         let clear = if who.starts_with("group") { "with position keys [] in the same set_group" } else { "with clear_keyframes before this in the same edit" };
         return Err(invalid(format!("{who} follows a clip, and its position keys, which were measured there, would move it away from the point of the scene: clear them {clear}")));
     }
@@ -220,6 +225,12 @@ pub fn settled(state: &State) -> Result<()> {
         if let Some(what) = layer.or_else(inner) {
             return Err(invalid(format!("group {path:?} holds on to a point of a 3D scene, and so does {what} in it: one of the two has to let go, with follow null")));
         }
+        let measured = |f: &Option<Follow>, lanes: &[Keyframes]| matches!(f, Some(Follow::Clip(_))) && placed(lanes);
+        let layer = state.layers.iter().filter(inside).find(|l| l.staging().is_some_and(|s| measured(&s.follow, &s.keyframes))).map(|l| format!("layer {:?}", l.id()));
+        let inner = || state.layer_groups.iter().find(|o| o.group != *path && groups::within(&o.group, path) && measured(&o.follow, &o.keyframes)).map(|o| format!("group {:?}", o.group));
+        if let Some(what) = layer.or_else(inner) {
+            return Err(invalid(format!("group {path:?} holds on to a point of a 3D scene, and {what} in it follows a clip: its position keys, which were measured there, would move it away. Clear them in the same edit, or take it out of the group")));
+        }
     }
     Ok(())
 }
@@ -229,6 +240,11 @@ pub fn notes(before: &State, after: &State) -> Vec<String> {
     let all = |state: &State| -> Vec<(String, ScenePoint, (Time, Option<Time>))> {
         let layers = state.layers.iter().filter_map(|l| Some((format!("layer {:?}", l.id()), of_layer(l)?.clone(), groups::times(l).ok()?)));
         layers.chain(state.layer_groups.iter().filter_map(|g| Some((format!("group {:?}", g.group), of_group(g)?.clone(), groups::span(state, &g.group).ok()??)))).collect()
+    };
+    let keyed = |who: &str| {
+        let layer = after.layers.iter().filter(|l| of_layer(l).is_some()).find(|l| format!("layer {:?}", l.id()) == who);
+        let group = after.layer_groups.iter().filter(|g| of_group(g).is_some()).find(|g| format!("group {:?}", g.group) == who);
+        layer.and_then(|l| l.staging()).is_some_and(|s| placed(&s.keyframes)) || group.is_some_and(|g| placed(&g.keyframes))
     };
     let now = all(after);
     if now.is_empty() {
@@ -258,8 +274,16 @@ pub fn notes(before: &State, after: &State) -> Vec<String> {
     }
     let mut out = Vec::new();
     if !fresh.is_empty() {
+        // In a group that goes as one, they say where its layers are to each other.
+        let layers = fresh.iter().filter(|who| who.starts_with("layer")).count();
+        let place = if layers == 0 { "" } else if layers == fresh.len() { ", and x and y do not count" } else { ", and x and y of a layer that holds on itself do not count" };
         let named = |all: Vec<String>| all[..all.len().min(3)].join(", ") + &if all.len() > 3 { format!(" and {} more", all.len() - 3) } else { String::new() };
-        out.push(format!("{} now {} with the camera of {}, and x and y do not count. It is drawn OVER the scene: a part in front of the point does not hide it. What has to go behind something is a word part of the scene", named(fresh.clone()), if fresh.len() == 1 { "goes" } else { "go" }, named(scenes.iter().map(|s| format!("{s:?}")).collect())));
+        out.push(format!("{} now {} with the camera of {}{place}. It is drawn OVER the scene: a part in front of the point does not hide it. What has to go behind something is a word part of the scene", named(fresh.clone()), if fresh.len() == 1 { "goes" } else { "go" }, named(scenes.iter().map(|s| format!("{s:?}")).collect())));
+    }
+    let moved: Vec<String> = fresh.iter().filter(|who| keyed(who)).cloned().collect();
+    if !moved.is_empty() {
+        let more = if moved.len() > 3 { format!(" and {} more", moved.len() - 3) } else { String::new() };
+        out.push(format!("{}{more} still {} position keys, which go on moving it from the point. If they were made for something else, such as a clip it followed, clear them", moved[..moved.len().min(3)].join(", "), if moved.len() == 1 { "has" } else { "have" }));
     }
     out.extend(beside.into_iter().take(3));
     out.extend(unmoved(before, after));
@@ -268,6 +292,10 @@ pub fn notes(before: &State, after: &State) -> Vec<String> {
 
 /// Layers that an edit gave another x or y, which does nothing while they hold on.
 fn unmoved(before: &State, after: &State) -> Option<String> {
+    // Another canvas shifts every layer.
+    if before.canvas != after.canvas {
+        return None;
+    }
     let lies = |l: &Layer| {
         let place = crate::state::place_of(l);
         // Its position keys count from there.

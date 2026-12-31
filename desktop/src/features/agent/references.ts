@@ -1,4 +1,4 @@
-import { clipName } from "../../domain/clips";
+import { assetOf, clipName } from "../../domain/clips";
 import { clipEnd } from "../../domain/edits";
 import { formatCompact, formatDuration, parseClock } from "../../domain/time";
 import type { Clip, ContextReference, Frames, Project, ReferenceTarget, Track } from "../../domain/types";
@@ -77,7 +77,7 @@ export function mentionCandidates(project: Project, query: string, frame: Frames
   const here = (c: Clip) => c.start <= frame && frame < clipEnd(c);
   const ordered = [...clips].sort((a, b) => Number(here(b)) - Number(here(a)) || a.start - b.start || (trackOrder.get(a.trackId) ?? 0) - (trackOrder.get(b.trackId) ?? 0));
   for (const clip of range ? [] : ordered) {
-    const asset = project.media.find((m) => m.id === clip.assetId);
+    const asset = assetOf(project.media, clip);
     const track = tracks.find((t) => t.id === clip.trackId);
     const name = clipName(project.media, clip, "Clip");
     if (q && !name.toLowerCase().includes(q) && !(track?.ref.toLowerCase().startsWith(q) ?? false)) continue;

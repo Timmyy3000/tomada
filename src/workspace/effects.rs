@@ -992,7 +992,7 @@ impl Workspace {
         let first = span.map_or(0, |s| s.first);
         let count = span.and_then(|s| s.end).unwrap_or(timeline::frames(state)?).max(first + 1) - first;
         let (_, leads) = self.cameras(conn, state)?;
-        let scene = self.scene_led(
+        let scene = self.scene(
             conn,
             &State {
                 background: None,
@@ -1000,6 +1000,7 @@ impl Workspace {
                 ..state.clone()
             },
             &leads,
+            None,
         )?;
         let Canvas { width, height } = state.canvas;
         let white = Rgba {

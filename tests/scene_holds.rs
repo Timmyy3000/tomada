@@ -309,6 +309,10 @@ fn what_would_lose_or_spoil_a_hold_is_refused_or_told() {
     assert_eq!(s.frame(5).0, was);
     let done = s.edit(json!([{ "op": "update_vector", "id": "a", "x": 60 }]));
     assert!(!done["notes"].to_string().contains("Another x or y"), "{done}");
+    // Another canvas shifts all layers by itself.
+    let done = s.edit(json!([{ "op": "set_canvas", "width": 108, "height": 192 }]));
+    assert!(!done["notes"].to_string().contains("Another x or y"), "{done}");
+    s.undo();
     // The camera moves it, so its blur is no blur of nothing.
     let done = s.edit(json!([{ "op": "set_shutter", "layer": "b", "shutter": 180 }]));
     assert!(!done["notes"].to_string().contains("nothing of it blurs"), "{done}");
@@ -338,7 +342,8 @@ fn a_clip_and_a_scene_do_not_both_move_it() {
     let sign = |keys: Value| json!([{ "op": "set_group", "group": "sign", "follow": { "scene": "room", "at": [0, 0, 0] }, "keyframes": keys }]);
     let e = s.refused(sign(json!([])));
     assert!(e.contains("position keys []"), "{e}");
-    s.edit(sign(json!([{ "property": "position", "keys": [] }])));
+    let done = s.edit(sign(json!([{ "property": "position", "keys": [] }])));
+    assert!(done["notes"].to_string().contains("OVER the scene") && !done["notes"].to_string().contains("x and y"), "{done}");
 
     // And back: only once they have let go.
     let e = s.refused(to_clip("a"));
@@ -349,4 +354,11 @@ fn a_clip_and_a_scene_do_not_both_move_it() {
     assert!(e.contains("goes with its camera"), "{e}");
     s.edit(json!([{ "op": "set_layer", "layer": "a", "follow": null }]));
     s.edit(to_clip("a"));
+
+    // Nor by a detour: in a group that holds on, or let go of the clip first.
+    let e = s.refused(json!([{ "op": "set_layer", "layer": "a", "group": "sign" }]));
+    assert!(e.contains("layer \"a\" in it follows a clip"), "{e}");
+    s.edit(json!([{ "op": "set_layer", "layer": "a", "follow": null }]));
+    let done = s.edit(json!([hold("a", [0.0, 0.0, 0.0])]));
+    assert!(done["notes"].to_string().contains("still has position keys"), "{done}");
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { isAudible, sequenceDuration, withLinked } from "../../domain/edits";
 import { linkWords } from "../../domain/pairs";
 import { heldBy } from "../../domain/layers";
+import { scenesIn } from "../../domain/scenes";
 import { lanesOf, partIn, partNamed, partsOf } from "../../domain/parts";
 import { closedPart } from "./partEdits";
 import { PART_LANE, PartHandsContext, PartMenu, PartsRow, type PartHands } from "./PartsRow";
@@ -409,7 +410,9 @@ function TimelineBody({ project }: { project: Project }) {
     open: (c) => {
       const path = closedPart(seq, api.getState().openedPart, c.group);
       if (path !== null) partHands.current.open(path, () => api.getState().selectClips(withLinked(seq, [c.id])));
+      else if (c.scene) void api.getState().openScene(c.scene.id);
     },
+    fit: (c) => void api.getState().fitScene(c.id),
     menu: (e, c) => {
       const s = api.getState();
       const path = closedPart(seq, s.openedPart, c.group);
@@ -440,6 +443,7 @@ function TimelineBody({ project }: { project: Project }) {
   const layersBy = drag?.kind === "moments" ? { on: drag.ids, at: drag.at, by: drag.by } : partBy;
   const opened = folded ? undefined : partNamed(seq, openedPart);
   const assets = useMemo(() => new Map(project.media.map((m) => [m.id, m])), [project.media]);
+  const scenes = useMemo(() => new Map(scenesIn(seq).map((s) => [s.scene.id, s])), [seq]);
 
   return (
     <div ref={rootRef} className={styles.root} data-dragging={drag?.kind ?? undefined} data-picking={picking ? "" : undefined} data-tool={tool} data-film-plays={playing || undefined} onPointerDownCapture={(e) => !api.getState().picking && leaveField(e)}>
@@ -538,7 +542,8 @@ function TimelineBody({ project }: { project: Project }) {
                         key={c.id}
                         clip={c}
                         track={t}
-                        asset={assets.get(c.assetId) ?? c.made?.asset}
+                        asset={assets.get(c.assetId) ?? c.made?.asset ?? c.scene?.asset}
+                        scene={c.scene && scenes.get(c.scene.id)}
                         start={geom(c).start}
                         dur={geom(c).dur}
                         ppf={ppf}
@@ -616,7 +621,8 @@ function TimelineBody({ project }: { project: Project }) {
                       key={c.id}
                       clip={c}
                       track={t}
-                      asset={assets.get(c.assetId) ?? c.made?.asset}
+                      asset={assets.get(c.assetId) ?? c.made?.asset ?? c.scene?.asset}
+                      scene={c.scene && scenes.get(c.scene.id)}
                       start={geom(c).start}
                       dur={geom(c).dur}
                       ppf={ppf}

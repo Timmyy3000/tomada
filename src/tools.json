@@ -64,7 +64,7 @@
           {"description": "Reorder tracks of one kind; a higher video track draws on top.", "properties": {"op": {"const": "move_track"}, "from": {"$ref": "#/$defs/track"}, "stream": {"enum": ["video", "audio"]}, "to": {"$ref": "#/$defs/track"}}, "required": ["stream", "from", "to"]},
           {"description": "Resize canvas. Clips are re-framed; layers keep pixel size and offset from centre.", "properties": {"op": {"const": "set_canvas"}, "height": {"type": "integer"}, "width": {"type": "integer"}}, "required": ["width", "height"]},
           {"description": "Times stay.", "properties": {"op": {"const": "set_timeline_rates"}, "audio_rate": {"type": "integer"}, "frame_rate": {"type": ["string", "integer"], "description": "1-240, 30 or \"30000/1001\""}}},
-          {"description": "A goal, shown in project_status; changes nothing. Neither field clears it.", "properties": {"op": {"const": "set_target_duration"}, "duration": {"$ref": "#/$defs/t"}, "frames": {"type": "integer"}}},
+          {"description": "Only a goal: makes the film no longer. Neither field clears it.", "properties": {"op": {"const": "set_target_duration"}, "duration": {"$ref": "#/$defs/t"}, "frames": {"type": "integer"}}},
           {"description": "Omit name to clear.", "properties": {"op": {"const": "set_project_name"}, "name": {"type": "string"}}},
           {"description": "Lower an audio track while clips play on tracks with the roles in by (roles: set_track), e.g. music under voice.", "properties": {"op": {"const": "set_duck"}, "attack": {"$ref": "#/$defs/t", "description": "Fall before the clip starts, default 1/5"}, "by": {"items": {"enum": ["dialogue", "voiceover", "music", "effects", "audio"]}, "type": "array"}, "depth_db": {"exclusiveMaximum": 0, "minimum": -120, "type": "number", "description": "e.g. -12"}, "recovery": {"$ref": "#/$defs/t", "description": "Return after it ends, default 1/2"}, "track": {"$ref": "#/$defs/track", "description": "The track that ducks"}}, "required": ["track", "by", "depth_db"]},
           {"properties": {"op": {"const": "remove_duck"}, "track": {"$ref": "#/$defs/track"}}, "required": ["track"]},
@@ -302,6 +302,7 @@
       "properties": {
         "branch": {"type": "string"},
         "end": {"type": ["string", "integer"], "description": "Exclusive"},
+        "find": {"type": "string", "description": "Only texts, captions, 3D words with these words: id, when"},
         "project": {"type": "string"},
         "revision": {"type": "integer"},
         "start": {"type": ["string", "integer"]} } } },

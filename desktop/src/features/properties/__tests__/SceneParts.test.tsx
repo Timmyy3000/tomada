@@ -22,7 +22,7 @@ async function setup(made: object | ((films: MediaAsset[]) => object), keyframes
   store.getState().selectLayers(["ad"]);
   const edit = vi.spyOn(store.getState(), "tryEdit").mockResolvedValue(null);
   await act(async () => void render(<StoreContext.Provider value={store}><PropertiesPanel /></StoreContext.Provider>));
-  const list = within(screen.getByRole("list", { name: "In the scene" }));
+  const list = within(screen.getByRole("list", { name: "In the 3D scene" }));
   const open = (name: string) => act(async () => void fireEvent.click(list.getByRole("button", { name: new RegExp(`^${name}`) })));
   return { store, edit, list, open, films, sceneMaterials };
 }

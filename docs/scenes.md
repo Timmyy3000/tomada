@@ -43,6 +43,14 @@ And each has `at`, `turn` (degrees: tipped about the axis to the right, turned a
 - **On a ball, cylinder or profile** it covers the front half of the outside, as seen from the front: as wide as the part at its widest and as high as all of it. So a PNG of the part's own proportions isn't stretched, and a logo needs clear room round it. Nothing of it is inside a cup, on a lid or at the back.
 - **`wrap`: true** takes it all the way round one of these, with its middle in front and its ends meeting at the back. A label that isn't stretched is 3.14 times the part's width wide, and as high as its side.
 
+**`turn` is `[tip, turn, roll]`, and the last is done first:** the part is rolled as it faces the viewer, then tipped forwards or back, and then turned about the upright axis. All of it goes round `at`, where the part stands: the middle of its lower side. A page that lies flat, with its front up and its top away from the viewer:
+
+```json
+{ "shape": "box", "size": [1, 1.4, 0.02], "at": [0, 0.01, 0], "turn": [-90, 0, 0] }
+```
+
+With `[-90, 0, 30]` it still lies flat and is turned by 30 degrees on the table, to the left as seen from above. A word that lies on it has the same `turn`. With keys each of the three numbers goes its own way from key to key, so turn a lying page with one of them only.
+
 A `color` on a model stands for all of the model's own colours and is multiplied with its picture.
 
 **Single materials of a model** (contract 0.74.0) are changed by their names: `asset_import` answers with `materials`, the names the file has.
@@ -197,15 +205,17 @@ A `.glb` of glTF 2.0: triangles with their materials' colour, metal, roughness, 
 | | For all parts of a scene together |
 | --- | --- |
 | Triangles | 1,000,000, and 3,000,000 corners of models, in 1,000 pieces. With copies 4,000,000 are drawn, each as often as it has copies. |
-| Pictures | 80 million pixels, as large as they are used, and 400 million as they are in their files. A picture in a model may have 8192 pixels a side and is used at up to 2048, a `picture` of your own at up to 4096, a sheet at up to 8192. |
+| Pictures | 80 million pixels, as large as they are used. In the files of the pictures you lay on parts 400 million, and as many in those of models. A picture in a model may have 8192 pixels a side and is used at up to 2048, a `picture` of your own at up to 4096, a sheet at up to 8192. |
 | Copies | 20,000. |
 
 **What is made here is as fine as it is seen.** Balls, cylinders, profiles, words, outlines and round edges have as many triangles as their largest size in the film asks for: nothing lies more than a sixth of a pixel off. A ball half as high as the picture has about 20,000, one of 10 pixels about 300. It is worked out from the size of the film, the camera, and the keys of the camera, the part and the layer, once for all of the layer's time, so nothing changes on the way. Models keep their triangles.
 
-**When it is full** a scene is drawn all the same, if its shapes can be made coarser: round things are a little less round then. The reply to the edit says so, and what to do. From half of anything on it says how much is used. `layer_inspect` has all of it in `scene_use`: what is used, and what is left. Only what doesn't fit as coarse as it can be is refused, and the parts with the most triangles are named. Pictures keep their size: too many are refused, with how much there is room for. Save them no larger than they are seen, or put many small ones into one sheet.
+**Pictures are as large as they are seen,** those of models too: one is halved, once or more, while a pixel of the film still has at least one and a half of its own where the picture is seen nearest. So 41 photographs of 1800 by 1200 on one wall take about a tenth of the room, and one that a camera flies close to keeps its size, all the time the layer is there. On a box, a word or an outline whose sides are seen it keeps up to eight pixels for one of the film, as those show its edge drawn out, for as long as all pictures have room so.
+
+**When it is full** a scene is drawn all the same, if its shapes can be made coarser: round things are a little less round then, and the largest pictures a little softer. The reply to the edit says so, and what to do. From half of anything on it says how much is used. `layer_inspect` has all of it in `scene_use`: what is used, and what is left. Only what doesn't fit as coarse as it can be is refused, and the parts with the most triangles are named.
 
 ## Not yet
 
 A text or drawing that lies in the scene or goes behind a part, one that holds on to a part that moves, animation inside models, lights of your own, glass, and one part held by another. Render people, liquids and full realism in a 3D program such as Blender, and import the clip.
 
-An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.85.0 to one with a `roll`, and one before 0.89.0 to one with copies or a sheet. A scene that is larger than an engine before 0.94.0 has room for, with more than 4 videos or 1,000,000 triangles as they were counted then, says so in the project (`large`, which Tomada sets itself), and is refused by those in the same way. And one before 0.999.0 to one with a layer or group that holds on to a point of a scene. That goes for a project that once had one, too, as its history still has it. One that has none is stored as before.
+An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.85.0 to one with a `roll`, and one before 0.89.0 to one with copies or a sheet. A scene that is larger than an engine before 0.94.0 has room for, with more than 4 videos or 1,000,000 triangles as they were counted then, says so in the project (`large`, which Tomada sets itself), and is refused by those in the same way. So does one whose pictures an engine before 0.96.0 has no room for, as it used them larger than they are seen (`more_pictures`). And one before 0.999.0 to one with a layer or group that holds on to a point of a scene. That goes for a project that once had one, too, as its history still has it. One that has none is stored as before.

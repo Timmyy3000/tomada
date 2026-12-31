@@ -101,8 +101,10 @@ fn film(name: &str) -> Studio {
         hashes.push(s.ws.asset_import(P, &format!("m{i}.glb"), AssetKind::Model).unwrap().hash);
     }
     hashes.push(hashes[0].clone());
+    // The camera is so near that the pictures are needed as large as they are.
+    let camera = json!({ "eye": [0, 0.5, 0.4], "at": [0, 0.5, 0] });
     for (i, hash) in hashes.iter().enumerate() {
-        s.edit(json!([{ "op": "set_scene", "layer": format!("s{i}"), "scene": { "parts": { "thing": { "model": hash } }, "ground": { "kind": "none" } } },
+        s.edit(json!([{ "op": "set_scene", "layer": format!("s{i}"), "scene": { "camera": camera, "parts": { "thing": { "model": hash } }, "ground": { "kind": "none" } } },
             { "op": "set_layer", "layer": format!("s{i}"), "start": i, "duration": 1 }]));
     }
     s
@@ -165,6 +167,22 @@ fn a_film_of_many_scenes_takes_the_memory_of_those_near() {
     let plain: Vec<_> = (0..=SCENES).map(|i| other.render_frame_pixels(P, None, i as i64 * 10 + 3).unwrap().1).collect();
     assert!(plain[0] == plain[SCENES] && (1..SCENES).all(|i| plain[i] != plain[i - 1]));
     assert!(other.render_frame_pixels_clean(P, None, 23).unwrap().1 == plain[2]);
+}
+
+/// Seen from afar the same models take a small part of that.
+#[test]
+fn pictures_that_are_seen_small_take_little() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Studio::new("small");
+    one(&mut s, &model(6, SIDE));
+    s.ws = Workspace::without_cache(&s.root).unwrap();
+    s.ws.live_rest();
+    s.ws.watch_live();
+    s.ws.live_limit(1 << 30);
+    let film = s.ws.live_film(P, None).unwrap();
+    s.ws.live_frame(&film, 3, (160, 90)).unwrap();
+    let held = s.ws.scene_pictures_held();
+    assert!(held > 0 && held <= PICTURES / 64, "{held} of {PICTURES}");
 }
 
 /// A film without scenes that is opened next, or has lost its last one, has their share for its clips.

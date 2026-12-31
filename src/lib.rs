@@ -30,6 +30,7 @@ mod keysheet;
 pub mod effects;
 pub mod export;
 pub mod figure;
+mod finding;
 pub mod plot;
 pub mod folder;
 mod follow;

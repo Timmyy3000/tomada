@@ -10,6 +10,8 @@ import { formatCompact } from "../../domain/time";
 import type { Clip, Frames, MediaAsset, Track } from "../../domain/types";
 import { clampTrim } from "./editMath";
 import { TiedKeys } from "./Moments";
+import type { PlacedScene } from "../../domain/scenes";
+import { SceneFace } from "../scenes/SceneFace";
 import { timeToX, trimZoneWidth } from "./timelineMath";
 import { clipColor, clipTone, colorVar, isAudioTrack } from "./trackStyle";
 import styles from "./Timeline.module.css";
@@ -28,12 +30,14 @@ export interface ClipHandlers {
   select: (clip: Clip) => void;
   /** Its menu, under the pointer or, from the keyboard, under the clip. */
   menu: (e: ReactMouseEvent<HTMLElement>, clip: Clip) => void;
-  /** A double click: inside the part it is in. */
+  /** A double click: inside the part it is in, or into its scene. */
   open: (clip: Clip) => void;
+  /** A scene's place gets the length of the scene. */
+  fit: (clip: Clip) => void;
   /** A finished clip volume drag (10D): one edit. */
   gain: (op: EditOp, label: string) => void;
 }
-export const NO_HANDLERS: ClipHandlers = { down: () => {}, trim: () => {}, select: () => {}, menu: () => {}, open: () => {}, gain: () => {} };
+export const NO_HANDLERS: ClipHandlers = { down: () => {}, trim: () => {}, select: () => {}, menu: () => {}, open: () => {}, fit: () => {}, gain: () => {} };
 export const NO_HANDLERS_REF = { current: NO_HANDLERS };
 
 /** A sound clip's side padding and least width keep its box this wide, however short its time (.clip[data-audio]). */
@@ -72,6 +76,7 @@ export const ClipView = memo(function ClipView({
   picking,
   tool,
   referable,
+  scene,
   on,
 }: {
   clip: Clip;
@@ -102,6 +107,8 @@ export const ClipView = memo(function ClipView({
   tool: "select" | "razor";
   /** Alt-drag references the clip in the Agent. */
   referable: boolean;
+  /** The scene of the film it shows, or whose sound it is. */
+  scene?: PlacedScene | undefined;
   on: RefObject<ClipHandlers>;
 }) {
   const audio = isAudioTrack(t);
@@ -109,7 +116,7 @@ export const ClipView = memo(function ClipView({
   const pointed = usePointed((s) => clip.linkId !== undefined && s.link === clip.linkId);
   // The volume line is drawn only while a sound clip is pointed at or selected: calm, and nothing to work out for the rest.
   const [over, setOver] = useState(false);
-  const name = clip.text ? (clip.text.words ? `Title · ${clip.text.words}` : "Title") : (asset?.name ?? "Missing media");
+  const name = clip.text ? (clip.text.words ? `Title · ${clip.text.words}` : "Title") : scene ? (audio ? String(scene.n) : `Scene ${scene.n}, ${scene.scene.name}`) : (asset?.name ?? "Missing media");
   // A clip is its projected duration less a 2 px trailing gap.
   const width = Math.max(2, timeToX(dur, ppf) - 2);
   const edgeZone = trimZoneWidth(width);
@@ -161,7 +168,7 @@ export const ClipView = memo(function ClipView({
   const state = t.hidden ? ", hidden" : silent ? (t.muted ? ", muted" : ", not heard while another track is soloed") : "";
   const speed = speedWords(clip);
   const changes = varies(clip);
-  const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${changes ? ", speed changes" : ""}${speed ? `, ${speed.charAt(0).toLowerCase()}${speed.slice(1)}` : ""}${linked ? `, ${linked}` : ""}${part !== undefined ? `, in the group ${part}` : ""}${state}`;
+  const label = `${picking ? "Pick " : ""}${scene && audio ? `Sound of scene ${scene.n}` : name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${changes ? ", speed changes" : ""}${speed ? `, ${speed.charAt(0).toLowerCase()}${speed.slice(1)}` : ""}${linked ? `, ${linked}` : ""}${part !== undefined ? `, in the group ${part}` : ""}${state}`;
   // How fast it goes, before its name: 80%, two arrows for backwards, a curve for one that changes its speed, and how long a frame stands still.
   // On a short clip its sign alone, in the place of the name.
   const tag = speed && width > SIGNED && (width > MARKED || holds(clip) || backwards(clip) || changes) && (
@@ -182,7 +189,7 @@ export const ClipView = memo(function ClipView({
       tabIndex={0}
       aria-pressed={selected}
       aria-label={label}
-      title={nameHidden ? name : undefined}
+      title={nameHidden || (scene && !audio && width < 130) ? name : undefined}
       data-clip-id={clip.id}
       data-color={clipColor(t)}
       data-tone={t.color ? undefined : clipTone(t, !!clip.text)}
@@ -198,11 +205,11 @@ export const ClipView = memo(function ClipView({
       data-keyframed={keyTimes.length > 0 || undefined}
       data-referable={referable || undefined}
       onPointerEnter={() => {
-        if (audio) setOver(true);
+        if (audio || scene) setOver(true);
         if (clip.linkId !== undefined) usePointed.setState({ link: clip.linkId });
       }}
       onPointerLeave={() => {
-        if (audio) setOver(false);
+        if (audio || scene) setOver(false);
         if (clip.linkId !== undefined) usePointed.setState({ link: null });
       }}
       onPointerDown={(e) => {
@@ -219,7 +226,9 @@ export const ClipView = memo(function ClipView({
       onKeyDown={(e) => {
         if (e.key === "Enter") {
           e.preventDefault();
-          on.current.select(clip);
+          // A scene that is selected opens, as on a double click.
+          if (scene && selected && !picking) on.current.open(clip);
+          else on.current.select(clip);
         }
       }}
     >
@@ -250,6 +259,8 @@ export const ClipView = memo(function ClipView({
             />
           )}
         </>
+      ) : scene ? (
+        <SceneFace of={scene} dur={dur} ppf={ppf} width={width} height={height} fps={fps} lively={(over || selected) && !picking} lit={lit && <PieceLit lit={lit} over width={width} ppf={ppf} />} onOpen={() => on.current.open(clip)} onFit={() => on.current.fit(clip)} />
       ) : (
         <>
           {!clip.text && <ClipThumb asset={asset} />}

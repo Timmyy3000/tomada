@@ -26,6 +26,7 @@ use crate::timeline::{Library, Media};
 use crate::{image, media, shape, svg, text};
 
 pub mod effects;
+mod left;
 pub mod transcripts;
 
 /// "TOMA" in ASCII, stored as SQLite's application_id.
@@ -71,7 +72,10 @@ pub fn create(path: &Path, canvas: Canvas, timeline: Option<Timeline>) -> Result
             return Err(Error::new(Code::InvalidRequest, "frame_rate must be between 1 and 240 (for example 30 or \"30000/1001\") and audio_rate between 8000 and 192000"));
         }
     }
-    beside(path)?;
+    if let Some(journal) = beside(path)? {
+        // None of this film's, and SQLite would delete it.
+        left::aside(&journal)?;
+    }
     let mut conn = Connection::open(path).map_err(db)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
     tx.execute_batch(&format!(
@@ -106,8 +110,10 @@ pub fn create(path: &Path, canvas: Canvas, timeline: Option<Timeline>) -> Result
 /// project may come from somebody else, with these beside it. None of them may
 /// be a link, and an unfinished change (`-journal`) may not name a further file,
 /// which SQLite would look for wherever that is; the engine never writes one that does.
-fn beside(path: &Path) -> Result<()> {
-    let refuse = |file: &Path, why: &str| Err(Error::new(Code::UnsafePath, format!("{} {why}, and the engine does not follow it. If the project came from somebody else, ask for the .toma file alone; if it is yours, move that file away and open the project again", file.display())));
+/// Gives the unfinished change, if there is one with anything in it: see [`left`].
+fn beside(path: &Path) -> Result<Option<std::path::PathBuf>> {
+    let refuse = |file: &Path, why: &str| -> Result<Option<std::path::PathBuf>> { Err(Error::new(Code::UnsafePath, format!("{} {why}, and the engine does not follow it. If the project came from somebody else, ask for the .toma file alone; if it is yours, move that file away and open the project again", file.display()))) };
+    let mut journal = None;
     for ending in ["-journal", "-wal", "-shm"] {
         let mut name = path.as_os_str().to_owned();
         name.push(ending);
@@ -119,8 +125,11 @@ fn beside(path: &Path) -> Result<()> {
         if ending == "-journal" && names_another(&file).unwrap_or(false) {
             return refuse(&file, "names another file");
         }
+        if ending == "-journal" && meta.len() > 0 {
+            journal = Some(file);
+        }
     }
-    Ok(())
+    Ok(journal)
 }
 
 /// Whether a rollback journal ends in the name of a super-journal: the name,
@@ -163,8 +172,12 @@ pub fn open(path: &Path) -> Result<Connection> {
 
 /// [`open`] that gives way to a writer for as long as `patience`, also later.
 pub fn open_within(path: &Path, patience: std::time::Duration) -> Result<Connection> {
-    beside(path)?;
+    let journal = beside(path)?;
     let reads = ONLY_READ.load(std::sync::atomic::Ordering::Relaxed);
+    // One that only reads plays none back: SQLite refuses the film then.
+    if let Some(journal) = journal.as_ref().filter(|_| !reads) {
+        left::settle(path, journal, patience)?;
+    }
     let access = if reads { rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY } else { rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE };
     let conn = Connection::open_with_flags(path, access | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(|e| Error::new(Code::NotFound, format!("cannot open project: {e}")))?;
@@ -182,6 +195,7 @@ pub fn open_within(path: &Path, patience: std::time::Duration) -> Result<Connect
         }
         (Ok(APPLICATION_ID), Ok(v)) if v > FORMAT => Err(Error::new(Code::NewerFormat, format!("this project was saved by a newer Tomada (project format {v}; this engine reads up to {FORMAT}). {UPDATE}"))),
         (Ok(APPLICATION_ID), Ok(v)) => Err(corrupt(format!("project format {v} is not supported by this build (expects {FORMAT})"))),
+        _ if reads && journal.is_some() => Err(Error::new(Code::Unsupported, "a save of this project was cut off, or is under way, and this engine only reads (--read-only). It can be read again once the project was opened in Tomada, or by an engine that may write")),
         _ => Err(corrupt("not a .toma project file")),
     }
 }
@@ -1019,8 +1033,8 @@ fn stored(conn: &Connection) -> Result<(Vec<Arc<Revision>>, Vec<[u8; 32]>)> {
 
 /// States this process has already rebuilt and checked: the project file, a
 /// revision, a hash of everything stored about that revision and its
-/// ancestors, and the state. See [`replay`].
-type Checked = Vec<(String, i64, [u8; 32], State)>;
+/// ancestors, the state, and the hash of that. See [`replay`].
+type Checked = Vec<(String, i64, [u8; 32], State, String)>;
 static CHECKED: std::sync::Mutex<Checked> = std::sync::Mutex::new(Vec::new());
 /// How many checked states are kept, newest first.
 const KEPT: usize = 16;
@@ -1254,11 +1268,14 @@ fn rebuild_from(conn: &Connection, revision: Option<i64>, shortcuts: bool, all: 
     let sums = sums(&state, &chain, marks);
     let file = file_of(conn);
     let mut from = 0;
+    // The hash of the state, where it is the very one that was hashed before.
+    let mut hashed = None;
     if let (true, Some(file)) = (shortcuts, &file) {
         let checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
         for (i, id) in chain.iter().enumerate().rev() {
             if let Some(found) = checked.iter().find(|c| &c.0 == file && c.1 == *id && c.2 == sums[i]) {
                 state = found.3.clone();
+                hashed = (*id == target).then(|| found.4.clone());
                 from = i + 1;
                 break;
             }
@@ -1280,12 +1297,19 @@ fn rebuild_from(conn: &Connection, revision: Option<i64>, shortcuts: bool, all: 
     for id in &chain[from..] {
         step(&mut state, &all[*id as usize], all).map_err(|e| replay_failed(conn, e))?;
     }
-    let hash = state_hash(&state);
+    let known = hashed.is_some();
+    let hash = hashed.unwrap_or_else(|| state_hash(&state));
     let sum = *sums.last().expect("a chain holds its target");
     if let (true, Some(file)) = (shortcuts, file) {
         let mut checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
-        checked.retain(|c| !(c.0 == file && c.1 == target));
-        checked.insert(0, (file, target, sum, state.clone()));
+        // Another thread may have put it out since, or in a new form.
+        match checked.iter().position(|c| c.0 == file && c.1 == target && c.2 == sum).filter(|_| known) {
+            Some(at) => checked[..=at].rotate_right(1),
+            None => {
+                checked.retain(|c| !(c.0 == file && c.1 == target));
+                checked.insert(0, (file, target, sum, state.clone(), hash.clone()));
+            }
+        }
         checked.truncate(KEPT);
     }
     let since = chain.len() - 1 - snaps.last().copied().unwrap_or(0);
@@ -1414,8 +1438,8 @@ impl AssetCheck for Check<'_> {
         let read = |hash: &str| Ok(std::sync::Arc::new(asset_bytes(self.0, hash)?));
         crate::solid::Laid::with(&scene.scene, &scene.staging.keyframes, crate::solid::seen::Canvas::LARGE, read, Some(&crate::solid::shelf::Files::nowhere()))?.seen(t)
     }
-    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<bool> {
-        crate::solid::Laid::with(scene, &[], crate::solid::seen::Canvas::LARGE, |hash| Ok(std::sync::Arc::new(asset_bytes(self.0, hash)?)), Some(&crate::solid::shelf::Files::nowhere())).map(|laid| laid.large)
+    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<crate::solid::Past> {
+        crate::solid::Laid::with(scene, &[], crate::solid::seen::Canvas::LARGE, |hash| Ok(std::sync::Arc::new(asset_bytes(self.0, hash)?)), Some(&crate::solid::shelf::Files::nowhere())).map(|laid| laid.past)
     }
     fn effect(&self, name: &str) -> Result<Option<(String, crate::effects::file::Manifest)>> {
         let row = effects::find(self.0, name)?;

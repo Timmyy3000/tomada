@@ -1,3 +1,4 @@
+import { assetOf } from "../../domain/clips";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { clipEnd, withLinked } from "../../domain/edits";
 import { groupsMap, throughGroups, turnOf } from "../../domain/groupMotion";
@@ -26,7 +27,7 @@ const union = (boxes: Box[]): Box | null =>
 
 /** Where a clip's picture lies in the frame, scaled about its middle and then turned about it, with the groups it is in. */
 function pictureOf({ sequence: seq, media }: Project, c: Clip, frame: Frames) {
-  const p = placedAt(seq.frame, c, media.find((m) => m.id === c.assetId), frame);
+  const p = placedAt(seq.frame, c, assetOf(media, c), frame);
   const by = groupsMap(seq, c.group, frame);
   const grown = p.scale * Math.hypot(by[0], by[1]);
   const [w, h] = [p.width * grown, p.height * grown];

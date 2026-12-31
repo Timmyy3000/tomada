@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, type RefObject, type Dispatch, type SetStateAction } from "react";
 import { pairPlan } from "../../domain/pairs";
 import { partNamed } from "../../domain/parts";
+import { sceneOf } from "../../domain/versions";
 import type { StoreApi } from "zustand";
 import { timelineCommands, type TimelineCommand } from "./commands";
 import type { EditOp } from "../../domain/edits";
@@ -182,6 +183,7 @@ export function useTimelineCommands(
       if (e.altKey) {
         if (arrow) run(() => nudge(arrow * (e.shiftKey ? 5 : 1)));
         else if (e.key === "Backspace" && !e.shiftKey) run(() => ripple("delete"));
+        else if (e.key === "ArrowUp" && !e.shiftKey && s.project && sceneOf(s.project.id) !== null) run(() => s.openScene(null));
         return;
       }
       if (e.key === "Delete" || e.key === "Backspace") run(e.shiftKey && e.key === "Delete" ? () => ripple("delete") : remove);

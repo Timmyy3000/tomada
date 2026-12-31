@@ -270,6 +270,15 @@ describe("the app's link to the agent host", () => {
     );
   });
 
+  it("says which scene the user is in, and of what they pointed at which one it is in or shows", () => {
+    const keeper = { id: "scene-k3", name: "The lighthouse keeper" };
+    const clip = { kind: "clip", clipId: "c1", label: "c1", trackRef: "V1", start: 0, end: 30 } as const;
+    const said = promptOf({ ...message("Cut this", [{ id: "a", target: clip, scene: keeper }, { id: "b", target: clip, shows: keeper }]), scene: keeper }, "cut.toma");
+    expect(said).toContain('"end":30,"in":{"sequence":"scene-k3","name":"The lighthouse keeper"}}');
+    expect(said).toContain('"end":30,"shows":{"sequence":"scene-k3","name":"The lighthouse keeper"}}');
+    expect(said).toContain('The user is in the scene "The lighthouse keeper", a timeline of its own in the film: pass `sequence`: "scene-k3" to work in it');
+  });
+
   it("runs the agent's Tomada tool calls on the app's engine and answers the host that asked", async () => {
     const sent: HostCommand[] = [];
     let emit: (l: string) => void = () => {};

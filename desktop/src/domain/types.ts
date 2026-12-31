@@ -124,6 +124,8 @@ export interface Clip {
   assetId: Id;
   /** Engine only: no file, its sound is made from a recipe. Ask assetOf (domain/clips.ts) for what it plays. */
   made?: Made;
+  /** No file, it shows a scene of the film (domain/scenes.ts), or is its sound. `asset` stands for the file: ask assetOf. */
+  scene?: { id: Id; asset?: MediaAsset };
   /** Position on the timeline. */
   start: Frames;
   /** Offset into the source. */
@@ -255,6 +257,22 @@ export interface FrameSettings {
   backdrop: string;
 }
 
+/** A scene of a film, as the film knows it: a timeline of its own, shown by a clip. Never a 3D scene, which is a layer. */
+export interface FilmScene {
+  id: Id;
+  name: string;
+  /** How long it is inside. 0: nothing is in it yet. */
+  runs: Frames;
+  /** How much is in it: texts and graphics, pictures and videos, sounds. */
+  layers: number;
+  clips: number;
+  sounds: number;
+  /** A picture of it, once there is one. */
+  picture?: string;
+  /** Where in it something is, as stretches of its time: texts, graphics, pictures and videos, sounds. Absent until it is known. */
+  inside?: [Frames, Frames][][];
+}
+
 export interface Sequence {
   fps: number;
   /** The frame rate exactly, as the engine writes it ("30", "30000/1001"). Absent: `fps` is exact. */
@@ -271,6 +289,8 @@ export interface Sequence {
   clips: Clip[];
   /** Engine only: where the last text or graphics layer with a duration of its own ends. Layers aren't clips here. */
   graphicsEnd?: Frames;
+  /** Engine only: where the film ends though a sound goes on for a part of the next frame: that makes no frame. */
+  pictureEnd?: Frames;
   /** Engine only: text and graphics, in drawing order, lowest first (domain/layers.ts). Absent when there are none. */
   layers?: Layer[];
   /** Engine only: what is set on groups of them as a whole. A group with nothing set is only its layers' `group`. */
@@ -283,6 +303,8 @@ export interface Sequence {
   transitions?: Transition[];
   /** The CC track (group 18): one per sequence, above the picture tracks. Absent until captions are made. */
   captions?: CaptionTrack;
+  /** The film's scenes, in no order (scenesIn has them as they are seen). Absent when there are none, and in a scene. */
+  scenes?: FilmScene[];
 }
 
 /** How the word that is spoken shows: as all others, in a colour, on a box, or each word coming as it is spoken. */
@@ -355,7 +377,10 @@ export interface Project {
   modifiedAt: number;
   media: MediaAsset[];
   folders: MediaFolder[];
+  /** What is open: the film, or one of its scenes, as `id` says (domain/versions.ts). */
   sequence: Sequence;
+  /** While a scene is open: the film it is in. */
+  film?: Sequence;
 }
 
 export interface RecentProject {
@@ -394,9 +419,19 @@ export type ReferenceTarget =
   | { kind: "range"; start: Frames; end: Frames; label: string }
   | { kind: "source"; assetId: Id; label: string; sourceIn?: Frames; sourceOut?: Frames };
 
+/** A scene by its id, and what it is called: its number changes with its place, so it is never handed on. */
+export interface SceneName {
+  id: Id;
+  name: string;
+}
+
 export interface ContextReference {
   id: Id;
   target: ReferenceTarget;
+  /** The scene it was pointed at in: its ids and times are of that one. Absent in the film. */
+  scene?: SceneName;
+  /** The scene that the clip pointed at shows. */
+  shows?: SceneName;
 }
 
 export interface ChatMessage {
@@ -406,6 +441,8 @@ export interface ChatMessage {
   at: number;
   /** References frozen at send time. */
   references: ContextReference[];
+  /** The scene that was open when it was sent. */
+  scene?: SceneName;
   /** Delivery state for user messages. */
   delivery?: "sent" | "not-sent";
   /** An agent turn: what it did and how it ended. Its text streams into `text`. */

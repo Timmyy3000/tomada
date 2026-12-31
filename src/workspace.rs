@@ -1279,9 +1279,13 @@ pub struct Workspace {
     cutout_models: Arc<Mutex<Option<(Instant, cutout::models::Real)>>>,
     /// Effect files: those read, and which may be drawn.
     effects: effects::Held,
-    /// The layers of the last scene laid out, by all that decides how: the
-    /// next one, most often the same project after an edit, needs few new.
+    /// The layers laid out for the last frames, by all that decides how: the
+    /// next, most often of the same project after an edit, need few new.
     laid: HashMap<Vec<u8>, Arc<Drawn>>,
+    /// The project file those are of.
+    laid_in: Option<String>,
+    /// The state every layer of which is among them, by its hash.
+    laid_all: Option<String>,
     /// The 3D scenes whose cameras effects followed in the last frame, in the same way.
     led: HashMap<Vec<u8>, Arc<Drawn>>,
     /// Caption cues laid out, by all that decides how they lie.
@@ -1462,10 +1466,26 @@ fn field(h: &mut Sha256, name: &str, bytes: &[u8]) {
 /// its transition, and where it is while the shutter is open.
 type Picture = (Pixels, Placed, Vec<Step>, Option<mask::Image>, Option<(Step, Side)>, Vec<Move>);
 
-/// The layers that show in all of the frames `first .. end`, from the lowest up.
-fn through(state: &State, rate: Time, first: i64, end: i64) -> Vec<String> {
-    let all = |l: &&Layer| !order::hidden(state, l) && pose::span(l, rate).is_ok_and(|s| s.is_none_or(|s| s.covers(first) && s.covers(end - 1)));
-    state.layers.iter().filter(all).map(|l| l.id().to_string()).collect()
+/// The parts of the frames `first .. end`, which no clip covers, in which nothing shows: no layer either, and no still
+/// background. A layer may be small or see-through; that it is there is as somebody wanted it.
+fn bare(state: &State, rate: Time, first: i64, end: i64) -> Vec<(i64, i64)> {
+    if state.background.is_some() {
+        return Vec::new();
+    }
+    let there = |l: &Layer| pose::span(l, rate).map_or(Some((first, end)), |s| s.map_or(Some((first, end)), |s| Some((s.first.max(first), s.end.unwrap_or(end).min(end))))).filter(|(a, b)| a < b);
+    let mut shows: Vec<(i64, i64)> = state.layers.iter().filter(|l| !order::hidden(state, l)).filter_map(there).collect();
+    shows.sort_unstable();
+    let (mut out, mut at) = (Vec::new(), first);
+    for (a, b) in shows {
+        if a > at {
+            out.push((at, a));
+        }
+        at = at.max(b);
+    }
+    if at < end {
+        out.push((at, end));
+    }
+    out
 }
 
 /// How a video that a 3D scene shows is read: with its transparency, if it has any.
@@ -1845,6 +1865,8 @@ enum Laid {
     Text(shape::Line),
     Vector(svg::Doc, Vec<svg::Placed>),
     Scene(crate::solid::Laid, Canvas),
+    /// It is not on screen in any frame asked for, so nobody needs to know: see [`Drawn::away`].
+    Away,
 }
 
 struct Drawn {
@@ -1954,6 +1976,12 @@ impl Drawn {
         }
     }
 
+    /// What stands for a layer that is on screen only outside the frames asked for. It keeps the place of
+    /// the layer among the others, and when it shows; every frame it is asked about it is not on screen.
+    fn away(span: rig::Span) -> Drawn {
+        Drawn { id: String::new(), laid: Laid::Away, color: [0.0; 4], rig: None, figure: None, telling: None, inks: Vec::new(), span: Some(span), poser: None, stack: None, stored: Vec::new() }
+    }
+
     /// Whether the layer is on screen at an output frame.
     fn covers(&self, frame: i64) -> bool {
         self.span.is_none_or(|s| s.covers(frame))
@@ -2060,7 +2088,7 @@ impl Drawn {
         match &self.laid {
             Laid::Title(l) => vec![Paint { shapes: l.shapes.iter().collect(), color: self.color, even_odd: false, ..Default::default() }],
             Laid::Text(l) => vec![Paint { shapes: l.glyphs.iter().map(|g| &g.shape).collect(), color: self.color, even_odd: false, ..Default::default() }],
-            Laid::Scene(..) => Vec::new(),
+            Laid::Scene(..) | Laid::Away => Vec::new(),
             Laid::Vector(_, paths) => paths
                 .iter()
                 .flat_map(|p| {
@@ -2247,7 +2275,7 @@ impl Drawn {
         match &self.laid {
             Laid::Title(l) => vec![Paint { shapes: l.shapes.iter().collect(), color: MASK, even_odd: false, ..Default::default() }],
             Laid::Text(l) => vec![Paint { shapes: l.glyphs.iter().enumerate().filter(|(i, _)| wanted(*i)).map(|(_, g)| &g.shape).collect(), color: MASK, even_odd: false, ..Default::default() }],
-            Laid::Scene(..) => Vec::new(),
+            Laid::Scene(..) | Laid::Away => Vec::new(),
             Laid::Vector(_, paths) => paths
                 .iter()
                 .enumerate()
@@ -2635,7 +2663,7 @@ impl Workspace {
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
         let root = Root::new(root.as_ref())?;
         OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, scenes_counted: None, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, scenes_counted: None, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), laid_in: None, laid_all: None, led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -4022,6 +4050,7 @@ impl Workspace {
             self.laid.clear();
         }
         let drawn = Arc::new(Self::lay_with(assets, layer, state, rate, &leads)?);
+        self.laid_all = None;
         // Models and their pictures are large: of a scene only the way it is now is kept.
         self.laid.retain(|_, d| !matches!(d.laid, Laid::Scene(..)) || (d.id != drawn.id && state.layers.iter().any(|l| l.id() == d.id)));
         self.laid.insert(key, drawn.clone());
@@ -4103,7 +4132,7 @@ impl Workspace {
     }
 
     /// The cameras of the 3D scenes that effects follow or layers hold on to, also of a hidden one: `state` is
-    /// with its hidden layers. Asked before [`Workspace::scene_led`], which then has these laid out already.
+    /// with its hidden layers. Asked before [`Workspace::scene`], which then has these laid out already.
     fn cameras(&mut self, conn: &Connection, state: &State) -> Result<(HashMap<String, look::Seen>, Leads)> {
         let mut before = std::mem::take(&mut self.led);
         let followed = crate::effects::stored::all_leaders(state);
@@ -4129,15 +4158,94 @@ impl Workspace {
         Ok((cameras, leads))
     }
 
-    /// `state` laid out as it is, with nothing in it hidden.
-    fn scene(&mut self, conn: &Connection, state: &State) -> Result<Scene> {
-        let (cameras, leads) = self.cameras(conn, state)?;
-        let mut scene = self.scene_led(conn, state, &leads)?;
-        scene.files.cameras = cameras;
-        Ok(scene)
+    /// The layers of `state` laid out: with a range, only those on screen in some of its frames, and of the others when
+    /// they are. One laid out before, for a frame or for the boxes asked for since, is as it was. What is known of
+    /// a layer that is not on screen now is kept for when it is: at most one way for each layer the project has.
+    fn lay_out(&mut self, conn: &Connection, state: &State, leads: &Leads, range: Option<(i64, i64)>) -> Result<Vec<Arc<Drawn>>> {
+        let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
+        self.laid_for(conn);
+        let mut assets = Assets::new(conn, &mut self.fonts);
+        let mut layers = Vec::with_capacity(state.layers.len());
+        let (mut now, mut away, mut failed) = (HashMap::new(), HashSet::new(), None);
+        for layer in &state.layers {
+            if failed.is_some() {
+                away.insert(layer.id());
+                continue;
+            }
+            let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
+            if let Some((span, (first, end))) = span.zip(range).filter(|(s, (first, end))| s.first >= *end || s.end.is_some_and(|e| e <= *first)) {
+                debug_assert!(!(first..end).any(|k| span.covers(k)));
+                layers.push(Arc::new(Drawn::away(span)));
+                away.insert(layer.id());
+                continue;
+            }
+            let key = Self::laid_key(conn, layer, state, rate, leads);
+            // One whose camera something follows may be known from that.
+            let drawn = match self.laid.get(&key).or_else(|| self.led.get(&key)) {
+                Some(drawn) => drawn.clone(),
+                None => match Self::lay_with(&mut assets, layer, state, rate, leads) {
+                    Ok(drawn) => Arc::new(drawn),
+                    // What was laid out for this before is let go of all the same.
+                    Err(e) => {
+                        failed = Some(e);
+                        continue;
+                    }
+                },
+            };
+            layers.push(drawn.clone());
+            if self.laid.insert(key.clone(), drawn).is_none() {
+                (self.laid_all, self.scenes_counted) = (None, None);
+            }
+            now.insert(layer.id(), key);
+        }
+        let held = self.laid.len();
+        self.laid.retain(|key, drawn| now.get(drawn.id.as_str()).map_or_else(|| away.contains(drawn.id.as_str()), |k| k == key));
+        if self.laid.len() < held {
+            self.laid_all = None;
+        }
+        failed.map_or(Ok(layers), Err)
     }
 
-    fn scene_led(&mut self, conn: &Connection, state: &State, leads: &Leads) -> Result<Scene> {
+    /// Lay out every layer of `state` that is not yet, one after the other, until `stop` says so: then false.
+    /// What fails is told by the frame that needs it.
+    fn lay_ahead(&mut self, conn: &Connection, state: &State, stop: impl Fn() -> bool) -> bool {
+        self.laid_for(conn);
+        // Without its scene, what holds on is not laid out here.
+        let leads = &if hold::leaders(state).next().is_some() { self.cameras(conn, state).map_or_else(|_| Leads::new(), |(_, leads)| leads) } else { Leads::new() };
+        let state = &*order::shown(state);
+        let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
+        let mut assets = Assets::new(conn, &mut self.fonts);
+        let (mut now, mut left) = (HashMap::new(), HashSet::new());
+        for layer in &state.layers {
+            if !left.is_empty() || stop() {
+                left.insert(layer.id());
+                continue;
+            }
+            let key = Self::laid_key(conn, layer, state, rate, leads);
+            if !self.laid.contains_key(&key) {
+                let known = self.led.get(&key).cloned();
+                let Some(drawn) = known.or_else(|| Self::lay_with(&mut assets, layer, state, rate, leads).ok().map(Arc::new)) else { continue };
+                self.laid.insert(key.clone(), drawn);
+                self.scenes_counted = None;
+            }
+            now.insert(layer.id(), key);
+        }
+        // Of those it came to, only the way they are now is kept, also when it was ended.
+        self.laid.retain(|key, drawn| now.get(drawn.id.as_str()).map_or_else(|| left.contains(drawn.id.as_str()), |k| k == key));
+        left.is_empty()
+    }
+
+    /// The layers kept are those of this project from here on. The 3D scenes of another are large, and never of use again.
+    fn laid_for(&mut self, conn: &Connection) {
+        let file = store::file_of(conn);
+        if self.laid_in != file {
+            self.laid.retain(|_, d| !matches!(d.laid, Laid::Scene(..)));
+            (self.laid_in, self.laid_all) = (file, None);
+        }
+    }
+
+    /// `leads` are those of the state with its hidden layers. With a range, only the layers on screen in some of its frames are laid out.
+    fn scene(&mut self, conn: &Connection, state: &State, leads: &Leads, range: Option<(i64, i64)>) -> Result<Scene> {
         let background = match &state.background {
             Some(hash) => Some(match parts::still(hash) {
                 Some(still) => still,
@@ -4145,21 +4253,8 @@ impl Workspace {
             }),
             None => None,
         };
-        let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
-        // A layer laid out for the last scene, or for the boxes asked for since, is as it was.
-        let mut before = std::mem::take(&mut self.laid);
-        let mut assets = Assets::new(conn, &mut self.fonts);
-        let mut layers = Vec::with_capacity(state.layers.len());
-        for layer in &state.layers {
-            let key = Self::laid_key(conn, layer, state, rate, leads);
-            let drawn = match before.remove(&key).or_else(|| self.led.get(&key).cloned()) {
-                Some(drawn) => drawn,
-                None => Arc::new(Self::lay_with(&mut assets, layer, state, rate, leads)?),
-            };
-            layers.push(drawn.clone());
-            self.laid.insert(key, drawn);
-        }
-        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), files: Default::default(), masks: HashMap::new(), shown: Default::default(), coarse: self.coarse, wholes: whole::Wholes::of(state, leads)?, paths: state.layers.iter().map(|l| groups::of(l).map(str::to_string)).collect(), rate })
+        let layers = self.lay_out(conn, state, leads, range)?;
+        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), files: Default::default(), masks: HashMap::new(), shown: Default::default(), coarse: self.coarse, wholes: whole::Wholes::of(state, leads)?, paths: state.layers.iter().map(|l| groups::of(l).map(str::to_string)).collect(), rate: state.timeline.as_ref().map(|tl| tl.frame_rate) })
     }
 
     /// The cues that show on output frames `first .. end`, laid out, unless
@@ -4254,7 +4349,7 @@ impl Workspace {
         let all = state;
         let state = &*order::shown(state);
         let (cameras, leads) = self.cameras(conn, all)?;
-        let mut scene = self.scene_led(conn, state, &leads)?;
+        let mut scene = self.scene(conn, state, &leads, None)?;
         scene.files = self.effect_files(conn, state, &[], None, None)?;
         scene.files.cameras = cameras;
         let seats = vec![Some(0); scene.layers.len()];
@@ -4409,9 +4504,9 @@ impl Workspace {
         stall::clips(stacks.first().map_or(0, Vec::len));
         let clock = timing::add("prepare: find the clips of each frame", clock);
         let (cameras, leads) = self.cameras(conn, all)?;
-        let mut scene = self.scene_led(conn, state, &leads)?;
+        let mut scene = self.scene(conn, state, &leads, Some((first, end)))?;
         scene.captions = self.lay_captions(conn, tl, scene.canvas, first, end)?;
-        let clock = timing::add("prepare: lay out every layer", clock);
+        let clock = timing::add("prepare: lay out the layers that show", clock);
         let Canvas { width, height } = scene.canvas;
         let plain = state.layers.is_empty();
         // With a motion or captions in the scene every frame is its own picture.
@@ -6482,6 +6577,7 @@ impl Workspace {
         self.job.progress(1.0, "done");
         self.job.stage(0.0, 1.0);
         Ok(AudioRender {
+            warnings: if options.start.is_none() && options.end.is_none() && options.tracks.is_none() { timeline::sound_cut(&state).into_iter().collect() } else { Vec::new() },
             path: path.to_string_lossy().into_owned(),
             revision,
             state_hash,
@@ -6646,6 +6742,14 @@ impl Workspace {
         Ok(Prewarm { revision, state_hash, audio_rate: tl.audio_rate, first_sample: start_sample, end_sample: at, cached: self.cache.is_some(), sources, exact, yielded })
     }
 
+    /// The texts of a project that hold `find`, and when they show: with a range, those that show in it.
+    pub fn find_texts(&mut self, project: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, find: &str) -> Result<FoundTexts> {
+        let conn = self.open(project)?;
+        let (_, state, _) = store::replay(&conn, revision)?;
+        let range = if start.is_none() && end.is_none() { None } else { Some(timeline::frame_range(&state, start, end)?) };
+        crate::finding::find(&state, find, range)
+    }
+
     /// Resolve a revision's timeline without rendering: where every clip
     /// lands on the output grid, which source frames and samples each run of
     /// output uses, and what deserves a look.
@@ -6667,7 +6771,9 @@ impl Workspace {
         audio.retain(|s| there(&s.clip));
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
         let duration = timeline::duration(&state)?;
-        let mut warnings = timeline::warnings(tl, &library, &clips, &video, |a, b| through(&state, tl.frame_rate, a, b));
+        let mut warnings = timeline::warnings(tl, &library, &clips, &video, |a, b| bare(&seen, tl.frame_rate, a, b));
+        warnings.extend(crate::notes::off_target(&state));
+        warnings.extend(timeline::sound_cut(&state));
         let mut cues = Vec::new();
         for cue in seen_tl.captions.iter().flat_map(|c| &c.cues) {
             let (a, b) = (timeline::frame_at_or_after(tl, cue.start)?, timeline::frame_at_or_after(tl, cue.end)?);
@@ -6928,7 +7034,7 @@ impl Workspace {
             file_sha256,
             normalization,
             silent_tracks,
-            warnings: timeline::warnings(tl, &library, &clips, &video, |a, b| through(&state, tl.frame_rate, a, b)).into_iter().chain(self.turns_spent()).chain(unlike).chain(encoded).chain(long).chain(over).collect(),
+            warnings: timeline::warnings(tl, &library, &clips, &video, |a, b| bare(&state, tl.frame_rate, a, b)).into_iter().chain((start.is_none() && end.is_none()).then(|| [crate::notes::off_target(&state), timeline::sound_cut(&state)]).into_iter().flatten().flatten()).chain(self.turns_spent()).chain(unlike).chain(encoded).chain(long).chain(over).collect(),
             video,
             audio,
             adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },
@@ -8098,7 +8204,8 @@ impl Workspace {
             Request::EditRedo { project, expected_revision, branch } => out(self.edit_redo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
             Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
             Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
-            Request::TimelineInspect { project, revision, branch: _, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
+            Request::TimelineInspect { project, revision, branch: _, start, end, find: Some(find) } => out(self.find_texts(&project, revision, start, end, &find)?),
+            Request::TimelineInspect { project, revision, branch: _, start, end, find: None } => out(self.timeline_inspect(&project, revision, start, end)?),
             Request::RenderRange { project, output, revision, branch: _, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, fast, scale, minutes } => {
                 out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, fast, scale, minutes: Some(minutes.unwrap_or(forecast::MINUTES)), ..MixOptions::default() })?)
             }

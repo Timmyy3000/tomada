@@ -7,10 +7,10 @@ export const UNKNOWN_LENGTH = Number.MAX_SAFE_INTEGER;
 export const madeSeconds = new Map<Id, number>();
 const measured = new WeakMap<MediaAsset, MediaAsset>();
 
-/** What a clip plays: its file, or the sound that is made for it. Undefined for a title, or when its file is gone. */
+/** What a clip plays: its file, the sound that is made for it, or a scene. Undefined for a title, or when its file is gone. */
 export function assetOf(media: readonly MediaAsset[], clip: Clip): MediaAsset | undefined {
   const file = media.find((m) => m.id === clip.assetId);
-  if (file || !clip.made) return file;
+  if (file || !clip.made) return file ?? clip.scene?.asset;
   const { asset, fps } = clip.made;
   const seconds = madeSeconds.get(clip.assetId);
   if (seconds === undefined) return asset;

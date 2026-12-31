@@ -2,7 +2,7 @@ import type { Answers, ProviderEvent, ProviderId, ProviderModel, Reply, Sandbox 
 import type { BridgeCall } from "../../agent-host/bridge";
 import type { HostCommand, HostOutput } from "../../agent-host/host";
 import { modelName } from "../../agent-host/modelName";
-import type { AgentConnection, AgentModel, ChatMessage } from "../domain/types";
+import type { AgentConnection, AgentModel, ChatMessage, SceneName } from "../domain/types";
 import { MAIN } from "../domain/versions";
 import { addRules, answerFolder, rightsIn, useChatRights } from "./chatRights";
 import type { AgentSendResult } from "./client";
@@ -64,13 +64,16 @@ function parseModel(id: string): { provider: ProviderId; model?: string } | null
  */
 export function promptOf(message: ChatMessage, of: Film | string): string {
   const film = filmOf(of);
-  const refs = message.references.map((r) => `- ${JSON.stringify(r.target)}`).join("\n");
+  // Never by its number, which changes when scenes change places.
+  const within = (key: string, s: SceneName | undefined) => (s ? { [key]: { sequence: s.id, name: s.name } } : {});
+  const refs = message.references.map((r) => `- ${JSON.stringify({ ...r.target, ...within("in", r.scene), ...within("shows", r.shows) })}`).join("\n");
   const pointed = refs ? `\n\nThe user pointed at these (Tomada ids, times in frames):\n${refs}` : "";
   const { project, branch, title, others } = film;
   const said = (b: { name: string; title: string }) => `${JSON.stringify(b.title)} (branch ${JSON.stringify(b.name)})`;
   // Nothing of versions where there is only one.
   const which = branch === MAIN && !others.length ? "" : ` The version open in the app is ${said({ name: branch, title })}: calls without \`branch\` or \`revision\` are for it.${others.length ? ` There ${others.length === 1 ? "is" : "are"} also ${others.map(said).join(", ")}.` : ""}`;
-  return `${message.text}${pointed}\n\n(Open project: ${JSON.stringify(project)}, the \`project\` argument of the tomada tools.${which})`;
+  const scene = message.scene ? ` The user is in the scene ${JSON.stringify(message.scene.name)}, a timeline of its own in the film: pass \`sequence\`: ${JSON.stringify(message.scene.id)} to work in it, or leave it out for the whole film.` : "";
+  return `${message.text}${pointed}\n\n(Open project: ${JSON.stringify(project)}, the \`project\` argument of the tomada tools.${which}${scene})`;
 }
 
 /** A name alone is a film with one version. */
