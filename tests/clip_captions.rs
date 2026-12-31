@@ -189,7 +189,7 @@ fn caption_edits_that_break_the_rules_are_refused() {
     ws.edit_apply(P, head, &[Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some("Ωμέγα и ёж, Tiếng Việt".into()), words: None }], None, None).unwrap();
     let head = ws.project_status(P, None).unwrap().revision;
     let msg = refused(&mut ws, head, &[Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some("漢字".into()), words: None }]);
-    assert!(msg.contains("U+6F22, Han script"), "{msg}");
+    assert!(msg.contains("U+6F22") && msg.contains("U+5B57") && msg.contains("(script: Han)"), "{msg}");
     // A font must be one imported into the project, even with no cue to draw.
     let style = |font: &str| Op::SetCaptionStyle { cue: None, font: Some(Some(font.into())), weight: None, size: None, position: None, background: None, color: None, outline_color: None, outline_width: None, clear: vec![], reset: false, look: None, highlight: None };
     assert!(refused(&mut ws, head, &[style("0000")]).contains("not a font imported"));

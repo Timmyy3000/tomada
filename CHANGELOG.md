@@ -3,6 +3,9 @@
 ## Unreleased
 
 - **Letters on a window:** 3D parts can be clear, so that what stands behind them shows: a sign with a soft edge, a glass box, or a model with clear materials. Tomada 0.9.10 and older can't open a film that uses this.
+- **Characters a font lacks are named all at once,** in texts, captions and 3D words, so your agent finds the right font at the first try. A 3D word with such a character is refused now; before, the letter was missing without a word.
+- **A graph with only what you want:** the formula in words, the running point and its value can each be left out.
+- **Words and drawings at a place in a 3D scene.** Your agent can fix a label to a point of a scene. It then moves and grows with the camera and always faces you, and stays there when the camera move is changed. It is drawn over the scene: a part in front of it does not hide it yet. See [texts and drawings at a place in the scene](docs/scenes.md#texts-and-drawings-at-a-place-in-the-scene).
 
 ## 0.9.10 (31 December 2026)
 

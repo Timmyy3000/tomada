@@ -97,9 +97,14 @@ fn invalid(msg: impl Into<String>) -> Error {
     Error::new(Code::InvalidOp, msg)
 }
 
+/// A character that no font needs to have, as it is taken out of what is drawn. Blanks and fillers are not.
+pub(crate) fn hidden(c: char) -> bool {
+    draws_nothing(c) && !c.is_whitespace() && !matches!(c as u32, 0x115F | 0x1160 | 0x2800 | 0x3164 | 0xFFA0)
+}
+
 /// Characters that are meant to draw nothing: joiners, direction marks,
 /// variation selectors and blank fillers.
-fn draws_nothing(c: char) -> bool {
+pub(crate) fn draws_nothing(c: char) -> bool {
     c.is_whitespace()
         || matches!(c as u32,
             0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F
@@ -126,6 +131,29 @@ pub fn boundaries(text: &str) -> Vec<u32> {
     for g in text.graphemes(true) {
         at += g.chars().count() as u32;
         out.push(at);
+    }
+    out
+}
+
+/// What no font of the chain can write: of each grapheme that none has all of, the characters none has, or all of it
+/// when each has some.
+pub(crate) fn absent(fonts: &[&[u8]], text: &str) -> Result<Vec<char>> {
+    let faces = fonts.iter().map(|f| face(f)).collect::<Result<Vec<_>>>()?;
+    Ok(lacked(&faces, text))
+}
+
+fn lacked(faces: &[ttf_parser::Face], text: &str) -> Vec<char> {
+    let mut out = Vec::new();
+    let last = text.matches('\n').count();
+    // As lines are set: what is left before a break is not drawn.
+    let lines = text.split('\n').enumerate().map(|(i, line)| if i < last { line.trim_end_matches(' ') } else { line });
+    for g in lines.flat_map(|line| line.graphemes(true)) {
+        let needed: Vec<char> = g.chars().filter(|c| !draws_nothing(*c) || *c == ' ').collect();
+        if faces.iter().any(|f| needed.iter().all(|c| f.glyph_index(*c).is_some())) {
+            continue;
+        }
+        let none_has: Vec<char> = needed.iter().copied().filter(|c| faces.iter().all(|f| f.glyph_index(*c).is_none())).collect();
+        out.extend(if none_has.is_empty() { needed } else { none_has });
     }
     out
 }
@@ -256,7 +284,11 @@ fn set(fonts: &[Font], t: &Text, letters: &mut Letters, draws: bool) -> Result<L
         if text.is_empty() {
             continue;
         }
-        let mut row = set_row(fonts, &Text { text: text.to_string(), y: t.y + i as f64 * step, ..t.clone() }, letters, draws)?;
+        let mut row = set_row(fonts, &Text { text: text.to_string(), y: t.y + i as f64 * step, ..t.clone() }, letters, draws).map_err(|e| {
+            // Said of all lines, not of the first that has one.
+            let faces = fonts.iter().map(|f| face(&f.bytes)).collect::<Result<Vec<_>>>().ok().filter(|_| e.message.contains(crate::unwritten::NEVER));
+            faces.map_or(e, |faces| unwritten(&faces, &t.text))
+        })?;
         let (clusters, glyphs) = all.as_ref().map_or((0, 0), |a| (a.clusters.len(), a.glyphs.len()));
         if glyphs + row.glyphs.len() > MAX_GLYPHS {
             return Err(Error::new(Code::InvalidRequest, "this font takes far too many steps to set these lines, more than any ordinary font: use another one"));
@@ -292,6 +324,10 @@ fn both(a: Rect, b: Rect) -> Rect {
     Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) }
 }
 
+fn unwritten(faces: &[ttf_parser::Face], text: &str) -> Error {
+    crate::unwritten::refused(if faces.len() > 1 { "no font in the chain has a" } else { "the font has no" }, "Import a font that covers them and add it as a fallback", &lacked(faces, text))
+}
+
 /// One line, without a break in it.
 fn set_row(fonts: &[Font], t: &Text, letters: &mut Letters, draws: bool) -> Result<Line> {
     if letters.spent() {
@@ -321,7 +357,6 @@ fn set_row(fonts: &[Font], t: &Text, letters: &mut Letters, draws: bool) -> Resu
     // A font for every grapheme: the first in the chain that has all of it.
     let bounds = boundaries(&t.text);
     let mut font_of = vec![0usize; n];
-    let mut missing: Vec<char> = Vec::new();
     let mut previous = 0usize;
     for w in bounds.windows(2) {
         let (g0, g1) = (w[0] as usize, w[1] as usize);
@@ -332,18 +367,8 @@ fn set_row(fonts: &[Font], t: &Text, letters: &mut Letters, draws: bool) -> Resu
                 font_of[g0..g1].fill(f);
                 previous = f;
             }
-            None => {
-                let none_has: Vec<char> = needed.iter().copied().filter(|c| faces.iter().all(|f| f.glyph_index(*c).is_none())).collect();
-                missing.extend(if none_has.is_empty() { needed } else { none_has });
-            }
+            None => return Err(unwritten(&faces, &t.text)),
         }
-    }
-    if !missing.is_empty() {
-        missing.sort_unstable();
-        missing.dedup();
-        let list: Vec<String> = missing.iter().map(|c| format!("{c:?} (U+{:04X})", *c as u32)).collect();
-        let fix = if fonts.len() > 1 { "no font in the chain has" } else { "the font has no" };
-        return Err(invalid(format!("{fix} glyph for {}. Import a font that covers them and add it as a fallback; nothing is drawn as a missing-glyph box", list.join(", "))));
     }
 
     // Level runs in visual order, each cut where the script or the font changes.
@@ -438,7 +463,7 @@ fn set_row(fonts: &[Font], t: &Text, letters: &mut Letters, draws: bool) -> Resu
             let x0 = pen;
             while i < infos.len() && infos[i].cluster == value {
                 if infos[i].glyph_id == 0 || infos[i].glyph_id > u16::MAX as u32 {
-                    return Err(invalid(format!("the font has no glyph for part of {:?}; nothing is drawn as a missing-glyph box", slice(&t.text, value, value + 1))));
+                    return Err(invalid(format!("the font has no glyph for part of {:?}, and no box is drawn instead", slice(&t.text, value, value + 1))));
                 }
                 placed.push(Placed { id: infos[i].glyph_id, font: piece.font, x: pen + positions[i].x_offset as f64 * scale, up: positions[i].y_offset as f64 * scale, dx: pen + positions[i].x_offset as f64 * scale - x0 });
                 pen += positions[i].x_advance as f64 * scale;

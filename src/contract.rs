@@ -1608,7 +1608,8 @@ pub enum Op {
         blend: Option<Blend>,
         /// Stick to a point of a clip's picture. Measured before the edit and
         /// stored as position keys, with this beside them. `null`: forget what
-        /// they came from; the keys stay. See [`Follow`].
+        /// they came from; the keys stay. Or hold on to a point of a 3D scene,
+        /// worked out for every frame, until `null` lets go. See [`Follow`].
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         follow: Option<Option<Follow>>,
         /// Its new place in the paint order, a title's too: 0 is the lowest, and the
@@ -2872,6 +2873,12 @@ pub enum Op {
         color: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ink: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        formula: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        point: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<bool>,
         /// Position in paint order of the lowest of its layers; the others come
         /// right over it. Of a new graph the top when omitted.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4634,6 +4641,20 @@ pub struct PoseInspection {
     pub opacity: f64,
     /// The canvas point the layer scales and turns about at this frame.
     pub anchor: [f64; 2],
+    /// The point of a 3D scene that it, or a group round it, holds on to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<HeldInspection>,
+}
+
+/// Where a layer that holds on to a point of a 3D scene is at one output frame.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct HeldInspection {
+    pub scene: String,
+    /// The point on the canvas, without the layer's own keys and the groups round it.
+    /// `null`: it is behind the camera, and nothing is drawn.
+    pub at: Option<[f64; 2]>,
+    /// How many times as large as it rests that makes the layer.
+    pub scale: Option<f64>,
 }
 
 /// What a layer's motion evaluates to at one output frame.

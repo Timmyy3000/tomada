@@ -8,6 +8,7 @@
 //!
 //! Like the motion evaluator, this uses `+ - * /` and its own sine alone.
 
+use crate::hold::{self, Hold, Leads};
 use crate::contract::{Animated, Code, Error, KeyValue, Keyframe, Keyframes, Layer, PoseInspection, Rect, Result, State, Time, MAX_SCALE};
 use crate::motion::rig::Span;
 use crate::motion::sin_turns;
@@ -17,18 +18,40 @@ use crate::svg::{self, Affine, IDENTITY};
 use crate::timeline::value_at;
 
 /// What decides how a layer lies as a whole at any frame.
+#[derive(Clone)]
 pub struct Poser {
     lanes: Vec<Keyframes>,
     /// Timeline seconds at which the layer appears.
     start: Time,
     rate: Time,
     rest: Pose,
-    /// The groups it is in that have keys, the outermost first: their paths, their lanes
-    /// and the canvas point each turns about.
-    groups: Vec<(String, Vec<Keyframes>, (f64, f64))>,
+    /// The groups it is in that move, turn or fade it, the outermost first.
+    groups: Vec<Around>,
+    /// The point of a 3D scene it holds on to itself.
+    hold: Option<Hold>,
     /// The layer's box at rest, and how long the shutter is open.
     bounds: Rect,
     shutter: Option<u32>,
+}
+
+#[derive(Clone)]
+struct Around {
+    path: String,
+    lanes: Vec<Keyframes>,
+    /// The canvas point it turns about.
+    pivot: (f64, f64),
+    /// The point of a 3D scene it holds on to.
+    hold: Option<Hold>,
+}
+
+impl Around {
+    fn moves(&self) -> bool {
+        self.hold.is_some() || moving(&self.lanes)
+    }
+}
+
+fn moving(lanes: &[Keyframes]) -> bool {
+    lanes.iter().any(|l| shutter::moves(l.property))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,6 +110,7 @@ impl Poser {
                 outer_size: 1.0,
             },
             groups: Vec::new(),
+            hold: None,
             bounds: line_box,
             shutter: staging.and_then(|s| s.shutter),
         }
@@ -97,17 +121,56 @@ impl Poser {
         let middle = (state.canvas.width as f64 / 2.0, state.canvas.height as f64 / 2.0);
         // The keys of a group's effects are no matter of its layers.
         let lanes = |g: &crate::groups::LayerGroup| g.keyframes.iter().filter(|l| l.property != Animated::Effect).cloned().collect::<Vec<_>>();
-        let keyed = crate::groups::around(state, crate::groups::of(layer)).filter(|g| !lanes(g).is_empty());
+        let keyed = crate::groups::around(state, crate::groups::of(layer)).filter(|g| crate::hold::poses(g));
         self.shutter = crate::groups::shutter(state, layer);
         self.groups = keyed
-            .map(|g| (g.group.clone(), lanes(g), g.anchor.map_or(middle, |a| (middle.0 + a.x, middle.1 + a.y))))
+            .map(|g| Around { path: g.group.clone(), lanes: lanes(g), pivot: g.anchor.map_or(middle, |a| (middle.0 + a.x, middle.1 + a.y)), hold: None })
             .collect();
         self
     }
 
+    /// The same layer, and the groups round it, held where the cameras of `leads` see their points.
+    pub fn held(mut self, state: &State, layer: &Layer, leads: &Leads) -> Result<Poser> {
+        if let Some(point) = hold::of_layer(layer) {
+            self.hold = Some(Hold::new(point, crate::groups::around(state, crate::groups::of(layer)), state.canvas, leads)?);
+        }
+        for a in &mut self.groups {
+            let of = state.layer_groups.iter().find(|g| g.group == a.path).and_then(hold::of_group);
+            let Some(point) = of else { continue };
+            a.hold = Some(Hold::new(point, crate::groups::around(state, Some(&a.path)).filter(|g| g.group != a.path), state.canvas, leads)?);
+        }
+        Ok(self)
+    }
+
+    /// Whether it, or a group round it, holds on to a point of a 3D scene.
+    pub fn holds(&self) -> bool {
+        self.hold.is_some() || self.groups.iter().any(|a| a.hold.is_some())
+    }
+
+    /// Whether a scene it holds on to is not as `leads` have it: then it is of no more use, and keeps the scene as it was.
+    pub fn outdated(&self, leads: &Leads) -> bool {
+        self.hold.iter().chain(self.groups.iter().filter_map(|a| a.hold.as_ref())).any(|h| h.outdated(leads))
+    }
+
+    /// Where that point is in output frame `frame`.
+    pub fn held_at(&self, frame: i64) -> Result<Option<crate::contract::HeldInspection>> {
+        let hold = self.hold.as_ref().or_else(|| self.groups.iter().find_map(|a| a.hold.as_ref()));
+        hold.map(|h| h.inspect(Time::int(frame).over(self.rate)?)).transpose()
+    }
+
+    /// What the keys of the layer and of its groups, but for those in `without`, do to it at `t` for the frame at
+    /// `own`, in seconds of the film: the map, and how much larger that makes it.
+    pub fn carries(&self, t: Time, own: Time, without: &[String]) -> Result<(Affine, f64)> {
+        if !self.keyed() {
+            return Ok((IDENTITY, 1.0));
+        }
+        let p = self.posed(t, own, &[], &[], without)?;
+        Ok((p.map(), p.size()))
+    }
+
     /// Whether the layer, or a group it is in, has keys that move, turn or fade it. Without any it lies as it rests at every frame.
     pub fn keyed(&self) -> bool {
-        !self.lanes.is_empty() || self.in_moving_group()
+        !self.lanes.is_empty() || self.hold.is_some() || self.in_moving_group()
     }
 
     pub fn in_moving_group(&self) -> bool {
@@ -140,8 +203,7 @@ impl Poser {
     /// canvas back to where the layer lies at the frame's own time. Empty: only there.
     /// Without the keys of the groups in `carried`, whose whole picture is blurred.
     pub fn smear(&self, frame: i64, carried: &[String]) -> Result<Vec<Affine>> {
-        let moving = |lanes: &[Keyframes]| lanes.iter().any(|l| shutter::moves(l.property));
-        let goes = moving(&self.lanes) || self.groups.iter().any(|(path, lanes, _)| !carried.contains(path) && moving(lanes));
+        let goes = moving(&self.lanes) || self.hold.is_some() || self.groups.iter().any(|a| !carried.contains(&a.path) && a.moves());
         let Some(shutter) = self.shutter.filter(|_| goes) else { return Ok(Vec::new()) };
         let own = self.at(frame)?;
         if own.flat() {
@@ -155,7 +217,7 @@ impl Poser {
 
     /// Whether a group with keys that move it has the layer blurred with them.
     pub fn swept(&self) -> bool {
-        self.shutter.is_some() && self.groups.iter().any(|(_, lanes, _)| lanes.iter().any(|l| shutter::moves(l.property)))
+        self.shutter.is_some() && (self.hold.is_some() || self.groups.iter().any(Around::moves))
     }
 
     /// How long the shutter is open for it, in seconds.
@@ -165,20 +227,39 @@ impl Poser {
 
     /// How long the shutter is open for it, and whether keys of its own move it.
     pub fn shutter(&self) -> (Option<u32>, bool) {
-        (self.shutter, self.lanes.iter().any(|l| shutter::moves(l.property)))
+        (self.shutter, self.hold.is_some() || moving(&self.lanes))
     }
 
     /// How the layer lies `t` seconds into the timeline, for the frame at `own`:
     /// of a jump between the two it stays on the frame's side. The groups in `still` lie as at `own`.
     fn when(&self, t: Time, own: Time, lifted: &[String], still: &[String]) -> Result<Pose> {
+        self.posed(t, own, lifted, still, &[])
+    }
+
+    /// The same without what the groups in `without` do.
+    fn posed(&self, t: Time, own: Time, lifted: &[String], still: &[String], without: &[String]) -> Result<Pose> {
         let at = t.minus(self.start)?;
         let frame = Time::int(1).over(self.rate)?;
         let mut p = self.rest;
         between(&self.lanes, at, own.minus(self.start)?, frame, &mut p)?;
         p.by = (p.x - self.rest.x, p.y - self.rest.y);
-        for (path, lanes, pivot) in &self.groups {
+        // A point behind the camera is nowhere, and what holds on to it is not drawn.
+        let held = |p: &mut Pose, hold: &Option<Hold>, t: Time, pivot: (f64, f64)| -> Result<()> {
+            let Some(hold) = hold else { return Ok(()) };
+            let (map, size) = hold.map(t, own, pivot)?.unwrap_or(([0.0; 6], 1.0));
+            // However near it is, no more than a layer may be scaled.
+            let most = (MAX_SCALE / (p.outer_size * size * p.scale.0.max(p.scale.1).max(1.0))).min(1.0);
+            let about = svg::point(map, pivot.0, pivot.1);
+            let [a, b, c, d, ..] = map.map(|v| v * most);
+            p.outer = svg::compose(p.outer, [a, b, c, d, about.0 - a * pivot.0 - c * pivot.1, about.1 - b * pivot.0 - d * pivot.1]);
+            p.outer_size *= size * most;
+            Ok(())
+        };
+        for Around { path, lanes, pivot, hold } in self.groups.iter().filter(|a| !without.contains(&a.path)) {
+            let t = if still.contains(path) { own } else { t };
+            held(&mut p, hold, t, *pivot)?;
             let mut g = Pose::moved((0.0, 0.0), *pivot, (0.0, 0.0), (1.0, 1.0), 0.0);
-            between(lanes, if still.contains(path) { own } else { t }, own, frame, &mut g)?;
+            between(lanes, t, own, frame, &mut g)?;
             g.by = (g.x, g.y);
             // However the groups are nested, and whatever a file asks for, no more than one layer may.
             let most = MAX_SCALE / (p.outer_size * p.scale.0.max(p.scale.1).max(1.0));
@@ -189,6 +270,7 @@ impl Poser {
                 p.opacity *= g.opacity;
             }
         }
+        held(&mut p, &self.hold, t, self.rest.pivot)?;
         Ok(p)
     }
 }
@@ -317,6 +399,7 @@ impl Pose {
             rotation: self.rotation,
             opacity: self.opacity,
             anchor: self.anchor(),
+            held: None,
         }
     }
 }

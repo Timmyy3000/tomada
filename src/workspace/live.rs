@@ -504,9 +504,9 @@ impl Workspace {
         let state = &film.state;
         let mut next_laid = Vec::new();
         for layer in soon.iter().filter(|l| !order::hidden(state, l)) {
-            let key = Self::laid_key(&film.conn, layer, state, Some(film.frame_rate));
+            let key = Self::laid_key(&film.conn, layer, state, Some(film.frame_rate), &Leads::new());
             if !self.laid.contains_key(&key) {
-                let Ok(drawn) = Self::lay_with(&mut Assets::new(&film.conn, &mut self.fonts), layer, state, Some(film.frame_rate)) else { continue };
+                let Ok(drawn) = Self::lay_with(&mut Assets::new(&film.conn, &mut self.fonts), layer, state, Some(film.frame_rate), &Leads::new()) else { continue };
                 // In place of the way it was: models are large.
                 self.laid.retain(|_, d| d.id != drawn.id);
                 self.laid.insert(key.clone(), Arc::new(drawn));

@@ -27,6 +27,13 @@ it("moves and grows a layer with its position keyframes", () => {
   expect(layerOps({ id: "w", patch: { grow: 0.5, x: 50, y: 100 } }, word, FPS)).toEqual([{ op: "update_text", id: "w", x: 50, y: 100, size_px: 62, tracking_px: 1 }]);
 });
 
+it("says that a layer at a place in a 3D scene isn't moved by hand, and changes the rest of it", () => {
+  const held: RawLayer = { ...word, follow: { scene: "room" } };
+  expect(() => layerOps({ id: "w", patch: { x: 120 } }, held, FPS)).toThrow("fixed to a place in a 3D scene");
+  expect(layerOps({ id: "w", patch: { words: "Hi" } }, held, FPS)).toEqual([{ op: "update_text", id: "w", text: "Hi" }]);
+  expect(layerOps({ id: "w", patch: { x: 120 } }, { ...word, follow: { clip: "talk" } }, FPS)).toEqual([{ op: "update_text", id: "w", x: 120 }]);
+});
+
 it("scales about the middle with one key, and takes it away at 100 %", () => {
   expect(layerOps({ id: "c", patch: { scale: 100 } }, card, FPS)).toEqual([{ op: "set_keyframes", layer: "c", property: "scale", keys: [{ at: "0", value: 2, ease: "linear" }] }]);
   expect(layerOps({ id: "w", patch: { scale: 100 } }, { ...word, keyframes: [{ property: "scale", keys: [{ at: "0", value: 2 }] }] }, FPS)).toEqual([{ op: "clear_keyframes", layer: "w", property: "scale" }]);

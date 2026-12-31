@@ -32,7 +32,7 @@ A part is exactly one of these:
 | | |
 | --- | --- |
 | `model` | The hash of a `.glb` from `asset_import` with `kind` `model`. Its longest side is made 1. |
-| `word`, `font` | Up to 64 characters, one em being 1, `depth` deep. The font by name, as in `add_text`, or by hash. |
+| `word`, `font` | Up to 64 characters, one em being 1, `depth` deep. The font by name, as in `add_text`, or by hash. It has to have every character: an edit that sets a word it can't write is refused and names them. |
 | `outline` | SVG path data, `depth` deep. A hole goes round the other way than what it is in, as always in SVG. Its longest side is made 1. |
 | `profile` | 2 to 256 points `[radius, height]`, turned round the upright axis: a cup, a vase, a lamp. |
 | `shape`, `size` | `box`, `ball` or `cylinder`, so wide, high and deep. |
@@ -135,6 +135,34 @@ Contract 0.999.0. With `"clear": true` on a part, what lies behind it shows wher
 - **It has 32 steps,** with a fine grain between them. **A draft has 8 and no grain:** a pane of 30 % is there to 25 % in it, and soft edges show bands. The film and a `render_png` have it right.
 - **Not shown:** light bent or coloured on its way through.
 
+## Texts and drawings at a place in the scene
+
+**Contract 0.100.0.** A text, a drawing or a group of them holds on to a point of a scene, and goes with its camera. It is worked out for every frame, so a new camera move takes it along:
+
+```json
+{ "op": "set_layer", "layer": "price", "follow": { "scene": "ad", "at": [0.4, 1.2, 0] } }
+```
+
+| | |
+| --- | --- |
+| `scene` | A layer made with `set_scene`, there before this in the same edit or an earlier one. |
+| `at` | The point `[x, y, z]`. The layer's anchor is on it, which `set_layer` sets: its middle by default, and of a group that of the canvas. |
+| `unit` | How many canvas pixels of the layer are 1 in the scene. Left out, it is worked out so that the layer has its own size when it first shows, and is stored. |
+
+`set_group` takes the same for a group as one. `null` lets go, and the layer is back where it was. Something that follows a clip has to lose the position keys measured for that first. It is the `follow` that also takes [a point of a clip](moving-graphics.md): one of the two at a time.
+
+- **It faces the viewer always,** level in the picture, and is as sharp as any layer at every size.
+- **Its own keys work on top,** in its own pixels: `position` moves it from its place, as far as it is from the layer's `x` and `y`, which do not count otherwise. `scale` and `rotation` go about the anchor. The groups round it move what comes of that, and keys on the scene's layer take it along.
+- **Effects of a layer** grow with it. Those of a group work on the finished picture of the group, as ever.
+- **`set_shutter`** on it blurs what the camera's way makes of it too.
+- **It is drawn over the scene,** or wherever it is in the order of the layers. A part that is nearer to the camera does not hide it. What has to go behind something is a `word` or `outline` part of the scene.
+- **Behind the camera** nothing of it is drawn.
+- **A hidden scene** goes on lending its camera. To hide both, put them in a group. Before the scene begins and after it ends the camera stands as at its first or last moment.
+- **A scene that something holds on to** can't be removed alone: let go first, or remove both in one edit.
+- A group that holds on has only texts and drawings in it, and nothing in it holds on by itself.
+
+`layer_inspect` with `frame` says in `pose.held` where the point is on the canvas and how large that makes the layer. `at` is `null` behind the camera.
+
 ## A video on a surface
 
 **Contract 0.74.0.** A film on a phone, a screen or a poster: a part made here takes a `video` where it would take a `picture`.
@@ -205,6 +233,6 @@ A `.glb` of glTF 2.0: triangles with their materials' colour, metal, roughness, 
 
 ## Not yet
 
-Another layer on a part, animation inside models, lights of your own, light that glass bends, and one part held by another. Render people, liquids and full realism in a 3D program such as Blender, and import the clip.
+A text or drawing that lies in the scene or goes behind a part, one that holds on to a part that moves, animation inside models, lights of your own, light that glass bends, and one part held by another. Render people, liquids and full realism in a 3D program such as Blender, and import the clip.
 
-An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.85.0 to one with a `roll`, and one before 0.89.0 to one with copies or a sheet, and one before 0.99.0 to one with a picture on a named `side`, and one before 0.999.0 to one with a part that is `clear` or has an `opacity` (Tomada 0.9.10 is the last that can't open it). A scene that is larger than an engine before 0.94.0 has room for, with more than 4 videos or 1,000,000 triangles as they were counted then, says so in the project (`large`, which Tomada sets itself), and is refused by those in the same way. So does one whose pictures an engine before 0.96.0 has no room for, as it used them larger than they are seen (`more_pictures`). One that has none is stored as before.
+An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.85.0 to one with a `roll`, and one before 0.89.0 to one with copies or a sheet, and one before 0.99.0 to one with a picture on a named `side`, and one before 0.999.0 to one with a part that is `clear` or has an `opacity` (Tomada 0.9.10 is the last that can't open it). A scene that is larger than an engine before 0.94.0 has room for, with more than 4 videos or 1,000,000 triangles as they were counted then, says so in the project (`large`, which Tomada sets itself), and is refused by those in the same way. So does one whose pictures an engine before 0.96.0 has no room for, as it used them larger than they are seen (`more_pictures`). And one before 0.100.0 to one with a layer or group that holds on to a point of a scene. That goes for a project that once had one, too, as its history still has it. One that has none is stored as before.
