@@ -229,7 +229,7 @@ impl Gpu {
         let look_bgl = group(&[entry(0, uniform(LOOK_READ))]);
         let thing_bgl = group(&[entry(0, uniform(THING_READ))]);
         let pics_bgl = group(&[entry(0, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)), entry(1, tex(soft)), entry(2, tex(soft)), entry(3, tex(soft)), entry(4, tex(soft))]);
-        let maps_bgl = group(&[entry(0, tex(wgpu::TextureSampleType::Depth)), entry(1, tex(wgpu::TextureSampleType::Depth)), entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)), entry(3, tex(hard))]);
+        let maps_bgl = group(&[entry(0, tex(wgpu::TextureSampleType::Depth)), entry(1, tex(wgpu::TextureSampleType::Depth)), entry(2, tex(hard))]);
         let sum_bgl = group(&[entry(0, tex(hard))]);
         let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
         let pipe = |vs: &str, fs: Option<(&str, F, Option<wgpu::BlendState>)>, groups: &[&wgpu::BindGroupLayout], depth: Option<i32>| {
@@ -362,13 +362,12 @@ impl Gpu {
         }
         let targets = self.targets.as_ref().expect("made above");
 
-        let nearer = device.create_sampler(&wgpu::SamplerDescriptor { compare: Some(wgpu::CompareFunction::LessEqual), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let view = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
         let maps = |m| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("3D maps"),
                 layout: &self.maps_bgl,
-                entries: &[view(0, &targets.key_map), view(1, &targets.sky_map), wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&nearer) }, view(3, m)],
+                entries: &[view(0, &targets.key_map), view(1, &targets.sky_map), view(2, m)],
             })
         };
         let (maps_main, maps_mirror) = (maps(&targets.mirror), maps(&self.blank[0]));

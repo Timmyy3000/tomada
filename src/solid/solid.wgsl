@@ -34,8 +34,7 @@ struct Thing {
 @group(2) @binding(4) var pic_glow: texture_2d<f32>;
 @group(3) @binding(0) var key_depth: texture_depth_2d;
 @group(3) @binding(1) var sky_depth: texture_depth_2d;
-@group(3) @binding(2) var nearer: sampler_comparison;
-@group(3) @binding(3) var mirrored: texture_2d<f32>;
+@group(3) @binding(2) var mirrored: texture_2d<f32>;
 
 struct Out {
     @builtin(position) clip: vec4f,
