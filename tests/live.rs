@@ -926,3 +926,63 @@ fn a_film_can_be_replaced_while_its_picture_is_shown() {
     }
     assert_eq!(live.hear(), json!({ "id": 3, "ended": {} }));
 }
+
+/// How long a row of edits on a large project takes to be seen, by how fast they come.
+#[test]
+fn replaced_timing_of_quick_edits() {
+    let root = Root::new("quickedits");
+    let (_, mut head) = build(&root);
+    {
+        let conn = rusqlite::Connection::open(root.0.join(P)).unwrap();
+        let mut x = 7u64;
+        for n in 0..4 {
+            let bytes: Vec<u8> = (0..(15usize << 20) / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect();
+            conn.execute("INSERT INTO assets VALUES (?1, 'image', ?2, ?3, 10, 10)", rusqlite::params![format!("{n:064x}"), format!("{n}.png"), bytes]).unwrap();
+        }
+    }
+    println!("project: {} MB", std::fs::metadata(root.0.join(P)).unwrap().len() >> 20);
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    let mut live = Live::start(&root);
+    live.open(1);
+    let mut id = 1;
+    let mut times: std::collections::BTreeMap<u64, Vec<f64>> = Default::default();
+    for round in 0..3 {
+        for pause in [0u64, 60, 150, 300, 600] {
+            for n in 0..12 {
+                let op: Op = serde_json::from_value(json!({ "op": "update_cue", "id": "c", "text": format!("Hello {round} {pause} {n}") })).unwrap();
+                head = ws.edit_apply(P, head, &[op], None, None).unwrap().revision;
+                id += 1;
+                let began = std::time::Instant::now();
+                live.say(json!({ "do": "show", "id": id, "frame": 20, "revision": head, "width": W, "height": H }));
+                while live.frame().request != id {}
+                times.entry(pause).or_default().push(began.elapsed().as_secs_f64() * 1000.0);
+                std::thread::sleep(std::time::Duration::from_millis(pause));
+            }
+        }
+    }
+    for (pause, mut t) in times {
+        t.sort_by(f64::total_cmp);
+        println!("TIME pause {pause} ms: middle {:.1} ms, nine in ten {:.1} ms, longest {:.1} ms", t[t.len() / 2], t[t.len() * 9 / 10], t[t.len() - 1]);
+    }
+    // Played, with an edit now and then.
+    id += 1;
+    let mut starts = Vec::new();
+    for n in 0..12 {
+        let op: Op = serde_json::from_value(json!({ "op": "update_cue", "id": "c", "text": format!("Play {n}") })).unwrap();
+        head = ws.edit_apply(P, head, &[op], None, None).unwrap().revision;
+        id += 1;
+        let began = std::time::Instant::now();
+        live.say(json!({ "do": "play", "id": id, "frame": 0, "revision": head, "width": W, "height": H }));
+        let mut last = began;
+        let mut gap = 0f64;
+        let mut first = 0f64;
+        for k in 0..30 {
+            while live.frame().request != id {}
+            if k == 0 { first = began.elapsed().as_secs_f64() * 1000.0 } else { gap = gap.max(last.elapsed().as_secs_f64() * 1000.0) }
+            last = std::time::Instant::now();
+        }
+        starts.push((first, gap));
+    }
+    starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    println!("TIME play after an edit: first picture {:.1} ms (longest {:.1}), longest wait between pictures {:.1} ms", starts[6].0, starts[11].0, starts.iter().map(|s| s.1).fold(0.0, f64::max));
+}
