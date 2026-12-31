@@ -566,7 +566,7 @@ export class EngineClient implements TomadaClient {
     const r = await this.mcp.callTool<EngineFit>("project_fits", { project: p.rel, file: relativeTo(this.root, file) ?? file }).catch((e: unknown) => {
       throw e instanceof EngineError && e.code === "unsafe_path" ? EngineError.own(e.code, "It lies outside the folder this film works in, so it can’t be read from here. Copy it in beside the film first.") : e;
     });
-    return { seconds: r.duration === undefined ? 0 : toNumber(parseTime(r.duration)), layers: r.layers, clips: r.clips, sounds: r.sounds, why: whyNot(r, p) };
+    return { seconds: r.duration === undefined ? 0 : toNumber(parseTime(r.duration)), layers: r.layers, clips: r.clips, sounds: r.sounds, ...(r.master_gain_db ? { gainDb: r.master_gain_db } : {}), why: whyNot(r, p) };
   }
 
   /** A small picture of a scene as it is now, from a third into it: by then most have begun. Drawn once for each `stamp`, and kept. */
