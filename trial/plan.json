@@ -1,8 +1,8 @@
 {
-  "old": "v0.9.7",
-  "old_sha256": "91b8d847fd14a430f3a9cc30fdafef37e2409264b1e5b1abd985909ff912198c",
-  "version": "0.9.8",
-  "run": "",
-  "public": true,
-  "says": "Your agent can make bigger 3D scenes. Colours of texts and graphics can change over time. With an NVIDIA graphics card, films with footage can export faster. And the preview needs less memory."
+  "old": "v0.9.8",
+  "old_sha256": "bd6b7c8440009c519be26a8e99a90e6954617c93a839474351e723ea790422e8",
+  "version": "0.9.9",
+  "run": "52970722879",
+  "public": false,
+  "says": "Rain, dust or an endless floor can move with the camera of a 3D scene, and more pictures fit into a scene. On Windows, you can rename a video while its film is open."
 }
