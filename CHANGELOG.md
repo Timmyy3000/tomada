@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **3D scenes:** soft shadows are smooth now. On a plain floor you could see many faint shadows with an edge each, lying over one another. Every scene with shadows looks a little different for it.
+- **3D scenes:** soft shadows are smooth now. On a plain floor you could see many faint shadows with an edge each, lying over one another. Every scene with shadows looks a little different for it. Scenes with soft shadows take a little longer to export: about a hundredth of a second more for each 1080p picture on an NVIDIA RTX 3060.
 - **Fast export**, if you have an NVIDIA graphics card: switch it on in the Export dialog, or ask your agent for it, and the card makes the video file. On one laptop two films in 1080p took 9 to 17 % less time that way, at about the same quality, and their files were 22 and 37 % smaller. It is for films up to 1080p, off unless you choose it, and offered only where it works on your computer. If the card gives up on the way, Tomada makes the file as usual and tells you. See [a fast export](docs/reference.md#a-fast-export).
 - While a video is exported and you open another project, **Export** shows the video's own name and picture and says which project it is from. It used to show the name of the project you had just opened, and there a failed export could look like that project's. And if it fails while **Export** is open again in the first project, **Try again** uses the name and settings you had chosen.
 
