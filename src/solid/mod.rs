@@ -159,6 +159,44 @@ pub enum Solid {
     Cylinder,
 }
 
+/// A side of a box, as it stands before it is turned: `front` is to the viewer, `left` and `right` are the viewer's.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Front,
+    Back,
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Side {
+    /// The axis it lies across, and which end of it.
+    fn axis(self) -> (usize, f64) {
+        match self {
+            Side::Right => (0, 1.0),
+            Side::Left => (0, -1.0),
+            Side::Top => (1, 1.0),
+            Side::Bottom => (1, -1.0),
+            Side::Front => (2, 1.0),
+            Side::Back => (2, -1.0),
+        }
+    }
+    /// The axes a picture on it goes along, to the right and down, and which way: as it is seen when that side is
+    /// turned to the viewer the short way, so that on top its lower edge is the near one.
+    fn along(self) -> [(usize, f64); 2] {
+        match self {
+            Side::Front => [(0, 1.0), (1, -1.0)],
+            Side::Back => [(0, -1.0), (1, -1.0)],
+            Side::Right => [(2, -1.0), (1, -1.0)],
+            Side::Left => [(2, 1.0), (1, -1.0)],
+            Side::Top => [(0, 1.0), (2, 1.0)],
+            Side::Bottom => [(0, 1.0), (2, -1.0)],
+        }
+    }
+}
+
 /// What a scene says of one material of a model, in place of what the file does.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -341,6 +379,9 @@ pub struct Part {
     /// The picture goes all the way round a profile, ball or cylinder.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub wrap: bool,
+    /// The one side of a box the picture or video is on. Left out, it is on the front and the back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
     /// A video there instead. It keeps its shape and fills the front: what is over at its sides is cut off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video: Option<Video>,
@@ -378,6 +419,7 @@ impl Default for Part {
             glow: 0.0,
             picture: None,
             wrap: false,
+            side: None,
             video: None,
             materials: BTreeMap::new(),
             copies: None,
@@ -619,6 +661,14 @@ impl Part {
         }
         if self.wrap && self.profile.is_none() && !matches!(self.shape, Some(Solid::Ball | Solid::Cylinder)) {
             return Err(invalid("wrap takes a picture round a profile, ball or cylinder, and nothing else"));
+        }
+        if self.side.is_some() {
+            if self.shape != Some(Solid::Box) {
+                return Err(invalid("side names one of a box, and nothing else has them; null takes it away"));
+            }
+            if self.picture.is_none() && self.video.is_none() {
+                return Err(invalid("side says where a picture or video is, and there is none; null takes the side away"));
+            }
         }
         if let Some(copies) = &self.copies {
             copies.valid()?;
@@ -1116,7 +1166,8 @@ impl Space {
 /// `shape` with a frame of a video on it, as large as covers its front or, with `wrap`, all the way round.
 fn on_front(shape: &Shape, shown: &Shown, part: &Part) -> Shape {
     let (lo, hi) = shape.mesh.bounds();
-    let surface = if part.wrap { std::f64::consts::PI } else { 1.0 } * (hi[0] - lo[0]).max(1e-9) / (hi[1] - lo[1]).max(1e-9);
+    let [wide, high] = part.face(lo, hi);
+    let surface = if part.wrap { std::f64::consts::PI } else { 1.0 } * wide.max(1e-9) / high.max(1e-9);
     let (columns, rows) = part.sheet.as_ref().map_or((1.0, 1.0), |s| (s.columns as f64, s.rows as f64));
     let video = shown.picture.width as f64 / columns / (shown.picture.height as f64 / rows);
     // How much of the video's width and height there is room for.
@@ -1296,6 +1347,11 @@ impl Part {
         self.mesh(read, Fine::FULL)
     }
 
+    /// How wide and how high what a picture lies on is, of a part between these corners.
+    fn face(&self, low: V3, high: V3) -> [f64; 2] {
+        self.side.unwrap_or(Side::Front).along().map(|(axis, _)| high[axis] - low[axis])
+    }
+
     /// The coarsest at which each of its bends has as many pieces as it ever gets: see [`Part::mesh`].
     fn finest(&self) -> f64 {
         let (w, h, d) = (self.size[0], self.size[1], self.size[2]);
@@ -1356,7 +1412,8 @@ impl Part {
                     (true, false) => mesh::rounded(w / 2.0, h / 2.0, 1e-5, Fine::FULL),
                     _ => mesh::rounded(w / 2.0, h / 2.0, corner, fine),
                 };
-                mesh::extrude(&[edge], d, round(least), fine).ok_or_else(detailed)?
+                let made = mesh::extrude(&[edge], d, round(least), fine).ok_or_else(detailed)?;
+                if let Some(side) = self.side { mesh::on_side(made, side.axis(), side.along()) } else { made }
             }
             (_, _, _, Some(Solid::Ball)) => {
                 let fine = fine.within(w.max(h).max(d));
@@ -1450,12 +1507,15 @@ impl Part {
             // It lies as it is seen from the front, and is drawn out where the surface turns away: seen from the side
             // it is up to so many times as long.
             (_, true) => 4.0 * ((high[0] - low[0]) / across).max((high[1] - low[1]) / down),
-            _ => ((high[0] - low[0]) / across).max((high[1] - low[1]) / down),
+            _ => {
+                let [wide, tall] = self.face(low, high);
+                (wide / across).max(tall / down)
+            }
         };
-        let made = (&self.word, &self.font, &self.outline, &self.profile, &self.shape, self.size, self.depth, self.round, self.corner, &self.picture, self.wrap, &sheet, self.copies.is_some());
+        let made = (&self.word, &self.font, &self.outline, &self.profile, &self.shape, self.size, self.depth, self.round, self.corner, &self.picture, self.wrap, &sheet, self.copies.is_some(), self.side);
         // Its triangles follow once it is known how large it is seen: see [`fitted`].
         let shape = Shape { key: serde_json::to_string(&made).expect("it serialises"), mesh: Default::default(), pics: Default::default(), passing: false, cells };
-        Ok(vec![Piece { material: String::new(), shape: Arc::new(shape), full: (mesh.index.len() / 3).max(mesh.before).max(SHARP), work: mesh.work, prints: [print, None, None, None], spans: [span, 0.0, 0.0, 0.0], deep: if round { 0.0 } else { high[2] - low[2] }, place, base: [0.7, 0.7, 0.7, 1.0], metal: 0.0, rough: 0.4, glow: [0.0; 3], low, high }])
+        Ok(vec![Piece { material: String::new(), shape: Arc::new(shape), full: (mesh.index.len() / 3).max(mesh.before).max(SHARP), work: mesh.work, prints: [print, None, None, None], spans: [span, 0.0, 0.0, 0.0], deep: if round || self.side.is_some() { 0.0 } else { high[2] - low[2] }, place, base: [0.7, 0.7, 0.7, 1.0], metal: 0.0, rough: 0.4, glow: [0.0; 3], low, high }])
     }
 }
 

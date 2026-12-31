@@ -330,6 +330,37 @@ pub fn lathe(line: &[P], wrap: bool, fine: Fine) -> Mesh {
     m
 }
 
+/// A box with its picture on one side alone, the one across `axis` at that end of it. `along`: the axes the picture goes
+/// along, to the right and down, and which way. Half of a round edge belongs to each of the sides that meet in it, and a
+/// strip that lies across its middle goes with the picture as a whole: cut along its diagonal the border would run crooked.
+/// `m` is one that [`extrude`] made, all of it in pairs of triangles.
+pub fn on_side(m: Mesh, axis: (usize, f64), along: [(usize, f64); 2]) -> Mesh {
+    let (lo, hi) = m.bounds();
+    let mut out = Mesh { before: m.before, work: m.work, ..Default::default() };
+    // Each corner may be there twice: with the picture and without.
+    let mut there = vec![[u32::MAX; 2]; m.verts.len()];
+    for t in m.index.chunks_exact(6) {
+        // Each of its four corners once: two are in both triangles, and would lean it to one side.
+        let faces: V3 = std::array::from_fn(|i| [t[0], t[1], t[2], t[5]].iter().map(|k| m.verts[*k as usize][3 + i] as f64).sum());
+        let most = (0..3).fold(0.0, |most: f64, i| most.max(faces[i].abs()));
+        let shown = faces[axis.0] * axis.1 >= most - 1e-3;
+        for k in t {
+            let at = &mut there[*k as usize][shown as usize];
+            if *at == u32::MAX {
+                let mut v = m.verts[*k as usize];
+                for (i, (a, way)) in along.into_iter().enumerate() {
+                    let share = (v[a] as f64 - lo[a]) / (hi[a] - lo[a]).max(1e-12);
+                    v[6 + i] = if !shown { BARE[i] } else if way > 0.0 { share } else { 1.0 - share } as f32;
+                }
+                *at = out.verts.len() as u32;
+                out.verts.push(v);
+            }
+            out.index.push(*at);
+        }
+    }
+    out
+}
+
 /// The same, so many times as wide, high and deep.
 pub fn stretched(mut m: Mesh, by: V3) -> Mesh {
     for v in &mut m.verts {
