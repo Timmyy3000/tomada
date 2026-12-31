@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **More pictures fit into a 3D scene.** They take only as much room as they are seen large, so a wall of 41 photographs is no problem any more. One that the camera flies close to stays as sharp as it is.
+
 ## 0.9.8 (31 December 2026)
 
 Your agent can make bigger 3D scenes. Colours of texts and graphics can change over time. With an NVIDIA graphics card, films with footage can export faster. And the preview needs less memory.

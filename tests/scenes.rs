@@ -728,3 +728,24 @@ fn a_wall_of_six_videos_plays() {
     let film = ffmpeg(&s.root, &["-i", "out.mkv", "-vf", "select=eq(n\\,5)", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
     assert!(film.iter().zip(&now).all(|(a, b)| a.abs_diff(*b) <= 1));
 }
+
+/// 41 pictures from a camera are one scene, and an engine from before that is told by a field that it doesn't know.
+#[test]
+fn forty_one_photographs_fit_into_one_scene() {
+    let mut s = Studio::new("photographs");
+    let mut parts = serde_json::Map::new();
+    for i in 0..41 {
+        ffmpeg(&s.root, &["-f", "lavfi", "-i", &format!("color=0x{:02x}80{:02x}:s=1800x1200", i * 6, 255 - i * 6), "-frames:v", "1", "p.png"]);
+        let hash = s.call("asset_import", json!({ "path": "p.png", "kind": "image" })).unwrap()["hash"].as_str().unwrap().to_string();
+        parts.insert(format!("p{i}"), json!({ "shape": "box", "size": [0.9, 0.6, 0.02], "at": [i % 8, (i / 8) as f64 * 0.7, 0], "picture": hash, "glow": 1 }));
+    }
+    let done = s.edit(json!([{ "op": "set_scene", "layer": "wall", "scene": { "parts": parts } }, { "op": "set_layer", "layer": "wall", "start": 0, "duration": 2 }]));
+    let scene = &done["ops"][0]["scene"];
+    assert!(scene["more_pictures"] == json!(true) && scene.get("large").is_none(), "{scene}");
+    let used = s.call("layer_inspect", json!({ "layer": "wall" })).unwrap()["scene_use"].clone();
+    assert!(used["picture_pixels"].as_u64().unwrap() < 20_000_000 && used["full"].is_null(), "{used}");
+    s.frame(3);
+    let none: serde_json::Map<String, Value> = (30..41).map(|i| (format!("p{i}"), Value::Null)).collect();
+    s.edit(json!([{ "op": "set_scene", "layer": "wall", "scene": { "parts": none } }]));
+    assert!(!s.call("project_status", json!({ "detail": "full" })).unwrap()["state"].to_string().contains("more_pictures"));
+}

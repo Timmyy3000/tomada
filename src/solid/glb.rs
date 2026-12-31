@@ -17,14 +17,13 @@ pub struct Room {
     pub corners: usize,
     /// Things to draw.
     pub pieces: usize,
-    /// Pixels to unpack from files, and to keep as they are used.
+    /// Pixels to unpack from files.
     pub unpacked: u64,
-    pub kept: u64,
 }
 
 impl Default for Room {
     fn default() -> Room {
-        Room { triangles: super::MAX_TRIANGLES, corners: 3 * super::MAX_TRIANGLES, pieces: 1_000, unpacked: 400_000_000, kept: 80_000_000 }
+        Room { triangles: super::MAX_TRIANGLES, corners: 3 * super::MAX_TRIANGLES, pieces: 1_000, unpacked: 400_000_000 }
     }
 }
 
@@ -323,7 +322,6 @@ impl Room {
                 corners: self.corners.checked_sub(what.corners)?,
                 pieces: self.pieces.checked_sub(what.pieces)?,
                 unpacked: self.unpacked.checked_sub(what.unpacked)?,
-                kept: self.kept.checked_sub(what.kept)?,
             })
         })();
         left.map(|left| *self = left).is_some()
@@ -331,15 +329,7 @@ impl Room {
 
     /// What was taken since it was this.
     pub fn less(&self, now: &Room) -> Room {
-        Room { triangles: self.triangles - now.triangles, corners: self.corners - now.corners, pieces: self.pieces - now.pieces, unpacked: self.unpacked - now.unpacked, kept: self.kept - now.kept }
-    }
-
-    pub fn keep(&mut self, (width, height): (u32, u32)) -> Result<(), String> {
-        self.kept = self.kept.checked_sub(width as u64 * height as u64).ok_or_else(|| {
-            let (this, most) = (width as u64 * height as u64, Room::default().kept);
-            format!("the scene has no room for its pictures: with this one of {:.1} million pixels they are {:.1} million, and {} million fit, as large as they are used. Save them no larger than they are seen, or put many small ones into one sheet: see sheet and copies", this as f64 / 1e6, (most - self.kept + this) as f64 / 1e6, most / 1_000_000)
-        })?;
-        Ok(())
+        Room { triangles: self.triangles - now.triangles, corners: self.corners - now.corners, pieces: self.pieces - now.pieces, unpacked: self.unpacked - now.unpacked }
     }
 }
 
@@ -426,7 +416,6 @@ pub fn open(bytes: &[u8], room: &mut Room) -> Result<(Vec<Part>, Vec<Option<Imag
             Some(found) => {
                 let whole = measured(found).ok_or(UNUSABLE)?;
                 room.unpacked = room.unpacked.checked_sub(whole.0 as u64 * whole.1 as u64).ok_or(UNUSABLE)?;
-                room.keep(smaller(whole, USED_SIDE))?;
                 let from = found.as_ptr() as usize - bytes.as_ptr() as usize;
                 Some(Image { at: from..from + found.len(), whole })
             }
