@@ -144,6 +144,12 @@ def photographs(e, f):
     e.edit(f, {"op": "set_scene", "layer": "wall", "scene": {"camera": {"eye": [0, 1.6, 11], "at": [0, 1.6, 0], "fov": 40}, "parts": parts}}, {"op": "set_layer", "layer": "wall", "start": 0, "duration": 5})
 
 
+def on_top(e, f):
+    """A picture on the top of a box and nowhere else."""
+    ff("-f", "lavfi", "-i", "color=red:s=200x200", "-frames:v", "1", f"{WORK}/top.png")
+    e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"parts": {"table": {"shape": "box", "size": [1, 0.2, 1], "side": "top", "picture": e.call("asset_import", f, path="top.png", kind="image")["hash"]}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})
+
+
 def asked(e, f):
     """Two edits for one request, taken back together from the next one."""
     def call(request, tool, **a):
@@ -248,8 +254,9 @@ CASES = {
     "more than 4,096 keys on a drawing's parts": (True, lambda e, f: many_keys(e, f, 1440)),
     "fewer than 4,096 keys from a file": (True, lambda e, f: many_keys(e, f, 900)),
     "many pictures, 77 MB": (True, lambda e, f: many_pictures(e, f)),
-    "an effect that follows the camera of a 3D scene": (False, follows),
-    "41 photographs in a 3D scene": (False, photographs),
+    "an effect that follows the camera of a 3D scene": (True, follows),
+    "41 photographs in a 3D scene": (True, photographs),
+    "a picture on one side of a box in a 3D scene": (False, on_top),
     "a version without changes of its own used as the main one": (True, lambda e, f: version(e, f, main=True, own=False)),
 }
 new, old = Engine(NEW, "new"), Engine(OLD, "old")
@@ -268,7 +275,7 @@ for n, (opens, make) in enumerate(CASES.values()):
             if undone:
                 maker.call("edit_undo", f, expected_revision=maker.call("project_status", f)["head_revision"], to=before)
             head = maker.call("project_status", f)["head_revision"]
-            if opens or make in (follows, photographs):
+            if opens or make in (on_top,):
                 maker.call("render_png", f, frame=60, output=f + "-new.png", overwrite=True)
             maker.close()
         except (RuntimeError, SystemExit) as e:
