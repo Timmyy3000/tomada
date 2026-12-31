@@ -64,7 +64,7 @@ pub(crate) fn anew(state: &State, check: &dyn AssetCheck) -> Result<State> {
         tied(&what, c.sound.as_ref().and_then(|s| s.start_on.as_ref()))?;
         keys(&what, &c.keyframes)?;
         let whole = whole_clip(tl, c, Some(check)).map_err(|e| of(&what, e))?;
-        place_clip(tl, whole)?;
+        place_clip(tl, whole).map_err(|e| of(&what, e))?;
     }
     for t in &from.audio_tracks {
         if t.track > MAX_TRACK || tl.audio_tracks.last().is_some_and(|last| last.track >= t.track) {
