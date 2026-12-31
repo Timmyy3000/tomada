@@ -12,6 +12,9 @@ use crate::staging::{self, Staging};
 use crate::easing::valid_ease;
 use crate::{shape, svg};
 
+mod anew;
+pub(crate) use anew::anew;
+
 /// What validation needs to know about embedded assets. Absent during replay.
 pub trait AssetCheck {
     fn kind(&self, hash: &str) -> Result<Option<AssetKind>>;
@@ -484,6 +487,40 @@ fn new_layer_id(state: &State, id: &Option<String>, prefix: &str, rev: i64, inde
     Ok((id, index))
 }
 
+/// A 3D scene as it may be stored, with whether it is a large one.
+fn checked_scene(state: &State, mut new: crate::solid::Space, check: Option<&dyn AssetCheck>) -> Result<crate::solid::Space> {
+    new.valid()?;
+    if let Some(check) = check {
+        for (name, part) in &new.parts {
+            for (hash, kind) in part.files() {
+                if check.kind(hash)? != Some(kind) {
+                    return Err(invalid(format!("part {name:?}: {hash:?} is not an imported file of kind {}; call asset_import with that kind first", format!("{kind:?}").to_lowercase())));
+                }
+            }
+        }
+        let mut pixels = 0;
+        for (name, video) in new.videos() {
+            let said = |m: String| invalid(format!("part {name:?}: {m}"));
+            if state.timeline.is_none() {
+                return Err(said("a video needs a timeline, and this project has none. Create the project with frame_rate".into()));
+            }
+            let media = check.media(&video.media)?.ok_or_else(|| said(format!("media {:?} is not imported; call media_import with the file first", video.media)))?;
+            let of = media.video.as_ref().ok_or_else(|| said(format!("{:?} has no picture", media.name)))?;
+            if of.still.is_some() {
+                return Err(said(format!("{:?} is a picture: import it with asset_import, kind image, and give it as picture", media.name)));
+            }
+            if video.from >= of.end {
+                return Err(said(format!("video.from is {} s, and {:?} ends at {} s", video.from, media.name, of.end)));
+            }
+            pixels += of.width as u64 * of.height as u64;
+        }
+        crate::solid::videos_fit(new.videos().count(), pixels)?;
+        let past = check.lay_scene(&new)?;
+        (new.large, new.more_pictures) = (past.large, past.more_pictures);
+    }
+    Ok(new)
+}
+
 /// What a motion needs of the project and of the kind of layer it is put on.
 fn validate_motion(state: &State, motion: &Option<Motion>, kind: LayerKind) -> Result<()> {
     let Some(m) = motion else { return Ok(()) };
@@ -634,6 +671,22 @@ fn put_audio_track(tl: &mut Timeline, after: AudioTrack) {
         tl.audio_tracks.push(after);
         tl.audio_tracks.sort_by_key(|t| t.track);
     }
+}
+
+/// A duck as it is stored: its roles in order, each once.
+fn valid_duck(mut d: Duck) -> Result<Duck> {
+    d.by.sort();
+    d.by.dedup();
+    if d.by.is_empty() {
+        return Err(invalid("set_duck needs at least one role in by: the track ducks under the clips of tracks with those roles. Give tracks a role with set_track"));
+    }
+    if !d.depth_db.is_finite() || d.depth_db >= 0.0 || d.depth_db < GAIN_DB.0 {
+        return Err(invalid(format!("depth_db must be below 0 and no lower than {}; it is how far the track goes down", GAIN_DB.0)));
+    }
+    if [d.attack, d.recovery].iter().any(|t| *t < Time::ZERO || *t > Time::int(MAX_DUCK_RAMP)) {
+        return Err(invalid(format!("attack and recovery must be between 0 and {MAX_DUCK_RAMP} seconds")));
+    }
+    Ok(d)
 }
 
 /// A transform is kept only when it changes something, on a video clip,
@@ -1710,38 +1763,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             Ok((op.clone(), Op::SetRange { layer: layer.clone(), range: r.id, start: r.start, end: r.end }))
         }
         Op::SetScene { layer: id, scene, index } => {
-            let checked = |mut new: crate::solid::Space| -> Result<crate::solid::Space> {
-                new.valid()?;
-                if let Some(check) = check {
-                    for (name, part) in &new.parts {
-                        for (hash, kind) in part.files() {
-                            if check.kind(hash)? != Some(kind) {
-                                return Err(invalid(format!("part {name:?}: {hash:?} is not an imported file of kind {}; call asset_import with that kind first", format!("{kind:?}").to_lowercase())));
-                            }
-                        }
-                    }
-                    let mut pixels = 0;
-                    for (name, video) in new.videos() {
-                        let said = |m: String| invalid(format!("part {name:?}: {m}"));
-                        if state.timeline.is_none() {
-                            return Err(said("a video needs a timeline, and this project has none. Create the project with frame_rate".into()));
-                        }
-                        let media = check.media(&video.media)?.ok_or_else(|| said(format!("media {:?} is not imported; call media_import with the file first", video.media)))?;
-                        let of = media.video.as_ref().ok_or_else(|| said(format!("{:?} has no picture", media.name)))?;
-                        if of.still.is_some() {
-                            return Err(said(format!("{:?} is a picture: import it with asset_import, kind image, and give it as picture", media.name)));
-                        }
-                        if video.from >= of.end {
-                            return Err(said(format!("video.from is {} s, and {:?} ends at {} s", video.from, media.name, of.end)));
-                        }
-                        pixels += of.width as u64 * of.height as u64;
-                    }
-                    crate::solid::videos_fit(new.videos().count(), pixels)?;
-                    let past = check.lay_scene(&new)?;
-                    (new.large, new.more_pictures) = (past.large, past.more_pictures);
-                }
-                Ok(new)
-            };
+            let checked = |new| checked_scene(state, new, check);
             // Whether it is large is worked out here and stored with the edit: whoever makes the project again
             // from its edits has no files to work it out from.
             let stored = |was: &crate::solid::Space, is: &crate::solid::Space| {
@@ -2588,19 +2610,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if *track > MAX_TRACK {
                 return Err(invalid(format!("track must be between 0 and {MAX_TRACK}")));
             }
-            let mut by = by.clone();
-            by.sort();
-            by.dedup();
-            if by.is_empty() {
-                return Err(invalid("set_duck needs at least one role in by: the track ducks under the clips of tracks with those roles. Give tracks a role with set_track"));
-            }
-            if !depth_db.is_finite() || *depth_db >= 0.0 || *depth_db < GAIN_DB.0 {
-                return Err(invalid(format!("depth_db must be below 0 and no lower than {}; it is how far the track goes down", GAIN_DB.0)));
-            }
-            if [attack, recovery].iter().any(|t| **t < Time::ZERO || **t > Time::int(MAX_DUCK_RAMP)) {
-                return Err(invalid(format!("attack and recovery must be between 0 and {MAX_DUCK_RAMP} seconds")));
-            }
-            let duck = Duck { by, depth_db: *depth_db, attack: *attack, recovery: *recovery };
+            let duck = valid_duck(Duck { by: by.clone(), depth_db: *depth_db, attack: *attack, recovery: *recovery })?;
             let before = audio_track(tl, *track);
             if before.duck.as_ref() == Some(&duck) {
                 return Err(invalid("set_duck changes nothing"));

@@ -152,6 +152,46 @@ fn a_graph_in_a_scene_is_listed_with_that_scene() {
     assert_eq!((graphs.as_array().unwrap().len(), of(0), of(1)), (2, (Value::Null, json!("wave"), json!(["wave-curve"])), (json!("b"), json!("wave"), json!(["wave-curve"]))));
 }
 
+/// What an app reads after an edit: the scene that changed, and by the marks that the others did not.
+#[test]
+fn only_the_scenes_that_are_wanted_come_whole() {
+    let mut d = Desk::new("short");
+    let full = |d: &mut Desk, scenes: Value| {
+        let mut args = json!({ "detail": "full" });
+        if !scenes.is_null() {
+            args["scenes"] = scenes;
+        }
+        d.call("project_status", args).unwrap()
+    };
+    let ids = |s: &Value| s["state"]["sequences"].as_array().into_iter().flatten().map(|s| s["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let (all, one, none) = (full(&mut d, Value::Null), full(&mut d, json!(["b"])), full(&mut d, json!([])));
+    assert_eq!((ids(&all), ids(&one), ids(&none).len()), (vec!["a".into(), "b".into()], vec!["b".to_string()], 0));
+    assert_eq!(one["state"]["sequences"][0], all["state"]["sequences"][1]);
+    let marks = all["scenes"].as_array().unwrap().clone();
+    assert_eq!((marks[0]["id"].clone(), marks[0]["name"].clone(), marks[1]["id"].clone()), (json!("a"), json!("The start"), json!("b")));
+    // All else is the same, the list of all scenes too.
+    for mut short in [one, none] {
+        short["state"].as_object_mut().unwrap().remove("sequences");
+        let mut all = all.clone();
+        all["state"].as_object_mut().unwrap().remove("sequences");
+        assert_eq!(short, all);
+    }
+    // An edit in one changes its mark alone, and so does a new name. One in the film changes none.
+    let mut now = |d: &mut Desk| full(d, json!([]))["scenes"].as_array().unwrap().clone();
+    d.edit(Some("b"), json!([text("more", "More", 1, 1, 20)]));
+    let after = now(&mut d);
+    assert!(after[0] == marks[0] && after[1]["hash"] != marks[1]["hash"]);
+    d.edit(None, json!([text("on-top", "On top", 1, 1, 20)]));
+    assert_eq!(now(&mut d), after);
+    d.edit(None, json!([{ "op": "set_sequence", "id": "a", "name": "Another" }]));
+    assert!(now(&mut d)[0]["hash"] != marks[0]["hash"]);
+
+    let said = d.call("project_status", json!({ "detail": "full", "scenes": ["c"] })).unwrap_err();
+    assert!(said.message.contains("there are a, b"), "{said}");
+    let said = d.call("project_status", json!({ "scenes": ["a"] })).unwrap_err();
+    assert!(said.message.contains("detail full"), "{said}");
+}
+
 #[test]
 fn a_timeline_file_with_scenes_is_refused() {
     let mut d = Desk::new("otio");

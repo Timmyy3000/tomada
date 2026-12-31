@@ -27,11 +27,17 @@ pub(super) fn ops(asked: &[Op], commit: &Commit, seen: Option<&Seen>) -> Option<
             short["keys"] = json!(format!("{} keys", keys.len()));
             short
         }
+        Op::SetSequence { holds: Some(scene), .. } => {
+            // All of a project: said by how much there is.
+            let mut short = json!(op);
+            short["holds"] = json!(format!("{} layers, {} clips", scene.layers.len(), scene.clips.len()));
+            short
+        }
         _ => json!(op),
     };
     if !asked.iter().any(|op| matches!(op, Op::TakeOut { .. } | Op::SetPlot { .. } | Op::ShiftFrom { .. })) {
         let keys: usize = commit.ops.iter().map(|op| if let Op::SetKeyframes { keys, .. } = op { keys.len() } else { 0 }).sum();
-        if keys > KEYS || commit.ops.iter().any(|op| matches!(op, Op::FollowMoments { .. })) {
+        if keys > KEYS || commit.ops.iter().any(|op| matches!(op, Op::FollowMoments { .. } | Op::SetSequence { holds: Some(_), .. })) {
             return Some(commit.ops.iter().map(row).collect());
         }
         return None;

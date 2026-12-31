@@ -40,6 +40,7 @@ use crate::sounds::shape::Chain;
 use crate::{cutout, groups, locks, mask, order, audio, export, image, media, limiter, listen, peaks, take::{Take, BLOCK}, resample, shape, stall, store, svg, text, timing, whole, yuv, yuv_pass};
 
 mod brief;
+mod bringing;
 mod effects;
 mod following;
 mod forecast;
@@ -3071,6 +3072,7 @@ impl Workspace {
             head_revision: store::tip(conn, branch.unwrap_or(store::MAIN))?,
             branch: branch.and_then(|name| branches.iter().find(|b| b.name == name).cloned()),
             state_hash,
+            scenes: state.sequences.iter().map(|s| crate::contract::SceneMark { id: s.id.clone(), name: s.name.clone(), hash: s.hash().to_string() }).collect(),
             state,
             embedded_bytes: assets.iter().map(|a| a.bytes).sum(),
             assets,
@@ -8394,9 +8396,17 @@ impl Workspace {
                 None if audio_rate.is_some() => Err(Error::new(Code::InvalidRequest, "audio_rate needs frame_rate")),
                 None => out(self.project_create(&project, width, height)?),
             },
-            Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Full) } => out(self.project_status_on(&project, branch.as_deref(), revision)?),
-            Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Start) } => self.status_to_start(&project, branch.as_deref(), revision),
-            Request::ProjectStatus { project, revision, branch, detail: None } => self.status_summary(&project, branch.as_deref(), revision),
+            Request::ProjectStatus { scenes: Some(_), detail: None | Some(StatusDetail::Start), .. } => Err(Error::new(Code::InvalidRequest, "scenes says which scenes detail full gives whole; leave it out, or give detail full")),
+            Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Full), scenes } => {
+                let mut status = self.project_status_on(&project, branch.as_deref(), revision)?;
+                if let Some(wanted) = scenes {
+                    wanted.iter().try_for_each(|id| crate::sequence::find(&status.state, id).map(|_| ()))?;
+                    status.state.sequences.retain(|s| wanted.contains(&s.id));
+                }
+                out(status)
+            }
+            Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Start), scenes: None } => self.status_to_start(&project, branch.as_deref(), revision),
+            Request::ProjectStatus { project, revision, branch, detail: None, scenes: None } => self.status_summary(&project, branch.as_deref(), revision),
             Request::AssetImport { project, path, kind, make_room } => out(self.asset_import_into(&project, &path, kind, make_room)?),
             Request::MediaImport { project, path } => out(self.media_import(&project, &path)?),
             Request::MediaImportMany { project, paths } => out(self.media_import_many(&project, &paths)?),
@@ -8421,7 +8431,7 @@ impl Workspace {
                     Some(file) => crate::edits::read(&self.root, &file)?,
                     None => ops,
                 };
-                let ops = crate::keysheet::read(&self.root, ops)?;
+                let ops = self.with_projects(&project, crate::keysheet::read(&self.root, ops)?)?;
                 let (branch, (author, request)) = (branch.as_deref().unwrap_or(store::MAIN), self.by());
                 let sequence = self.sequence.clone();
                 let measured = self.followed(&project, branch, sequence.as_deref(), expected_revision, &ops, batch_id.as_deref())?;
@@ -8453,6 +8463,7 @@ impl Workspace {
             }
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, branch: _, start, end } => out(self.render_verify(&project, revision, start, end)?),
+            Request::ProjectFits { project, file } => out(self.project_fits(&project, &file)?),
             Request::FastCheck { project } => out(self.fast_check(&project)?),
             Request::CacheStatus {} => out(self.cache_status()),
             Request::Guide { topic } => out(crate::guide::read(topic.as_deref())?),
