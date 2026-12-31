@@ -132,7 +132,7 @@ impl Film {
         }
         let mut memory = Connection::open_in_memory()?;
         memory.deserialize(rusqlite::DatabaseName::Main, bytes, true)?;
-        // Beside it, as it can't be written to: where the pictures of 3D scenes are read again.
+        // Beside it, as it can't be written to: which file it is of. See `store::file_of`.
         memory.execute_batch("PRAGMA temp_store = MEMORY; CREATE TEMP TABLE came_from (path TEXT)")?;
         memory.execute("INSERT INTO temp.came_from VALUES (?1)", [self.conn.path().unwrap_or_default()])?;
         Ok(Some(memory))
