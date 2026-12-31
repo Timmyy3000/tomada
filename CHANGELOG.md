@@ -3,6 +3,8 @@
 ## Unreleased
 
 - A film you put in the place of another is safe when that one crashed in the middle of a save. The crash leaves a file beside the film (`.toma-journal`). Until now that file could turn the new film into the old one, or damage it, without a word. Now Tomada checks whose it is. It mends the film that crashed, as before, and leaves another as it is. Where it can't tell, it changes nothing and says what to do.
+- **An effect can follow the camera of a 3D scene.** Rain, dust or an endless floor that your agent writes as an effect then moves with the scene: one camera move moves both. See [the camera of a 3D scene](docs/effect-files.md#the-camera-of-a-3d-scene).
+- On Windows you can rename, move or delete a video while a film that uses it is open. Until now Windows refused that until you closed the film. For a moment it may still say the file is in use, while Tomada makes a preview of it: try again then. Programs that swap a file for a new one in a single step may still be refused, and so may changes to MP3, WAV, FLAC, AAC and OGG files that are being read.
 
 ## 0.9.8 (31 December 2026)
 
@@ -15,6 +17,7 @@ Your agent can make bigger 3D scenes. Colours of texts and graphics can change o
 - **Thousands of pictures in a 3D scene.** Your agent can put one part of a scene at up to 20,000 places at once, in rows, round a wheel or wherever it likes, each with a colour or a picture of its own. The pictures can change while the wheel turns.
 - **Far more fits into a 3D scene.** Balls, words and other shapes made in Tomada are as fine as they are seen, so small ones take little: a crowd of dots or twenty 3D words in one scene are no problem. When a scene gets full, your agent is told how much is left and what to do.
 - A 3D scene shows up to 16 videos, not 4. For a larger wall of screens your agent can use one video that holds many.
+- A film with large 3D models exports faster where two 3D scenes are seen at the same time. Until now their pictures went to the graphics card again for every frame.
 - **A project holds 16 times as much:** 1 GB of pictures, 3D models and drawings, not 64 MB, so that many tries at a scene fit into one film. Your agent is told how much is left. If a project does get full, what was brought in and never used can make room; whatever an undo or another version could still ask for stays.
 - Changing words, and other small edits, no longer read the large pictures and models of a project each time.
 - **3D scenes:** a camera that goes to look straight down, or over the top of a scene, no longer whirls round or jumps on the way. And `roll` turns its picture, with keys too, for a street seen from above. If you have a film where the camera goes over the top and down on the far side, look at it again: the picture is upside down there now, until you turn it with `roll`. See [straight down, and over the top](docs/scenes.md#straight-down-and-over-the-top).

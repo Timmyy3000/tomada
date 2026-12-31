@@ -278,14 +278,13 @@ render_png {"project":"film.toma","frame":112}
 - A strong grade on skin. Keep the midtones near grey.
 
 === 3d | 3D | a product, a model, a logo, a word with depth or a cup, over footage
-A 3D scene is a layer over the footage.
-
 - **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` takes a part away. A blue cup: `{"parts":{"cup":{"color":"#1d4ed8"}}}`.
 - **A part** is one of: `model` (hash of a .glb up to 16 MB from `asset_import`, `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
 - **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, the last three 0 to 1, `glow`. `round`, `corner`: a box's edges; `depth`: of a word or outline.
 - **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front, as wide and high as the part: leave room round a logo. `wrap` true: all round a cup, can or ball. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
-- **`camera`:** `eye`, `at`, `fov`, `blur` for a soft background (0.02). Without `eye` and `at` all is in view. `camera.roll` turns the picture: over the top it ends upside down, 0 to 180 on the way rights it.
-- **`ground`:** `kind` `none`, `shadow` (on the footage) or `table` (a round white slab, `size`, `color`). **`light`:** `strength`, `color`, `turn`.
+- **`camera`:** `eye`, `at`, `fov`, `blur` for a soft background (0.02). Without `eye` and `at` all is in view. `camera.roll` turns the picture: over the top it ends upside down; key 0 to 180 to right it.
+- **`ground`:** `kind` `none`, `shadow` (on the footage) or `table` (a white slab, `size`, `color`). **`light`:** `strength`, `color`, `turn`.
+- **Rain round it:** an effect file with `camera` in `inputs`, added with `follow`: the scene's layer.
 - **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `light.turn`, `cup.turn`. `set_shutter` 180 blurs what is fast.
 
 `film.toma` is at revision 1 and lasts at least 6 s.

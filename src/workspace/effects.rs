@@ -317,7 +317,7 @@ impl Workspace {
     /// at rest. Refused before anything is drawn or read from the cache when
     /// one is not allowed here, or was stopped before.
     pub(super) fn effect_files(&mut self, conn: &Connection, state: &State, stacks: &[Stack], range: Option<(i64, i64)>, these: Option<&HashSet<i64>>) -> Result<look::Files> {
-        let mut out = look::Files::new();
+        let mut out = look::Files::default();
         let users = effect_users(state, stacks, range, these)?;
         self.read_together(conn, users.iter().flat_map(|(.., effects)| effects).map(|(_, hash)| hash.as_str()));
         for (what, transition, effects) in users {
