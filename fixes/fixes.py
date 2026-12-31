@@ -288,6 +288,36 @@ def scenes():
             if who == "new" and n == 2:
                 same = all(open(png, "rb").read() == open(png.replace("scenes-new", "scenes-0.9.7"), "rb").read() or "average:inf" in ff("-i", png, "-i", png.replace("scenes-new", "scenes-0.9.7"), "-lavfi", "psnr", "-f", "null", "-")[1] for _, png in shots)
                 say(same, "a camera that never looks straight down: the same pixels as in 0.9.7")
+        # Rises, waits 4 s straight above, comes down on another side than it went up. It must stand still while it waits,
+        # and end as a camera that was put there.
+        def way(f, camera, keys=()):
+            e.call("project_create", f, width=640, height=360, frame_rate="30")
+            got, why = e.edit({"op": "set_scene", "layer": "s", "scene": {"camera": dict({"at": [0, 0, 0], "fov": 40}, **camera), "parts": ROAD}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 9},
+                              *([{"op": "set_keyframes", "layer": "s", "property": "scene", "param": "camera.eye", "keys": [{"at": t, "value": v} for t, v in keys]}] if keys else []), film=f)
+            assert got is not None, why
+
+        def alike(a, b):
+            said = ff("-i", f"{root}/{a}.png", "-i", f"{root}/{b}.png", "-lavfi", "psnr", "-f", "null", "-")[1]
+            v = re.findall(r"average:([\\d.]+|inf)", said)[0]
+            return 99.0 if v == "inf" else float(v)
+
+        way("wait.toma", {}, [[0, [0, 3, 6]], [2, [0, 8, 0]], [6, [0, 8, 0]], [8, [6, 3, 0]]])
+        way("there.toma", {"eye": [6, 3, 0]})
+        for k in (61, 75, 90, 120, 150, 179, 240, *range(181, 240, 2)):
+            e.call("render_png", "wait.toma", frame=k, output=f"w{k}.png", overwrite=True)
+        e.call("render_png", "there.toma", frame=240, output="there.png", overwrite=True)
+        still = min(alike("w61", f"w{k}") for k in (75, 90, 120, 150, 179))
+        end = alike("w240", "there")
+        down = [house(f"{root}/w{k}.png") for k in (*range(181, 240, 2), 240)]
+        far = max((max(abs(x[0] - y[0]), abs(x[1] - y[1])) if x and y else 9) for x, y in zip(down, down[1:]))
+        print(f"      {who}, waits above and comes down on the side: {still:.1f} dB alike while it waits, {end:.1f} dB like a camera put there, the house moves {far:.2f} at most in two frames on the way down")
+        if who == "new" and "down" in EXPECT:
+            say(still > 60, "it stands still while it waits", still)
+            say(end > 45, "and ends the right way up", end)
+            say(far < 0.12, "without a jump on the way down", far)
+        for k in (61, 179, 240):
+            shutil.copy(f"{root}/w{k}.png", f"C:/out/{who}-wait-{k}.png")
+        shutil.copy(root + "/there.png", f"C:/out/{who}-there.png")
         f = "floor.toma"
         e.call("project_create", f, width=1920, height=1080, frame_rate="24")
         got, why = e.edit({"op": "set_scene", "layer": "s", "scene": {"camera": {"eye": [0, 1.1, 5.6], "at": [0, 0.8, 0], "fov": 28}, "ground": {"kind": "table", "size": 9, "color": "#6a3fb0"}, "parts": people}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 1}, film=f)
