@@ -22,7 +22,7 @@ describe.skipIf(!BIN)("colour keys by hand (TOMADA_MCP)", { timeout: 60_000 }, (
     const agent = new McpClient(await spawn(), { clientName: "an agent" });
     await agent.initialize();
     await agent.callTool("project_create", { project: "film.toma", width: 640, height: 360, frame_rate: "30" });
-    const text = { op: "add_text", id: "sale", text: "Sale", x: 100, y: 120, size_px: 60, color: "#ffffff" };
+    const text = { op: "add_text", id: "sale", text: "Sale", font: "DM Sans 700", x: 100, y: 120, size_px: 60, color: "#ffffff" };
     await agent.callTool("edit_apply", { project: "film.toma", expected_revision: 0, ops: [text, { op: "set_layer", layer: "sale", start: "0", duration: "4" }] });
     const keys = [{ at: "0", value: "#ff0000", ease: "smooth" }, { at: "2", value: "#0000ff", ease: "linear" }];
     try {
