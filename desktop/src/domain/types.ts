@@ -417,9 +417,19 @@ export type ReferenceTarget =
   | { kind: "range"; start: Frames; end: Frames; label: string }
   | { kind: "source"; assetId: Id; label: string; sourceIn?: Frames; sourceOut?: Frames };
 
+/** A scene by its id, and what it is called: its number changes with its place, so it is never handed on. */
+export interface SceneName {
+  id: Id;
+  name: string;
+}
+
 export interface ContextReference {
   id: Id;
   target: ReferenceTarget;
+  /** The scene it was pointed at in: its ids and times are of that one. Absent in the film. */
+  scene?: SceneName;
+  /** The scene that the clip pointed at shows. */
+  shows?: SceneName;
 }
 
 export interface ChatMessage {
@@ -429,6 +439,8 @@ export interface ChatMessage {
   at: number;
   /** References frozen at send time. */
   references: ContextReference[];
+  /** The scene that was open when it was sent. */
+  scene?: SceneName;
   /** Delivery state for user messages. */
   delivery?: "sent" | "not-sent";
   /** An agent turn: what it did and how it ended. Its text streams into `text`. */

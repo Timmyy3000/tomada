@@ -16,7 +16,7 @@ import type { Capability, EditResult, ExportProgress, ExportQuality, ExportResul
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
 import { assetOf } from "../domain/clips";
 import { clipName } from "../domain/clips";
-import { beyond, EMPTY_SECONDS, filmProject, newSceneAt, planScene, roomSays, scenesIn, wholeFilm, type SceneOp } from "../domain/scenes";
+import { beyond, EMPTY_SECONDS, filmProject, newSceneAt, planScene, roomSays, sceneName, scenesIn, wholeFilm, type SceneOp } from "../domain/scenes";
 import { fileOf, filmOf, MAIN, sceneId, sceneOf, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
 import { whoName, whoOf } from "../domain/history";
 import { handsOff } from "./handsOff";
@@ -34,6 +34,7 @@ import type {
   Chat,
   ChatMessage,
   ContextReference,
+  SceneName,
   Effect,
   Keyframe,
   KeyTarget,
@@ -776,6 +777,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const p = get().project;
       return p ? sequenceDuration(p.sequence) : 0;
     };
+    const named = <K extends string>(key: K, scene: SceneName | undefined) => (scene ? ({ [key]: scene } as Record<K, SceneName>) : {});
+    /** With the scene it is in, and the one it shows: the ids and times of one scene say nothing in another. */
+    const inScene = (ref: ContextReference): ContextReference => {
+      const p = get().project;
+      return p ? { ...ref, ...named("scene", sceneName(p)), ...(ref.target.kind === "clip" ? named("shows", sceneName(p, ref.target.clipId)) : {}) } : ref;
+    };
+    const alike = (a: ContextReference, b: ContextReference) => a.scene?.id === b.scene?.id && JSON.stringify(a.target) === JSON.stringify(b.target);
     const updateChat = (fn: (c: Chat) => Chat) =>
       set((s) => ({ chats: s.chats.map((c) => (c.id === s.activeChatId ? fn(c) : c)) }));
 
@@ -2351,10 +2359,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       switchChat: (id) => set({ activeChatId: id, picking: null }),
       renameChat: (id, title) => set((s) => ({ chats: s.chats.map((c) => (c.id === id ? { ...c, title } : c)) })),
       setDraft: (text) => updateChat((c) => ({ ...c, draft: text })),
-      addReference: (ref) =>
-        updateChat((c) =>
-          c.draftReferences.some((r) => JSON.stringify(r.target) === JSON.stringify(ref.target)) ? c : { ...c, draftReferences: [...c.draftReferences, ref] },
-        ),
+      addReference: (given) => {
+        const ref = inScene(given);
+        updateChat((c) => (c.draftReferences.some((r) => alike(r, ref)) ? c : { ...c, draftReferences: [...c.draftReferences, ref] }));
+      },
       removeReference: (refId) => updateChat((c) => ({ ...c, draftReferences: c.draftReferences.filter((r) => r.id !== refId) })),
       setModel: (id) => {
         const model = get().connection?.models.find((m) => m.id === id);
@@ -2387,8 +2395,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           if (!s.picking) return {};
           const chatId = s.picking.chatId;
           const chat = s.chats.find((c) => c.id === chatId);
-          const duplicate = chat?.draftReferences.some((r) => JSON.stringify(r.target) === JSON.stringify(target)) ?? false;
-          const ref: ContextReference = { id: uid("ref"), target };
+          const ref = inScene({ id: uid("ref"), target });
+          const duplicate = chat?.draftReferences.some((r) => alike(r, ref)) ?? false;
           return {
             picking: null,
             lastPick: { n: (s.lastPick?.n ?? 0) + 1, chatId, outcome: duplicate ? "duplicate" : "added", target },
@@ -2408,6 +2416,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           text: chat.draft.replace(/[ \t]{2,}/g, " ").trim(),
           at: Date.now(),
           references: structuredClone(chat.draftReferences),
+          ...named("scene", sceneName(s.project)),
         };
         // The reply shows working at once, so the turn can be stopped before its first event.
         const reply = agentReply(uid("msg"), Date.now());

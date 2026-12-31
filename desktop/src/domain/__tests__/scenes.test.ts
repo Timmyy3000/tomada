@@ -73,6 +73,22 @@ describe("room made in the film", () => {
     expect(after.layers!.map((l) => [l.id, l.start, l.startsOn])).toEqual([["on-word", 650, { moment: "word", by: 0 }], ["on-beat", 706, { moment: "beat", by: -2 }]]);
   });
 
+  it("asks for each caption which voice it has: the track they were made from, then a voice's, then any sound that isn't music or an effect", () => {
+    const tracks = [track("V1"), track("A1", { role: "effects" }), track("A2"), track("A3", { role: "voiceover" })];
+    const clips = [scene("keeper", 571, 629), scene("weather", 629, 673), clip("sea", "A1", 600, 700), clip("interview", "A2", 600, 660), clip("narrator", "A3", 640, 660)];
+    const captions = (source?: string) => ({ id: "cc", style: {}, cues: [cue("asked", 630, 638), cue("told", 641, 645), cue("waves", 665, 669)], ...(source ? { source: { trackId: source, stamp: "" } } : {}) }) as never;
+    const goes = (source?: string) => Object.keys(moved(film({ tracks, clips, captions: captions(source) }), planScene(film({ tracks, clips, captions: captions(source) }), NEW).film)).filter((id) => ["asked", "told", "waves"].includes(id));
+    // The interview runs across and keeps its caption; the narrator comes later and takes theirs along.
+    expect(goes()).toEqual(["told", "waves"]);
+    // Made from the interview's track, both are its words.
+    expect(goes("A2")).toEqual(["waves"]);
+  });
+
+  it("refuses where a dissolve would come apart", () => {
+    const before = film({ clips: [...film().clips, clip("x", "A1", 600, 640, { trackId: "V1", linkId: "late" }), clip("y", "V1", 640, 660)], transitions: [{ id: "t", transition: "dissolve", from: "x", to: "y" }] as never });
+    expect(planScene(before, NEW).problem).toMatch(/^A dissolve would come apart/);
+  });
+
   it("can tell a clip, a caption and a text apart that have the same id", () => {
     const before = film({ captions: { id: "cc", style: {}, cues: [cue("music", 640, 644)] } as never, layers: [words("music", 640, 650)], clips: film().clips.filter((c) => c.id !== "voice-1") });
     const { goes } = roomAt(before, 629);

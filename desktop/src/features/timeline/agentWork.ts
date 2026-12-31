@@ -4,7 +4,9 @@ import { dragging } from "../../app/externalChanges";
 import { joined, workOf, type Mark, type Trace, type Work } from "../../domain/agentWork";
 import { PERSON, whoOf } from "../../domain/history";
 import type { BroughtStep } from "../../adapter/client";
-import type { Frames, Project } from "../../domain/types";
+import { scenesIn, wholeFilm } from "../../domain/scenes";
+import type { Clip, Frames, Id, Project } from "../../domain/types";
+import { filmOf, sceneOf } from "../../domain/versions";
 import { useEditorApi, type EditorState } from "../../state/store";
 import { addEdit, forgetEdits } from "../preview/edits";
 import { soundName } from "../mixer/levels";
@@ -44,6 +46,8 @@ export interface Step {
   says: string;
   ids: string[];
   span?: [Frames, Frames] | undefined;
+  /** Where it was done, when that isn't what is open: a scene, or null for the film. */
+  scene?: Id | null | undefined;
 }
 /** A trace on the row it was on, which can be another one by now. */
 export interface PlacedTrace extends Trace {
@@ -197,6 +201,33 @@ function placed(traces: readonly Trace[], step: number): PlacedTrace[] {
   return [...out.values()].slice(0, MOST);
 }
 
+/** Where something was done, as it is said: "the film", "scene 4", "scenes 4 and 7", "5 scenes". */
+function placeName(project: Project, scenes: readonly (Id | null)[]): string {
+  const placed = scenesIn(wholeFilm(project));
+  const n = scenes.flatMap((id) => (id === null ? [] : [placed.find((s) => s.scene.id === id)?.n ?? 0])).sort((a, b) => a - b);
+  if (!n.length) return "the film";
+  if (n.includes(0)) return n.length === 1 ? "a scene" : `${n.length} scenes`;
+  return n.length === 1 ? `scene ${n[0]}` : n.length === 2 ? `scenes ${n[0]} and ${n[1]}` : `${n.length} scenes`;
+}
+/** The clips that show these scenes, where the film is open. */
+const showing = (project: Project, scenes: readonly (Id | null)[]) => (sceneOf(project.id) === null ? scenesIn(project.sequence).filter((s) => scenes.includes(s.scene.id)) : []).map((s) => s.clip);
+const spanOf = (clips: readonly Clip[]): Step["span"] => (clips.length ? [Math.min(...clips.map((c) => c.start)), Math.max(...clips.map((c) => c.start + c.duration))] : undefined);
+
+/** The person went into a scene, or back: the line goes on, and says of each step where it was. */
+function elsewhereNow(project: Project, was: Project): void {
+  clearTimeout(quiet);
+  const [here, there] = [sceneOf(project.id), sceneOf(was.id)];
+  const steps = get().steps.map((s): Step => {
+    const at = s.scene === undefined ? there : s.scene;
+    const says = s.scene === undefined && !s.says.startsWith("in ") ? `in ${placeName(project, [there])}: ${s.says}` : s.says;
+    const clips = at === here ? [] : showing(project, [at]);
+    return { n: s.n, says, ids: clips.map((c) => c.id), span: spanOf(clips), ...(at === here ? {} : { scene: at }) };
+  });
+  const { by, count, last } = get();
+  set({ ...NOTHING, ...(steps.length ? { by, steps, count, last, touched: new Map(steps.flatMap((s) => s.ids.map((id) => [id, {}] as const))) } : {}) });
+  if (steps.length) quiet = setTimeout(() => set({ quiet: true }), Math.max(0, last + QUIET_MS - Date.now()));
+}
+
 /** Forgets it all: the line was closed, the person went on editing, or another project is open. */
 export function forgetAgentWork(): void {
   clearTimeout(quiet);
@@ -225,16 +256,24 @@ export function showAgain(ids: readonly string[], span?: Step["span"]): void {
 
 /**
  * `late`: the film plays, and shows the change already. Then nothing moves, and nothing is drawn that needs the
- * timeline as it was. `over`: the person has edited since, so it is only kept for its turn in the chat.
+ * timeline as it was. `over`: the person has edited since, so it is only kept for its turn in the chat. Gives where
+ * Follow goes for it: a scene, null for the film, undefined for nowhere else.
  */
-function land({ from, to, steps }: NonNullable<EditorState["landed"]>, project: Project, playhead: Frames, still: boolean, { late = false, over = false } = {}): void {
+function land({ from, to, steps }: NonNullable<EditorState["landed"]>, project: Project, playhead: Frames, still: boolean, { late = false, over = false } = {}): Id | null | undefined {
   const by = makerOf(steps);
   // Tomada open twice: the person went on editing in the other one.
-  if (by && whoOf(by) === "you") return forgetAgentWork();
-  const work = workOf(from, to, project.media, (t, all) => soundName(t, all.filter(isAudioTrack)));
-  if (!work) return;
+  if (by && whoOf(by) === "you") return void forgetAgentWork();
+  const here = workOf(from, to, project.media, (t, all) => soundName(t, all.filter(isAudioTrack)));
+  // In another scene than the one that is open, or in the film around it: the timeline has only the scene's own clip to show.
+  const away = [...new Set((steps ?? []).map((s) => s.scene ?? null))].filter((s) => s !== sceneOf(project.id));
+  if (!here && !away.length) return;
+  const clips = showing(project, away);
+  const seen = clips.map((c) => [c.id, {}] as const);
+  const work: Work = here ? { ...here, marks: new Map([...here.marks, ...seen]), ids: [...here.ids, ...clips.map((c) => c.id)] } : { marks: new Map(seen), traces: [], says: `in ${placeName(project, away)}`, ids: clips.map((c) => c.id) };
+  const span = here ? here.span : spanOf(clips);
+  const scene = here ? undefined : away[0];
   // The floating preview marks it in the film, whatever the person does next.
-  if (work.span) addEdit({ from: work.span[0], to: work.span[1], says: `${by ? shortName(by) : "An agent"} ${work.says}` }, playhead);
+  if (span) addEdit({ from: span[0], to: span[1], says: `${by ? shortName(by) : "An agent"} ${work.says}` }, playhead);
   if (steps?.length) landings = [...landings, { steps: steps.map((x) => x.revision), marks: work.marks }].slice(-KEPT);
   if (over) return;
   if (get().steps.length && get().by !== by) forgetAgentWork();
@@ -242,7 +281,7 @@ function land({ from, to, steps }: NonNullable<EditorState["landed"]>, project: 
   const s = get();
   set({
     by,
-    steps: [{ n: step, says: work.says, ids: work.ids, span: work.span }, ...s.steps].slice(0, LISTED),
+    steps: [{ n: step, says: work.says, ids: work.ids, span, ...(here ? {} : { scene }) }, ...s.steps].slice(0, LISTED),
     count: s.count + 1,
     last: Date.now(),
     quiet: false,
@@ -250,9 +289,9 @@ function land({ from, to, steps }: NonNullable<EditorState["landed"]>, project: 
     stretches: [],
     traces: late ? s.traces : [...s.traces, ...placed(work.traces, step)],
     touched: together(s.touched, work.ids.map((id) => [id, work.marks.get(id) ?? {}] as const)),
-    ...(s.following && still && work.span ? { going: { ids: new Set(work.ids), span: work.span } } : {}),
+    ...(s.following && still && span ? { going: { ids: new Set(work.ids), span } } : {}),
   });
-  if (late && work.marks.size > FEW) {
+  if (late && here && work.marks.size > FEW) {
     const stretches = stretched(work);
     set({ stretches });
     setTimeout(() => get().stretches === stretches && set({ stretches: [] }), LIT_MS);
@@ -260,6 +299,7 @@ function land({ from, to, steps }: NonNullable<EditorState["landed"]>, project: 
   if (work.traces.length && !late) setTimeout(() => set((x) => ({ traces: x.traces.filter((t) => t.n !== step) })), TRACE_MS);
   clearTimeout(quiet);
   quiet = setTimeout(() => set({ quiet: true }), QUIET_MS);
+  return s.following && still ? scene : undefined;
 }
 
 /** Once the page has drawn what it must, and has a moment. */
@@ -293,6 +333,12 @@ export function useWatchAgentWork(): void {
       // Another project, or another film in its file: what was done in the last one isn't there.
       if (s.project?.id !== was.project?.id || s.replaced !== was.replaced) {
         landings = [];
+        // Into a scene of the same film, or back.
+        if (s.project && was.project && s.replaced === was.replaced && filmOf(s.project.id) === filmOf(was.project.id)) {
+          forgetEdits();
+          ended++;
+          return elsewhereNow(s.project, was.project);
+        }
         forgetEdits();
         ended++;
         return closeAgentWork();
@@ -303,7 +349,8 @@ export function useWatchAgentWork(): void {
         // The film doesn't show the change yet: whatever goes wrong here must not keep it from that.
         const show = (still: boolean, how?: { late: boolean; over: boolean }) => {
           try {
-            land(landed, project!, api.getState().frame, still, how);
+            const to = land(landed, project!, api.getState().frame, still, how);
+            if (to !== undefined) void api.getState().openScene(to);
           } catch (e) {
             console.warn("Tomada: what an agent changed could not be shown", e);
             forgetAgentWork();

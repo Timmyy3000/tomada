@@ -260,10 +260,7 @@ export const ClipView = memo(function ClipView({
           )}
         </>
       ) : scene ? (
-        <>
-          <SceneFace of={scene} dur={dur} ppf={ppf} width={width} height={height} fps={fps} lively={(over || selected) && !picking} onOpen={() => on.current.open(clip)} onFit={() => on.current.fit(clip)} />
-          {lit && <PieceLit lit={lit} over width={width} ppf={ppf} />}
-        </>
+        <SceneFace of={scene} dur={dur} ppf={ppf} width={width} height={height} fps={fps} lively={(over || selected) && !picking} lit={lit && <PieceLit lit={lit} over width={width} ppf={ppf} />} onOpen={() => on.current.open(clip)} onFit={() => on.current.fit(clip)} />
       ) : (
         <>
           {!clip.text && <ClipThumb asset={asset} />}

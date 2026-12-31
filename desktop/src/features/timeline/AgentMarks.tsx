@@ -186,6 +186,8 @@ function Line({ fps, by, steps, step, count, last, quiet, following }: { fps: nu
   };
   const goTo = (s: Step) => {
     setOpen(false);
+    // Not on this timeline at all: into the scene, or back to the film.
+    if (s.scene !== undefined && !s.ids.length) return void api.getState().openScene(s.scene);
     showAgain(s.ids, s.span);
     if (!s.span) return;
     if (api.getState().playTarget === "source") api.getState().backToTimeline();
@@ -263,7 +265,11 @@ function Line({ fps, by, steps, step, count, last, quiet, following }: { fps: nu
           className={css.follow}
           aria-pressed={following}
           title="The timeline goes where the agent works"
-          onClick={() => useAgentWork.setState({ following: !following, ...(following ? {} : { going: { ids: new Set(step.ids), span: step.span } }) })}
+          onClick={() => {
+            const away = !following && step.scene !== undefined;
+            useAgentWork.setState({ following: !following, ...(following || away ? {} : { going: { ids: new Set(step.ids), span: step.span } }) });
+            if (away) void api.getState().openScene(step.scene!);
+          }}
         >
           <Crosshair size={14} aria-hidden />
           <span>Follow</span>

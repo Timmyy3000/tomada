@@ -2,8 +2,8 @@ import { cuesOf } from "./captions";
 import { heldBy } from "./layers";
 import { momentsOn } from "./moments";
 import { shifted } from "./parts";
-import { filmOf } from "./versions";
-import type { Clip, Cue, FilmScene, Frames, Id, Project, Sequence } from "./types";
+import { filmOf, sceneOf } from "./versions";
+import type { Clip, Cue, FilmScene, Frames, Id, Project, SceneName, Sequence, Track } from "./types";
 
 /*
  * Scenes: named timelines inside a film, each placed in it like a clip (the engine calls one a sequence). Not to be mixed
@@ -66,22 +66,29 @@ export interface Room {
 const end = (c: { start: Frames; duration: Frames }) => c.start + c.duration;
 const outermost = (path: string) => path.split("/")[0]!;
 
-/** The voice each caption belongs to: the clip it lies over longest. Music lies under everything, so it is none. */
+/**
+ * The voice each caption belongs to: the clip it lies over longest, on the track the captions were made from, else on one
+ * for voices, else any sound under it that isn't music or an effect. Asked for each caption: a film can have a narrator on
+ * a track for voices, and an interview on a plain one.
+ */
 function voices(film: Sequence, but: ReadonlySet<Id>): (cue: Cue) => Clip | undefined {
-  const heard = film.captions?.source?.trackId;
-  const tracks = new Set(film.tracks.filter((t) => t.ref.startsWith("A") && t.role !== "music").map((t) => t.id));
-  const on = (ids: { has(id: Id): boolean }) => film.clips.filter((c) => ids.has(c.trackId) && !but.has(c.id));
-  const from = heard ? on(new Set([heard])) : [];
-  const clips = from.length ? from : on(tracks);
+  const on = (goes: (t: Track) => boolean) => {
+    const tracks = new Set(film.tracks.filter((t) => t.ref.startsWith("A") && goes(t)).map((t) => t.id));
+    return film.clips.filter((c) => tracks.has(c.trackId) && !but.has(c.id));
+  };
+  const ranks = [on((t) => t.id === film.captions?.source?.trackId), on((t) => t.role === "voiceover" || t.role === "dialogue"), on((t) => t.role !== "music" && t.role !== "effects")];
   return (cue) => {
-    let best: Clip | undefined;
-    let most = 0;
-    for (const c of clips) {
-      const over = Math.min(cue.end, end(c)) - Math.max(cue.start, c.start);
-      // As long over both: the shorter clip is the closer one.
-      if (over > most || (over > 0 && over === most && c.duration < best!.duration)) [best, most] = [c, over];
+    for (const clips of ranks) {
+      let best: Clip | undefined;
+      let most = 0;
+      for (const c of clips) {
+        const over = Math.min(cue.end, end(c)) - Math.max(cue.start, c.start);
+        // As long over both: the shorter clip is the closer one.
+        if (over > most || (over > 0 && over === most && c.duration < best!.duration)) [best, most] = [c, over];
+      }
+      if (best) return best;
     }
-    return best;
+    return undefined;
   };
 }
 
@@ -169,6 +176,12 @@ export function roomProblem(film: Sequence, room: Room, after: Sequence, named: 
   if (film.captions?.locked && cuesOf(film).some(goes)) return "The captions are locked, so later ones can’t move along. Unlock them first.";
   const layer = film.layers?.find((l) => goes(l) && (l.locked || heldBy(film.layerGroups, l.group, "locked")));
   if (layer) return `${layer.kind === "text" && layer.words ? quoted(layer.words) : "A graphic"} is locked, so it can’t move along. Unlock it first.`;
+  // A dissolve needs both its clips side by side.
+  const torn = film.transitions?.find((t) => {
+    const [from, to] = [t.from, t.to].map((id) => film.clips.find((c) => c.id === id));
+    return from && to && goes(from) !== goes(to);
+  });
+  if (torn) return "A dissolve would come apart: one of its clips moves along and the other stays. Remove the dissolve first.";
   for (const t of after.tracks) {
     const row = after.clips.filter((c) => c.trackId === t.id).sort((a, b) => a.start - b.start);
     const i = row.findIndex((c, k) => k > 0 && c.start < end(row[k - 1]!));
@@ -235,6 +248,13 @@ export const wholeFilm = (project: Pick<Project, "sequence" | "film">): Sequence
 export function filmProject(project: Project): Project {
   const { film, ...rest } = project;
   return film ? { ...rest, id: filmOf(project.id), sequence: film } : project;
+}
+
+/** What an agent is told of a scene: the one that is open, or with `clipId` the one that clip shows. */
+export function sceneName(project: Project, clipId?: Id): SceneName | undefined {
+  const id = clipId === undefined ? sceneOf(project.id) : project.sequence.clips.find((c) => c.id === clipId)?.scene?.id;
+  const scene = wholeFilm(project).scenes?.find((s) => s.id === id);
+  return scene && { id: scene.id, name: scene.name };
 }
 
 /** What stands in a clip of a scene for the file it doesn't have. */
