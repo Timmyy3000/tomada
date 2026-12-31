@@ -77,7 +77,8 @@ pub fn sound_cut(state: &State) -> Option<String> {
     }
     let rate = Time::int(tl.audio_rate as i64);
     let samples = grid(sound, rate).ok()? - grid(end, rate).ok()?;
-    Some(format!("the last sound goes on for {samples} samples after the last frame of the picture, less than a frame: the film ends with the picture, at {:.3} s, and those are left out", end.as_f64()))
+    // At 29.97 a frame can end within a sample: then nothing is lost.
+    (samples > 0).then(|| format!("the last sound goes on for {samples} samples after the last frame of the picture, less than a frame: the film ends with the picture, at {:.3} s, and those are left out", end.as_f64()))
 }
 
 /// First output index at or after `t` on a grid of `rate` per second.
@@ -690,6 +691,15 @@ mod tests {
         // Fractions whose difference no time holds.
         let (picture, sound) = (Time::new(2 * 1_000_000_007 + 1, 1_000_000_007).unwrap(), Time::new(3 * 1_000_000_009 + 1, 1_000_000_009).unwrap());
         assert_eq!(end(picture, sound, rate).unwrap(), sound);
+    }
+
+    #[test]
+    fn a_sound_that_ends_in_the_same_sample_as_the_picture_loses_nothing() {
+        let clip = |id: &str, stream: &str, duration: Time| -> Clip { serde_json::from_value(serde_json::json!({ "id": id, "media": "m", "stream": stream, "track": 0, "start": 0, "source_in": 0, "duration": duration })).unwrap() };
+        let film = |sound: Time| -> State { serde_json::from_value(serde_json::json!({ "canvas": { "width": 16, "height": 16 }, "layers": [], "timeline": { "frame_rate": "30000/1001", "audio_rate": 48_000, "clips": [clip("v", "video", t(61 * 1001, 30_000)), clip("a", "audio", sound)] } })).unwrap() };
+        // 61 frames are 97,697.6 samples.
+        assert_eq!((frames(&film(t(97_698, 48_000))).unwrap(), sound_cut(&film(t(97_698, 48_000)))), (61, None));
+        assert!(sound_cut(&film(t(97_703, 48_000))).unwrap().contains("goes on for 5 samples"));
     }
 
     #[test]

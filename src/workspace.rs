@@ -6441,7 +6441,7 @@ impl Workspace {
         self.job.progress(1.0, "done");
         self.job.stage(0.0, 1.0);
         Ok(AudioRender {
-            warnings: if options.start.is_none() && options.end.is_none() { timeline::sound_cut(&state).into_iter().collect() } else { Vec::new() },
+            warnings: if options.start.is_none() && options.end.is_none() && options.tracks.is_none() { timeline::sound_cut(&state).into_iter().collect() } else { Vec::new() },
             path: path.to_string_lossy().into_owned(),
             revision,
             state_hash,
