@@ -1,0 +1,224 @@
+"""fixes.py <long|sound|groups|captions> <new programs> <0.9.6's programs> <work>: each fault is shown in 0.9.6, and gone in the new one."""
+import json, os, re, subprocess, sys, threading, time
+
+PART = sys.argv[1]
+NEW, OLD, WORK = (os.path.abspath(p) for p in sys.argv[2:5])
+bad = 0
+
+
+def say(ok, what, more=""):
+    global bad
+    bad += not ok
+    print("good " if ok else "WRONG", what, "-", str(more)[:420].replace("\n", " "), flush=True)
+
+
+def ff(*a, programs=NEW):
+    r = subprocess.run([programs + "/ffmpeg.exe", "-hide_banner", "-nostdin", "-y", *map(str, a)], capture_output=True, text=True, encoding="utf8", errors="replace")
+    return r.returncode, r.stderr
+
+
+class Engine:
+    def __init__(self, programs, root, cache=False):
+        self.k = 0
+        os.makedirs(root, exist_ok=True)
+        env = dict(os.environ, TOMADA_TELEMETRY="0", PATH=programs + os.pathsep + os.environ["PATH"], TOMADA_FFMPEG=programs + "/ffmpeg.exe", TOMADA_FFPROBE=programs + "/ffprobe.exe")
+        self.p = subprocess.Popen([programs + "/tomada-mcp.exe", "--no-app", *([] if cache else ["--no-cache"]), "--root", root], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf8", env=env)
+        self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "trial", "version": "1"}})
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+        self.p.stdin.flush()
+
+    def rpc(self, method, params, most=1500):
+        """Its answer, or None when it takes longer than `most` seconds: then the engine and what it started are ended."""
+        self.k += 1
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.k, "method": method, "params": params}) + "\n")
+        self.p.stdin.flush()
+        late = threading.Timer(most, lambda: subprocess.run(["taskkill", "/PID", str(self.p.pid), "/T", "/F"], capture_output=True))
+        late.start()
+        try:
+            while line := self.p.stdout.readline():
+                r = json.loads(line)
+                if r.get("id") == self.k:
+                    return r
+            return None
+        finally:
+            late.cancel()
+
+    def ask(self, tool, film="film.toma", most=1500, **a):
+        got = self.rpc("tools/call", {"name": tool, "arguments": dict(a, project=film)}, most)
+        if got is None:
+            return None, "NO ANSWER"
+        r = got["result"]
+        said = r["content"][0].get("text", "")
+        if r.get("isError"):
+            return None, said
+        return r.get("structuredContent") or (json.loads(said) if said[:1] in "[{" else {}), ""
+
+    def call(self, tool, film="film.toma", **a):
+        got, why = self.ask(tool, film, **a)
+        if got is None:
+            raise RuntimeError(f"{tool}: {why[:500]}")
+        return got
+
+    def head(self, film="film.toma"):
+        return self.call("project_status", film)["head_revision"]
+
+    def edit(self, *ops, film="film.toma"):
+        return self.ask("edit_apply", film, expected_revision=self.head(film), ops=list(ops))
+
+    def close(self):
+        self.p.stdin.close()
+        self.p.wait(60)
+
+
+def film(e, media, seconds, more=()):
+    e.call("project_create", width=320, height=180, frame_rate="12")
+    m = e.call("media_import", path=media)["hash"]
+    got, why = e.edit({"op": "add_clip", "id": "v", "media": m, "stream": "video", "track": 0, "start": 0, "duration": seconds},
+                      {"op": "add_clip", "id": "a", "media": m, "stream": "audio", "track": 0, "start": 0, "duration": seconds},
+                      # Smaller than the canvas, so that it is drawn, and there is something to estimate.
+                      {"op": "set_transform", "clip": "v", "scale": 0.5}, *more)
+    assert got is not None, why
+    return m
+
+
+def loud(file):
+    said = ff("-i", file, "-map", "0:a:0", "-af", "ebur128", "-f", "null", "-")[1]
+    return float(re.findall(r"I:\s+(-?[\d.]+) LUFS", said)[-1])
+
+
+def long():
+    sound = "aevalsrc='0.05*sin(2*PI*330*t)+0.8*sin(2*PI*440*t)*lt(mod(t,10),0.05)':s=48000"
+    for seconds in (60, 100):
+        for who, programs in (("0.9.6", OLD), ("new", NEW)):
+            root = f"{WORK}/long-{who}-{seconds}"
+            os.makedirs(root)
+            ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=12", "-f", "lavfi", "-i", sound, "-t", seconds, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", root + "/shot.mp4")
+            e = Engine(programs, root)
+            film(e, "shot.mp4", seconds)
+            for name, more in (("limited", {"limiter": True}), ("plain", {}), ("by-hand", {"limiter": True, "minutes": 0})):
+                got, why = e.ask("render_range", output=name + ".mp4", loudness_target=-14, **more)
+                fault = who == "0.9.6" and seconds > 87 and name != "by-hand"
+                if fault:
+                    say(got is None and "exists" in why, f"{seconds} s, {name}: 0.9.6 shows the fault", why or got)
+                else:
+                    ok = got is not None and (name == "plain" or abs(loud(f"{root}/{name}.mp4") + 14) < 0.5)
+                    say(ok, f"{seconds} s, {name}: {who} makes it", why or f"{loud(f'{root}/{name}.mp4')} LUFS")
+            e.close()
+            left = sorted(f for f in os.listdir(root) if ".mp4" in f and f not in ("shot.mp4", "limited.mp4", "plain.mp4", "by-hand.mp4"))
+            if who == "new":
+                say(not left, f"{seconds} s: nothing is left beside the films", left)
+
+
+def sound():
+    root = f"{WORK}/sound"
+    os.makedirs(root)
+    ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=12", "-f", "lavfi", "-i", "anoisesrc=r=48000:a=0.3", "-t", 900, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", root + "/whole.mp4")
+    ff("-i", root + "/whole.mp4", "-map", "0", "-c", "copy", "-bsf:a", "noise=amount=40", root + "/damaged.mp4")
+    code, said = ff("-v", "error", "-i", root + "/damaged.mp4", "-map", "0:a:0", "-f", "f32le", root + "/x.raw")
+    os.path.exists(root + "/x.raw") and os.remove(root + "/x.raw")
+    say(len(said) > 70000, "FFmpeg says more about the damaged file than a pipe holds", f"{len(said)} characters, ends with {code}")
+    seen = {}
+    for who, programs in (("0.9.6", OLD), ("new", NEW)):
+        for name in ("whole", "damaged"):
+            e = Engine(programs, f"{root}")
+            f = f"{name}-{who}.toma"
+            e.call("project_create", f, width=320, height=180, frame_rate="12")
+            t = time.time()
+            got, why = e.ask("media_import", f, most=150, path=name + ".mp4")
+            took = f"{time.time() - t:.0f} s"
+            if name == "damaged" and who == "0.9.6":
+                say(why == "NO ANSWER", "0.9.6 hangs on the damaged file", f"{took}: {why or got}")
+            elif name == "damaged":
+                say(why != "NO ANSWER", "the new one ends with it", f"{took}: {why or json.dumps(got)}")
+            else:
+                seen[who] = (got or {}).get("audio")
+                say(got is not None and bool(seen[who]), f"{who} takes the healthy one", f"{took}: {why or seen[who]}")
+            if why != "NO ANSWER":
+                e.close()
+    say(seen["0.9.6"] == seen["new"], "both see the same sound in the healthy file")
+
+
+def groups():
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><path d="M0 0H40V20H0Z" fill="#ff0000"/></svg>'
+    ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=12", "-f", "lavfi", "-i", "sine", "-t", 4, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", WORK + "/shot.mp4")
+    apart = {"op": "rename_group", "group": "logo", "to": None}
+    for who, programs in (("0.9.6", OLD), ("new", NEW)):
+        root = f"{WORK}/groups-{who}"
+        os.makedirs(root)
+        os.link(WORK + "/shot.mp4", root + "/shot.mp4")
+        e = Engine(programs, root)
+        film(e, "shot.mp4", 4)
+        open(root + "/box.svg", "w").write(svg)
+        asset = e.call("asset_import", path="box.svg", kind="svg")["hash"]
+        box = [{"op": "add_vector", "id": "box", "svg": asset, "x": 20, "y": 120}, {"op": "set_keyframes", "layer": "box", "property": "position", "keys": [{"at": 0, "value": {"x": 20, "y": 120}}, {"at": 2, "value": {"x": 260, "y": 120}, "ease": "linear"}]}]
+        for ops in (box, [{"op": "set_layer", "layer": "box", "group": "logo"}], [{"op": "set_shutter", "group": "logo", "shutter": 180}]):
+            got, why = e.edit(*ops)
+            if got is None:
+                say(False, f"{who}: the group is made", why)
+                return
+        got, why = e.edit(apart)
+        if who == "0.9.6":
+            say(got is not None, "0.9.6 takes the blurred group apart without a word", why or got)
+            e.call("render_png", frame=12, output="old.png", overwrite=True)
+            e.close()
+            e = Engine(NEW, root)
+            got, why = e.ask("project_status")
+            say(got is not None, "the new one opens that film", why or "")
+            got, why = e.ask("render_png", frame=12, output="new.png", overwrite=True)
+            say(got is not None and "average:inf" in ff("-i", root + "/old.png", "-i", root + "/new.png", "-lavfi", "psnr", "-f", "null", "-")[1], "and draws it the same", why)
+            for tool in ("edit_undo", "edit_redo"):
+                got, why = e.ask(tool, expected_revision=e.head())
+                say(got is not None, f"and {tool} works in it", why)
+        else:
+            say(got is None and "shutter" in why, "the new one refuses, and says why", why)
+            got, why = e.edit({"op": "set_shutter", "group": "logo", "shutter": 0})
+            got, why = e.edit(apart) if got is not None else (got, why)
+            say(got is not None, "and takes it apart once the blur is off", why)
+        e.close()
+
+
+def captions():
+    """Real speech with a pause of four seconds under music. Whether a word ends late there is up to the model."""
+    import base64
+    voice = "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; foreach ($x in @('a','Here is what we do now. First we hold on'), @('b','we wait for the light and then we go')) { $s.SetOutputToWaveFile(\"$PWD\\$($x[0]).wav\"); $s.Speak($x[1]) }; $s.Dispose()"
+    root = f"{WORK}/captions"
+    os.makedirs(root)
+    subprocess.run(["powershell", "-NoProfile", "-EncodedCommand", base64.b64encode(voice.encode("utf-16le")).decode()], cwd=root, check=True)
+    ff("-i", root + "/a.wav", "-i", root + "/b.wav", "-f", "lavfi", "-i", "sine=f=220:r=48000,tremolo=f=5,volume=0.25", "-f", "lavfi", "-i", "color=c=0x203040:s=320x180:r=12",
+       "-filter_complex", "[0:a]aresample=48000,apad=pad_dur=4[a];[1:a]aresample=48000,apad=pad_dur=1[b];[a][b]concat=n=2:v=0:a=1[v];[v][2:a]amix=inputs=2:duration=first:normalize=0[m]", "-map", "3:v", "-map", "[m]", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", root + "/talk.mp4")
+    words = None
+    for who, programs in (("new", NEW), ("0.9.6", OLD)):
+        r = f"{root}/{who}"
+        os.makedirs(r)
+        os.link(root + "/talk.mp4", r + "/talk.mp4")
+        e = Engine(programs, r, cache=True)
+        e.call("project_create", width=320, height=180, frame_rate="12")
+        got = e.call("media_import", path="talk.mp4")
+        m, seconds = got["hash"], int(float(got["audio"]["samples"]) / got["audio"]["sample_rate"]) - 1
+        e.edit({"op": "add_clip", "id": "v", "media": m, "stream": "video", "track": 0, "start": 0, "duration": seconds}, {"op": "add_clip", "id": "a", "media": m, "stream": "audio", "track": 0, "start": 0, "duration": seconds})
+        got, why = e.ask("transcribe", media=m)
+        if got is None and (again := re.search(r'download: \\?"([^"\\]+)', why)):
+            got, why = e.ask("transcribe", media=m, download=again[1])
+        say(got is not None, f"{who}: the speech is written down", why or json.dumps(got.get("words")))
+        if got is None:
+            continue
+        words = got["words"]
+        gap = max(range(len(words) - 1), key=lambda i: words[i + 1][1] - words[i][1])
+        late = words[gap][2] - words[gap][1]
+        print(f"      the pause lies between {words[gap]} and {words[gap + 1]}: the word is said to last {late} ms")
+        got, why = e.ask("captions_make", expected_revision=e.head())
+        state = json.dumps(e.call("project_status", detail="full"))
+        cues = [c for c in re.findall(r'"text": "([^"]+)"', state)]
+        a, b = words[gap][0].strip(" .,").lower(), words[gap + 1][0].strip(" .,").lower()
+        over = [c for c in cues if re.search(rf"\b{re.escape(a)}\W+{re.escape(b)}\b", c.lower())]
+        if who == "new":
+            say(got is not None and not over, "the new one's captions keep the pause", why or cues)
+        else:
+            print(f"      0.9.6: {'SHOWS THE FAULT: ' + str(over) if over else 'does not show the fault with this speech'}; {cues}")
+        e.close()
+
+
+os.makedirs(WORK, exist_ok=True)
+globals()[PART]()
+print(bad, "failed")
+sys.exit(bool(bad))
