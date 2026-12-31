@@ -41,7 +41,7 @@ With `file` the new scene is a copy of another project as its `main` is now: lay
 
 The project may be from anybody, so what it says is checked as if each part of it were a new edit. If anything in it is wrong, nothing is brought in, and the message names it.
 
-An app can ask first: `project_fits` with `project`, the film, and `file` says the project's size, rates and length, how much is in it, which files are `missing`, and `why` it can't be brought in. Without `why` it can. It changes neither file.
+An app can ask first: `project_fits` with `project`, the film, and `file` says the project's size, rates and length, how much is in it, the level of its whole mix as `master_gain_db` where it isn't 0, which files are `missing`, and `why` it can't be brought in. Without `why` it can. It changes neither file.
 
 ## Working in one
 

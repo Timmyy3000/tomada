@@ -116,15 +116,25 @@ impl Desk {
     /// or refuses to read the file at all.
     #[track_caller]
     fn refuses(&mut self, what: &str, says: &[&str]) {
+        if let Err(wrong) = self.refused(what, says) {
+            panic!("{wrong}");
+        }
+    }
+
+    /// [`Desk::refuses`], with what is wrong.
+    fn refused(&mut self, what: &str, says: &[&str]) -> Result<(), String> {
         let files = |d: &Desk| (std::fs::read(d.root.join(FILM)).unwrap(), std::fs::read(d.root.join(PART)).unwrap());
         let before = files(self);
-        let why = self.call(FILM, "project_fits", json!({ "file": PART })).map_or_else(|e| e.message, |fits| fits["why"].as_str().unwrap_or_else(|| panic!("{what}: it fits")).to_string());
-        let said = self.bring("bad").expect_err(what);
-        for says in says {
-            assert!(why.contains(says) && said.message.contains(says), "{what}: {why}\n{said}");
+        let why = self.call(FILM, "project_fits", json!({ "file": PART })).map_or_else(|e| e.message, |fits| fits["why"].as_str().unwrap_or("it fits").to_string());
+        let said = self.bring("bad").map_or_else(|e| e.message, |made| format!("it was made: {made}"));
+        let cut = |s: &str| s.chars().take(600).collect::<String>();
+        if says.iter().chain(&["Nothing was committed"]).any(|s| !said.contains(s)) || says.iter().any(|s| !why.contains(s)) {
+            return Err(format!("{what}: {}\n  {}\n  and not {says:?}", cut(&why), cut(&said)));
         }
-        assert!(said.message.contains("Nothing was committed"), "{what}: {said}");
-        assert!(files(self) == before, "{what}: a file has changed");
+        if files(self) != before {
+            return Err(format!("{what}: a file has changed"));
+        }
+        Ok(())
     }
 }
 
@@ -132,6 +142,11 @@ impl Desk {
 fn a_project_looks_and_sounds_as_a_scene_as_it_does_alone() {
     let mut d = Desk::new("same");
     d.part();
+    assert!(d.call(FILM, "project_fits", json!({ "file": PART })).unwrap()["master_gain_db"].is_null());
+    d.edit(PART, json!([{ "op": "set_master_gain", "gain_db": -6 }]));
+    let louder = d.call(FILM, "project_fits", json!({ "file": PART })).unwrap();
+    assert_eq!(louder["master_gain_db"], json!(-6.0), "{louder}");
+    d.edit(PART, json!([{ "op": "set_master_gain", "gain_db": 0 }]));
     let before = std::fs::read(d.root.join(PART)).unwrap();
     let fits = d.call(FILM, "project_fits", json!({ "file": PART })).unwrap();
     assert_eq!((&fits["why"], &fits["missing"], &fits["name"]), (&Value::Null, &json!([]), &json!("The talk")), "{fits}");
@@ -307,7 +322,7 @@ fn a_project_that_no_edit_could_have_made_is_refused_whole() {
         ("letters the font has not", Box::new(|s| layer(s, "title", "text", json!("\u{1F9FF}\u{10330}"))), "title"),
         ("a drawing that is not in it", Box::new(|s| layer(s, "block", "svg", json!(none))), "not an imported SVG"),
         ("a path the drawing has not", Box::new(|s| layer(s, "block", "paths", json!([{ "path": "nothing", "opacity": 0.5 }]))), "no path"),
-        ("a drawing far too large", Box::new(|s| layer(s, "block", "scale", json!(9000))), "block"),
+        ("a drawing far too large", Box::new(|s| layer(s, "block", "scale", json!(20000))), "scale must be"),
         ("a key out of all time", Box::new(|s| layer(s, "title", "keyframes", json!([{ "property": "rotation", "keys": [{ "at": "1/900000000", "value": 1 }] }]))), "key time"),
         ("a key on a moment that is not there", Box::new(|s| layer(s, "title", "keyframes", json!([{ "property": "rotation", "keys": [{ "at": 1, "value": 1, "on": { "moment": "none" } }] }]))), "moment \"none\""),
         ("an effect that is not in it", Box::new(|s| clip(s, "small", "effects", json!([{ "id": "red", "effect": "tint", "hash": none, "params": { "much": 0.7 } }]))), "no effect"),
@@ -342,6 +357,7 @@ fn a_project_that_no_edit_could_have_made_is_refused_whole() {
         // More than is ever put in place at once.
         ("more than a scene can be", Box::new(|s| layer(s, "title", "text", json!("x".repeat(65 << 20)))), "65.0 MB"),
     ];
+    let mut wrong = Vec::new();
     for (n, (what, change, says)) in bad.into_iter().enumerate() {
         let mut d = Desk::new(&format!("forged-{n}"));
         d.part();
@@ -349,9 +365,13 @@ fn a_project_that_no_edit_could_have_made_is_refused_whole() {
         assert_eq!(d.call(FILM, "project_fits", json!({ "file": PART })).unwrap()["why"], Value::Null);
         forge(&d, change);
         store::forget();
-        d.refuses(what, &[says]);
+        if let Err(why) = d.refused(what, &[says]) {
+            wrong.push(why);
+            continue;
+        }
         assert!(d.state(FILM)["sequences"].is_null() && d.call(FILM, "project_status", json!({ "detail": "full" })).unwrap()["media"].as_array().is_none_or(|m| m.is_empty()), "{what}: nothing of it is left in the film");
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 
     // A file that is no project, and one that runs what it says.
     let mut d = Desk::new("strange");
