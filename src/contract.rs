@@ -4223,6 +4223,9 @@ pub struct TextAsked {
     pub tracking_px: f64,
     #[serde(default)]
     pub direction: Direction,
+    /// Of a counter, which gives every digit the same room: measured as it stands at `value`.
+    #[serde(default)]
+    pub number: Option<TextNumber>,
 }
 
 /// How large texts are that no layer has yet.
@@ -4246,7 +4249,7 @@ pub struct TextSize {
     pub height: f64,
     /// From the top of the line down to the baseline, which is the `y` of a text layer.
     pub ascent: f64,
-    /// The box round its letters, counted from the start of the baseline: `y0` is negative
+    /// The box round its letters, counted from the left end of the baseline: `y0` is negative
     /// above it. Absent when it shows nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ink: Option<Rect>,

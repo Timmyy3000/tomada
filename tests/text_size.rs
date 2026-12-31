@@ -60,7 +60,7 @@ fn a_text_measures_as_its_layer_will() {
     ]);
     // Hebrew is in neither: said, with which of the texts it is.
     s.refused(json!({ "measure": asked }), Code::InvalidOp, "measure[2]");
-    let asked = json!([asked[0], asked[1], { "text": "Ωmega", "font": "DM Sans 700", "fallback": ["Noto Sans 700"], "size_px": 60 }]);
+    let asked = json!([asked[0], asked[1], { "text": "{number} km", "number": { "value": 1111.5, "decimals": 1, "separator": "," }, "font": "DM Sans 700", "size_px": 60 }, { "text": "Ωmega", "font": "DM Sans 700", "fallback": ["Noto Sans 700"], "size_px": 60 }]);
     let before = s.call("project_status", json!({ "detail": "full" })).unwrap();
     let sizes = s.measure(asked.clone());
     assert_eq!(s.call("project_status", json!({ "detail": "full" })).unwrap(), before);
@@ -84,6 +84,9 @@ fn a_text_measures_as_its_layer_will() {
             assert!((n(&size["ink"][edge]) + from - n(&seen["outline_bounds"][edge])).abs() < 1e-3, "{edge} of {size} in {seen}");
         }
     }
+    // Its digits have the room of the widest, which a plain number doesn't give them.
+    let plain = s.measure(json!([{ "text": "1,111.5 km", "font": "DM Sans 700", "size_px": 60 }]));
+    assert!(sizes[2]["width"].as_f64().unwrap() > plain[0]["width"].as_f64().unwrap() + 20.0);
     // Now the project has the fonts, and says the same of them, by hash too.
     assert_eq!(s.measure(asked), sizes);
     let font = s.call("project_status", json!({ "detail": "full" })).unwrap()["state"]["layers"][0]["font"].clone();
@@ -126,7 +129,8 @@ fn what_cannot_be_measured_is_refused() {
     s.refused(one("tracking_px", json!(1e7)), Code::InvalidRequest, "tracking_px");
     s.refused(one("font", json!("Nothing Sans")), Code::InvalidOp, "Nothing Sans");
     s.refused(one("text", json!("")), Code::InvalidOp, "measure[0]");
-    s.refused(one("text", json!("{number} km")), Code::InvalidRequest, "in place of {number}");
+    s.refused(one("text", json!("{number} km")), Code::InvalidOp, "the layer has no number");
+    s.refused(one("number", json!({ "value": 1 })), Code::InvalidOp, "holds {number} once");
     s.refused(one("fallback", json!(["DM Sans 700"])), Code::InvalidRequest, "must not repeat");
     let mut with = one("text", json!("a"));
     with["layer"] = json!("title");

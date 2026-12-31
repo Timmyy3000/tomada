@@ -320,9 +320,6 @@ impl Workspace {
             if t.tracking_px.is_nan() || t.tracking_px.abs() > 1e6 {
                 return Err(bad(i, "tracking_px must be within ±1e6"));
             }
-            if t.text.contains(crate::telling::NUMBER) {
-                return Err(bad(i, "a counter has another width at each number: measure the text with a number in place of {number}"));
-            }
             if t.fallback.iter().enumerate().any(|(k, f)| *f == t.font || t.fallback[..k].contains(f)) {
                 return Err(bad(i, "fallback must not repeat a font"));
             }
@@ -357,7 +354,9 @@ impl Workspace {
             }
             let mut text = crate::captions::text_at(&t.text, t.size_px, 0.0, 0.0);
             (text.align, text.tracking_px, text.direction) = (Align::Left, t.tracking_px, t.direction);
-            let line = shape::layout_in(&fonts, &text, &mut letters).map_err(within)?;
+            text.number = t.number;
+            crate::telling::check(&text).and_then(|()| crate::telling::check_new(&text)).map_err(within)?;
+            let line = shape::layout_in(&fonts, &crate::telling::at_rest(&text), &mut letters).map_err(within)?;
             sizes.push(TextSize {
                 text: t.text.clone(),
                 font: known[t.font.as_str()].0.clone(),
