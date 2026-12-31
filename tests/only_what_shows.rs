@@ -188,3 +188,59 @@ fn a_scene_edited_before_it_shows_is_held_once() {
     }
     assert!(most <= 8, "{most} held of 8");
 }
+
+/// What holds on to a point of a 3D scene lies where its camera sees that, also at times when the scene itself is not
+/// on screen, or hidden, and so is laid out for nothing else.
+#[test]
+fn what_holds_on_to_a_scene_that_does_not_show_lies_right() {
+    let mut s = film("holds");
+    let way = |to: f64| json!({ "op": "set_keyframes", "layer": "blue", "property": "scene", "param": "camera.eye", "keys": [{ "at": 0, "value": [0, 1, 6] }, { "at": 2, "value": [to, 1, 6] }] });
+    s.edit(json!([
+        way(3.0),
+        block("sign", 60, "#ffffff", 0, 6),
+        { "op": "set_layer", "layer": "sign", "follow": { "scene": "blue", "at": [0.5, 0.5, 0] } },
+        { "op": "set_group", "group": "both", "follow": { "scene": "blue", "at": [-0.5, 0, 0] } }
+    ]));
+    for hidden in [true, false] {
+        s.edit(json!([{ "op": "set_layer", "layer": "blue", "hidden": hidden }]));
+        for k in [2, 22, 17, 29, 7] {
+            let (now, new) = (s.look(k), s.anew(k));
+            assert!(now == new, "frame {k}, hidden: {hidden}");
+        }
+    }
+    // All ready for playing, and another way of the camera is seen at once.
+    s.edit(json!([{ "op": "set_layer", "layer": "blue", "hidden": true }]));
+    s.ws.watch_live();
+    let shown = s.ws.live_film(P, None).unwrap();
+    assert!(s.ws.live_prepare(&shown, || false));
+    let held = s.ws.layers_held();
+    // The film's nine but for the hidden scene.
+    assert_eq!(held, 8);
+    let before = s.ws.live_frame(&shown, 22, (160, 90)).unwrap();
+    assert_eq!(s.ws.layers_held(), held);
+    s.edit(json!([way(-3.0)]));
+    let turned = s.ws.live_film(P, None).unwrap();
+    let after = s.ws.live_frame(&turned, 22, (160, 90)).unwrap();
+    assert!(before != after);
+    let new = Workspace::without_cache(&s.root).unwrap().live_frame(&turned, 22, (160, 90)).unwrap();
+    assert!(after == new);
+}
+
+/// A layer that holds on to a scene keeps that with it. Off screen it is let go of when the scene is edited, so that no
+/// old scene stays in memory, and is kept while the scene is as it was.
+#[test]
+fn a_hold_off_screen_keeps_no_old_scene() {
+    let mut s = film("old");
+    s.edit(json!([block("late", 60, "#ffffff", 4, 2), { "op": "set_layer", "layer": "late", "follow": { "scene": "blue", "at": [0.5, 0.5, 0] } }]));
+    s.look(22);
+    s.look(2);
+    assert_eq!(s.ws.layers_held(), 8);
+    s.edit(json!([{ "op": "update_text", "id": "first", "text": "Other" }]));
+    s.look(2);
+    assert_eq!(s.ws.layers_held(), 8);
+    s.edit(json!([{ "op": "set_scene", "layer": "blue", "scene": { "parts": { "ball": { "color": "#20e020" } } } }]));
+    s.look(2);
+    assert_eq!(s.ws.layers_held(), 7);
+    let (now, new) = (s.look(22), s.anew(22));
+    assert!(now == new);
+}

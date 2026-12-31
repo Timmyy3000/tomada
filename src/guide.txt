@@ -181,7 +181,7 @@ A group can hold clips, their sound, captions and layers. Then one operation mov
 4. **`move_group`** `by` seconds. `push: true` makes room: later clips, and whole parts with their captions and titles, move along.
 
 - **Hide:** `set_group` with `hidden: true`. Its sound is silent too, and its captions are out of the `.srt`. The film keeps its length.
-- **Fade, blur or colour it as one picture:** keys of `opacity` in `set_group`, `add_effect` with `group`, `set_shutter` with `group`. Not on each clip and layer in it: they would show through each other.
+- **Fade, blur or colour it as one picture:** keys of `opacity` in `set_group`, `add_effect` with `group`, `set_shutter` with `group`. Not on each clip and layer in it: they would show through each other. In a group that holds on to a point of a 3D scene they work on the finished picture too, so a blur there does not grow with the camera.
 - **Shorten or lengthen:** `trim_group` with `edge` and `to`. What reaches past the new end is cut there.
 - **Take the group apart, all left in place:** `rename_group` with `to: null`. **Remove it with all that's in it:** `remove_group`.
 
@@ -279,13 +279,14 @@ render_png {"project":"film.toma","frame":112}
 - A strong grade on skin. Keep the midtones near grey.
 
 === 3d | 3D | a product, a model, a logo, a word with depth or a cup, over footage
-- **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` takes a part away. A blue cup: `{"parts":{"cup":{"color":"#1d4ed8"}}}`.
+- **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` removes a part.
 - **A part** is one of: `model` (hash of a .glb up to 16 MB from `asset_import`, `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
 - **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, the last three 0 to 1, `glow`. `round`, `corner`: a box's edges; `depth`: of a word or outline.
 - **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front: leave room round a logo. `wrap` true: all round a cup, can or ball. `side` `top`: a box's top alone. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
-- **`camera`:** `eye`, `at`, `fov`, `blur` for a soft background (0.02). Without `eye` and `at` all is in view. `camera.roll` turns the picture: over the top it ends upside down; key 0 to 180 to right it.
-- **`ground`:** `kind` `none`, `shadow` (on the footage) or `table` (a white slab, `size`, `color`). **`light`:** `strength`, `color`, `turn`.
-- **Rain round it:** an effect file with `camera` in `inputs`, added with `follow`: the scene's layer.
+- **`camera`:** `eye`, `at`, `fov`, `blur` for a soft background (0.02). Without `eye` and `at` all is in view. Over the top it ends upside down: key `camera.roll` 0 to 180.
+- **`ground`:** `kind` `none`, `shadow` or `table` (white, `size`, `color`). **`light`:** `strength`, `color`, `turn`.
+- **Rain round it:** an effect file with `camera` in `inputs`, and `follow`: the scene's layer.
+- **A label in it:** `set_layer` or `set_group` with `follow` `{"scene":"product","at":[0,1,0]}`. It goes with the camera, faces the viewer and lies over all parts.
 - **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `light.turn`, `cup.turn`. `set_shutter` 180 blurs what is fast.
 
 `film.toma` is at revision 1 and lasts at least 6 s.
@@ -302,11 +303,11 @@ render_sheet {"project":"film.toma","of":"product"}
 
 **Check:** a large `render_png`. `layer_inspect` has the places.
 
-**Time:** without a graphics card (adapter: software) 1080p takes 3 to 25 s a frame, 10 s of film up to 2 hours. Draft: `render_range` with `scale` 0.33.
+**Time:** without a graphics card (adapter: software) 1080p takes 3 to 25 s a frame. Draft: `scale` 0.33.
 
 **Usual mistakes**
 - `color` colours all of a model. For one: `materials` `{"<name>":{"color":"#1d4ed8"}}`; `layer_inspect` has the names.
-- Parts turn round their own middle: turn the camera.
+- Parts turn where they stand: turn the camera.
 - Many alike: topic 3d copies.
 - People, liquid, glass: topic shots.
 

@@ -36,6 +36,8 @@ pub trait AssetCheck {
     /// Make the shapes of a 3D scene from its files. An error names what cannot be made.
     /// Whether an engine from before it could be larger has no room for it.
     fn lay_scene(&self, scene: &crate::solid::Space) -> Result<crate::solid::Past>;
+    /// Where the camera of a 3D scene is so many seconds after its layer appears.
+    fn camera(&self, scene: &crate::contract::Scene, t: Time) -> Result<crate::effects::look::Camera>;
     /// A sound that is made, by its name or hash, with `given` over what `held` has of its
     /// params: what a clip stores of it, and its media, which the project knows from then on.
     fn sound(&self, name: &str, hash: Option<&str>, held: &crate::effects::EffectParams, given: &crate::effects::EffectParams) -> Result<crate::sounds::file::Ready>;
@@ -73,6 +75,9 @@ impl AssetCheck for OnSound<'_> {
     }
     fn lay_scene(&self, scene: &crate::solid::Space) -> Result<crate::solid::Past> {
         self.0.lay_scene(scene)
+    }
+    fn camera(&self, scene: &crate::contract::Scene, t: Time) -> Result<crate::effects::look::Camera> {
+        self.0.camera(scene, t)
     }
     fn sound(&self, name: &str, hash: Option<&str>, held: &crate::effects::EffectParams, given: &crate::effects::EffectParams) -> Result<crate::sounds::file::Ready> {
         self.0.sound(name, hash, held, given)
@@ -2966,6 +2971,9 @@ mod tests {
         fn lay_scene(&self, _: &crate::solid::Space) -> Result<crate::solid::Past> {
             Ok(Default::default())
         }
+        fn camera(&self, _: &crate::contract::Scene, _: Time) -> Result<crate::effects::look::Camera> {
+            Err(invalid("no cameras here"))
+        }
         fn sound(&self, _: &str, _: Option<&str>, _: &crate::effects::EffectParams, _: &crate::effects::EffectParams) -> Result<crate::sounds::file::Ready> {
             Err(invalid("no sounds here"))
         }
@@ -2987,7 +2995,7 @@ mod tests {
             hidden: true,
             locked: true,
             blend: crate::staging::Blend::Add,
-            follow: Some(crate::staging::Follow { clip: "c".into(), x: 1.0, y: 2.0, at: Time::int(1) }),
+            follow: Some(crate::staging::Follow::Clip(crate::staging::ClipPoint { clip: "c".into(), x: 1.0, y: 2.0, at: Time::int(1) })),
             shutter: Some(90),
             group: Some("a/b".into()),
             effects: vec![serde_json::from_str(r#"{ "id": "e", "effect": "blur", "radius": 3 }"#).unwrap()],

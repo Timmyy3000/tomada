@@ -50,7 +50,7 @@ pub struct Staging {
     /// How it is laid on what is below it, once it is drawn whole.
     #[serde(default, skip_serializing_if = "Blend::is_normal")]
     pub blend: Blend,
-    /// What its position keys were measured from, to do it again.
+    /// What its position keys were measured from, to do it again, or the point of a 3D scene it holds on to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<Follow>,
     /// How long the shutter is open, in degrees of a frame: the keys that move
@@ -110,13 +110,69 @@ impl Default for Staging {
 /// A point of a clip's picture, as it is seen in one frame: `x` and `y` in
 /// canvas pixels from the top left, `at` in timeline seconds. The layer keeps
 /// the distance to it that it has then.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct Follow {
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ClipPoint {
     pub clip: String,
     pub x: f64,
     pub y: f64,
     pub at: Time,
+}
+
+/// A point of a 3D scene, which the scene's camera takes along whatever holds on to it: see [`crate::hold`].
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ScenePoint {
+    /// A layer made with `set_scene`.
+    pub scene: String,
+    pub at: [f64; 3],
+    /// How many canvas pixels of what holds on are 1 in the scene. Left out in an edit, it is the one
+    /// that leaves it the size it has when it first shows, and is stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<f64>,
+}
+
+/// What a layer or a group goes along with, in one of two forms.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged, try_from = "FollowFields")]
+pub enum Follow {
+    /// Measured once, before the edit, and stored as position keys.
+    Clip(ClipPoint),
+    /// Worked out for every frame.
+    Scene(ScenePoint),
+}
+
+/// The fields of both forms. One that is in neither is refused, also within a stored project:
+/// what a later version adds must not get lost here.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FollowFields {
+    clip: Option<String>,
+    x: Option<f64>,
+    y: Option<f64>,
+    at: Option<serde_json::Value>,
+    scene: Option<String>,
+    unit: Option<f64>,
+}
+
+impl TryFrom<FollowFields> for Follow {
+    type Error = String;
+
+    fn try_from(f: FollowFields) -> std::result::Result<Follow, String> {
+        const FORMS: &str = "follow is either a point of a clip: clip, x, y and at, a time. Or a point of a 3D scene: scene, at, a point [x, y, z], and as needed unit";
+        let (of_clip, of_scene) = (f.clip.is_some() || f.x.is_some() || f.y.is_some(), f.scene.is_some() || f.unit.is_some());
+        let wrong = |why: String| format!("{why}. {FORMS}");
+        match (f, of_clip, of_scene) {
+            (_, true, true) => Err(wrong("these fields don't belong together".into())),
+            (FollowFields { clip: Some(clip), x: Some(x), y: Some(y), at: Some(at), .. }, ..) => {
+                let at = serde_json::from_value(at).map_err(|e| wrong(format!("at: {e}")))?;
+                Ok(Follow::Clip(ClipPoint { clip, x, y, at }))
+            }
+            (FollowFields { scene: Some(scene), at: Some(at), unit, .. }, ..) => {
+                let at = serde_json::from_value(at).map_err(|e| wrong(format!("at: {e}")))?;
+                Ok(Follow::Scene(ScenePoint { scene, at, unit }))
+            }
+            _ => Err(wrong("something is missing".into())),
+        }
+    }
 }
 
 /// How a layer's picture and what is below it come together, on the values as
@@ -719,11 +775,23 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                 }
                 Ok(())
             })?;
+            if live && follow.is_some() {
+                let (was, now) = (old.staging().expect("not a title"), state.layers[i].staging().expect("not a title"));
+                crate::hold::unmeasured(&format!("layer {id:?}"), &was.follow, &now.follow, &now.keyframes)?;
+            }
+            let mut op = op.clone();
+            if let (Some(check), Some(point), Op::SetLayer { follow, .. }) = (check, crate::hold::of_layer(&state.layers[i]).filter(|_| follow.is_some()), &mut op) {
+                let first = state.layers[i].time().map_or(Time::ZERO, |(start, _)| start);
+                let whole = crate::hold::with_unit(state, point, &format!("layer {id:?}"), crate::groups::of(&state.layers[i]), first, |s, t| check.camera(s, t))?;
+                let whole = Some(Follow::Scene(whole));
+                *follow = Some(whole.clone());
+                state.layers[i].staging_mut().expect("not a title").follow = whole;
+            }
             if old == state.layers[i] {
                 return Err(invalid("set_layer changes nothing"));
             }
             (
-                op.clone(),
+                op,
                 Op::RestoreLayer {
                     index: i,
                     layer: Box::new(old),
