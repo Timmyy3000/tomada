@@ -1076,7 +1076,8 @@ pub struct Timeline {
     pub master_gain_db: f64,
     /// How long the finished piece should be, in seconds: a goal for agents
     /// and the app to read, set with [`Op::SetTargetDuration`]. It changes
-    /// nothing that is drawn or heard. Absent until one is set.
+    /// nothing that is drawn or heard: where the film ends elsewhere, the edit,
+    /// `timeline_inspect` and the export say so. Absent until one is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_duration: Option<Time>,
     /// Transitions on cuts between video clips, in timeline order. See

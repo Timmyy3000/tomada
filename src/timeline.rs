@@ -602,8 +602,8 @@ pub fn runs(first: i64, hit: impl Iterator<Item = bool>) -> Vec<[i64; 2]> {
     out
 }
 
-/// `through` gives the layers that show in all of the frames from one to before another.
-pub fn warnings(tl: &Timeline, library: &Library, timings: &[ClipTiming], spans: &[VideoSpan], through: impl Fn(i64, i64) -> Vec<String>) -> Vec<String> {
+/// `bare` gives the parts of a stretch without a clip, from one frame to before another, where nothing else shows.
+pub fn warnings(tl: &Timeline, library: &Library, timings: &[ClipTiming], spans: &[VideoSpan], bare: impl Fn(i64, i64) -> Vec<(i64, i64)>) -> Vec<String> {
     let mut out = Vec::new();
     for t in timings.iter().filter(|t| !t.on_grid) {
         let unit = if t.stream == Stream::Video { "frames" } else { "samples" };
@@ -612,17 +612,8 @@ pub fn warnings(tl: &Timeline, library: &Library, timings: &[ClipTiming], spans:
     for t in tl.audio_tracks.iter().filter(|t| t.solo) {
         out.push(format!("audio track {} holds a solo stored by an older Tomada; solo no longer changes any mix, render or export, so the track is heard unless it is muted. Clear it with set_track and solo false", t.track));
     }
-    for s in spans.iter().filter(|s| s.clip.is_none()) {
-        // Whether they fill the picture is not known: a 3D scene, too, is clear round its things. But which they are
-        // tells a stretch that is meant so from one that footage left bare.
-        let there = through(s.first_frame, s.end_frame);
-        let over = match &there[..] {
-            [] => "any layers there are drawn over".to_string(),
-            [one] => format!("the layer {one:?} shows all through, over"),
-            [some @ .., last] if some.len() < 3 => format!("the layers {} and {last:?} show all through, over", some.iter().map(|l| format!("{l:?}")).collect::<Vec<_>>().join(", ")),
-            many => format!("{} layers show all through, {:?} on top, over", many.len(), many[many.len() - 1]),
-        };
-        out.push(format!("no video clip covers frames {} .. {}: {over} the still background or black", s.first_frame, s.end_frame));
+    for (first, end) in spans.iter().filter(|s| s.clip.is_none()).flat_map(|s| bare(s.first_frame, s.end_frame)) {
+        out.push(format!("the picture is empty in frames {first} .. {end}: no video clip and no layer shows there, so it is black"));
     }
     for c in tl.clips.iter().filter(|c| c.stream == Stream::Video) {
         if let Some(v) = library.get(&c.media).and_then(|m| m.info.video.as_ref()) {
@@ -747,6 +738,6 @@ mod tests {
         }
         assert_eq!(total, sample_at_frame(&tl, 65).unwrap());
         assert_eq!(runs(10, [true, true, false, true].into_iter()), [[10, 12], [13, 14]]);
-        assert!(!warnings(&tl, &l, &[timing], &video_spans(&tl, &stacks(&tl, &l, CANVAS, 0, 65).unwrap(), 0).unwrap(), |_, _| Vec::new()).is_empty());
+        assert!(!warnings(&tl, &l, &[timing], &video_spans(&tl, &stacks(&tl, &l, CANVAS, 0, 65).unwrap(), 0).unwrap(), |a, b| vec![(a, b)]).is_empty());
     }
 }

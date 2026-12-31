@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The length of a film:** your agent is told when a film ends before or after the length it was to have, also as it exports it. And it no longer hears that video is missing where a graphic or a 3D scene fills the time.
+
 ## 0.9.9 (31 December 2026)
 
 Rain, dust or an endless floor can move with the camera of a 3D scene, and more pictures fit into a scene. On Windows, you can rename a video while its film is open.

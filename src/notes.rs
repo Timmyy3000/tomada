@@ -38,10 +38,39 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
     out.extend(few(overruled.map(|c| format!("clip {:?} takes its level from its keys of property gain, so its own gain_db ({} dB) is not heard while it has them: change the keys, or clear them with clear_keyframes", c.id, c.gain_db)).collect()));
     out.extend(few(after.layers.iter().filter_map(|l| painted_over(before.layers.iter().find(|b| b.id() == l.id())?, l)).collect()));
     out.extend(few(unmoved(before, after)));
+    out.extend(target_missed(before, after));
     if black_end(before).is_none() {
         out.extend(black_end(after));
     }
     out
+}
+
+/// Where a film ends that was to be so long, when that is not its target: the goal itself makes it no longer.
+pub fn off_target(state: &State) -> Option<String> {
+    let tl = state.timeline.as_ref()?;
+    let (target, end) = (tl.target_duration?, timeline::duration(state).ok()?);
+    let (asked, there) = (timeline::frame_at_or_after(tl, target).ok()?, timeline::frames(state).ok()?);
+    let apart = asked - there;
+    let by = target.minus(end).ok()?.as_f64().abs();
+    let frames = |n: i64| if n == 1 { "1 frame".to_string() } else { format!("{n} frames") };
+    let (how, mend) = match apart {
+        0 => return None,
+        1.. => ("before", "the target is a goal and adds nothing: to fill it, make the last clip or layer longer"),
+        _ => ("after", "the target is a goal and cuts nothing: to keep it, make what comes last shorter"),
+    };
+    Some(format!("the film ends at {:.3} s, {by:.3} s ({}) {how} its target of {:.3} s; {mend}", end.as_f64(), frames(apart.abs()), target.as_f64()))
+}
+
+/// [`off_target`] where it is news: as the target is set, or when an edit moves the end and misses it closely. While a
+/// film grows it is far from it, and that is no mistake.
+fn target_missed(before: &State, after: &State) -> Option<String> {
+    let (tl, end) = (after.timeline.as_ref()?, timeline::duration(after).ok()?);
+    let target = tl.target_duration?;
+    let set = before.timeline.as_ref().is_none_or(|b| b.target_duration != tl.target_duration);
+    let moved = timeline::duration(before).ok() != Some(end);
+    let near = target.minus(end).is_ok_and(|by| by.as_f64().abs() < 1.0);
+    // Set first, before there is anything in the film, it says how long that is to become.
+    (end.is_positive() && (set || moved && near)).then(|| off_target(after)).flatten()
 }
 
 /// Scenes that a camera gone over the top shows upside down, which one look at the first frame doesn't tell.
