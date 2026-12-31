@@ -52,11 +52,13 @@ describe.skipIf(!BIN)("a film that takes another's place (TOMADA_MCP)", { timeou
     await film("new.toma", ["two", "three", "four"]);
     await fs.rename(`${root}/new.toma`, `${root}/film.toma`);
     const before = await inFile();
-    expect(await s().tryEdit({ type: "move", clipIds: ["two"], delta: 30 }, "Moved")).toMatch(/wasn’t applied/);
+    expect(await s().tryEdit({ type: "move", clipIds: ["two"], delta: 30 }, "Moved")).toMatch(/your change wasn’t applied|that change wasn’t made/);
     expect(await inFile()).toEqual(before);
     await vi.waitFor(() => expect(shown()).toEqual(["two", "three", "four"]), { timeout: 10_000 });
-    // The last film's steps are none of this one's.
-    await vi.waitFor(() => expect(s().canUndo).toBe(false), { timeout: 10_000 });
+    // The last film's steps are none of this one's: like any film just opened, it has nothing to take back.
+    expect(s().undoLabel).toBeNull();
+    await s().undo();
+    expect(await inFile()).toEqual(before);
 
     // And with nobody at work in it: the window shows the next one by itself, which takes edits like any other.
     await film("again.toma", ["five"]);
