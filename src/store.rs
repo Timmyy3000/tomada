@@ -1365,6 +1365,7 @@ impl AssetCheck for Check<'_> {
             svg::judge(&doc, &Vector { scale: v.scale * largest, ..v.clone() })?;
         }
         crate::figure::judge(&doc, v, largest.max(1.0))?;
+        crate::figure::coloured(&doc, v)?;
         if v.motion.as_ref().is_some_and(|m| m.trim.is_some()) && !placed.iter().any(|p| p.stroke.is_some()) {
             return Err(Error::new(Code::InvalidOp, format!("motion.trim draws strokes over time, and the SVG of layer {:?} has no stroked path. Give a path a stroke and stroke-width in the SVG", v.id)));
         }
@@ -1690,6 +1691,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
     notes.splice(0..0, first);
     let mut said = crate::notes::few(along);
     said.extend(crate::notes::of(&base.state, &state));
+    said.extend(crate::notes::upside_down(&base.state, &state, |hash| Ok(std::sync::Arc::new(asset_bytes(&tx, hash)?))));
     said.extend(crate::bare::notes(&base.state, &state, &Check(&tx)));
     if let Some(m) = measured {
         said.extend(m.notes.iter().cloned());

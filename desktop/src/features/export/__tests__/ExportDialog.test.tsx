@@ -6,7 +6,8 @@ import { EngineError } from "../../../adapter/engine/mcp";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { captionTrack } from "../../../domain/captions";
 import { createEditorStore, StoreContext } from "../../../state/store";
-import { ExportHost } from "../ExportDialog";
+import { versionId } from "../../../domain/versions";
+import { ExportHost, firstPoster } from "../ExportDialog";
 import { formatBytes, presetOf, presets, timeLeft } from "../exportMath";
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -92,6 +93,59 @@ describe("Export: a video (20)", () => {
     expect(asked.mock.lastCall![1]).toMatchObject({ quality: "standard" });
     await waitFor(() => expect(store.getState().exporting).toBe(false), SLOW);
     asked.mockRestore();
+  });
+
+  it("offers a fast export only where the graphics card can, off until it is switched on, in Standard quality only", async () => {
+    class Card extends EngineLike {
+      asked: unknown[] = [];
+      byCard = true;
+      canExportFast = async () => true;
+      override async exportVideo(...args: Parameters<FixtureClient["exportVideo"]>) {
+        this.asked.push(args[1]);
+        return { ...(await super.exportVideo(...args)), fast: this.byCard };
+      }
+    }
+    const client = new Card({ exportTick: 5 });
+    const { store, user } = await setup(client);
+    const fast = await screen.findByRole("switch", { name: "Fast export" });
+    expect(fast).not.toBeChecked();
+    expect(dialog()).toHaveTextContent("Your graphics card makes the file, which is quicker.");
+    await user.click(fast);
+    await pick(user, "Quality", "High, for uploading");
+    expect(fast).toBeDisabled();
+    expect(fast).not.toBeChecked();
+    expect(dialog()).toHaveTextContent("Only in Standard quality.");
+    await pick(user, "Quality", "Standard");
+    expect(fast).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    expect(client.asked[0]).toMatchObject({ quality: "standard", fast: true });
+    await screen.findByRole("heading", { name: "Exported" }, SLOW);
+    expect(dialog()).not.toHaveTextContent("the usual way");
+
+    // The next one is as always, and one that the card gave up on says so.
+    client.byCard = false;
+    act(() => store.getState().openExport());
+    expect(await screen.findByRole("switch", { name: "Fast export" })).not.toBeChecked();
+    await user.click(screen.getByRole("switch", { name: "Fast export" }));
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    await screen.findByRole("heading", { name: "Exported" }, SLOW);
+    expect(dialog()).toHaveTextContent("Your graphics card couldn’t make it, so it was exported the usual way.");
+    act(() => store.getState().openExport());
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    expect(client.asked[2]).not.toHaveProperty("fast");
+    await waitFor(() => expect(store.getState().exporting).toBe(false), SLOW);
+  });
+
+  it("says nothing of a fast export where the graphics card can't, or the engine doesn't know", async () => {
+    class NoCard extends FixtureClient {
+      canExportFast = vi.fn(async () => false);
+    }
+    const client = new NoCard();
+    await setup(client);
+    await waitFor(() => expect(client.canExportFast).toHaveBeenCalledWith("p-walkthrough"));
+    await act(async () => {});
+    expect(screen.queryByRole("switch", { name: "Fast export" })).toBeNull();
+    expect(dialog()).not.toHaveTextContent("Fast export");
   });
 
   it("marks a manual change Custom, and a preset puts its settings back", async () => {
@@ -261,6 +315,66 @@ describe("Export: the card", () => {
     await user.click(screen.getByRole("button", { name: "Export video" }));
     act(() => store.getState().cancelExport());
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  /** An export of the walkthrough as "Cut one" that goes on until it is told how it ends, and another project on screen. */
+  async function leftBehind(to?: string) {
+    let fail = (_: Error) => {};
+    class Held extends FixtureClient {
+      override exportVideo = () => new Promise<never>((_, no) => (fail = no));
+    }
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { store, user } = await setup(new Held());
+    // It begins with another picture than the demo's other films.
+    act(() => store.setState((s) => ({ project: { ...s.project!, sequence: { ...s.project!.sequence, clips: s.project!.sequence.clips.filter((c) => c.assetId === "m-product") } } })));
+    await user.clear(screen.getByLabelText("Name"));
+    await user.type(screen.getByLabelText("Name"), "Cut one");
+    await user.click(screen.getByRole("radio", { name: "720p, smaller file" }));
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    expect(dialog()).toHaveTextContent("Cut one.mp4");
+    const own = store.getState().project!;
+    const other = store.getState().recents.find((p) => p.id !== own.id)?.id ?? "p-launch";
+    await act(() => store.getState().openProject(other));
+    if (to === own.id) await act(() => store.getState().openProject(own.id));
+    // The demo has no versions: another one of the same film, as far as the card goes.
+    else if (to) act(() => store.setState({ project: { ...own, id: to } }));
+    act(() => store.getState().openExport());
+    return { store, user, own, fail: (why: string) => act(async () => fail(new Error(why))) };
+  }
+
+  it("a running export keeps its own name and picture with another project open, and says whose it is", async () => {
+    const { store, own, fail } = await leftBehind();
+    expect(dialog()).toHaveTextContent("Cut one.mp4");
+    expect(dialog()).not.toHaveTextContent(store.getState().project!.name);
+    expect(dialog()).toHaveTextContent(`From your project “${own.name}”.`);
+    // Its picture too: that of its first clip.
+    expect(store.getState().exportJob!.project).toBe(own);
+    expect(firstPoster(own)).not.toBe(firstPoster(store.getState().project!));
+    expect(dialog().querySelector("img")?.getAttribute("src")).toBe(firstPoster(own));
+    // Failed, it is no word about the project on screen: the status line says whose it was.
+    await fail("The disk is full.");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.getState().toast?.text).toBe(`${own.name}: Couldn’t export. The disk is full.`);
+    act(() => store.getState().openExport());
+    expect(screen.getByLabelText("Name")).toHaveValue(store.getState().project!.name);
+  });
+
+  it("back on its own project it is the same export still, and is tried again as it was asked for", async () => {
+    const { store, user, fail } = await leftBehind("p-walkthrough");
+    expect(dialog()).toHaveTextContent("Cut one.mp4");
+    expect(dialog()).not.toHaveTextContent("From your project");
+    await fail("The disk is full.");
+    expect(screen.getByRole("alert")).toHaveTextContent("The disk is full.");
+    expect(dialog()).toHaveTextContent("Cut one.mp4");
+    const again = vi.spyOn(store.getState().client, "exportVideo" as never);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(again).toHaveBeenCalledWith("p-walkthrough", expect.objectContaining({ name: "Cut one.mp4", quality: "standard", settings: expect.objectContaining({ width: 1280, height: 720 }) }));
+  });
+
+  it("says so when it is another version of the same project", async () => {
+    await leftBehind(versionId("p-walkthrough", "short"));
+    expect(dialog()).toHaveTextContent("Cut one.mp4");
+    expect(dialog()).toHaveTextContent("From another version of this project.");
   });
 
   it("another project's export that is done isn't shown as failed", async () => {

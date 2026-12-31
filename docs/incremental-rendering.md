@@ -2,7 +2,7 @@
 
 M2c lets a render reuse frames that an earlier render already drew. Change one shot and render again: the frames the edit could not have touched come from a cache, and only the others are composited. The same holds for a preview of part of the timeline, a seek to one frame, another branch, an undo and a new server process.
 
-A reused frame is the frame a clean render would draw, bit for bit. The tests and `render_verify` check exactly that.
+A reused frame is the frame a clean render draws. The tests and `render_verify` compare them bit for bit. A graphics card can itself draw a 4K frame a hair differently the next time: see [the rendering profile](reference.md#rendering-profile).
 
 ## Try it
 
@@ -63,7 +63,7 @@ A clean render neither reads nor fills the cache. Use it when the result has to 
 | MCP | `render_png`, `render_range`, `render_compare` | the same with `"clean": true`, or a server started with `--no-cache` |
 | SDK | `render_range`, `render_frame_png`, `render_frame_pixels`, `render_compare` | `render_range_clean`, `render_frame_png_clean`, `render_frame_pixels_clean`, `render_compare_clean`, or `Workspace::without_cache` |
 
-`render_verify` renders a range both ways and compares every frame. It returns `identical`, the two frame hashes, the ranges that differ, and the reuse of the incremental pass. Entries behind a differing frame are deleted. A difference is an engine fault, not an expected outcome.
+`render_verify` renders a range both ways and compares every frame. It returns `identical`, the two frame hashes, the ranges that differ, and the reuse of the incremental pass. Entries behind a differing frame are deleted. A difference is an engine fault, except where the card draws a few pixels of a 4K frame off by 1 of 255, which is harmless.
 
 `project_replay` is unchanged and does not render: it rebuilds every state from the stored operations and checks the hashes.
 

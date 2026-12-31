@@ -36,6 +36,26 @@ pub fn cosine(degrees: f64) -> f64 {
     sin_turns(degrees / 360.0 + 0.25)
 }
 
+/// The angle in degrees, from -180 to 180, whose sine and cosine are in this proportion.
+pub fn degrees(sine: f64, cosine: f64) -> f64 {
+    let long = (sine * sine + cosine * cosine).sqrt();
+    if long < 1e-30 {
+        return 0.0;
+    }
+    // Within a quarter turn first, then halved until the first terms of the series are all of it.
+    let (s, c) = (sine / long, cosine / long);
+    let mut t = s / (1.0 + c.abs());
+    (0..3).for_each(|_| t /= 1.0 + (1.0 + t * t).sqrt());
+    let q = t * t;
+    let series = (0..10).rev().fold(0.0, |sum, k| 1.0 / (2 * k + 1) as f64 - q * sum);
+    let within = 16.0 * t * series * 180.0 / std::f64::consts::PI;
+    match (c < 0.0, s < 0.0) {
+        (false, _) => within,
+        (true, false) => 180.0 - within,
+        (true, true) => -180.0 - within,
+    }
+}
+
 pub fn mul(a: M4, b: M4) -> M4 {
     std::array::from_fn(|c| std::array::from_fn(|r| (0..4).map(|k| a[k][r] * b[c][k]).sum()))
 }
@@ -62,13 +82,19 @@ pub fn turned(axis: usize, degrees: f64) -> M4 {
 }
 /// The two directions across `d`.
 pub fn across(d: V3) -> (V3, V3) {
-    let up = if d[1].abs() > 0.99 { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] };
+    beside(d, if d[1].abs() > 0.99 { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] })
+}
+/// The same, the second as near to `up` as it can be.
+pub fn beside(d: V3, up: V3) -> (V3, V3) {
     let u = unit(cross(up, d));
     (u, cross(d, u))
 }
 pub fn looking(eye: V3, at: V3) -> M4 {
+    seen_by(eye, at, across(unit(sub(eye, at))))
+}
+/// What a camera sees that has these two directions to the right and up in its picture.
+pub fn seen_by(eye: V3, at: V3, (u, v): (V3, V3)) -> M4 {
     let back = unit(sub(eye, at));
-    let (u, v) = across(back);
     let row = |a: V3| [a[0], a[1], a[2], -dot(a, eye)];
     let rows = [row(u), row(v), row(back), [0.0, 0.0, 0.0, 1.0]];
     std::array::from_fn(|c| std::array::from_fn(|r| rows[r][c]))

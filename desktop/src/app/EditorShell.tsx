@@ -9,6 +9,7 @@ import { DemoBadge } from "../components/DemoBadge";
 import { Splitter } from "../components/Splitter";
 import { WindowControls } from "../components/WindowControls";
 import { ariaKeys, HISTORY_KEYS, isHistoryModifier, keyLabel } from "../platform";
+import { fileOf } from "../domain/versions";
 import { useEditor, useEditorApi } from "../state/store";
 import { ActionStatus, GivesWay } from "./ActionStatus";
 import { HomeMark } from "./HomeMark";
@@ -70,6 +71,8 @@ export function EditorShell() {
   const canRedo = useEditor((s) => s.canRedo);
   const undoLabel = useEditor((s) => s.undoLabel);
   const exporting = useEditor((s) => s.exporting);
+  /** The project it is of, which need not be the one on screen. */
+  const exported = useEditor((s) => s.exportJob?.project);
   const copying = useEditor((s) => s.projectCopy?.status === "running");
   // Why Export is unavailable (demo mode), from the client.
   const exportBlocked = useEditor((s) => s.unsupported("export"));
@@ -281,7 +284,7 @@ export function EditorShell() {
           <Button
             variant="primary"
             disabled={exportBlocked !== null}
-            title={exportBlocked ?? (exporting ? `Exporting ${project.name} as it was when you pressed Export. Later edits won’t be included.` : copying ? "Making an editable copy. Later edits won’t be included." : "Export a video or an editable copy of the project")}
+            title={exportBlocked ?? (exporting ? (exported && exported.id !== project.id ? (fileOf(exported.id) === fileOf(project.id) ? "Exporting another version of this project." : `Exporting ${exported.name}.`) : `Exporting ${project.name} as it was when you pressed Export. Later edits won’t be included.`) : copying ? "Making an editable copy. Later edits won’t be included." : "Export a video or an editable copy of the project")}
             className={styles.export}
             onClick={() => s.openExport()}
           >

@@ -13,7 +13,9 @@ use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
 use crate::contract::*;
+use crate::effects::Rgb;
 use crate::frames::Frames;
+use crate::ink::{self, Tint};
 use crate::live::budget;
 use crate::media::{Ahead, Encoder, Format, FrameReader, SoundReader};
 use crate::pose::{self, Pose, Poser};
@@ -679,6 +681,8 @@ pub struct MixOptions {
     pub clean: bool,
     /// Of an `.mp4` from [`Workspace::render_range_as`]. Left out: `standard`.
     pub quality: Option<Quality>,
+    /// Of an `.mp4` in `standard` quality: encoded by an NVIDIA card, where that works.
+    pub fast: bool,
     /// Of a file with picture: below 1 a draft, so many times as wide and high.
     pub scale: Option<f64>,
     /// The most a file with picture should take: one that clearly would take longer is refused, with
@@ -1594,6 +1598,9 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         if layer.figure.is_some() {
             field(&mut h, "its parts at frame", &frame.to_le_bytes());
         }
+        if let Some(tint) = layer.tint(frame)? {
+            field(&mut h, "coloured", &tint.bits());
+        }
         let smear = layer.smear(frame, &plan.carried)?;
         if !smear.is_empty() {
             field(&mut h, "while the shutter is open", &smear.iter().flatten().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
@@ -1806,6 +1813,8 @@ struct Drawn {
     figure: Option<crate::figure::Rig>,
     /// What its text comes to over time, on a timeline, when that changes.
     telling: Option<Telling>,
+    /// The keys of its own colours, on a timeline: [`crate::ink`].
+    inks: Vec<Keyframes>,
     /// When the layer is on screen. `None`: at every frame.
     span: Option<rig::Span>,
     /// How the layer lies as a whole at a frame. Present on a timeline.
@@ -1879,6 +1888,16 @@ fn painted(ink: &svg::Painted, alpha: f64) -> ([f32; 4], Option<svg::Brush>) {
     }
 }
 
+/// The same with the colour that keys give it, when they do.
+fn painted_as(ink: &svg::Painted, over: Option<Rgb>, alpha: f64) -> ([f32; 4], Option<svg::Brush>) {
+    over.map_or_else(|| painted(ink, alpha), |c| (tinted(c, alpha), None))
+}
+
+fn tinted(c: Rgb, alpha: f64) -> [f32; 4] {
+    let [r, g, b] = c.0.map(|v| (v / 255.0) as f32);
+    [r, g, b, alpha as f32]
+}
+
 const MASK: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 
 impl Drawn {
@@ -1944,9 +1963,17 @@ impl Drawn {
         telling.at(poser.seconds(frame)?).map(Some)
     }
 
+    /// The colours its keys give it at an output frame. `None`: it has no such keys.
+    fn tint(&self, frame: i64) -> Result<Option<Tint>> {
+        match (&self.poser, self.inks.is_empty()) {
+            (Some(poser), false) => ink::tint(&self.inks, poser.seconds(frame)?).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     /// Whether the layer is not the same at every frame it is on screen.
     fn changes(&self) -> bool {
-        self.rig.is_some() || self.figure.is_some() || self.telling.is_some() || self.poser.as_ref().is_some_and(|p| p.keyed()) || matches!(&self.laid, Laid::Scene(laid, _) if laid.moves())
+        self.rig.is_some() || !self.inks.is_empty() || self.figure.is_some() || self.telling.is_some() || self.poser.as_ref().is_some_and(|p| p.keyed()) || matches!(&self.laid, Laid::Scene(laid, _) if laid.moves())
     }
 
     /// What the layer's effects do at an output frame, or at rest. `None`: it
@@ -2020,7 +2047,8 @@ impl Drawn {
         }
         let keyed = self.pose_in(frame, lifted)?;
         let told = self.told(frame)?;
-        if self.rig.is_none() && self.figure.is_none() && keyed.is_none() && told.is_none() {
+        let tint = self.tint(frame)?;
+        if self.rig.is_none() && self.figure.is_none() && keyed.is_none() && told.is_none() && tint.is_none() {
             return Ok(None);
         }
         if keyed.is_some_and(|p| p.flat()) {
@@ -2030,7 +2058,8 @@ impl Drawn {
         let alpha = keyed.filter(|_| self.stack.is_none()).map_or(self.color[3], |p| p.opacity as f32) as f64;
         // A layer its keys have back where it rests is drawn as at rest, to the bit.
         let keyed = keyed.filter(|p| !p.at_rest());
-        let [r, g, b, _] = self.color;
+        let tint = tint.unwrap_or_default();
+        let [r, g, b, _] = tint.fill.map_or(self.color, |c| tinted(c, 1.0));
         let shown = told.as_ref().and_then(|t| t.shown.as_deref());
         // The line as it reads now, and the motion made for it.
         let laid = match (&told, &self.laid, &self.rig) {
@@ -2081,30 +2110,31 @@ impl Drawn {
                         if size <= 0.0 || at.opacity <= 0.0 {
                             continue;
                         }
-                        let made = |shape, ink: &svg::Painted, opacity: f64, even_odd| {
-                            let (color, brush) = painted(ink, opacity * at.opacity * alpha);
+                        let tint = at.tint.or(tint);
+                        let made = |shape, ink: &svg::Painted, over: Option<Rgb>, opacity: f64, even_odd| {
+                            let (color, brush) = painted_as(ink, over, opacity * at.opacity * alpha);
                             Made { shapes: vec![shape], color, even_odd, brush: brush.map(|b| b.moved(map)), folds: p.folds.clone() }
                         };
                         if let Some(fill) = &p.fill {
-                            out.push(made(p.fill_through(at.cmds.as_deref(), map, size, view, &mut making)?, fill, p.opacity, p.even_odd));
+                            out.push(made(p.fill_through(at.cmds.as_deref(), map, size, view, &mut making)?, fill, tint.fill, p.opacity, p.even_odd));
                         }
                         if let Some((s, ink)) = p.stroke.as_ref().and_then(|s| Some((s, s.ink.as_ref()?))) {
                             let own = trims.as_ref().and_then(|(rig, pose)| rig.paths.iter().position(|at| *at == i).map(|n| pose.states[n].fraction));
-                            out.push(made(p.stroke_through(at.cmds.as_deref(), map, size, at.trim * own.unwrap_or(1.0), view, &mut making)?, ink, s.opacity, false));
+                            out.push(made(p.stroke_through(at.cmds.as_deref(), map, size, at.trim * own.unwrap_or(1.0), view, &mut making)?, ink, tint.stroke, s.opacity, false));
                         }
                     }
                     return Ok(Some(Posed { made: out, blur: trims.and_then(|(_, pose)| pose.blur).unwrap_or(0.0) }));
                 }
                 for (i, p) in paths.iter().enumerate() {
                     // A gradient goes where its path goes.
-                    let made = |shape, ink: &svg::Painted, opacity: f64, even_odd| {
-                        let (color, brush) = painted(ink, opacity * alpha);
+                    let made = |shape, ink: &svg::Painted, over: Option<Rgb>, opacity: f64, even_odd| {
+                        let (color, brush) = painted_as(ink, over, opacity * alpha);
                         let brush = brush.map(|b| keyed.map_or(b.clone(), |at| b.moved(at.map())));
                         Made { shapes: vec![shape], color, even_odd, brush, folds: p.folds.clone() }
                     };
                     if let Some(fill) = &p.fill {
                         let shape = keyed.map_or_else(|| Ok(p.shape.clone()), |at| p.fill_at(&at, view, &mut making))?;
-                        out.push(made(shape, fill, p.opacity, p.even_odd));
+                        out.push(made(shape, fill, tint.fill, p.opacity, p.even_odd));
                     }
                     let Some((s, ink)) = p.stroke.as_ref().and_then(|s| Some((s, s.ink.as_ref()?))) else { continue };
                     let state = trims.as_ref().and_then(|(rig, pose)| rig.paths.iter().position(|at| *at == i).map(|n| pose.states[n]));
@@ -2114,7 +2144,7 @@ impl Drawn {
                         // A whole stroke is the stroke at rest, to the bit.
                         _ => s.shape.clone(),
                     };
-                    out.push(made(shape, ink, s.opacity, false));
+                    out.push(made(shape, ink, tint.stroke, s.opacity, false));
                 }
                 Posed { made: out, blur: trims.and_then(|(_, pose)| pose.blur).unwrap_or(0.0) }
             }
@@ -3911,7 +3941,7 @@ impl Workspace {
         let json = serde_json::to_vec(&order::pictured(layer)).expect("a layer serialises");
         let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
         let mut drawn = match layer {
-            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&assets.bytes(&t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, figure: None, telling: None, span, poser: None, stack: None, stored: json },
+            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&assets.bytes(&t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, figure: None, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json },
             Layer::Text(t) => {
                 let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| assets.font(hash)).collect::<Result<Vec<_>>>()?;
                 let rest = crate::telling::at_rest(t);
@@ -3922,7 +3952,7 @@ impl Workspace {
                 };
                 let arrives = Self::arrives(layer, state, rate)?;
                 let telling = rate.and_then(|rate| Telling::new(t, fonts, t.motion.clone().zip(span).map(|(m, span)| (m, span, canvas, rate)), arrives));
-                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, figure: None, telling, span, poser: None, stack: None, stored: json }
+                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, figure: None, telling, inks: Vec::new(), span, poser: None, stack: None, stored: json }
             }
             Layer::Vector(v) => {
                 let doc = svg::parse(&assets.bytes(&v.svg)?)?;
@@ -3932,14 +3962,17 @@ impl Workspace {
                     _ => None,
                 };
                 let figure = if rate.is_some() { crate::figure::Rig::new(&doc, v, &paths)? } else { None };
-                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, figure, telling: None, span, poser: None, stack: None, stored: json }
+                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, figure, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json }
             }
             Layer::Scene(s) => {
                 let laid = crate::solid::Laid::new(&s.scene, &s.staging.keyframes, |hash| assets.bytes(hash))?;
-                Drawn { id, laid: Laid::Scene(laid, canvas), color: [0.0, 0.0, 0.0, 1.0], rig: None, figure: None, telling: None, span, poser: None, stack: None, stored: json }
+                Drawn { id, laid: Laid::Scene(laid, canvas), color: [0.0, 0.0, 0.0, 1.0], rig: None, figure: None, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json }
             }
         };
         let bounds = drawn.line_box(layer);
+        if rate.is_some() {
+            drawn.inks = layer.staging().into_iter().flat_map(|s| &s.keyframes).filter(|l| ink::colours(l.property)).cloned().collect();
+        }
         drawn.poser = rate.map(|rate| Poser::new(layer, bounds, rate).grouped(state, layer));
         if let Some(s) = layer.staging().filter(|s| s.effects.iter().any(|e| !e.bypass) || !s.blend.is_normal()) {
             let opacity = std::mem::replace(&mut drawn.color[3], 1.0);
@@ -6578,6 +6611,9 @@ impl Workspace {
         if format == Format::Mkv && options.quality.is_some() {
             return Err(Error::new(Code::InvalidRequest, "quality is for an .mp4, the file for YouTube and other sites; an .mkv is lossless, and very large"));
         }
+        if options.fast && !matches!(format, Format::Mp4(Quality::Standard)) {
+            return Err(Error::new(Code::InvalidRequest, "fast is for an .mp4 in standard quality: leave out quality, or fast"));
+        }
         if options.tracks.is_some() {
             return Err(Error::new(Code::InvalidRequest, "a render with picture has every heard track; mute the others with set_track"));
         }
@@ -6603,6 +6639,16 @@ impl Workspace {
         Self::programme(&state, options)?;
         let begun = Instant::now();
         let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(&conn, project)?)?;
+        let mut format = format;
+        // A larger film goes the usual way, and nothing is wrong with that.
+        let fast = options.fast && media::fast_is_for(width, height);
+        if fast {
+            match media::card_encodes(width, height, tl.frame_rate, &|| self.job.check()) {
+                Ok(()) => format = Format::Fast,
+                Err(e) => eprintln!("[tomada] the card's encoder does not work here, so FFmpeg's own is used: {e}"),
+            }
+            self.job.check()?;
+        }
         // Before anybody waits.
         let (estimated, long) = match options.minutes.filter(|m| *m > 0) {
             Some(minutes) => {
@@ -6623,26 +6669,62 @@ impl Workspace {
         let Mixed { spans: audio, silent_tracks, .. } = mixed;
         let (audio_sha256, ..) = sound.finish()?;
 
-        let encoder = Encoder::start(pending.tmp(), format, width, height, tl.frame_rate, pending.side(), tl.audio_rate)?;
-        let handing = Handing::new(encoder, frame_hashes)?;
-        self.job.stage(0.05, 0.97);
-        // A draft is made smaller on the card, as for a viewer, and neither reads nor fills the cache.
-        (self.view, self.coarse) = (scale.map(|_| (width, height)), scale.map(Coarse::Draft));
-        let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean || scale.is_some(), |_, pixels| {
-            handing.hand.send(packed(pixels, scale.is_some())).map_err(|_| Error::new(Code::Render, "the encoder stopped taking frames"))
-        });
-        (self.view, self.coarse) = (None, None);
-        // An encoder that failed first is why no more frames could be handed over. A render that failed or was
-        // cancelled ends here, and its encoder with it.
-        let Handed { encoder, all, each, .. } = handing.end()?;
-        let pass = pass?;
-        self.job.stage(0.97, 1.0);
-        self.job.progress(0.0, "finishing the file");
-        self.job.check()?;
-        let clock = timing::start();
-        encoder.finish()?;
-        timing::add("encode: wait for the encoder to finish", clock);
-        timing::report("file", end_frame - first_frame);
+        let (count, handed) = (end_frame - first_frame, std::cell::Cell::new(0i64));
+        // Drawn, encoded and finished. Outside is what no other encoder mends, inside what this one failed at.
+        let written = |ws: &mut Self, format: Format, from: f64| -> Result<Result<(Pass, Sha256, Option<Vec<String>>)>> {
+            let encoder = match Encoder::start(pending.tmp(), format, width, height, tl.frame_rate, pending.side(), tl.audio_rate) {
+                Ok(encoder) => encoder,
+                Err(e) => return Ok(Err(e)),
+            };
+            let handing = Handing::new(encoder, frame_hashes)?;
+            ws.job.stage(from, 0.97);
+            handed.set(0);
+            // A draft is made smaller on the card, as for a viewer, and neither reads nor fills the cache.
+            (ws.view, ws.coarse) = (scale.map(|_| (width, height)), scale.map(Coarse::Draft));
+            let pass = ws.frames(&conn, &state, &library, first_frame, end_frame, clean || scale.is_some(), |_, pixels| {
+                handed.set(handed.get() + 1);
+                handing.hand.send(packed(pixels, scale.is_some())).map_err(|_| Error::new(Code::Render, "the encoder stopped taking frames"))
+            });
+            (ws.view, ws.coarse) = (None, None);
+            // An encoder that failed first is why no more frames could be handed over. A render that failed or was
+            // cancelled ends here, and its encoder with it.
+            let Handed { encoder, all, each, .. } = match handing.end() {
+                Ok(handed) => handed,
+                Err(e) => return Ok(Err(e)),
+            };
+            let pass = pass?;
+            ws.job.stage(0.97, 1.0);
+            ws.job.progress(0.0, "finishing the file");
+            ws.job.check()?;
+            let clock = timing::start();
+            if let Err(e) = encoder.finish() {
+                return Ok(Err(e));
+            }
+            timing::add("encode: wait for the encoder to finish", clock);
+            timing::report("file", count);
+            Ok(Ok((pass, all, each)))
+        };
+        let mut done = written(self, format, 0.05)?;
+        if format == Format::Fast {
+            // A driver can lose frames and call it done.
+            done = done.and_then(|done| match media::frames_in(pending.tmp())? {
+                n if n == count => Ok(done),
+                n => Err(Error::new(Code::Media, format!("the file has {n} frames and not {count}"))),
+            });
+            if let Err(e) = &done {
+                // Another encoder needs the disk as well.
+                if e.code != Code::NoSpace {
+                    self.job.check()?;
+                    eprintln!("[tomada] the card's encoder failed after {} frames, so FFmpeg's own makes the file: {e}", handed.get());
+                    format = Format::Mp4(Quality::Standard);
+                    // Progress goes on from where it was.
+                    let from = 0.05 + 0.92 * handed.get() as f64 / count.max(1) as f64;
+                    done = written(self, format, from.min(0.96))?;
+                }
+            }
+        }
+        let (pass, all, each) = done?;
+        let unlike = (fast && format != Format::Fast).then(|| "fast: the graphics card's encoder did not work on this computer, so the file was made the usual way, which takes longer".to_string());
         let Pass { stacks, composited, how, .. } = pass;
         let file_sha256 = file_sha256(pending.tmp()).map_err(|e| Error::new(Code::Io, format!("reading the render back: {e}")))?;
         // Cancelled while the file was finished: it is removed, not published.
@@ -6663,6 +6745,7 @@ impl Workspace {
             lossless: format == Format::Mkv,
             width,
             height,
+            fast: options.fast.then_some(format == Format::Fast),
             draft: scale.map(|_| format!("a draft of {width}x{height}. The finished film is {}x{} and also draws 3D scenes finer; for that leave out scale", state.canvas.width, state.canvas.height)),
             frame_rate: tl.frame_rate,
             first_frame,
@@ -6676,12 +6759,25 @@ impl Workspace {
             file_sha256,
             normalization,
             silent_tracks,
-            warnings: timeline::warnings(tl, &library, &clips, &video, |a, b| through(&state, tl.frame_rate, a, b)).into_iter().chain(self.turns_spent()).chain(encoded).chain(long).chain(over).collect(),
+            warnings: timeline::warnings(tl, &library, &clips, &video, |a, b| through(&state, tl.frame_rate, a, b)).into_iter().chain(self.turns_spent()).chain(unlike).chain(encoded).chain(long).chain(over).collect(),
             video,
             audio,
             adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },
             reuse: reuse_of(self.mode(clean || scale.is_some()), first_frame, &how),
         })
+    }
+
+    /// Whether an export of this project can be `fast` on this computer.
+    pub fn fast_check(&mut self, project: &str) -> Result<FastCheck> {
+        let conn = self.open(project)?;
+        let (_, state, _) = store::replay(&conn, None)?;
+        let (width, height) = (state.canvas.width, state.canvas.height);
+        if !media::fast_is_for(width, height) {
+            return Ok(FastCheck { works: false, why: Some("fast is for films up to 1920x1080, or as many pixels".into()) });
+        }
+        let tried = media::card_encodes(width, height, timeline::of(&state)?.frame_rate, &|| self.job.check());
+        self.job.check()?;
+        Ok(FastCheck { works: tried.is_ok(), why: tried.err().map(|e| e.message) })
     }
 
     /// Render a range twice and compare: once the way `render_range` does,
@@ -7828,11 +7924,12 @@ impl Workspace {
             Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
             Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
             Request::TimelineInspect { project, revision, branch: _, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
-            Request::RenderRange { project, output, revision, branch: _, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, scale, minutes } => {
-                out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, scale, minutes: Some(minutes.unwrap_or(forecast::MINUTES)), ..MixOptions::default() })?)
+            Request::RenderRange { project, output, revision, branch: _, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, fast, scale, minutes } => {
+                out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, fast, scale, minutes: Some(minutes.unwrap_or(forecast::MINUTES)), ..MixOptions::default() })?)
             }
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, branch: _, start, end } => out(self.render_verify(&project, revision, start, end)?),
+            Request::FastCheck { project } => out(self.fast_check(&project)?),
             Request::CacheStatus {} => out(self.cache_status()),
             Request::Guide { topic } => out(crate::guide::read(topic.as_deref())?),
             Request::Feedback { kind, text, model } => match &mut self.telemetry {
@@ -7873,7 +7970,7 @@ impl Workspace {
             Request::LayerInspect { project, layer: Some(layer), revision, branch: _, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
             Request::RenderAudio { project, output, revision, branch: _, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
-                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, quality: None, scale: None, minutes: None })?)
+                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, ..MixOptions::default() })?)
             }
             Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean } => {
                 out(self.render_pcm_window(&project, revision, start_sample, n_samples, tracks.as_deref(), master_gain_db, clean)?)

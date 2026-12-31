@@ -14,8 +14,8 @@ import { sequenceDuration } from "../../domain/edits";
 import { formatCompact, SEP } from "../../domain/time";
 import type { Project } from "../../domain/types";
 import { SYSTEM } from "../../platform";
-import { MAIN, titleOf, versionOf } from "../../domain/versions";
-import { useEditor, useEditorApi } from "../../state/store";
+import { fileOf, MAIN, titleOf, versionOf } from "../../domain/versions";
+import { NOT_FAST, useEditor, useEditorApi } from "../../state/store";
 import { posterUrl } from "../media/posters";
 import { formatBytes, missingOriginals, presetOf, presets, QUALITIES, safeName, timeLeft, videoBytes, type PresetId } from "./exportMath";
 import styles from "./ExportDialog.module.css";
@@ -42,6 +42,11 @@ export function ExportDialog({ project }: { project: Project }) {
   const api = useEditorApi();
   const client = api.getState().client;
   const exporting = useEditor((s) => s.exporting);
+  const job = useEditor((s) => s.exportJob);
+  // The one running may be another project's: then its name, picture and end are too.
+  const others = job !== null && job.project.id !== project.id;
+  // Opened again on its own project, a running one is as it was asked for, also to be tried again.
+  const [asked] = useState(() => (exporting && !others ? job?.asked : undefined));
   const progress = useEditor((s) => s.exportProgress);
   const done = useEditor((s) => s.lastExport);
   const toast = useEditor((s) => s.toast);
@@ -54,13 +59,18 @@ export function ExportDialog({ project }: { project: Project }) {
   const [view, setView] = useState<View>("form");
   // Each version's export has a name of its own, so that nobody mistakes one for the other.
   const [name, setName] = useState(() => {
+    if (asked?.name) return asked.name.replace(/\.mp4$/i, "");
     const at = versionOf(project.id);
     const version = at === MAIN ? "" : ` - ${titleOf(at, api.getState().versions.find((v) => v.name === at)?.title)}`;
     return safeName(project.name + version) || "Export";
   });
   const [folderName, setFolderName] = useState(safeName(project.name) || "Project");
-  const [settings, setSettings] = useState<ExportSettings>(() => presets(project)[0]!.settings);
-  const [quality, setQuality] = useState<ExportQuality>("standard");
+  const [settings, setSettings] = useState<ExportSettings>(() => asked?.settings ?? presets(project)[0]!.settings);
+  const [quality, setQuality] = useState<ExportQuality>(asked?.quality ?? "standard");
+  /** Offered once the graphics card has shown that it can; never on by itself. */
+  const [fastWorks, setFastWorks] = useState(false);
+  const [wantsFast, setWantsFast] = useState(!!asked?.fast);
+  const fast = fastWorks && wantsFast && quality === "standard";
   const [failed, setFailed] = useState<string | null>(null);
   const [copySize, setCopySize] = useState<number | null>(null);
   /** The written file or folder Windows couldn't open or show, when it was last asked to. */
@@ -109,8 +119,8 @@ export function ExportDialog({ project }: { project: Project }) {
   if (wasExporting !== exporting) {
     setWasExporting(exporting);
     if (!exporting && !done) {
-      // A cancel says so in the status bar, and so does a video of another project that is done; anything else is why it failed.
-      if (toast?.outcome === "ok") setCancelledElsewhere(true);
+      // A cancel says so in the status bar, and so does whatever became of another project's; anything else is why it failed.
+      if (others || toast?.outcome === "ok") setCancelledElsewhere(true);
       else setFailed(toast?.text ?? "Couldn’t export.");
     }
   }
@@ -137,6 +147,15 @@ export function ExportDialog({ project }: { project: Project }) {
       live = false;
     };
   }, [tab, copySize, projectBlocked, client, project.id]);
+  const empty = seconds === 0;
+  useEffect(() => {
+    if (empty || !client.canExportFast) return;
+    let live = true;
+    void client.canExportFast(project.id).then((works) => live && setFastWorks(works), () => {});
+    return () => {
+      live = false;
+    };
+  }, [empty, client, project.id]);
   // Time left counts from the first progress, never from the press (preparing isn't rendering).
   // Back on the form once a located original is found again.
   useEffect(() => {
@@ -166,7 +185,7 @@ export function ExportDialog({ project }: { project: Project }) {
     if (missing.length) return setView("missing");
     setFailed(null);
     setCancelledElsewhere(false);
-    await api.getState().exportVideo({ name: fileName, quality, ...(preset === "match" || settingsBlocked ? {} : { settings }) });
+    await api.getState().exportVideo({ name: fileName, quality, ...(fast ? { fast } : {}), ...(preset === "match" || settingsBlocked ? {} : { settings }) });
   };
   const createCopy = () => {
     if (missing.length) return setView("missing");
@@ -177,8 +196,8 @@ export function ExportDialog({ project }: { project: Project }) {
   const length = formatCompact(sequenceDuration(seq), seq.fps);
 
   // ---- the card
-  const card = (thumb: { title: ReactNode; sub: ReactNode; done?: boolean }, rest: ReactNode) => (
-    <Card poster={poster} title={thumb.title} sub={thumb.sub} done={thumb.done} onClose={close}>
+  const card = (thumb: { title: ReactNode; sub: ReactNode; done?: boolean }, rest: ReactNode, of = project) => (
+    <Card poster={firstPoster(of)} title={thumb.title} sub={thumb.sub} done={thumb.done} onClose={close}>
       {rest}
     </Card>
   );
@@ -203,7 +222,7 @@ export function ExportDialog({ project }: { project: Project }) {
     const percent = Math.floor(progress?.percent ?? 0);
     const left = progress && startedAt !== null ? timeLeft(progress.percent, Date.now() - startedAt) : null;
     return card(
-      { title: "Exporting", sub: fileName },
+      { title: "Exporting", sub: job?.asked.name ?? fileName },
       <>
         {progressBar("Exporting video", percent)}
         {runningRow(
@@ -222,9 +241,10 @@ export function ExportDialog({ project }: { project: Project }) {
             </Button>
           ),
         )}
-        <p className={styles.note}>{client.backgroundExport ? "Edits made now aren’t included." : "Edits wait until the export is done."}</p>
+        <p className={styles.note}>{others ? (fileOf(job.project.id) === fileOf(project.id) ? "From another version of this project." : `From your project “${job.project.name}”.`) : client.backgroundExport ? "Edits made now aren’t included." : "Edits wait until the export is done."}</p>
         {toast && <span className="visually-hidden">{toast.text}</span>}
       </>,
+      job?.project,
     );
   }
   if (done && tab === "video") {
@@ -234,6 +254,7 @@ export function ExportDialog({ project }: { project: Project }) {
       { title: <span role="status">Exported</span>, sub: done.fileName, done: true },
       <>
         {demo && <p className={styles.note}>Demo mode writes no file.</p>}
+        {done.fast === false && <p className={styles.note}>{NOT_FAST}</p>}
         <div className={`${styles.cardRow} ${styles.results}`}>
           <Button variant="primary" aria-label="Play video" disabled={demo || !client.openPath} title={demo || !client.openPath ? noOpen : undefined} onClick={() => reach(client.openPath, done.path)}>
             <Play size={13} aria-hidden />
@@ -518,6 +539,13 @@ export function ExportDialog({ project }: { project: Project }) {
           <SaveTo parts={folders.video} path={folders.path} />
           <span className={styles.label}>Quality</span>
           <Select label="Quality" value={quality} options={QUALITIES} onChange={setQuality} className={styles.quality!} />
+          {fastWorks && (
+            <div className={styles.fast}>
+              <span>Fast export</span>
+              <Switch label="Fast export" checked={fast} disabled={quality !== "standard"} onChange={setWantsFast} />
+              <p>{quality === "standard" ? "Your graphics card makes the file, which is quicker." : "Only in Standard quality."}</p>
+            </div>
+          )}
           <div className={styles.presets} role="radiogroup" aria-label="Preset">
             {rows.map((p) => (
               <label key={p.id} className={styles.preset}>
@@ -683,7 +711,7 @@ function SaveTo({ parts, path }: { parts: string[]; path: string | undefined }) 
 }
 
 /** The first picture on the timeline, as the summary's still. */
-function firstPoster(project: Project): string | undefined {
+export function firstPoster(project: Project): string | undefined {
   const clips = [...project.sequence.clips].sort((a, b) => a.start - b.start);
   for (const c of clips) {
     const asset = project.media.find((m) => m.id === c.assetId);

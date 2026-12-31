@@ -214,7 +214,7 @@ export class DesktopEngineClient extends EngineClient {
    * Export to the workspace's exports folder, made if needed, under a name no
    * other file has: an earlier export is never replaced.
    */
-  override async exportVideo(projectId: string, options: { name?: string; output?: string; quality?: ExportQuality; signal?: AbortSignal; onProgress?: (p: ExportProgress) => void } = {}): Promise<ExportResult> {
+  override async exportVideo(projectId: string, options: { name?: string; output?: string; quality?: ExportQuality; fast?: boolean; signal?: AbortSignal; onProgress?: (p: ExportProgress) => void } = {}): Promise<ExportResult> {
     const { name, ...rest } = options;
     return super.exportVideo(projectId, { ...rest, output: options.output ?? (await this.os.prepareExport(this.workspace, EXPORTS_DIR, exportFileNameFor(projectId, name))) });
   }
