@@ -32,11 +32,12 @@ ap.add_argument("--new", required=True)
 ap.add_argument("--old")
 ap.add_argument("--ffmpeg", default="ffmpeg")
 ap.add_argument("--ffprobe", default="ffprobe")
-ap.add_argument("--work", help="a folder with 6 GB of room; default the temporary one")
+ap.add_argument("--work", help="a folder with 6 GB of room, with --fast 20 GB; default the temporary one")
 ap.add_argument("--seconds", type=int, default=20, help="of each film")
 ap.add_argument("--turns", type=int, default=2)
 ap.add_argument("--sizes", default="1920x1080,3840x2160")
 ap.add_argument("--fast", action="store_true", help="only the card's encoder, against the usual one")
+ap.add_argument("--settings", action="store_true", help="with --fast: also other settings of the card's encoder, seven in all")
 ap.add_argument("--film", action="append", default=[], help="with --fast: also this film, as it is")
 ap.add_argument("--closer", action="store_true", help="look for the part that differs, also when all are the same")
 a = ap.parse_args()
@@ -115,7 +116,8 @@ class Memory:
 def near(made, film, size):
     """How near an export comes to the frames before encoding, and by VMAF also its worst hundredth: every third frame."""
     matrix = "bt709" if int(size.split("x")[1]) >= 720 else "smpte170m"
-    pair = f"[0:v]setpts=PTS-STARTPTS[a];[1:v]setpts=PTS-STARTPTS,scale=out_color_matrix={matrix}:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_inp,format=yuv420p[b];[a][b]"
+    # By their number and not by their time: Matroska rounds that to a millisecond, and a frame would meet the one before.
+    pair = f"[0:v]settb=1/1000,setpts=N[a];[1:v]settb=1/1000,setpts=N,scale=out_color_matrix={matrix}:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_inp,format=yuv420p[b];[a][b]"
     run = lambda graph, cwd=None: subprocess.run([FFMPEG, "-v", "info", "-i", str(WORK / made), "-i", str(WORK / film), "-lavfi", pair + graph, "-f", "null", "-"], capture_output=True, text=True, cwd=cwd)
     said = next((l.split("PSNR", 1)[1] for l in run("psnr").stderr.splitlines() if "PSNR" in l), "")
     psnr = {k: float(v) for k, v in (w.split(":") for w in said.split() if ":" in w)}
@@ -147,6 +149,33 @@ def end_encoder():
     return False
 
 
+# The card's encoder in other ways, for a file nearer in size at the same quality. The first is the engine's.
+WAYS = {
+    "cq 25, as it is": "-preset p4 -rc vbr -cq 25 -b:v 0",
+    "cq 26": "-preset p4 -rc vbr -cq 26 -b:v 0",
+    "cq 27": "-preset p4 -rc vbr -cq 27 -b:v 0",
+    "looks ahead": "-preset p4 -rc vbr -cq 25 -b:v 0 -rc-lookahead 32",
+    "B-frames as references": "-preset p4 -rc vbr -cq 25 -b:v 0 -rc-lookahead 32 -bf 3 -b_ref_mode middle",
+    "slower, p6": "-preset p6 -rc vbr -cq 25 -b:v 0 -rc-lookahead 32 -bf 3 -b_ref_mode middle",
+    "by movement": "-preset p4 -rc vbr -cq 25 -b:v 0 -rc-lookahead 32 -bf 3 -b_ref_mode middle -temporal-aq 1",
+}
+
+
+def settings(film, size, usual):
+    """Each by FFmpeg alone, from the lossless file: size, quality, and the time beside that of the first."""
+    matrix = "bt709" if int(size.split("x")[1]) >= 720 else "smpte170m"
+    look = f"scale=out_color_matrix={matrix}:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_inp,format=yuv420p"
+    for what, how in WAYS.items():
+        begun = time.time()
+        made = ff("-i", WORK / film, "-an", "-vf", look, "-c:v", "h264_nvenc", *how.split(), "-pix_fmt", "yuv420p", WORK / "way.mp4")
+        if made.returncode:
+            print(f"    {what:24} not taken: {made.stderr.strip().splitlines()[0][:120] if made.stderr.strip() else made.returncode}")
+            continue
+        seconds, bytes = time.time() - begun, (WORK / "way.mp4").stat().st_size
+        average, bright, vmaf = near("way.mp4", film, size)
+        print(f"    {what:24} {bytes / 1e6:7.1f} MB, {100 * (bytes / usual - 1):+5.1f} % of the usual  PSNR {average} / {bright}  VMAF {f'{vmaf[0]:.2f}, {vmaf[1]:.2f}' if vmaf else 'none'}  {seconds:.1f} s", flush=True)
+
+
 def fast(size, name):
     e = Engine(a.new)
     begun = time.time()
@@ -157,8 +186,8 @@ def fast(size, name):
     def one(way, out):
         with Memory() as memory:
             begun = time.time()
-            r = e("render_range", project=name, output=out, overwrite=True, clean=True, minutes=0, **({"fast": True} if way == "fast" else {}))
-        return {**r, "took": time.time() - begun, "bytes": (WORK / out).stat().st_size, "memory": memory.over}
+            r = e("render_range", project=name, output=out, overwrite=True, frame_hashes=True, clean=True, minutes=0, **({"fast": True} if way == "fast" else {}))
+        return {**r, "frames": r["frame_hashes"], "took": time.time() - begun, "bytes": (WORK / out).stat().st_size, "memory": memory.over}
 
     if not check["works"]:
         r = one("fast", "fast.mp4")
@@ -178,6 +207,15 @@ def fast(size, name):
     print(f"  fast takes {100 * (1 - took['fast'] / took['usual']):.0f} % less time, and its file is {100 * (made['fast'][-1]['bytes'] / made['usual'][-1]['bytes'] - 1):+.1f} %")
     runs = made["usual"] + made["fast"]
     print(f"  by the card every time: {all(r['fast'] for r in made['fast'])}; the same frames before encoding: {len({r['frames_sha256'] for r in runs}) == 1}")
+    # The one that most agree with is the film; what another has instead is named.
+    all_runs = [(f"{way} {n + 1}", r) for way in made for n, r in enumerate(made[way])]
+    sums = [r["frames_sha256"] for _, r in all_runs]
+    most = next(r for _, r in all_runs if r["frames_sha256"] == max(sums, key=sums.count))
+    for which, r in all_runs:
+        if frames := differ(most, r):
+            print(f"    {which}: {len(frames)} of {len(r['frames'])} frames are others: {spans(frames)}")
+    if a.settings:
+        settings("film.mkv", size, runs[0]["bytes"])
     # Ended half-way: a second of film is encoded by then, and more is to come.
     hit = []
 
