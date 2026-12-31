@@ -44,8 +44,7 @@ jobs:
           $T = "$env:USERPROFILE\Documents\Tomada"; New-Item -ItemType Directory -Force "$T\media" | Out-Null
           Copy-Item try\film\*.mp*, try\film\*.wav "$T\media"; Copy-Item try\film\*.otf $T; Copy-Item 'try\film\By the sea.toma' $T
           node try\home.mjs make; if ($LASTEXITCODE) { exit 1 }
-          node try\home.mjs look $env:PART; $code = $LASTEXITCODE
-          if (Test-Path C:\in\again) { New-Item -ItemType Directory C:\out\first | Out-Null; Move-Item C:\out\*.png C:\out\first; node try\home.mjs look old }
+          node try\hometime.mjs; $code = $LASTEXITCODE
           exit $code
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
