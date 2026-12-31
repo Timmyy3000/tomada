@@ -43,6 +43,14 @@ And each has `at`, `turn` (degrees: tipped about the axis to the right, turned a
 - **On a ball, cylinder or profile** it covers the front half of the outside, as seen from the front: as wide as the part at its widest and as high as all of it. So a PNG of the part's own proportions isn't stretched, and a logo needs clear room round it. Nothing of it is inside a cup, on a lid or at the back.
 - **`wrap`: true** takes it all the way round one of these, with its middle in front and its ends meeting at the back. A label that isn't stretched is 3.14 times the part's width wide, and as high as its side.
 
+**`turn` is `[tip, turn, roll]`, and the last is done first:** the part is rolled as it faces the viewer, then tipped forwards or back, and then turned about the upright axis. All of it goes round `at`, where the part stands: the middle of its lower side. A page that lies flat, with its front up and its top away from the viewer:
+
+```json
+{ "shape": "box", "size": [1, 1.4, 0.02], "at": [0, 0.01, 0], "turn": [-90, 0, 0] }
+```
+
+With `[-90, 0, 30]` it still lies flat and is turned by 30 degrees on the table, to the left as seen from above. A word that lies on it has the same `turn`. With keys each of the three numbers goes its own way from key to key, so turn a lying page with one of them only.
+
 A `color` on a model stands for all of the model's own colours and is multiplied with its picture.
 
 **Single materials of a model** (contract 0.74.0) are changed by their names: `asset_import` answers with `materials`, the names the file has.
@@ -105,6 +113,10 @@ The world's up is up in the picture, and a camera that looks straight down has n
 - After a cut to quite another view, by a key with `hold`, the picture is level again.
 
 A camera that never comes that near is held level, as ever. How it is held comes from the keys of `camera.eye` and `camera.at` and the time alone, so a frame is the same alone and in a range.
+
+## Effects in the same space
+
+An effect file of yours can see through this camera, for rain, dust or an endless floor round the parts: it lists `camera` in its `inputs`, and `follow` names the scene. See [the camera of a 3D scene](effect-files.md#the-camera-of-a-3d-scene).
 
 ## A video on a surface
 

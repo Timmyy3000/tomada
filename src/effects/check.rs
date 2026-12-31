@@ -38,13 +38,31 @@ pub enum Guard {
     None,
 }
 
+/// For a file that takes the camera of a scene: the camera, and the way between the picture and the scene.
+const CAMERA: &str = "struct tomada_Camera { eye: vec3f, at: vec3f, right: vec3f, up: vec3f, forward: vec3f, fov: f32 };
+var<private> camera: tomada_Camera;
+// The direction, one long, in which uv lies as the camera sees it.
+fn ray(uv: vec2f) -> vec3f {
+    let p = (uv * 2.0 - vec2f(1.0, 1.0)) * vec2f(size.x / size.y, -1.0) * tomada_given.camera[1].w;
+    return normalize(camera.forward + camera.right * p.x + camera.up * p.y);
+}
+// Where a place of the scene is seen: its uv, and how far in front of the camera it is. Behind it that is below 0.
+fn seen(place: vec3f) -> vec3f {
+    let d = place - camera.eye;
+    let z = dot(d, camera.forward);
+    let w = tomada_given.camera[1].w * select(z, 1.0e-6, abs(z) < 1.0e-6);
+    return vec3f(0.5 + 0.5 * dot(d, camera.right) / (w * size.x / size.y), 0.5 - 0.5 * dot(d, camera.up) / w, z);
+}
+";
+
 /// What Tomada adds below the author's text: the bindings, what the inputs
 /// declare, the parameters and the helpers.
 fn added(m: &Manifest) -> String {
     let mut out = String::from("\n");
     let _ = writeln!(
         out,
-        "struct tomada_Given {{ size: vec4f, clock: vec4f, there: vec4f, back: vec4f, at: vec4f, corner: vec4f, values: array<vec4f, {}> }};",
+        "struct tomada_Given {{ size: vec4f, clock: vec4f, there: vec4f, back: vec4f, at: vec4f, corner: vec4f, {}values: array<vec4f, {}> }};",
+        if m.takes(Input::Camera) { "camera: array<vec4f, 5>, " } else { "" },
         m.params.len().max(1)
     );
     out.push_str("@group(0) @binding(0) var<uniform> tomada_given: tomada_Given;\n@group(0) @binding(1) var tomada_picture: texture_2d<f32>;\n");
@@ -55,6 +73,9 @@ fn added(m: &Manifest) -> String {
         if m.takes(input) {
             let _ = writeln!(out, "var<private> {name}: f32;");
         }
+    }
+    if m.takes(Input::Camera) {
+        out.push_str(CAMERA);
     }
     if !m.params.is_empty() {
         out.push_str("struct tomada_Params {");
@@ -108,6 +129,12 @@ fn entries(m: &Manifest) -> String {
     }
     if m.takes(Input::Seed) {
         out.push_str("    seed = tomada_given.clock.y;\n");
+    }
+    if m.takes(Input::Camera) {
+        for (i, name) in ["eye", "at", "right", "up", "forward"].iter().enumerate() {
+            let _ = writeln!(out, "    camera.{name} = tomada_given.camera[{i}].xyz;");
+        }
+        out.push_str("    camera.fov = tomada_given.camera[0].w;\n");
     }
     for (i, p) in m.params.iter().enumerate() {
         let slot = format!("tomada_given.values[{i}]");

@@ -289,7 +289,7 @@ impl Wholes {
             }
             // Seconds since the group began: moving it in time changes no picture.
             let time = at.map_or(Ok(0.0), |at| at.minus(*start).map(|t| t.as_f64()))?;
-            let steps = look::stack(&g.effects, &g.keyframes, at, time, files)?;
+            let steps = look::stack(&g.effects, &g.keyframes, at, time, files, at)?;
             let maps = sweep.as_ref().zip(frame).map_or(Ok(Vec::new()), |(s, (k, rate))| s.maps(self.canvas, rate, k))?;
             if steps.is_empty() && fade >= 1.0 && maps.is_empty() {
                 continue;

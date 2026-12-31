@@ -119,6 +119,11 @@ impl Poser {
         Time::int(frame).over(self.rate)?.minus(self.start)
     }
 
+    /// Seconds of the film at output frame `frame`.
+    pub fn now(&self, frame: i64) -> Result<Time> {
+        Time::int(frame).over(self.rate)
+    }
+
     pub fn at(&self, frame: i64) -> Result<Pose> {
         self.at_but(frame, &[])
     }

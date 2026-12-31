@@ -50,7 +50,13 @@ fn known(state: &State, items: &[DrawnItem]) -> Result<()> {
 /// in if it is the one coming in, as it does in the frame.
 fn picked(state: &State, keep: impl Fn(&DrawnItem) -> bool) -> State {
     let mut state = state.clone();
-    state.layers.retain(|l| keep(&DrawnItem::Layer(l.id().to_string())));
+    // A scene that something left here follows still lends it its camera, unseen.
+    let led = crate::effects::stored::leaders(state.layers.iter().filter(|l| keep(&DrawnItem::Layer(l.id().to_string()))).filter_map(Layer::staging).flat_map(|s| &s.effects).chain(state.layer_groups.iter().flat_map(|g| &g.effects)).chain(state.timeline.iter().flat_map(|tl| &tl.clips).flat_map(|c| &c.effects)));
+    let kept = |l: &Layer| keep(&DrawnItem::Layer(l.id().to_string()));
+    state.layers.retain(|l| kept(l) || led.contains(l.id()));
+    for l in state.layers.iter_mut().filter(|l| !kept(l)) {
+        l.staging_mut().into_iter().for_each(|s| s.hidden = true);
+    }
     if let Some(tl) = &mut state.timeline {
         tl.clips.retain(|c| c.stream == Stream::Video && keep(&DrawnItem::Clip(c.id.clone())));
         let clips = &tl.clips;

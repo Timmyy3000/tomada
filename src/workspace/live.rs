@@ -165,6 +165,7 @@ impl Workspace {
     /// than between single calls.
     pub fn watch_live(&mut self) {
         self.warm.live = true;
+        media::ask_early();
         self.live_limit(budget::limit(budget::memory()));
     }
 
