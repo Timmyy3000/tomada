@@ -200,7 +200,8 @@ pub struct Text {
     /// turns optional ligatures off.
     pub tracking_px: f64,
     /// From one baseline to the next where the text has more than one line, in times `size_px`.
-    /// Absent: [`LINE_HEIGHT`]. `y` is the first baseline, and each line is aligned to `x`.
+    /// Always there when it has more than one, and [`LINE_HEIGHT`] when none was given. `y` is the first
+    /// baseline, and each line is aligned to `x`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_height: Option<f64>,
     /// Named character ranges, sorted by id.

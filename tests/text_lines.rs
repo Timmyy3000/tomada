@@ -131,7 +131,8 @@ fn a_break_is_edited_measured_and_taken_back() {
     let one = s.state();
     s.edit(json!([{ "op": "update_text", "id": "t", "text": "Cut the\nfilm" }]));
     let two = s.state();
-    assert!(two["layers"][0].get("line_height").is_none());
+    // An engine from before there were lines has to see that it doesn't know this.
+    assert_eq!((one["layers"][0].get("line_height"), &two["layers"][0]["line_height"]), (None, &json!(1.2)));
     let range = &s.seen("t")["ranges"][0];
     assert_eq!((&range["text"], range["rects"].as_array().unwrap().len()), (&json!("film"), 1));
     assert!((n(&range["rects"][0]["y1"]) - n(&range["rects"][0]["y0"])) < 80.0);
@@ -149,10 +150,22 @@ fn a_break_is_edited_measured_and_taken_back() {
     s.ws = Workspace::new(&s.root).unwrap();
     assert_eq!(s.state(), two);
     s.call("project_replay", json!({})).unwrap();
-    // The distance that is meant when none is given is not stored.
+    // The distance that is meant when none is given is the same said and not said.
     s.edit(json!([{ "op": "update_text", "id": "t", "line_height": 1.5 }]));
     s.edit(json!([{ "op": "update_text", "id": "t", "line_height": 1.2 }]));
     assert_eq!(s.state(), two);
+
+    // Without its break it is as it was before there was one, by either way to change words.
+    s.edit(json!([{ "op": "edit_text", "id": "t", "start": 7, "end": 8, "text": " " }]));
+    assert_eq!(s.state()["layers"][0].get("line_height"), None);
+    s.edit(json!([{ "op": "edit_text", "id": "t", "start": 7, "end": 8, "text": "\n" }]));
+    assert_eq!(s.state()["layers"][0]["line_height"], 1.2);
+
+    // A space left before the break doesn't move the line.
+    let tidy = s.pixels(0);
+    s.edit(json!([{ "op": "update_text", "id": "t", "text": "Cut the \nfilm" }]));
+    assert!(s.pixels(0) == tidy);
+    s.refused(text("no", " \n ", 100.0, json!({})), "nothing to show");
 
     // An empty line leaves its room.
     s.edit(json!([text("gap", "a\n\nb", 100.0, json!({}))]));

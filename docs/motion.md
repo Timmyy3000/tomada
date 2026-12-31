@@ -103,7 +103,7 @@ The evaluator uses only additions, multiplications, divisions, integer powers an
 | Tracks | Up to 16 per channel. Times within ±86,400 s; values within ±1,000,000. |
 | Depth | Must stay in front of the viewer: `depth > −focal` over the whole motion, checked at commit from the tracks' bounds. |
 | Camera | Scale only, about one cluster; it stays above zero and at most 100,000. One camera per layer, and it moves that layer alone. |
-| Line | One line. Clusters are counted in visual order, left to right, also for right-to-left text. Tested with left-to-right Latin. |
+| Line | Clusters are counted line by line from the top, and in a line in visual order, left to right, also for right-to-left text. A stagger, and the `cluster` or `nth` of a camera, count so. Tested with left-to-right Latin. |
 | Kerning | Stays on. A moving line keeps its font's kerning; animated tracking turns optional ligatures off, as static tracking does. |
 | Strokes | At most 100,000 dashes a path. Dash lengths are plain numbers, not percent. A stroke under a transform that skews or scales unevenly is refused. |
 | Timeline length | A motion does not extend it. A layer with a duration of its own does: see [moving graphics](moving-graphics.md#time-on-screen). |

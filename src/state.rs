@@ -494,6 +494,13 @@ fn staged(state: &State, (start, start_on): (Time, &Option<Tie>), (duration, end
     Ok(staging)
 }
 
+/// The distance of its lines as it is stored: said whenever there is more than one, also where it is the usual one.
+/// An engine that knows no lines takes a stored state for its own if every field in it is known to it, and only
+/// finds out when it draws the text. So a field it doesn't know is there with every break.
+fn lines_apart(text: &str, given: Option<f64>) -> Option<f64> {
+    if text.contains('\n') { given.or(Some(LINE_HEIGHT)) } else { given.filter(|h| *h != LINE_HEIGHT) }
+}
+
 fn add_text_op(t: &Text, index: usize) -> Op {
     Op::AddText {
         number: t.number,
@@ -1548,7 +1555,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 color: color.to_ascii_lowercase(),
                 opacity: *opacity,
                 tracking_px: *tracking_px,
-                line_height: line_height.filter(|h| *h != LINE_HEIGHT),
+                line_height: lines_apart(text, *line_height),
                 ranges: ranges.clone(),
                 motion: motion.clone(),
                 number: *number,
@@ -1589,9 +1596,10 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 color: set!(color, |v: &String| v.to_ascii_lowercase()),
                 opacity: set!(opacity, |v: &f64| *v),
                 tracking_px: set!(tracking_px, |v: &f64| *v),
-                line_height: set!(line_height, |v: &f64| Some(*v).filter(|h| *h != LINE_HEIGHT)).map(|was| was.unwrap_or(LINE_HEIGHT)),
+                line_height: set!(line_height, |v: &f64| Some(*v)).map(|was| was.unwrap_or(LINE_HEIGHT)),
                 ranges: None,
             };
+            new.line_height = lines_apart(&new.text, new.line_height);
             let mut stored = op.clone();
             if let Some(text) = text {
                 new.text = text.clone();
@@ -1644,6 +1652,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             let mut new = old.clone();
             new.text = format!("{}{}{}", shape::slice(&old.text, 0, *start), text, shape::slice(&old.text, *end, length));
+            new.line_height = lines_apart(&new.text, new.line_height);
             new.ranges = remap_ranges(&old.ranges, *start, *end, text.chars().count() as u32).map_err(|cut| cut_error(&cut, *start, *end))?;
             validate_text(&new, check)?;
             let ranges = (new.ranges != old.ranges).then(|| old.ranges.clone());

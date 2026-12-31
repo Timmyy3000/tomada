@@ -40,7 +40,7 @@ A line break, `\n`, in `text` starts a new line:
   "size_px": 120, "x": 960, "y": 480, "align": "center", "line_height": 1.1 }
 ```
 
-`y` is the baseline of the first line. The next lies `line_height` times `size_px` lower, 1.2 when it is left out, and `line_height` is from 0.1 to 10. Each line is aligned to `x` by itself. An empty line leaves its room. Nothing wraps by itself: `layer_inspect` says how wide a layer is.
+`y` is the baseline of the first line. The next lies `line_height` times `size_px` lower, 1.2 when it is left out, and `line_height` is from 0.1 to 10. Each line is aligned to `x` by itself. An empty line leaves its room, and spaces right before a break don't count. Nothing wraps by itself: `layer_inspect` says how wide a layer is.
 
 It stays one layer in everything else. Letters that `set_motion` moves one after another go on from the end of a line to the start of the next, `word_times` counts words through all lines, a range can reach over a break, and the layer's box, which its anchor and its keys go by, is round all lines. A project with a line break needs contract 0.999.0 to open.
 

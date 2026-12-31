@@ -83,7 +83,7 @@ pub struct Line {
     pub glyphs: Vec<Glyph>,
     pub clusters: Vec<Cluster>,
     pub runs: Vec<Run>,
-    /// Those that have letters or spaces, from the top. A line left empty has none.
+    /// Those that have something in them, from the top. A line left empty has none.
     pub rows: Vec<Row>,
     /// Of the first line.
     pub rtl_base: bool,
@@ -144,7 +144,7 @@ pub fn check_string(text: &str) -> Result<()> {
     if let Some(c) = text.chars().find(|c| *c != '\n' && (c.is_control() || matches!(*c as u32, 0x2028 | 0x2029))) {
         return Err(invalid(format!("text has the control character U+{:04X}; a new line is \\n alone, U+000A", c as u32)));
     }
-    if text.chars().all(|c| c == '\n') {
+    if text.contains('\n') && text.chars().all(|c| matches!(c, '\n' | ' ')) {
         return Err(invalid("text has only line breaks and nothing to show"));
     }
     Ok(())
@@ -247,9 +247,12 @@ fn set(fonts: &[Font], t: &Text, letters: &mut Letters, draws: bool) -> Result<L
     let step = t.line_height.unwrap_or(LINE_HEIGHT) * t.size_px;
     let mut all: Option<Line> = None;
     let mut start = 0u32;
+    let last = t.text.matches('\n').count();
     for (i, text) in t.text.split('\n').enumerate() {
         let from = start;
         start += text.chars().count() as u32 + 1;
+        // A space left before a break shows nothing, and would put the line off its middle.
+        let text = if i < last { text.trim_end_matches(' ') } else { text };
         if text.is_empty() {
             continue;
         }
