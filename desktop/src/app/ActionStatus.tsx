@@ -45,10 +45,10 @@ export function ActionStatus() {
       const t = setTimeout(() => api.getState().dismissToast(), FADE_MS);
       return () => clearTimeout(t);
     }
-    // Something to decide on: it stays long enough for that.
-    const t = setTimeout(() => setLeaving(true), toast.version ? 3 * STATUS_MS : STATUS_MS);
+    // Something to decide on, or an export that failed while another project was open, which nothing else says: it stays long enough for that.
+    const t = setTimeout(() => setLeaving(true), toast.version || (toast.outcome === "failed" && toast.from !== projectId) ? 3 * STATUS_MS : STATUS_MS);
     return () => clearTimeout(t);
-  }, [toast, held, details, leaving, api]);
+  }, [toast, held, details, leaving, api, projectId]);
 
   const bar = <WorkBar />;
   if (!toast)
