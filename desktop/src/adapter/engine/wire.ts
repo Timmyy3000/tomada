@@ -316,7 +316,7 @@ export interface EngineLayerGroup {
   /** Canvas pixels from the middle of the canvas. */
   anchor?: { x: number; y: number };
   /** The point of a clip it sticks to (0.70.0): its position keys were measured from that. */
-  follow?: { clip: string } | null;
+  follow?: { clip?: string; /** Or of a 3D scene (0.100.0): it goes with the camera of that. */ scene?: string } | null;
   /** `at` in timeline seconds. */
   keyframes?: { property: "position" | "scale" | "rotation" | "opacity"; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }[];
 }
@@ -418,8 +418,8 @@ export type EngineOp =
   | { op: "set_scene"; layer: string; scene: { parts: Record<string, { color?: string; video?: { media: string; from?: null }; materials?: Record<string, { color: string }> }> } }
   /** Only one that follows nothing is put at a time by hand. */
   | { op: "set_moment"; id: string; at: Time }
-  | { op: "set_layer"; layer: string; start?: Time; duration?: Time | null; hidden?: boolean; locked?: boolean; blend?: "normal" | "add" | "screen" | "multiply" }
-  | { op: "set_group"; group: string; hidden?: boolean; locked?: boolean; keyframes?: { property: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }[] }
+  | { op: "set_layer"; layer: string; follow?: null; start?: Time; duration?: Time | null; hidden?: boolean; locked?: boolean; blend?: "normal" | "add" | "screen" | "multiply" }
+  | { op: "set_group"; group: string; follow?: null; hidden?: boolean; locked?: boolean; keyframes?: { property: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }[] }
   | { op: "move_group"; group: string; dx?: number; dy?: number; delta_frames?: number }
   | { op: "trim_group"; group: string; edge: "start" | "end"; to: Time }
   | { op: "remove_group"; group: string }

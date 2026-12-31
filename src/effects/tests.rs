@@ -676,3 +676,30 @@ fn a_loop_goes_uncounted_only_when_it_plainly_ends() {
     let (few, many) = (with(&nest(5)).unwrap(), with(&nest(50)).unwrap());
     assert!(few.counted == 1 && many.counted == 1 && many.turns > few.turns * 5 && many.work > few.work * 5);
 }
+
+#[test]
+fn samples_are_for_generators_and_count_as_work() {
+    let made = |more: &str, kind: &str, code: &str| {
+        let inputs = if kind == "generator" { "" } else { "\"picture\"" };
+        File::parse(&format!("/* tomada effect\n{{ \"name\": \"mine\", \"version\": \"1\", \"description\": \"d\", \"use_when\": \"u\", \"fails_when\": \"f\", \"kind\": \"{kind}\", \"inputs\": [{inputs}]{more} }}\n*/\n{code}"))
+    };
+    let code = "fn effect(uv: vec2f) -> vec4f { var c = 0.0; for (var i = 0; i < 100; i++) { c += noise(uv * f32(i)); } return vec4f(c); }\n";
+    let (one, four) = (made("", "generator", code).unwrap(), made(", \"samples\": 4", "generator", code).unwrap());
+    let times = four.work as f64 / one.work as f64;
+    assert!((3.8..4.2).contains(&times), "{times}");
+    // One without is made as ever: nothing of this is in it, and its manifest does not say so.
+    let functions = |f: &File| f.module.functions.iter().filter(|(_, f)| f.name.as_deref() == Some("tomada_many")).count();
+    assert_eq!((functions(&one), functions(&four)), (0, 1));
+    assert!(!serde_json::to_string(&one.manifest).unwrap().contains("samples"));
+    for (more, kind, code, says) in [
+        (", \"samples\": 4", "filter", code, "for generators"),
+        (", \"samples\": 8", "generator", code, "samples is 4"),
+        (", \"samples\": 0", "generator", code, "samples is 4"),
+        (", \"samples\": 4", "generator", "var<private> last: f32;\nfn effect(uv: vec2f) -> vec4f { last += 1.0; return vec4f(last); }\n", "no var<private>"),
+        (", \"samples\": 4", "generator", "fn effect(uv: vec2f) -> vec4f { var c = 0.0; for (var i = 0; i < 1000; i++) { c += noise(uv * f32(i)) + noise(uv.yx * f32(i)); } return vec4f(c); }\n", "operations for one pixel"),
+    ] {
+        let e = made(more, kind, code).unwrap_err();
+        assert!(e.message.contains(says), "{says}: {e}");
+    }
+    made("", "generator", "var<private> last: f32;\nfn effect(uv: vec2f) -> vec4f { last += 1.0; return vec4f(last); }\n").unwrap();
+}

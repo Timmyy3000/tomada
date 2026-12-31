@@ -184,12 +184,18 @@ fn caption_edits_that_break_the_rules_are_refused() {
     assert!(refused(&mut ws, head, &[cue("b", Time::int(2), Time::int(3), &"x".repeat(1001))]).contains("1000"));
     // 1000 scalar values pass, however many bytes they take.
     ws.edit_apply(P, head, &[cue("b", Time::int(2), Time::int(3), &"é".repeat(1000))], None, None).unwrap();
+    // And every one of them is drawn, also in a look that lights up the words.
+    for look in ["none", "box", "pop"] {
+        let head = ws.project_status(P, None).unwrap().revision;
+        ws.edit_apply(P, head, &[serde_json::from_value(serde_json::json!({ "op": "set_caption_style", "look": look })).unwrap()], None, None).unwrap_or_else(|e| panic!("{look}: {e}"));
+        ws.render_frame_pixels(P, None, 60).unwrap_or_else(|e| panic!("{look}: {e}"));
+    }
     let head = ws.project_status(P, None).unwrap().revision;
     // The bundled fonts have Latin, Greek, Cyrillic and Vietnamese, not CJK.
     ws.edit_apply(P, head, &[Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some("Ωμέγα и ёж, Tiếng Việt".into()), words: None }], None, None).unwrap();
     let head = ws.project_status(P, None).unwrap().revision;
     let msg = refused(&mut ws, head, &[Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some("漢字".into()), words: None }]);
-    assert!(msg.contains("U+6F22, Han script"), "{msg}");
+    assert!(msg.contains("U+6F22") && msg.contains("U+5B57") && msg.contains("(script: Han)"), "{msg}");
     // A font must be one imported into the project, even with no cue to draw.
     let style = |font: &str| Op::SetCaptionStyle { cue: None, font: Some(Some(font.into())), weight: None, size: None, position: None, background: None, color: None, outline_color: None, outline_width: None, clear: vec![], reset: false, look: None, highlight: None };
     assert!(refused(&mut ws, head, &[style("0000")]).contains("not a font imported"));

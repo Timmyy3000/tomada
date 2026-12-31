@@ -433,6 +433,22 @@ fn what_the_engine_works_out_is_not_taken_from_the_file() {
     assert_eq!(scene["clips"], honest["timeline"]["clips"]);
 }
 
+/// An engine from before took a 3D word with a letter its font has not, and drew the rest. Such a project still comes in
+/// as it is; a new word like that is refused in the scene as anywhere.
+#[test]
+fn a_word_made_before_comes_in_as_it_is() {
+    let mut d = Desk::new("old-word");
+    d.edit(PART, json!([{ "op": "set_scene", "layer": "sign", "scene": { "parts": { "word": { "word": "OK", "font": "DM Sans 700" } } } }, { "op": "set_layer", "layer": "sign", "start": 0, "duration": 2 }]));
+    forge(&d, |s| one(&mut s["layers"], "sign")["scene"]["parts"]["word"]["word"] = json!("O日K"));
+    store::forget();
+    d.bring("talk").unwrap();
+    let on = d.tip(FILM);
+    assert_eq!(d.state(FILM)["sequences"][0]["layers"], d.state(PART)["layers"]);
+    let ask = |word: Value| json!({ "expected_revision": on, "sequence": "talk", "ops": [{ "op": "set_scene", "layer": "sign", "scene": { "parts": { "word": word } } }] });
+    assert!(d.call(FILM, "edit_apply", ask(json!({ "word": "日" }))).unwrap_err().message.contains("U+65E5"));
+    d.call(FILM, "edit_apply", ask(json!({ "color": "#ff0000" }))).unwrap();
+}
+
 #[test]
 fn an_effect_that_is_not_what_its_hash_says_is_never_taken_for_that_one() {
     let mut d = Desk::new("another-text");
