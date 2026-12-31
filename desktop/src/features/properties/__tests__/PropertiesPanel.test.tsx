@@ -185,6 +185,18 @@ describe("a number that counts", () => {
     expect(document.body.textContent).not.toContain("{number}");
   });
 
+  it("keeps a line break beside the number, and takes a new one", async () => {
+    const { user, layer } = await counting();
+    const before = screen.getByLabelText("Words before the number");
+    await user.type(before, "Sales{Shift>}{Enter}{/Shift}{Enter}");
+    await waitFor(() => expect(layer().words).toBe("Sales\n10,000 views"));
+    const again = screen.getByLabelText<HTMLTextAreaElement>("Words before the number");
+    expect(again).toHaveValue("Sales\n");
+    await user.click(again);
+    await user.type(again, "All {Enter}", { initialSelectionStart: 0, initialSelectionEnd: 0 });
+    await waitFor(() => expect(layer().words).toBe("All Sales\n10,000 views"));
+  });
+
   it("takes each of them by hand, as one undo each", async () => {
     const { store, user, layer } = await counting();
     const type = async (label: string, text: string) => {

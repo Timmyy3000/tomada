@@ -29,6 +29,6 @@ A counting number and words that come one by one are each **one text layer**. It
 - `update_text` with other `word_times` changes them, and an empty list shows all words from the start.
 - `render_sheet` with `of` shows the frame at which each word is there.
 
-Both go with a motion, position and scale keys, groups and effects, and with each other: the placeholder counts as one word. A layer has one number and one line. Words only come this way; to take them away, fade or end the whole layer.
+Both go with a motion, position and scale keys, groups and effects, and with each other: the placeholder counts as one word. A layer has one number. Words only come this way; to take them away, fade or end the whole layer.
 
 A project that uses either needs contract 0.49.0. An older engine answers `newer_format`.

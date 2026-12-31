@@ -16,7 +16,9 @@ use wgpu::TextureFormat as F;
 use super::copies::{moved_by, Crowd, ALONE, ROW};
 use super::glb::Pic;
 use super::math::{across, add, beside, cosine, dot, facing, flat, looking, mirror, moved, mul, perspective, point, scaled, seen_by, sine, sub, times, turned, unit, M4, V3};
+use super::shelf::{self, Leaf};
 use super::{GroundKind, Shape};
+use crate::contract::Result;
 use crate::svg::Affine;
 
 /// How many looks a frame is the mean of.
@@ -169,6 +171,8 @@ struct Targets {
     sum: wgpu::TextureView,
 }
 
+/// Most bytes of pictures unpacked and handed to the card in one go.
+const AT_ONCE: usize = 64 << 20;
 /// Most bytes of shapes and pictures kept for later, and of those that the last drawings used: a frame may
 /// show several scenes, and none of them may throw out what the next frame needs of the others.
 const KEEP: u64 = 256 << 20;
@@ -203,7 +207,7 @@ pub struct Gpu {
     shapes: Vec<Held>,
     targets: Option<Targets>,
     /// The pictures of the shapes above: many shapes may share one, and it goes with the last of them.
-    pics: Vec<(std::sync::Weak<Pic>, bool, std::sync::Weak<OnCard>)>,
+    pics: Vec<(std::sync::Weak<Leaf>, bool, std::sync::Weak<OnCard>)>,
     /// How many scenes have been drawn.
     drawn: u64,
     look_bgl: wgpu::BindGroupLayout,
@@ -232,7 +236,9 @@ pub struct Gpu {
 
 /// Bytes from one look or thing to the next, and what the shader reads of each.
 const LOOK: u64 = 768;
-const LOOK_READ: u64 = 640;
+const LOOK_READ: u64 = 720;
+/// Places within a look's own share of a light: see `share` in the shader.
+const SHARE: usize = 4;
 const THING_READ: u64 = 208;
 const THING: u64 = 256;
 const D: F = F::Depth32Float;
@@ -247,6 +253,21 @@ fn spread(i: usize, n: usize, way: usize) -> (f64, f64) {
 /// A point of the square on the round disc, as evenly.
 fn on_disc((x, y): (f64, f64)) -> (f64, f64) {
     (x.sqrt() * cosine(y * 360.0), x.sqrt() * sine(y * 360.0))
+}
+
+/// Degrees the key light's map takes in, and how much larger than life it is then.
+const KEY_FOV: f64 = 42.0;
+fn key_wide() -> f64 {
+    cosine(KEY_FOV / 2.0) / sine(KEY_FOV / 2.0)
+}
+
+/// Place `k` of [`SHARE`] in a look's share of a light, which is one wide: more of them in its middle, and turned
+/// another way in each look, so that the shares of all looks run into each other. As far out in it as no other look's.
+fn in_share(k: usize, i: usize) -> (f64, f64) {
+    let out = ((k as f64 + (0.5 + i as f64 * 0.618_034).fract()) / SHARE as f64).sqrt();
+    let far = 0.95 * out * (0.55 + 0.45 * out);
+    let way = k as f64 * 137.507_764 + i as f64 * 222.492_236;
+    (far * cosine(way), far * sine(way))
 }
 
 impl Gpu {
@@ -325,22 +346,55 @@ impl Gpu {
         self.pics.clear();
     }
 
-    fn held(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, shape: &Shape) -> Held {
-        let buffer = |contents: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("3D shape"), contents, usage });
+    /// The view of a picture that is on the card, for colours as they are `encoded` or for plain numbers.
+    fn view(&self, sheet: &Arc<Leaf>, encoded: bool) -> Option<Arc<OnCard>> {
+        self.pics.iter().find(|(there, e, _)| *e == encoded && std::ptr::eq(there.as_ptr(), Arc::as_ptr(sheet))).and_then(|(.., view)| view.upgrade())
+    }
+
+    /// Give the card the pictures of `shapes` that it does not have: a few at a time, so that they need not all be
+    /// unpacked at once, nor wait in memory for the card at once.
+    fn hand_over(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, shapes: &[&Shape]) -> Result<Vec<Arc<OnCard>>> {
         self.pics.retain(|(pic, _, view)| pic.strong_count() > 0 && view.strong_count() > 0);
+        let mut there = Vec::new();
+        let mut wanted: Vec<(Arc<Leaf>, bool)> = Vec::new();
+        for (i, sheet) in shapes.iter().flat_map(|s| s.pics.iter().enumerate()).filter_map(|(i, p)| Some((i, p.as_ref()?))) {
+            match self.view(sheet, i % 3 == 0) {
+                Some(view) => there.push(view),
+                None if wanted.iter().any(|(w, e)| *e == (i % 3 == 0) && Arc::ptr_eq(w, sheet)) => {}
+                None => wanted.push((sheet.clone(), i % 3 == 0)),
+            }
+        }
+        let _now = (!wanted.is_empty()).then(shelf::now);
+        let mut from = 0;
+        while from < wanted.len() {
+            let mut bytes = 0;
+            let count = wanted[from..].iter().take_while(|(s, _)| { bytes += s.bytes(); bytes <= AT_ONCE }).count().max(1);
+            let some = &wanted[from..from + count];
+            let sheets: Vec<Arc<Leaf>> = some.iter().map(|(s, _)| s.clone()).collect();
+            for ((sheet, encoded), pic) in some.iter().zip(shelf::unpacked(&sheets)?) {
+                let view = Arc::new(OnCard { view: texture(device, queue, &pic, *encoded), bytes: pic.data.len() as u64 / 3 * 4 });
+                self.pics.push((Arc::downgrade(sheet), *encoded, Arc::downgrade(&view)));
+                there.push(view);
+            }
+            from += count;
+            if from < wanted.len() {
+                // What lies ready for the card is let go once it has it.
+                queue.submit([]);
+                idle(device);
+            }
+        }
+        Ok(there)
+    }
+
+    /// Its pictures are on the card.
+    fn held(&mut self, device: &wgpu::Device, shape: &Shape) -> Held {
+        let buffer = |contents: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("3D shape"), contents, usage });
         let mut views: Vec<Arc<OnCard>> = Vec::new();
         for i in 0..4 {
             let encoded = i % 3 == 0;
             views.push(match &shape.pics[i] {
                 None => Arc::new(OnCard { view: self.blank[i].clone(), bytes: 0 }),
-                Some(p) => match self.pics.iter().find(|(there, e, _)| *e == encoded && std::ptr::eq(there.as_ptr(), Arc::as_ptr(p))).and_then(|(.., view)| view.upgrade()) {
-                    Some(view) => view,
-                    None => {
-                        let view = Arc::new(OnCard { view: texture(device, queue, p, encoded), bytes: p.data.len() as u64 / 3 * 4 });
-                        self.pics.push((Arc::downgrade(p), encoded, Arc::downgrade(&view)));
-                        view
-                    }
-                },
+                Some(sheet) => self.view(sheet, encoded).expect("handed over before"),
             });
         }
         let (repeat, linear) = (wgpu::AddressMode::Repeat, wgpu::FilterMode::Linear);
@@ -363,7 +417,7 @@ impl Gpu {
     }
 
     /// The picture of a frame, as large as the canvas: colours times alpha.
-    pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, full: (u32, u32)) -> wgpu::Texture {
+    pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, full: (u32, u32)) -> Result<wgpu::Texture> {
         let (looks, (w, h)) = match frame.coarse {
             None => (LOOKS, full),
             Some(Coarse::Taste) => (2, full),
@@ -378,11 +432,14 @@ impl Gpu {
         // A model may have a thousand pieces: each is found at once and not by going through all.
         let there: HashMap<&str, usize> = self.shapes.iter().enumerate().map(|(i, s)| (s.key.as_str(), i)).collect();
         let found: Vec<Option<usize>> = wanted.iter().map(|s| there.get(s.key.as_str()).copied()).collect();
+        let new: Vec<&Shape> = wanted.iter().zip(&found).filter(|(_, at)| at.is_none()).map(|(s, _)| &***s).collect();
+        // Held until the shapes have them.
+        let _there = self.hand_over(device, queue, &new)?;
         for (shape, at) in wanted.into_iter().zip(found) {
             match at {
                 Some(at) => self.shapes[at].used = self.drawn,
                 None => {
-                    let made = self.held(device, queue, shape);
+                    let made = self.held(device, shape);
                     self.shapes.push(made);
                 }
             }
@@ -539,7 +596,7 @@ impl Gpu {
             let seconds = clock.map_or(0.0, |c| c.elapsed().as_secs_f64());
             (0..looks).for_each(|_| crate::timing::put("card: one look at a 3D scene", seconds / looks as f64));
         }
-        picture
+        Ok(picture)
     }
 }
 
@@ -644,13 +701,35 @@ impl Frame {
         let (a, b) = spread(i, n, 3);
         let from = add(times(ku, (a * 2.0 - 1.0) * key.wide), times(kv, (b * 2.0 - 1.0) * key.high));
         let key_at = add(self.middle, times(add(point(studio, key.at), from), size));
-        let key_view = mul(perspective(42.0, 1.0, size, 14.0 * size), looking(key_at, self.middle));
+        let key_view = mul(perspective(KEY_FOV, 1.0, size, 14.0 * size), looking(key_at, self.middle));
         let (a, b) = spread(i, n, 7);
         // Never quite level: a shadow from there would have no end.
         let up = 0.04 + 0.96 * a;
         let level = (1.0 - up * up).sqrt();
         let sky_dir = [level * cosine(b * 360.0), up, level * sine(b * 360.0)];
         let sky_view = mul(flat(2.4 * size, 0.0, 12.0 * size), looking(add(self.middle, times(sky_dir, 6.0 * size)), self.middle));
+
+        // What a map's x and y change by when a light's point moves, for one of the map's depth between what is in
+        // the way and what is lit. For the key light depth goes with one over the distance, as this does.
+        let on_map = |view: &M4, d: V3, by: f64| [0, 1].map(|r| (view[0][r] * d[0] + view[1][r] * d[1] + view[2][r] * d[2]) * by * if r == 0 { 0.5 } else { -0.5 });
+        let one = 1.0 / (n as f64).sqrt();
+        let (near, far) = (size, 14.0 * size);
+        // For each map: how its depth goes on to the side on what faces the light, for the key light from one away,
+        // and what turns a distance into its depth.
+        let (wide, deep) = (1.0 / key_wide(), near * far / (far - near));
+        let depths = [2.0 * deep * wide * wide, deep, 2.0 * (2.4 * size).powi(2) / (12.0 * size), 1.0 / (12.0 * size)];
+        let (su, sv) = across(sky_dir);
+        let shares: Vec<[f64; 4]> = (0..SHARE)
+            .map(|k| {
+                let (x, y) = in_share(k, i);
+                let on_key = add(times(ku, x * 2.0 * key.wide * one * size), times(kv, y * 2.0 * key.high * one * size));
+                // A look has as much of the half sky, whose area is two pi.
+                let wide = (2.0 * std::f64::consts::PI).sqrt() * one;
+                let on_sky = add(times(su, x * wide), times(sv, y * wide));
+                let (a, b) = (on_map(&key_view, on_key, (far - near) / (near * far)), on_map(&sky_view, on_sky, 12.0 * size));
+                [a[0], a[1], b[0], b[1]]
+            })
+            .collect();
 
         // The mirror's own unevenness: a little tilt, another one in every look, blurs what is further off it.
         let (gx, gz) = on_disc(spread(i, n, 11));
@@ -672,7 +751,9 @@ impl Frame {
             four(tinted(times(key.tint, key.light)), 0.0);
             four(faces, 0.0);
             four(sky_dir, 0.0);
-            four(tinted(SKY), 0.0);
+            // A draft has the quicker shadows, which each have an edge: see `seen` in the shader.
+            let quick = matches!(self.coarse, Some(Coarse::Draft(_) | Coarse::Sample(_)));
+            four(tinted(SKY), if quick { -1.0 } else { (i as f64 * 0.754_877_7).fract() });
             for b in &STUDIO {
                 let (dir, far) = (unit(point(studio, b.at)), dot(b.at, b.at).sqrt());
                 four(dir, b.wide / far);
@@ -683,6 +764,7 @@ impl Frame {
             four(moment.ground_color, parts[1]);
             four(self.middle, parts[0]);
             four([STUDIO.len() as f64, 1.0 / n as f64, 1.0], below);
+            shares.iter().chain([&depths]).for_each(|s| four([s[0], s[1], s[2]], s[3]));
             out.resize(out.len().next_multiple_of(LOOK as usize / 4), 0.0);
         }
         out

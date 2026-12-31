@@ -35,6 +35,6 @@ An SVG layer can move inside itself. Every element of the file with an `id` is a
 - **Opacity** of a group fades each path in it by itself, so what overlaps shows through. To fade a figure as one picture use the layer, or a layer group.
 - **Copies** made with `<use>` move with what they copy, about the same joint. They, and groups, have no shapes.
 - A gradient that is measured by its path's box keeps the box of the path as drawn while its shape changes.
-- **Names** begin with a letter and have at most 24 bytes. A layer has at most 256 poses and 4,096 keys on its parts, a part 256 shapes, and all shapes of a layer 512 KB of path data. A path whose dashes are counted in `pathLength` keeps its shape. An element inside another of the same id cannot be a part.
+- **Names** begin with a letter and have at most 24 bytes. A layer has at most 256 poses and 131,072 keys on its parts, 16,384 for one property of one, a part 256 shapes, and all shapes of a layer 512 KB of path data. A path whose dashes are counted in `pathLength` keeps its shape. An element inside another of the same id cannot be a part.
 
 Not yet: motion blur and effects of one part, a clip path that moves apart from what it cuts, one key of a part changed alone (send its `set_keyframes` again).

@@ -10,7 +10,7 @@ The frames come from `scripts/editable_type.py`, which drives the real server ov
 
 ## Text layers
 
-`add_text` draws one line. For each line the engine
+`add_text` draws a line, or [several](#several-lines). For each the engine
 
 1. orders it with the Unicode bidirectional algorithm, so right-to-left text can sit inside a left-to-right line and the other way round
 2. cuts it where the script or the font changes. The font is chosen per grapheme: `font` first, then each of `fallback` in order
@@ -30,6 +30,19 @@ The frames come from `scripts/editable_type.py`, which drives the real server ov
 **Nothing is drawn wrong in silence.** If no font in the chain has a character, the edit is refused and the message names the character; there is never a missing-glyph box. A glyph with no outline (a colour or bitmap glyph) is refused too. `layer_inspect` reports `clipped` when outlines leave the canvas.
 
 `add_title` from M0 is still there and unchanged: it places glyphs one by one with no shaping. It now refuses text that needs shaping and points to `add_text`.
+
+### Several lines
+
+A line break, `\n`, in `text` starts a new line:
+
+```json
+{ "op": "add_text", "id": "headline", "text": "Cut the film\nnot the corners", "font": "DM Sans 700",
+  "size_px": 120, "x": 960, "y": 480, "align": "center", "line_height": 1.1 }
+```
+
+`y` is the baseline of the first line. The next lies `line_height` times `size_px` lower, 1.2 when it is left out, and `line_height` is from 0.1 to 10. Each line is aligned to `x` by itself. An empty line leaves its room, and spaces right before a break don't count. Nothing wraps by itself: `layer_inspect` says how wide a layer is.
+
+It stays one layer in everything else. Letters that `set_motion` moves one after another go on from the end of a line to the start of the next, `word_times` counts words through all lines, a range can reach over a break, and the layer's box, which its anchor and its keys go by, is round all lines. A project with a line break needs contract 0.90.0 to open.
 
 ### Named ranges
 
@@ -69,6 +82,14 @@ With a left-aligned, left-to-right line, nothing before the edit moves. The one 
 - `shaping.direction`, `shaping.width` and the `runs` (characters, script, direction, font)
 - `shaping.clusters`, left to right: the characters each cluster covers, its glyph names, font and advance box. A ligature is one cluster over several characters; a letter with combining marks is one cluster with several glyphs
 - for every named range: its text, its advance boxes on screen (`rects`, more than one where a direction change splits it), its outline bounds, and `ink_bounds` measured from pixels with that range drawn alone. `whole_clusters` is false when the range covers only part of a ligature; the bounds then include the whole ligature
+
+Before there is a layer, `measure` answers the same for texts you are still placing. Up to 64 at once, and nothing in the project changes:
+
+```json
+{ "project": "film.toma", "measure": [{ "text": "Tomada", "font": "DM Sans 700", "size_px": 120 }, { "text": "edits", "font": "DM Sans 400", "size_px": 120, "tracking_px": 2 }] }
+```
+
+Each answer has `width` (how far the line runs), `next` (where a text that goes on from it starts, counted from its own start: `width` and once the `tracking_px`; to the left in Arabic or Hebrew), `height` and `ascent` (from the top of the line to its foot, and to the baseline, which is the `y` of a text layer) and `ink`, the box round the letters counted from the left end of the baseline. The numbers are those the layer will have. `font`, `fallback`, `tracking_px` and `direction` are given as in `add_text`; a bundled font that is measured doesn't come into the project. A space at the end of a text counts, so `next` of `"Tomada "` says where a word after it begins. A text with `\n` in it is measured whole, with `line_height` as in `add_text`: `width` is that of the widest line, and `height` goes from the top of the first to the foot of the last. A counter is measured with `number`, as at its `value`: `{ "text": "{number} km", "number": { "value": 100 }, … }`. Its digits all have the room of the widest, so a plain `100` is narrower.
 
 ## Vector layers
 
@@ -125,7 +146,7 @@ Three things differ from a browser. What lies outside the `viewBox` is drawn as 
 
 | | |
 | --- | --- |
-| Text | one line, 1 to 512 characters, horizontal. No line breaking, no vertical text |
+| Text | 1 to 512 characters, horizontal, with lines broken where it says `\n`. Nothing wraps by itself, no vertical text |
 | Fonts | static OTF or TTF outlines. Up to 8 fallback fonts. No colour or bitmap glyphs, no font features or language tags to choose |
 | Ranges | up to 64 per text layer; each range is measured from pixels in a listing |
 | Tracking | added between clusters; any value other than 0 turns `liga` and `clig` off. It does not stretch cursive joins |

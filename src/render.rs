@@ -1837,7 +1837,7 @@ impl Renderer {
         }
         for (stage, layer) in stages.iter().zip(&layers) {
             let wanted = stage.solid.filter(|_| matches!(layer, Some((_, None))));
-            solids.push(wanted.map(|frame| drawer.get_or_insert_with(|| crate::solid::draw::Gpu::new(device, queue)).draw(device, queue, frame, (w, h))));
+            solids.push(wanted.map(|frame| drawer.get_or_insert_with(|| crate::solid::draw::Gpu::new(device, queue)).draw(device, queue, frame, (w, h))).transpose()?);
         }
         let alone: Vec<Option<Alone>> = stages
             .iter()

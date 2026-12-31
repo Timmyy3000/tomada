@@ -169,6 +169,9 @@ pub enum VectorKind {
     Vector,
 }
 
+/// The distance from one line of a text to the next, in times its size, when it says none.
+pub const LINE_HEIGHT: f64 = 1.2;
+
 /// One line of shaped text: bidirectional order, script runs, font fallback,
 /// OpenType substitution and positioning. `x`, `y` position the baseline in
 /// canvas pixels, origin top-left, y down.
@@ -196,6 +199,11 @@ pub struct Text {
     /// Extra space between clusters, in pixels. Any value other than 0 also
     /// turns optional ligatures off.
     pub tracking_px: f64,
+    /// From one baseline to the next where the text has more than one line, in times `size_px`.
+    /// Always there when it has more than one, and [`LINE_HEIGHT`] when none was given. `y` is the first
+    /// baseline, and each line is aligned to `x`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f64>,
     /// Named character ranges, sorted by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ranges: Vec<TextRange>,
@@ -818,8 +826,14 @@ impl Keyframes {
     }
 }
 
-/// Keys one clip may hold in all its lanes.
+/// Keys one clip or one group may hold in all its lanes.
 pub const MAX_KEYS: usize = 4096;
+/// Keys one property of a layer, or of one of its parts, may hold: a value for every frame of
+/// ten minutes of film.
+pub const MAX_LANE_KEYS: usize = 16_384;
+/// Keys a layer may hold in its own lanes, and once more in those of its parts: a minute of
+/// movement of 26 joints, three values each, at 24 a second is 112,320.
+pub const MAX_LAYER_KEYS: usize = 131_072;
 
 /// One effect in a video clip's stack. Its id is the clip's own name for it
 /// and stays the same while it exists.
@@ -1596,6 +1610,10 @@ pub enum Op {
         /// they came from; the keys stay. See [`Follow`].
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         follow: Option<Option<Follow>>,
+        /// Its new place in the paint order, a title's too: 0 is the lowest, and the
+        /// others keep their order. Stored as an op of its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
     },
     /// Hides or locks everything in a group, or moves it as one with
     /// keyframes. Only the fields given change. See [`LayerGroup`].
@@ -1720,6 +1738,10 @@ pub enum Op {
     RestoreLayer {
         index: usize,
         layer: Box<Layer>,
+        /// Its keys are left out: they are those the layer has now. Of a layer with very many, whose
+        /// every other edit would store all of them again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keys_kept: bool,
     },
     AddClip {
         /// Assigned by the engine when omitted.
@@ -2611,6 +2633,9 @@ pub enum Op {
         opacity: f64,
         #[serde(default)]
         tracking_px: f64,
+        /// See [`Text::line_height`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line_height: Option<f64>,
         #[serde(default)]
         ranges: Vec<TextRange>,
         /// See [`Text::number`].
@@ -2669,6 +2694,8 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tracking_px: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        line_height: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         ranges: Option<Vec<TextRange>>,
         /// `null` takes it away.
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
@@ -2702,7 +2729,14 @@ pub enum Op {
     /// Makes a 3D scene as a layer named `layer`, or changes the one there is:
     /// `scene` is laid over what it is now, `null` takes a thing away, and what
     /// is not named stays. See [`crate::solid::Space`].
-    SetScene { layer: String, scene: serde_json::Value },
+    SetScene {
+        layer: String,
+        scene: serde_json::Value,
+        /// Position in paint order. Of a new scene the top when omitted; one there
+        /// is moves there, which is stored as [`Op::SetLayer`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
+    },
     /// Places an imported SVG. Its paths become selectable by id.
     AddVector {
         /// Assigned by the engine when omitted.
@@ -2799,6 +2833,21 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         poses: std::collections::BTreeMap<String, Option<std::collections::BTreeMap<String, crate::figure::Held>>>,
     },
+    /// The keys of many properties of a layer out of a table: a `.csv` file inside the roots.
+    /// See [`crate::keysheet`]. Never stored: it comes to a `set_keyframes` for each property.
+    LoadKeys {
+        layer: String,
+        file: String,
+        /// Rows a second, when the first column is `frame`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fps: Option<Time>,
+        /// Added to every time, in seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Time>,
+        /// What the file holds, once it was read.
+        #[serde(skip)]
+        table: Option<std::sync::Arc<Vec<u8>>>,
+    },
     /// A formula as a graph that draws itself: layers in `group`, which are made anew when it
     /// is asked for again, with what is left out as it was. Never stored: it comes to those
     /// layers. See [`crate::plot::Asked`] for the fields.
@@ -2822,6 +2871,10 @@ pub enum Op {
         color: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ink: Option<String>,
+        /// Position in paint order of the lowest of its layers; the others come
+        /// right over it. Of a new graph the top when omitted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
     },
     /// Gives a text or vector layer a motion, replaces the one it has, or
     /// with `null` removes it. The whole motion is replaced: read it from
@@ -2908,7 +2961,15 @@ pub enum Request {
         #[serde(default)]
         detail: Option<StatusDetail>,
     },
-    AssetImport { project: String, path: String, kind: AssetKind },
+    AssetImport {
+        project: String,
+        path: String,
+        kind: AssetKind,
+        /// When the project is full: first take out as much as it needs of what was imported and never placed, by
+        /// anyone. No version, undo or step of the history can ask for that. The reply names it.
+        #[serde(default)]
+        make_room: bool,
+    },
     MediaImport { project: String, path: String },
     /// Import many files in one call, several read at once.
     MediaImportMany { project: String, paths: Vec<String> },
@@ -3222,6 +3283,9 @@ pub enum Request {
         /// Measure the layer as its motion has it at this output frame.
         #[serde(default)]
         frame: Option<i64>,
+        /// Measure these texts, which are in no layer yet, as [`TextSizes`].
+        #[serde(default)]
+        measure: Option<Vec<TextAsked>>,
     },
     ProjectReplay { project: String },
     TimelineInspect {
@@ -3651,6 +3715,21 @@ pub struct AssetInfo {
     /// Of a model, when it is imported: the names of its materials, for `materials` of a part in `set_scene`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub materials: Vec<String>,
+    /// When it is imported: how much the project holds with it, and how much more it can take.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_bytes_left: Option<u64>,
+    /// With `make_room`: the files that made room.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taken_out: Vec<TakenOut>,
+}
+
+/// An asset that a project no longer holds.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TakenOut {
+    pub hash: String,
+    pub name: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -4233,6 +4312,59 @@ pub struct GroupState {
     pub end: Option<Time>,
 }
 
+/// Most texts one call measures.
+pub const MAX_ASKED: usize = 64;
+
+/// A text to measure before it is placed. Its fields are those of `add_text`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TextAsked {
+    pub text: String,
+    /// As in `add_text`: the hash or the name of a font of the project, or a bundled one.
+    pub font: String,
+    #[serde(default)]
+    pub fallback: Vec<String>,
+    pub size_px: f64,
+    #[serde(default)]
+    pub tracking_px: f64,
+    #[serde(default)]
+    pub direction: Direction,
+    /// Of a text with more than one line.
+    #[serde(default)]
+    pub line_height: Option<f64>,
+    /// Of a counter, which gives every digit the same room: measured as it stands at `value`.
+    #[serde(default)]
+    pub number: Option<TextNumber>,
+}
+
+/// How large texts are that no layer has yet.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TextSizes {
+    pub texts: Vec<TextSize>,
+}
+
+/// How large one text is, in canvas pixels. `width`, `ascent` and `height` are those of its
+/// `line_box` once it is a layer.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TextSize {
+    pub text: String,
+    /// The name of the font's file.
+    pub font: String,
+    /// How far the line runs, or the widest of them. Tracking lies between letters, so none is after the last.
+    pub width: f64,
+    /// How far from the start of this text the one that goes on from it starts: `width` and once the tracking.
+    pub next: f64,
+    /// From the top of the line to its foot, the same for every line of the font and size. Of more
+    /// lines, from the top of the first to the foot of the last.
+    pub height: f64,
+    /// From the top of the first line down to its baseline, which is the `y` of a text layer.
+    pub ascent: f64,
+    /// The box round its letters, counted from the left end of the baseline: `y0` is negative
+    /// above it. Absent when it shows nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ink: Option<Rect>,
+}
+
 /// Everything that shows in a frame and where it lies, topmost first.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Boxes {
@@ -4411,6 +4543,24 @@ pub struct PathInspection {
     pub length: Option<f64>,
 }
 
+/// What a 3D scene takes, and what is left for more.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SceneUse {
+    pub triangles: usize,
+    pub triangles_left: usize,
+    /// Each as often as it has copies.
+    pub triangles_drawn: usize,
+    pub triangles_drawn_left: usize,
+    pub copies: usize,
+    pub copies_left: usize,
+    /// Of its pictures, as large as they are used.
+    pub picture_pixels: u64,
+    pub picture_pixels_left: u64,
+    /// What is used coarser or smaller than it is seen, as there is no room for more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<String>,
+}
+
 /// What the files of one part of a 3D scene say.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PartInspection {
@@ -4550,6 +4700,9 @@ pub struct Inspection {
     /// Of a 3D scene, what its files say of the parts that show a model or a video.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<PartInspection>,
+    /// Of a 3D scene: what it takes of what there is for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_use: Option<SceneUse>,
     pub adapter: Adapter,
     /// Present when a `frame` was asked for and the layer has a motion.
     /// Everything measured above is then the layer at that frame; `shaping`

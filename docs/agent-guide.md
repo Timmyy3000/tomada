@@ -244,11 +244,13 @@ timeline_inspect {"project":"film.toma"}
 
 ## Titles and motion
 
-- `add_text` is one line. `x`, `y` is a point on its baseline, in canvas pixels from the top left; `align` says which part of the line sits there. Fonts go by name: `DM Sans 700`, `Noto Sans 400`, or a font file you imported.
+- `add_text`: `x`, `y` is a point on its baseline, in canvas pixels from the top left; `align` says which part of the line sits there. Fonts go by name: `DM Sans 700`, `Noto Sans 400`, or a font file you imported.
 - **New wording:** `update_text` with `text`. `edit_text` only replaces characters `start` to `end`.
 - **Movement:** `set_keyframes`. `at` counts from the moment the layer appears. A `position` key is the layer's own `x` and `y`, not a step from there, so the last key usually repeats them. `ease` belongs to the key it leads to; `spring` and `back` overshoot, `hold` jumps there at its time.
+- **Movement from motion capture or a script:** `load_keys` reads a `.csv` such as `frame,x,y,arm.rotation`, a row for each frame, with `fps`. `arm` is a part of an SVG; see topic characters.
 - **Motion blur:** `set_shutter` with `shutter` 180, for a clip, a layer or a whole `group`. What its keys of position, scale and rotation move fast then looks filmed: a car driving past, a title flying in. Not `blur` in `set_motion`, which is softness, and not for letters that `set_motion` moves.
 - **A counter:** `number`, `{number}` in the text and keys of property `number`. `separator` `","` writes 12,500.
+- **What lies over what:** a new layer is on top, or at `index` from 0, the lowest: also `set_scene` and generators. `set_layer` with `index` moves one.
 - **Shapes:** `add_vector` with `path` and `fill`. **A logo or photo** is a clip: `media_import`, then `add_clip` on a higher track and `set_transform`. An SVG logo goes through `asset_import` and `add_vector`, sharp at any size: paths, shapes, gradients, clip paths. With text, soft masks or filters in it it is refused; ask for one with outlines, or use a PNG.
 - **Several layers as one:** give them the same `group`, then `set_group`. Its keys count in timeline seconds, not from a layer's start.
 
@@ -273,6 +275,8 @@ render_sheet {"project":"film.toma","of":"card"}
 
 How to place text and give it new wording is in topic titles. This is what a line can do besides.
 
+- **How wide a word will be,** before you place it: `layer_inspect` with `measure` `[{"text":"Tomada ","font":"DM Sans 700","size_px":96}]`. The next word starts `next` further on; a space at the end counts.
+- **Several lines:** `\n` in `text` breaks it. `y` is the first baseline, each line is aligned to `x`, and the next lies `line_height` times `size_px` lower (1.2). Nothing wraps by itself.
 - **Colour:** keys of property `color` for text, `fill` and `stroke` for a drawing or one `part` of it, as `"#ff8800"`. One layer is enough, not two that fade into each other.
 - **Words one by one:** `word_times`, one time for each word, in one layer. Not a layer for each word.
 - **Letters one by one, strokes that draw themselves, a zoom on a letter:** `set_motion`. `ease` there is `"linear"`, `{"in":3}`, `{"out":3}`, `{"in_out":3}` or `{"wobble":{"cycles":2}}`; `stagger` is the delay from letter to letter.
@@ -318,7 +322,7 @@ render_png {"project":"film.toma","frame":112}
 ## 3D
 
 - **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` takes a part away. A blue cup: `{"parts":{"cup":{"color":"#1d4ed8"}}}`.
-- **A part** is one of: `model` (hash of a .glb from `asset_import` with `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
+- **A part** is one of: `model` (hash of a .glb up to 16 MB from `asset_import`, `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
 - **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, the last three 0 to 1, `glow`. `round`, `corner`: a box's edges; `depth`: of a word or outline.
 - **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front, as wide and high as the part: leave room round a logo. `wrap` true: all round a cup, can or ball. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
 - **`camera`:** `eye`, `at`, `fov`, `blur` for a soft background (0.02). Without `eye` and `at` all is in view. `camera.roll` turns the picture: over the top it ends upside down; key 0 to 180 to right it.
@@ -362,6 +366,7 @@ render_sheet {"project":"film.toma","of":"product"}
 - **Pictures that come alive:** keys on `<part>.cell` go through the cells. With `"frames":12` in `sheet` 12 cells one after the other belong to each copy, which shows them over and over.
 - **A wall of screens:** `sheet` works for a `video` too: one file with the small films beside each other.
 - **For small flat pictures:** a `box` with `round` 0.
+- **How full a scene is:** `layer_inspect` says in `scene_use` what is used and what is left. From half on the reply to an edit says it too, and when it is full what to do.
 
 `film.toma` is at revision 1 and lasts at least 6 s. A wheel of 390 pictures turns, and each goes on.
 
@@ -722,6 +727,7 @@ Say what a protection does and let the person decide. Never advise switching one
 **`not_found` for media.** The file was moved or changed. Ask where it is and `media_import` it from there; same content, same clips.
 **`gpu_lost`, `gpu_memory`.** The graphics card stopped or was full. Call again; if it comes back, update the driver.
 **`out_of_memory`.** The computer's memory was full. Close other programs, or render a part at a time. If the engine ended with it, connect it again.
+**The project is full (1 GB).** Old tries count. The refusal says what helps; `asset_import` what is left.
 **Windows won't let you replace a film's file.** The topic `watching` says how.
 **`unsafe_path`.** The file is outside the folders Tomada may use. Copy it into the workspace.
 

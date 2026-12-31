@@ -238,7 +238,7 @@ const WARM: std::time::Duration = std::time::Duration::from_millis(1000);
 /// A video file as a render reads it: the media it holds, by content hash,
 /// where it is and its picture size. Another file at the same path is other
 /// media, so a decoder of the one never serves the other.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct Source {
     media: String,
     file: PathBuf,
@@ -248,6 +248,15 @@ struct Source {
     clear: Option<String>,
     /// How often each side is halved as it is read, for a live preview that shows it no larger. Its size above stays the file's.
     halved: u32,
+    /// One of so many on a 3D scene that its decoder gets few threads, which take less memory, and that each of its
+    /// sides is halved at least so often, wherever it is shown. It gives the same frames as any other of its size.
+    many: Option<u32>,
+}
+
+impl PartialEq for Source {
+    fn eq(&self, o: &Source) -> bool {
+        (&self.media, &self.file, self.width, self.height, &self.clear, self.halved) == (&o.media, &o.file, o.width, o.height, &o.clear, o.halved)
+    }
 }
 
 enum Waiting {
@@ -1283,6 +1292,12 @@ pub struct Workspace {
     pictures: Pictures,
     /// What a live preview's decoders may take in a film without pictures, and what pictures get of it.
     live_shares: (u64, usize, usize),
+    /// What of it is for the triangles and pictures of 3D scenes, and what the film that is open leaves them.
+    live_scenes: (usize, usize),
+    /// Whose pictures were unpacked ahead last: the project, its revision and the frame its next scenes begin at. And
+    /// for which project and revision its triangles were counted.
+    scene_ahead: Option<(String, i64, i64)>,
+    scenes_counted: Option<(String, i64)>,
     /// The clips of the film a live preview shows that play from small copies, or their mattes do: by their ids, and whether it is the matte.
     from_small: HashSet<(String, bool)>,
     /// The answers to come of [`media::key_before`], by media and its how manieth decoder, and for which frame it was asked.
@@ -1323,8 +1338,8 @@ pub struct Workspace {
     coarse: Option<Coarse>,
     /// Small copies of footage, for the first look at a new place of a live preview.
     small: Small,
-    /// Which of them the film needs and at which of its frames: by project and state.
-    small_plan: Option<(String, String, Option<(u32, u32)>, live::Plan)>,
+    /// Which of them the film needs and at which of its frames: by project, state and stretch of the film.
+    small_plan: Option<(String, String, Option<(u32, u32)>, (i64, i64), live::Plan)>,
     /// Set for one frame of a live preview: the source frames to draw it from.
     soft: Option<HashMap<(String, i64), Arc<image::Rgba>>>,
 }
@@ -1454,7 +1469,7 @@ fn through(state: &State, rate: Time, first: i64, end: i64) -> Vec<String> {
 
 /// How a video that a 3D scene shows is read: with its transparency, if it has any.
 fn film_source(info: &MediaInfo, video: &VideoInfo, file: PathBuf) -> Source {
-    Source { media: info.hash.clone(), file, width: video.width, height: video.height, clear: (video.clear == Some(true)).then(|| video.codec.clone()), halved: 0 }
+    Source { media: info.hash.clone(), file, width: video.width, height: video.height, clear: (video.clear == Some(true)).then(|| video.codec.clone()), halved: 0, many: None }
 }
 
 /// A video on a part of a 3D scene, over a range of output frames.
@@ -1478,6 +1493,23 @@ struct Screen {
 fn shows_already(scene: &Scene, s: &Screen, frame: i64) -> bool {
     scene.shown.borrow().get(&s.layer).and_then(|of| of.get(&s.part)).is_some_and(|was| was.frame == frame && was.media == s.of.name())
 }
+
+/// The same for a video on a part of a 3D scene that has `count` of them. Many share what is read at once: each is
+/// no larger than its share. A sheet stays as it is, as it is many small pictures.
+fn shared(mut of: Source, count: usize, sheet: bool) -> Source {
+    if count > crate::solid::FEW_VIDEOS {
+        let share = crate::solid::SHOWN_PIXELS / count as u64;
+        let larger = |of: &Source| u64::from(of.given().0) * u64::from(of.given().1) > share;
+        while of.clear.is_none() && !sheet && larger(&of) {
+            of.halved += 1;
+        }
+        of.many = Some(of.halved);
+    }
+    of
+}
+
+/// Threads of each decoder where a 3D scene shows more videos than [`crate::solid::FEW_VIDEOS`].
+const FEW_THREADS: u32 = 2;
 
 /// A decoded frame of `of` as it is laid on a 3D scene.
 fn on_surface(of: &Source, made: image::Rgba) -> Arc<crate::solid::glb::Pic> {
@@ -1593,6 +1625,7 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
             (None, None) => field(&mut h, "layer", &layer.stored),
         }
         if let Laid::Scene(laid, _) = &layer.laid {
+            field(&mut h, "its shapes", laid.made().as_bytes());
             if laid.moves() {
                 if let Some(solid) = layer.solid(Some(frame), &plan.lifted, &BTreeMap::new(), scene.coarse)? {
                     field(&mut h, "scene at that time", &solid.key);
@@ -1664,6 +1697,19 @@ const MAX_CUE_BYTES: usize = 32 << 20;
 
 /// Most bytes of fonts kept.
 const MAX_FONT_BYTES: usize = 64 << 20;
+
+/// The file of a project, also of one that a live preview has in memory: see `Film::let_go`.
+fn path_of(conn: &Connection) -> String {
+    let named = conn.path().filter(|p| !p.is_empty()).map(str::to_string);
+    named.or_else(|| conn.prepare_cached("SELECT path FROM temp.came_from").ok()?.query_row([], |r| r.get(0)).ok()).unwrap_or_default()
+}
+
+/// Where the pictures of 3D scenes are read from again, whenever one is drawn.
+fn files_of(conn: &Connection) -> Arc<crate::solid::shelf::Files> {
+    let project = path_of(conn);
+    let at = PathBuf::from(&project);
+    Arc::new(crate::solid::shelf::Files { whose: project, read: Box::new(move |hash| Ok(Arc::new(store::asset_bytes(&store::open(&at)?, hash)?))) })
+}
 
 impl<'a> Assets<'a> {
     fn new(conn: &'a Connection, fonts: &'a mut Fonts) -> Assets<'a> {
@@ -2586,7 +2632,7 @@ impl Workspace {
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
         let root = Root::new(root.as_ref())?;
         OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, scenes_counted: None, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2888,10 +2934,15 @@ impl Workspace {
     }
 
     pub fn asset_import(&mut self, project: &str, path: &str, kind: AssetKind) -> Result<AssetInfo> {
+        self.asset_import_into(project, path, kind, false)
+    }
+
+    /// [`Workspace::asset_import`]; with `make_room`, a full project first gives up what was imported and never placed.
+    pub fn asset_import_into(&mut self, project: &str, path: &str, kind: AssetKind, make_room: bool) -> Result<AssetInfo> {
         let mut conn = self.open_same(project)?;
         // No file is meant: one would end in .otf or .ttf.
         if let (AssetKind::Font, Some((name, bytes))) = (&kind, crate::captions::bundled_named(path)) {
-            return store::import_asset(&mut conn, &name, kind, bytes);
+            return store::import_asset(&mut conn, &name, kind, bytes, make_room);
         }
         let extension = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let allowed: &[&str] = match kind {
@@ -2920,7 +2971,7 @@ impl Workspace {
         }
         let bytes = std::fs::read(&file).map_err(|e| Error::new(Code::Io, format!("reading {path:?}: {e}")))?;
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        store::import_asset(&mut conn, &name, kind, &bytes)
+        store::import_asset(&mut conn, &name, kind, &bytes, make_room)
     }
 
     /// Link a video or audio file by content hash and index it. The file
@@ -3512,8 +3563,12 @@ impl Workspace {
     /// [`Workspace::project_export`]). Everything past this point takes a
     /// path from the root, or in full, as an import gives it.
     fn place(&self, conn: &Connection, info: &mut MediaInfo) {
-        let folder = conn.path().and_then(|p| Path::new(p).parent());
-        placed(self.root.path(), folder, &mut info.path);
+        self.place_from(conn.path().map(Path::new), info);
+    }
+
+    /// [`Workspace::place`], for a project whose file is `project`.
+    fn place_from(&self, project: Option<&Path>, info: &mut MediaInfo) {
+        placed(self.root.path(), project.and_then(Path::parent), &mut info.path);
     }
 
     /// Refuse media whose file this workspace may not read any more, before
@@ -3551,9 +3606,15 @@ impl Workspace {
 
     /// A project's media, with their stamps ready for [`Workspace::locate`].
     fn library(&mut self, conn: &Connection) -> Result<Library> {
+        self.library_of(conn, conn.path().filter(|p| !p.is_empty()).map(PathBuf::from))
+    }
+
+    /// [`Workspace::library`] of the project whose file is `project`. A copy in memory does not know it, and without it
+    /// no footage beside the project is found.
+    fn library_of(&mut self, conn: &Connection, project: Option<PathBuf>) -> Result<Library> {
         let mut library = store::media_library(conn)?;
-        library.values_mut().filter(|m| m.info.path.starts_with("./")).for_each(|m| self.place(conn, &mut Arc::make_mut(m).info));
-        self.stamps = (conn.path().filter(|p| !p.is_empty()).map(PathBuf::from), store::media_stamps(conn)?);
+        library.values_mut().filter(|m| m.info.path.starts_with("./")).for_each(|m| self.place_from(project.as_deref(), &mut Arc::make_mut(m).info));
+        self.stamps = (project, store::media_stamps(conn)?);
         // And the sounds that are made, which have no file.
         for media in store::effects::all_made(conn)? {
             let made = match crate::sounds::file::known(&media) {
@@ -3916,7 +3977,7 @@ impl Workspace {
 
     /// A layer laid out, as it was the last time when nothing about that changed.
     fn laid_layer(&mut self, assets: &mut Assets, layer: &Layer, state: &State, rate: Option<Time>) -> Result<Arc<Drawn>> {
-        let key = Self::laid_key(layer, state, rate);
+        let key = Self::laid_key(assets.conn, layer, state, rate);
         if let Some(drawn) = self.laid.get(&key) {
             return Ok(drawn.clone());
         }
@@ -3934,12 +3995,14 @@ impl Workspace {
     /// Everything that decides how a layer is laid out: itself, but for what
     /// changes no picture, the keys of the groups it is in, the canvas and the
     /// frame rate. The assets it names are named by their content.
-    fn laid_key(layer: &Layer, state: &State, rate: Option<Time>) -> Vec<u8> {
+    /// And of a 3D scene the project: its pictures are read from there again.
+    fn laid_key(conn: &Connection, layer: &Layer, state: &State, rate: Option<Time>) -> Vec<u8> {
+        let whose = matches!(layer, Layer::Scene(_)).then(|| path_of(conn));
         let moved: Vec<_> = groups::around(state, groups::of(layer)).filter(|g| !g.keyframes.is_empty()).map(|g| (&g.group, g.anchor, &g.keyframes)).collect();
         let shutter = groups::shutter(state, layer);
         // Of a count to the end of the timeline, where that is.
         let arrives = Self::arrives(layer, state, rate).ok().flatten();
-        serde_json::to_vec(&(state.canvas, rate, moved, shutter, order::pictured(layer), arrives)).expect("a layer serialises")
+        serde_json::to_vec(&(state.canvas, rate, moved, shutter, order::pictured(layer), arrives, whose)).expect("a layer serialises")
     }
 
     /// From when on a counting layer shows its last number: see [`crate::telling::arrives`].
@@ -3983,7 +4046,8 @@ impl Workspace {
                 Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, figure, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json }
             }
             Layer::Scene(s) => {
-                let laid = crate::solid::Laid::new(&s.scene, &s.staging.keyframes, |hash| assets.bytes(hash))?;
+                // Models are large: none of their files is kept for the next.
+                let laid = crate::solid::Laid::with(&s.scene, &s.staging.keyframes, crate::solid::canvas(state, s), |hash| Ok(Arc::new(store::asset_bytes(assets.conn, hash)?)), Some(&files_of(assets.conn)))?;
                 Drawn { id, laid: Laid::Scene(laid, canvas), color: [0.0, 0.0, 0.0, 1.0], rig: None, figure: None, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json }
             }
         };
@@ -4008,7 +4072,7 @@ impl Workspace {
         let mut out = HashMap::new();
         for layer in state.layers.iter().filter(|l| followed.contains(l.id())) {
             let Layer::Scene(s) = layer else { continue };
-            let key = Self::laid_key(layer, state, rate);
+            let key = Self::laid_key(conn, layer, state, rate);
             let drawn = match self.laid.get(&key).cloned().or_else(|| before.remove(&key)) {
                 Some(drawn) => drawn,
                 None => Arc::new(Self::lay_with(&mut Assets::new(conn, &mut self.fonts), layer, state, rate)?),
@@ -4038,7 +4102,7 @@ impl Workspace {
         let mut assets = Assets::new(conn, &mut self.fonts);
         let mut layers = Vec::with_capacity(state.layers.len());
         for layer in &state.layers {
-            let key = Self::laid_key(layer, state, rate);
+            let key = Self::laid_key(conn, layer, state, rate);
             let drawn = match before.remove(&key) {
                 Some(drawn) => drawn,
                 None => Arc::new(Self::lay_with(&mut assets, layer, state, rate)?),
@@ -4317,7 +4381,7 @@ impl Workspace {
                 let (width, height) = size_of(*clip)?;
                 let media = &tl.clips[*clip].media;
                 let clear = library[media].info.video.as_ref().and_then(|v| clear_of(&tl.clips[*clip], v));
-                files.insert(*clip, Source { media: media.clone(), file: self.locate_in(&library[media].info, &mut folders)?, width, height, clear, halved: 0 });
+                files.insert(*clip, Source { media: media.clone(), file: self.locate_in(&library[media].info, &mut folders)?, width, height, clear, halved: 0, many: None });
             }
         }
         if self.passing {
@@ -4339,7 +4403,7 @@ impl Workspace {
             if let Some(hash) = &m.matte {
                 let info = &library.get(hash).ok_or_else(|| Error::new(Code::NotFound, format!("the matte of clip {:?}, media {hash}, is not imported in this project", tl.clips[clip].id)))?.info;
                 let video = info.video.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no video index", info.hash)))?;
-                mattes.insert(clip, Source { media: hash.clone(), file: self.locate_in(info, &mut folders)?, width: video.width, height: video.height, clear: None, halved: 0 });
+                mattes.insert(clip, Source { media: hash.clone(), file: self.locate_in(info, &mut folders)?, width: video.width, height: video.height, clear: None, halved: 0, many: None });
             } else if let Some(laid) = mask::Laid::new(m, |hash| store::asset_bytes(conn, hash))? {
                 scene.masks.insert(clip, laid);
             }
@@ -5118,6 +5182,10 @@ impl Workspace {
         let mut out = Vec::new();
         for (i, layer) in scene.layers.iter().enumerate() {
             let (Laid::Scene(laid, _), Some(poser)) = (&layer.laid, &layer.poser) else { continue };
+            let count = laid.videos().count();
+            // An edit has checked it, a stranger's project has not.
+            let pixels = laid.videos().filter_map(|(_, v)| library.get(&v.media)?.info.video.as_ref()).map(|v| v.width as u64 * v.height as u64).sum();
+            crate::solid::videos_fit(count, pixels)?;
             for (part, video) in laid.videos() {
                 let missing = || Error::new(Code::NotFound, format!("part {part:?} of layer {:?} shows media {}, which is not imported in this project", layer.id, video.media));
                 let media = library.get(&video.media).ok_or_else(missing)?;
@@ -5128,7 +5196,7 @@ impl Workspace {
                 };
                 let frames = frames.iter().enumerate().map(shows).collect::<Result<Vec<_>>>()?;
                 if let Some(shown) = frames.iter().flatten().next() {
-                    let mut of = film_source(&media.info, info, self.locate_in(&media.info, folders)?);
+                    let mut of = shared(film_source(&media.info, info, self.locate_in(&media.info, folders)?), count, laid.is_sheet(part));
                     if self.passing {
                         of = self.at_size(&of, *shown, ReadAs::There);
                     }
@@ -5457,7 +5525,7 @@ impl Workspace {
         if let Some(wanted) = among {
             let clock = timing::start();
             self.frame_starts += 1;
-            let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref(), of.clear.as_deref(), self.warm.live.then(|| self.warm.threads_for(of, wanted[0])), of.to());
+            let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref(), of.clear.as_deref(), if self.warm.live { Some(self.warm.threads_for(of, wanted[0])) } else { of.many.map(|_| FEW_THREADS) }, of.to());
             timing::add("decode: start a decoder", clock);
             return reader;
         }
@@ -5490,7 +5558,10 @@ impl Workspace {
             stall::stage("starting a decoder");
             return FrameReader::open_live(&of.file, of.width, of.height, first, last, seek, matrix.as_deref(), &of.media, self.warm.threads_for(of, first), of.clear.as_deref(), of.to());
         }
-        let reader = FrameReader::open(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref(), of.clear.as_deref());
+        let reader = match of.many.is_some() {
+            true => FrameReader::open_small(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref(), of.clear.as_deref(), FEW_THREADS, of.to()),
+            false => FrameReader::open(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref(), of.clear.as_deref()),
+        };
         timing::add("decode: start a decoder", clock);
         reader
     }
@@ -7349,7 +7420,7 @@ impl Workspace {
         let (matte, sheet) = (self.root.short(&folder.join(format!("{name}.mkv"))), self.root.short(&folder.join(format!("{name}.png"))));
         let kept = self.kept_of(&conn, project, &library);
 
-        let source = Source { media: info.hash.clone(), file: self.locate(&info)?, width: video.width, height: video.height, clear: None, halved: 0 };
+        let source = Source { media: info.hash.clone(), file: self.locate(&info)?, width: video.width, height: video.height, clear: None, halved: 0, many: None };
         self.ask_matrices(&library, std::iter::once(&source))?;
         let index = &media::Index { matrix: self.matrix(&library[&info.hash])?, ..(**index).clone() };
         let job = self.job.clone();
@@ -7641,6 +7712,7 @@ impl Workspace {
             ranges: Vec::new(),
             paths: Vec::new(),
             parts: Vec::new(),
+            scene_use: None,
             adapter: self.renderer()?.adapter().clone(),
             motion: None,
             pose: None,
@@ -7771,6 +7843,7 @@ impl Workspace {
                     seen.outline_bounds = laid.bounds(t, through.unwrap_or(svg::IDENTITY), canvas)?;
                 }
                 let library = self.library(&conn)?;
+                seen.scene_use = Some(laid.used.told());
                 seen.parts = laid.parts(|media| Some(library.get(media)?.info.video.as_ref()?.end));
             }
             (Laid::Vector(doc, paths), Layer::Vector(v)) => {
@@ -7929,7 +8002,7 @@ impl Workspace {
             Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Full) } => out(self.project_status_on(&project, branch.as_deref(), revision)?),
             Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Start) } => self.status_to_start(&project, branch.as_deref(), revision),
             Request::ProjectStatus { project, revision, branch, detail: None } => self.status_summary(&project, branch.as_deref(), revision),
-            Request::AssetImport { project, path, kind } => out(self.asset_import(&project, &path, kind)?),
+            Request::AssetImport { project, path, kind, make_room } => out(self.asset_import_into(&project, &path, kind, make_room)?),
             Request::MediaImport { project, path } => out(self.media_import(&project, &path)?),
             Request::MediaImportMany { project, paths } => out(self.media_import_many(&project, &paths)?),
             Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),
@@ -7953,6 +8026,7 @@ impl Workspace {
                     Some(file) => crate::edits::read(&self.root, &file)?,
                     None => ops,
                 };
+                let ops = crate::keysheet::read(&self.root, ops)?;
                 let (branch, (author, request)) = (branch.as_deref().unwrap_or(store::MAIN), self.by());
                 let measured = self.followed(&project, branch, expected_revision, &ops, batch_id.as_deref())?;
                 let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &ops, measured.as_ref(), batch_id.as_deref(), label.as_deref(), store::By { author: author.as_deref(), request: request.as_deref() });
@@ -8014,10 +8088,12 @@ impl Workspace {
                     None => out(self.render_still(&project, output, look, revision, overwrite, frame, &without, clean)?),
                 }
             }
+            Request::LayerInspect { project, measure: Some(texts), layer: None, range: None, path: None, frame: None, .. } => out(self.text_sizes(&project, &texts)?),
+            Request::LayerInspect { measure: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "measure is for texts that are in no layer yet: leave out layer, range, path and frame")),
             Request::LayerInspect { layer: None, range, path, .. } if range.is_some() || path.is_some() => Err(Error::new(Code::InvalidRequest, "range and path are parts of one layer: name it with layer")),
             Request::LayerInspect { project, layer: None, revision, frame, .. } => out(self.boxes(&project, revision, frame)?),
             Request::AssetRead { project, asset } => out(self.asset_read(&project, &asset)?),
-            Request::LayerInspect { project, layer: Some(layer), revision, branch: _, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
+            Request::LayerInspect { project, layer: Some(layer), revision, branch: _, range, path, frame, measure: None } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
             Request::RenderAudio { project, output, revision, branch: _, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
                 out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, ..MixOptions::default() })?)

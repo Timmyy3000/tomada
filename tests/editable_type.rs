@@ -169,7 +169,7 @@ fn ink_matches(seen: &Inspection) {
 }
 
 fn text(id: &str, text: &str, font: &str, fallback: &[&str], size_px: f64, x: f64, y: f64) -> Op {
-    Op::AddText { start_on: None, end_on: None, number: None, word_times: Vec::new(),
+    Op::AddText { start_on: None, end_on: None, number: None, line_height: None, word_times: Vec::new(),
         id: Some(id.into()),
         index: None,
         text: text.into(),
@@ -532,7 +532,7 @@ fn with_fallback(mut op: Op, fonts: Vec<String>) -> Op {
 
 /// `update_text` with a new text and, optionally, new ranges.
 fn retext(id: &str, text: &str, ranges: Option<Vec<TextRange>>) -> Op {
-    Op::UpdateText { number: None, word_times: None, id: id.into(), text: Some(text.into()), font: None, fallback: None, size_px: None, x: None, y: None, align: None, direction: None, color: None, opacity: None, tracking_px: None, ranges }
+    Op::UpdateText { number: None, line_height: None, word_times: None, id: id.into(), text: Some(text.into()), font: None, fallback: None, size_px: None, x: None, y: None, align: None, direction: None, color: None, opacity: None, tracking_px: None, ranges }
 }
 
 // ------------------------------------------------------------------ ranges and limits
@@ -618,8 +618,8 @@ fn ranges_follow_edits_and_limits_are_explicit() {
     let nine: Vec<String> = (0..9).map(|i| format!("{i:064}")).collect();
     for (op, needle) in [
         (text("l", &long, &latin, &[], 20.0, 0.0, 50.0), "1 to 512 characters"),
-        (text("l", "two\nlines", &latin, &[], 20.0, 0.0, 50.0), "single line"),
-        (text("l", "para\u{2029}graph", &latin, &[], 20.0, 0.0, 50.0), "single line"),
+        (text("l", "two\rlines", &latin, &[], 20.0, 0.0, 50.0), "control character"),
+        (text("l", "para\u{2029}graph", &latin, &[], 20.0, 0.0, 50.0), "control character"),
         (ranged(text("l", &"y".repeat(100), &latin, &[], 20.0, 0.0, 50.0), many), "at most 64 named ranges"),
         (with_fallback(text("l", "z", &latin, &[], 20.0, 0.0, 50.0), nine), "at most 8 fallback fonts"),
         (text("l", "z", &latin, &[&latin], 20.0, 0.0, 50.0), "must not repeat"),

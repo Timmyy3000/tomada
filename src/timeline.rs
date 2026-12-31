@@ -201,11 +201,12 @@ pub fn placed(c: &Clip, library: &Library, canvas: Canvas, at: Time) -> Result<P
 /// key and after the last, and between two keys the later key's easing of
 /// the way from one to the other.
 pub fn value_at(keys: &[Keyframe], at: Time) -> Result<KeyValue> {
-    let after = keys.iter().position(|k| k.at > at);
-    let (a, b) = match after {
-        Some(0) => return Ok(keys[0].value),
-        None => return Ok(keys.last().ok_or_else(|| Error::new(Code::Corrupt, "a lane of keys is empty"))?.value),
-        Some(i) => (&keys[i - 1], &keys[i]),
+    // They are in order of time: a lane can have thousands, and every frame asks.
+    let after = keys.partition_point(|k| k.at <= at);
+    let (a, b) = match (after.checked_sub(1).map(|i| &keys[i]), keys.get(after)) {
+        (Some(a), Some(b)) => (a, b),
+        (None, Some(only)) | (Some(only), None) => return Ok(only.value),
+        (None, None) => return Err(Error::new(Code::Corrupt, "a lane of keys is empty")),
     };
     if let Some(value) = b.ease.stands(a.value, b.value) {
         return Ok(value);

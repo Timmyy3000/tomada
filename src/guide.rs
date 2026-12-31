@@ -196,6 +196,7 @@ mod tests {
             round
             rows
             same
+            scene_use
             screen
             seconds
             shade

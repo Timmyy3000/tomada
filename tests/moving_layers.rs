@@ -585,7 +585,7 @@ fn what_makes_no_sense_is_refused_and_says_why() {
     s.refused(json!({ "op": "clear_keyframes", "layer": "v", "property": "scale" }), "has no keys");
     s.refused(
         json!({ "op": "set_layer", "layer": "v" }),
-        "needs start, duration, anchor, below_track, group, hidden or locked",
+        "needs start, duration, anchor, below_track, group, hidden, locked, index, blend or follow",
     );
     s.refused(json!({ "op": "set_layer", "layer": "v", "duration": 0 }), "greater than 0");
     s.refused(json!({ "op": "set_layer", "layer": "v", "start": -1 }), "between 0 and");

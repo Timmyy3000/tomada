@@ -84,7 +84,8 @@ Text and vector layers are drawn over every clip. `below_track` puts one lower: 
 With the background clip on track 0 and the other clip on track 1, the order is background, words, clip. `set_layer` changes it, and `"below_track": null` puts the layer back over everything.
 
 - A clip that fills the canvas hides what is below it, layers too. Give it a transform, or frame it `fit`, to let them show round it.
-- Layers in one place keep their paint order, `index`. Captions are over everything.
+- Layers in one place keep their paint order. Whatever makes a layer takes `index`, its place in that order from 0, the lowest: `add_text`, `add_vector` with a file, a path or a generator, `set_scene`, and `set_plot` for all of a graph. Left out, a new layer is on top. `set_plot` makes the layers of its graph anew each time, also when only `index` is given: what was changed on them by hand goes.
+- `set_layer` with `index` moves a layer that is there, and the others keep their order: `{ "op": "set_layer", "layer": "title", "index": 0 }` puts it under all of them. `project_status` lists the layers in this order. An engine older than contract 0.91.0 answers `newer_format` to a project where this was used. Captions are over everything.
 - `move_track` takes the layer along: it stays below the track it was put below. Moving a clip to another track does not.
 - `timeline_inspect` lists the drawing order as `order`, runs of frames with their clips and layers, lowest first. `layer_inspect` with `frame` gives the order in that frame. A layer that is missing there is off screen or hidden behind a clip that fills the canvas.
 
@@ -106,7 +107,29 @@ With the background clip on track 0 and the other clip on track 1, the order is 
 - A new or moved key must be from 0 to the layer's duration, when it has one. A key left outside by a later change of duration is kept.
 - `effect` sets a value of an effect on the layer, as on a clip: see [effect files](effect-files.md#on-words-and-graphics). The motion has a blur channel of its own.
 - Outlines are drawn again at every size, so a small layer scaled up stays sharp.
-- A layer holds at most 4,096 keys. Titles (`add_title`) take no time and no keys; use `add_text`.
+- A layer holds at most 131,072 keys, 16,384 for one property. More than a few hundred are quicker [out of a table](#keys-out-of-a-table). Titles (`add_title`) take no time and no keys; use `add_text`.
+
+### Keys out of a table
+
+Movement that something else worked out, such as motion capture or a script, comes in a `.csv` file from the project's folder:
+
+```
+frame,x,y,arm.rotation,hand.x,hand.y
+0,640,360,0,0,0
+1,642,360,3.5,0,-1
+2,645,361,7.25,,
+```
+
+```json
+{ "op": "load_keys", "layer": "figure", "file": "walk.csv", "fps": 24 }
+```
+
+- **The first column** is `frame`, with `fps` for how many make a second, or `time`, in seconds with decimals, to a millionth. Both count from when the layer appears; `start` is added to them, and a `time` with it is rounded to a millionth again. Each row is later than the one before.
+- **The other columns** are the layer's own `x`, `y`, `scale`, `rotation` and `opacity`; the same and `trim` of [a part of an SVG](figures.md), with its name in front, such as `arm.rotation`; or a value of [a 3D scene](scenes.md), such as `ball.at.x`, `ball.turn.y`, `ball.scale`, `light.turn`, `camera.eye.z` or `camera.fov`; colours are none. `x` and `y`, or `x`, `y` and `z`, go together. What the values mean is as above.
+- **An empty cell** is no key there: the value runs straight from the one before to the one after. All keys are `linear`.
+- It comes to one `set_keyframes` for each property and replaces the keys that were there. The project keeps the keys and not the file. One undo takes all of it back.
+- A file has at most 8 MB, 1,024 columns and 16,384 rows, and the files of one edit 32 MB together. One that does not fit is refused as a whole, with the line and the column and never with what stands there.
+- A reply writes out 400 keys. Of a lane beyond them it says how many there are, `"keys": "1440 keys"`; `project_status` with `detail` `full` has them all.
 
 ### Colour
 

@@ -13,6 +13,9 @@ const COPIED_SOON: i64 = 10;
 /// And where there is none of a clip that comes in within so many, one picture of it is copied before all else. Not
 /// sooner: a file with one key frame is read from its start for it, which takes half as long as all of its copies.
 const NOTHING_YET: i64 = 1;
+/// Of a film that was just opened, what shows within so many seconds of the playhead is copied before the rest is looked at:
+/// about as much as there is room for.
+const COPIED_FIRST: i64 = 60;
 
 /// Pixels of a picture that is read whole, and of a canvas that is drawn whole, while the film plays in the viewer's full size.
 pub(super) const FULL_HD: u64 = 1920 * 1088;
@@ -40,6 +43,9 @@ struct OnSurface<'a> {
     /// Its place among the layers.
     layer: usize,
     video: &'a crate::solid::Video,
+    /// How many the scene has, and whether this one is many small pictures.
+    count: usize,
+    sheet: bool,
     media: &'a timeline::Media,
     first: i64,
     end: i64,
@@ -126,7 +132,17 @@ impl Film {
         }
         let mut memory = Connection::open_in_memory()?;
         memory.deserialize(rusqlite::DatabaseName::Main, bytes, true)?;
+        // Beside it, as it can't be written to: where the pictures of 3D scenes are read again.
+        memory.execute_batch("PRAGMA temp_store = MEMORY; CREATE TEMP TABLE came_from (path TEXT)")?;
+        memory.execute("INSERT INTO temp.came_from VALUES (?1)", [self.conn.path().unwrap_or_default()])?;
         Ok(Some(memory))
+    }
+
+    /// [`Film::let_go`] wherever this runs, and however much room there is. For tests.
+    #[doc(hidden)]
+    pub fn let_go_anyway(&mut self) {
+        self.conn = self.in_memory(|| false).unwrap().unwrap();
+        self.held = false;
     }
 
     /// Whether the project's file is still open for it.
@@ -165,17 +181,18 @@ impl Workspace {
 
     /// `of` as it is read for `frame`.
     pub(super) fn at_size(&self, of: &Source, frame: i64, read: ReadAs) -> Source {
-        let whole = Source { halved: 0, ..of.clone() };
+        let least = of.many.unwrap_or(0);
+        let whole = Source { halved: least, ..of.clone() };
         if read == ReadAs::Whole {
             return whole;
         }
-        let small = Source { halved: self.halved.get(&of.media).copied().filter(|_| of.clear.is_none()).unwrap_or(0), ..of.clone() };
+        let small = Source { halved: self.halved.get(&of.media).copied().filter(|_| of.clear.is_none()).unwrap_or(0).max(least), ..of.clone() };
         if read == ReadAs::Small || of.clear.is_some() {
             return small;
         }
         let held = |halved: &u32| self.sources.has(&Source { halved: *halved, ..of.clone() }.name(), frame);
-        let there = self.warm.size_there(&small, frame).filter(|n| *n == small.halved || !held(&small.halved));
-        let there = there.or_else(|| std::iter::once(small.halved).chain(0..=MOST_HALVED).find(held));
+        let there = self.warm.size_there(&small, frame).filter(|n| *n >= least).filter(|n| *n == small.halved || !held(&small.halved));
+        let there = there.or_else(|| std::iter::once(small.halved).chain(least..=MOST_HALVED.max(least)).find(held));
         Source { halved: there.unwrap_or(small.halved), ..small }
     }
 
@@ -184,6 +201,8 @@ impl Workspace {
         let shares = budget::shares(limit);
         (self.warm.most, self.warm.threads) = (shares.decoders, budget::THREADS[0]);
         self.live_shares = (shares.decoders, shares.pictures, shares.copies);
+        self.live_scenes = (shares.scenes, shares.scenes);
+        crate::solid::shelf::limit(shares.scenes);
         self.pictures.limit(shares.pictures);
         self.sources.limit(shares.frames);
         self.painted.limit(shares.copies / 2);
@@ -344,6 +363,11 @@ impl Workspace {
         self.small_plan = None;
     }
 
+    /// Whether the making of small copies stands still, because somebody waits for a sharp picture.
+    pub fn live_copies_wait(&mut self, on: bool) {
+        self.small.hold(on);
+    }
+
     /// Keep the small copies in the folder `dir` as well, for the next time a film is opened.
     pub fn keep_copies(&mut self, dir: &Path) {
         self.small.keep_in(dir);
@@ -392,13 +416,21 @@ impl Workspace {
         let state = crate::footage::shown(state);
         let frame_rate = timeline::of(&state)?.frame_rate;
         let frames = timeline::frames(&state)?;
-        let library = self.library(&conn)?;
+        let library = self.library_of(&conn, Some(path.clone()))?;
         // A film with pictures in it keeps room for them, taken from the decoders, and so does the project's own copy.
         let (decoders, pictures, _) = self.live_shares;
         let copy = stamp.map(|(bytes, _)| bytes).filter(|bytes| self.warm.live && *bytes <= budget::project(decoders)).unwrap_or(0);
         if self.warm.live {
             let some = timeline::of(&state)?.clips.iter().any(|c| c.still);
-            self.warm.most = decoders - copy - if some { pictures as u64 } else { 0 };
+            let scenes = state.layers.iter().any(|l| matches!(l, crate::contract::Layer::Scene(_)));
+            let left = decoders - copy - if some { pictures as u64 } else { 0 };
+            // On a small computer one clip still has its decoder, and the scenes what that leaves.
+            let spare = left.saturating_sub(budget::decoder(1920 * 1080, 1));
+            self.live_scenes.1 = if scenes { self.live_scenes.0.min(spare as usize) } else { 0 };
+            self.warm.most = left - self.live_scenes.1 as u64;
+            // At once: what a film opened before had unpacked is the decoders' now.
+            crate::solid::shelf::limit(self.live_scenes.1);
+            self.scenes_counted = None;
         }
         let (full, whole) = ((state.canvas.width, state.canvas.height), self.live_part >= 1.0);
         let small = u64::from(full.0) * u64::from(full.1) > FULL_HD || !whole;
@@ -441,9 +473,55 @@ impl Workspace {
             self.small.limit(self.live_shares.2 - self.painted.bytes());
         }
         done?;
+        if self.warm.live {
+            self.scenes_ahead(film, frame)?;
+        }
         // From the first sharp frame on.
         self.warm.arriving &= soft;
         out.ok_or_else(|| Error::new(Code::Render, "the frame was not rendered"))
+    }
+
+    /// Have the pictures of the 3D scenes that come in next, within two seconds, unpacked beside this, and let the
+    /// triangles and pictures of the film's scenes together take no more than their share.
+    fn scenes_ahead(&mut self, film: &Film, frame: i64) -> Result<()> {
+        use crate::contract::Layer;
+        let until = frame + film.frame_rate.num().div_euclid(film.frame_rate.den()).max(1) * 2;
+        let (mut some, mut next, mut ids) = (false, i64::MAX, Vec::new());
+        for layer in film.state.layers.iter().filter(|l| matches!(l, Layer::Scene(_))) {
+            some = true;
+            let Some(first) = pose::span(layer, film.frame_rate)?.map(|s| s.first).filter(|first| *first > frame && *first <= until && *first <= next) else { continue };
+            if first < next {
+                (next, ids) = (first, Vec::new());
+            }
+            ids.push(layer.id());
+        }
+        if !some {
+            return Ok(());
+        }
+        let laid = |id: &str| self.laid.values().find(|d| d.id == id).and_then(|d| match &d.laid {
+            Laid::Scene(laid, _) => Some(laid),
+            _ => None,
+        });
+        let counted = Some((film.project.clone(), film.revision));
+        if self.scenes_counted != counted {
+            let mut seen = HashSet::new();
+            let triangles: usize = self.laid.values().filter_map(|d| match &d.laid {
+                Laid::Scene(laid, _) => Some(laid.shapes(&mut seen)),
+                _ => None,
+            }).sum();
+            // However many there are, what is on screen is not unpacked anew for each frame.
+            crate::solid::shelf::limit(self.live_scenes.1.saturating_sub(triangles).max(self.live_scenes.1 / 4));
+            self.scenes_counted = counted;
+        }
+        let comes = Some((film.project.clone(), film.revision, next)).filter(|_| !ids.is_empty());
+        if comes.is_some() && self.scene_ahead != comes {
+            let leaves = ids.into_iter().filter_map(laid).flat_map(|l| l.leaves()).collect();
+            if !crate::solid::shelf::ahead(leaves) {
+                return Ok(());
+            }
+        }
+        self.scene_ahead = comes;
+        Ok(())
     }
 
     /// Every clip that shows in frames `first .. end`, and the matte it reads,
@@ -475,7 +553,7 @@ impl Workspace {
                 }
                 let Ok(file) = self.locate_in(&media.info, &mut folders) else { continue };
                 let clear = clear_of(c, video).filter(|_| own);
-                let of = Source { media: hash.clone(), file, width: video.width, height: video.height, clear, halved: 0 };
+                let of = Source { media: hash.clone(), file, width: video.width, height: video.height, clear, halved: 0, many: None };
                 shown.push((if own { self.at_size(&of, frame, read) } else { of }, frame, at));
             }
         }
@@ -498,7 +576,9 @@ impl Workspace {
             let (first, end) = (span.map_or(0, |s| s.first), span.and_then(|s| s.end).unwrap_or(frames).min(frames));
             let began = layer.time().map_or(Time::ZERO, |(start, _)| start);
             // One that is not imported any more is said when it is drawn.
-            out.extend(s.scene.videos().filter(|_| first < end).filter_map(|(_, video)| Some(OnSurface { layer: i, video, media: library.get(&video.media)?, first, end, began })));
+            let count = s.scene.videos().count();
+            let sheet = |part: &String| s.scene.parts.get(part).is_some_and(|p| p.sheet.is_some());
+            out.extend(s.scene.videos().filter(|_| first < end).filter_map(|(part, video)| Some(OnSurface { layer: i, video, count, sheet: sheet(part), media: library.get(&video.media)?, first, end, began })));
         }
         Ok(out)
     }
@@ -518,7 +598,7 @@ impl Workspace {
             let Some(video) = f.media.info.video.as_ref() else { continue };
             let Some(at) = (first.max(f.first)..end.min(f.end)).find(|k| seats[(k - first) as usize][f.layer].is_some()) else { continue };
             let Ok(file) = self.locate_in(&f.media.info, &mut folders) else { continue };
-            let of = film_source(&f.media.info, video, file);
+            let of = shared(film_source(&f.media.info, video, file), f.count, f.sheet);
             let shows = |k: i64| f.video.frame(&f.media.index, Time::int(k).over(film.frame_rate)?.minus(f.began)?, video.end);
             let mut last = shows(at)?;
             out.push((self.at_size(&of, last, read), last, at));
@@ -796,14 +876,28 @@ impl Workspace {
     /// Have small copies made of the footage the film shows, what is nearest to `frame` first.
     /// While it plays, only of what clips come to that play from them. Those come first at any time.
     pub fn live_copies(&mut self, film: &Film, frame: i64) -> Result<()> {
+        self.copies_of(film, frame, (0, film.frames), true)
+    }
+
+    /// The same for a film that was just opened, when somebody waits for its pictures: only what shows within
+    /// [`COPIED_FIRST`] of `frame`, for to look a long film through takes a tenth of a second. Without `make`
+    /// none are made, and only those that are on disk are read.
+    pub fn live_copies_first(&mut self, film: &Film, frame: i64, make: bool) -> Result<()> {
+        let around = Time::int(COPIED_FIRST).times(film.frame_rate)?.ceil();
+        let first = (frame - around).clamp(0, film.frames);
+        self.copies_of(film, frame, (first, (frame + around).clamp(first, film.frames)), make)
+    }
+
+    fn copies_of(&mut self, film: &Film, frame: i64, span: (i64, i64), make: bool) -> Result<()> {
+        let clock = crate::timing::start();
         let tl = timeline::of(&film.state)?;
         let playing = self.warm.playing;
         if playing && self.from_small.is_empty() && !tl.clips.iter().any(|c| c.stream == Stream::Video && c.backwards()) {
             return Ok(());
         }
-        if !self.small_plan.as_ref().is_some_and(|(p, h, v, _)| (p, h, *v) == (&film.project, &film.state_hash, self.live_view)) {
+        if !self.small_plan.as_ref().is_some_and(|(p, h, v, s, _)| (p, h, *v, *s) == (&film.project, &film.state_hash, self.live_view, span)) {
             let mut plan = Plan::new();
-            for (k, stack) in (0..).zip(timeline::stacks(tl, &film.library, film.state.canvas, 0, film.frames)?) {
+            for (k, stack) in (span.0..).zip(timeline::stacks(tl, &film.library, film.state.canvas, span.0, span.1)?) {
                 for (clip, source) in stack {
                     let c = &tl.clips[clip];
                     // A small copy has no transparency: a video with some is waited for.
@@ -814,9 +908,9 @@ impl Workspace {
                     }
                 }
             }
-            self.small_plan = Some((film.project.clone(), film.state_hash.clone(), self.live_view, plan));
+            self.small_plan = Some((film.project.clone(), film.state_hash.clone(), self.live_view, span, plan));
         }
-        if !playing {
+        if !playing && make {
             self.live_pictures(film, frame)?;
         }
         let plan = self.small_plan.as_ref().map(|(.., plan)| plan).expect("made above");
@@ -832,7 +926,7 @@ impl Workspace {
         for (_, (hash, first)) in next {
             let Some(media) = film.library.get(&hash) else { continue };
             let (Some(video), Ok(file)) = (media.info.video.as_ref(), self.locate_in(&media.info, &mut folders)) else { continue };
-            let of = Source { media: hash, file, width: video.width, height: video.height, clear: None, halved: 0 };
+            let of = Source { media: hash, file, width: video.width, height: video.height, clear: None, halved: 0, many: None };
             let last = (first + PIECE).min(media.index.pts.len() as i64) - 1;
             if last < first || self.ask_matrices(&film.library, [&of].into_iter()).is_err() {
                 continue;
@@ -865,7 +959,8 @@ impl Workspace {
                 alone.push(one);
             }
         }
-        self.small.want(alone.into_iter().chain(pieces), near);
+        self.small.want(alone.into_iter().chain(pieces), near, make);
+        crate::timing::add("beside: plan the small copies", clock);
         Ok(())
     }
 
@@ -989,6 +1084,8 @@ impl Workspace {
         self.pictures.clear();
         self.painted.clear();
         self.cues.clear();
+        crate::solid::shelf::clear();
+        self.scene_ahead = None;
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.release();
         }
@@ -1000,6 +1097,17 @@ impl Workspace {
     pub fn live_memory(&self) -> (u64, u32, usize, usize) {
         let kept = self.warm.kept.lock().unwrap_or_else(|e| e.into_inner());
         (kept.iter().filter_map(|(k, _)| k.takes()).sum(), self.warm.threads, self.sources.held().0, self.small.held().1 + self.painted.bytes())
+    }
+
+    /// Bytes of the pictures of 3D scenes that are unpacked, and how many may be. For tests.
+    #[doc(hidden)]
+    pub fn scene_pictures_held(&self) -> usize {
+        crate::solid::shelf::kept()
+    }
+
+    #[doc(hidden)]
+    pub fn scene_pictures_share(&self) -> usize {
+        self.live_scenes.1
     }
 
     /// Bytes and pictures held of clips that hold still, and files read for them. For tests.
