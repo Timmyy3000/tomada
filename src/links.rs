@@ -472,7 +472,7 @@ fn placed_in_order(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn Ass
     let mut ops = vec![rest];
     if now != to {
         // Where all else is so already, only the move is left.
-        if state::apply(&mut state.clone(), &ops[0], rev, nth, Some(check)).is_err_and(|e| state::unchanged(&e)) {
+        if crate::state::apply(&mut state.clone(), &ops[0], rev, nth, Some(check)).is_err_and(|e| crate::state::unchanged(&e)) {
             ops.clear();
         }
         let first = matches!(ops.first(), Some(Op::SetLayer { locked: Some(true), .. }));
