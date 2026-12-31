@@ -173,6 +173,8 @@ export interface FrameParts {
 export interface BroughtStep {
   revision: number;
   author: string;
+  /** The scene it was made in. Absent: in the film. */
+  scene?: Id;
 }
 
 export interface TomadaClient {

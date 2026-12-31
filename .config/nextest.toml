@@ -26,6 +26,11 @@ success-output = "immediate"
 filter = 'test(=the_edge_and_the_blur_hold_little_of_the_card_at_4k)'
 success-output = "immediate"
 
+# On Windows without a graphics card this one takes close to five minutes.
+[[profile.default.overrides]]
+filter = 'test(=a_live_preview_stays_within_its_memory)'
+slow-timeout = { period = "60s", terminate-after = 10 }
+
 [profile.ci]
 fail-fast = false
 # No retries here: a test that fails by chance is to be seen. It gets one second try, alone, and is written down

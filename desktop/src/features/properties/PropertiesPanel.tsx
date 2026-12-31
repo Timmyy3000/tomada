@@ -6,6 +6,8 @@ import { CaptionStyleSection } from "../captions/CaptionStyleSection";
 import { isPictureClip } from "../effects/parts";
 import { AssetProperties } from "./AssetProperties";
 import { partNamed } from "../../domain/parts";
+import { scenesIn } from "../../domain/scenes";
+import { SceneProperties } from "../scenes/SceneProperties";
 import { ClipProperties } from "./ClipProperties";
 import { PartProperties } from "./PartProperties";
 import { CutProperties } from "./CutProperties";
@@ -40,6 +42,8 @@ export function PropertiesPanel() {
   if (selectedCut) return <Panel kind="cut"><CutProperties project={project} cut={selectedCut} /></Panel>;
   if (clips.length && links.size === 1) {
     const clip = primaryOf(project, clips);
+    const scene = clip.scene && isPictureClip(project, clip) && scenesIn(project.sequence).find((s) => s.clip.id === clip.id);
+    if (scene) return <Panel kind="scene"><SceneProperties key={clip.id} project={project} of={scene} /></Panel>;
     return (
       <Panel kind={isPictureClip(project, clip) ? "picture" : "sound"}>
         <ClipProperties key={clip.id} project={project} clip={clip} />

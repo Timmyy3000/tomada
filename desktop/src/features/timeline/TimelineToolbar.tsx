@@ -8,6 +8,9 @@ import type { Frames } from "../../domain/types";
 import { keyLabel } from "../../platform";
 import { useEditor, useEditorApi } from "../../state/store";
 import { AgentLine } from "./AgentMarks";
+import { newSceneAt } from "../../domain/scenes";
+import { sceneOf } from "../../domain/versions";
+import { ScenePlace } from "../scenes/ScenePlace";
 import { timelineCommands, type TimelineCommand } from "./commands";
 import { MAX_ROWS_PER_KIND, nextRow, rowKind, type RowKind } from "./editMath";
 import { clock } from "./names";
@@ -63,12 +66,14 @@ export function TimelineToolbar({
   if (empty) {
     return (
       <div className={styles.toolbar} role="toolbar" aria-label="Timeline tools">
+        <ScenePlace />
         <span className={styles.timecode}>{clock(0, fps)}</span>
       </div>
     );
   }
   return (
     <div className={styles.toolbar} role="toolbar" aria-label="Timeline tools">
+      <ScenePlace />
       <span className={styles.timecode} aria-live="off">
         <PlayheadTimecode fps={fps} duration={duration} />
       </span>
@@ -195,6 +200,22 @@ function ZoomSlider() {
 }
 
 /* An empty row, one edit, one undo. */
+/** A new scene, and behind which one it goes: only in the film, and only with an engine that has scenes. */
+function NewScene({ onDone }: { onDone: () => void }) {
+  const api = useEditorApi();
+  const { project, frame } = api.getState();
+  if (!project || sceneOf(project.id) !== null || api.getState().unsupported("addScene")) return null;
+  const { after } = newSceneAt(project.sequence, frame);
+  return (
+    <>
+      <MenuItem icon={<Plus size={16} />} {...(after ? { detail: `after ${after}` } : {})} onClick={() => (onDone(), void api.getState().newScene())}>
+        New scene
+      </MenuItem>
+      <MenuSeparator />
+    </>
+  );
+}
+
 function AddTrack() {
   const api = useEditorApi();
   const [open, setOpen] = useState(false);
@@ -223,6 +244,7 @@ function AddTrack() {
       }
     >
       <Menu label="Add track" className={styles.addMenu}>
+        {open && <NewScene onDone={() => setOpen(false)} />}
         <MenuItem icon={<Film size={16} />} onClick={add("picture")}>
           Video track
         </MenuItem>

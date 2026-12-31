@@ -814,9 +814,15 @@ export const HELD_KEYS = "This Tomada’s engine is too old for keys that hold. 
 
 export const CLIP_GROUPS = "This Tomada’s engine is too old for groups with clips in them. Update Tomada.";
 
+const NO_SCENES = "This Tomada’s engine has no scenes yet.";
+
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
   props: "The engine has no per-clip sound or text settings yet.",
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
+  // Until it has them, none of them shows in the app.
+  addScene: NO_SCENES,
+  fitScene: NO_SCENES,
+  nameScene: NO_SCENES,
 };
 
 /**
@@ -1416,6 +1422,9 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
     }
     case "props":
     case "frame":
+    case "addScene":
+    case "fitScene":
+    case "nameScene":
       throw unsupported(reason ?? "Not supported by the engine.");
   }
 }

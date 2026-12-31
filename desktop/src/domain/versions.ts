@@ -37,9 +37,24 @@ export interface VersionNews {
 const MARK = "?version=";
 const SPLIT = /^(.*)\?version=([\w-]+)$/s;
 
-/** The project file of an id, whichever version it names. */
-export const fileOf = (id: Id): Id => SPLIT.exec(id)?.[1] ?? id;
-export const versionOf = (id: Id): string => SPLIT.exec(id)?.[2] ?? MAIN;
+/*
+ * A scene that is open has an id of its own as well, for the same reason: what is typed, undone or on its way in it can't
+ * land in the film or in another scene.
+ */
+const SCENE = /^(.*)\?scene=([^?]+)$/s;
+/** The id of the film a scene is in; of the film itself, its own. */
+export const filmOf = (id: Id): Id => SCENE.exec(id)?.[1] ?? id;
+/** The scene an id is of; null for the film. */
+export const sceneOf = (id: Id): Id | null => {
+  const name = SCENE.exec(id)?.[2];
+  return name === undefined ? null : decodeURIComponent(name);
+};
+/** The id of a scene of the film that `id` is of, or is in; null: of the film. */
+export const sceneId = (id: Id, scene: Id | null): Id => (scene === null ? filmOf(id) : `${filmOf(id)}?scene=${encodeURIComponent(scene)}`);
+
+/** The project file of an id, whichever version or scene it names. */
+export const fileOf = (id: Id): Id => SPLIT.exec(filmOf(id))?.[1] ?? filmOf(id);
+export const versionOf = (id: Id): string => SPLIT.exec(filmOf(id))?.[2] ?? MAIN;
 /** The id of a version of the file that `id` is of. */
 export const versionId = (id: Id, name: string): Id => (name === MAIN ? fileOf(id) : `${fileOf(id)}${MARK}${name}`);
 
