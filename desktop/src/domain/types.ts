@@ -267,6 +267,8 @@ export interface FilmScene {
   layers: number;
   clips: number;
   sounds: number;
+  /** The files it uses. */
+  uses?: Id[];
   /** A picture of it, where one is there from the start. */
   picture?: string;
   /** Names what is in it: another one after every change. A picture of it is asked for by this. */

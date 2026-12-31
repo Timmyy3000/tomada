@@ -758,16 +758,21 @@ export class EngineClient implements TomadaClient {
    * the file's folder before it refuses one outside its root.
    */
   private held(p: Open): boolean {
-    const scenes = (p.state.sequences as EngineSequence[] | undefined) ?? [];
-    const known = new Set(scenes.map((s) => sceneAsset(s.id)));
-    // A scene is no file, but only one that is there; what it uses is looked at with the rest.
-    const clips = [...p.timeline.clips.filter((c) => !known.has(c.media)), ...scenes.flatMap((s) => s.clips ?? [])];
-    const files = clips.filter((c) => !this.isMade(p, c)).map((c) => c.media);
-    const mattes = clips.map((c) => (c.mask as { matte?: unknown } | undefined)?.matte).filter((m) => typeof m === "string");
-    return [...files, ...mattes, ...[p.state.layers, ...scenes.map((s) => s.layers)].flatMap(mediaInLayers)].some((hash) => {
+    return this.filesOf(p).some((hash) => {
       const m = p.media.get(hash);
       return !m || this.unlooked(p, m);
     });
+  }
+
+  /** Every file that drawing or playing it needs, by hash: of its clips, their mattes and its 3D scenes, and the same of each scene of the film. */
+  private filesOf(p: Open): string[] {
+    const scenes = (p.state.sequences as EngineSequence[] | undefined) ?? [];
+    const known = new Set(scenes.map((s) => sceneAsset(s.id)));
+    const clips = [...p.timeline.clips, ...scenes.flatMap((s) => s.clips ?? [])];
+    // A scene is no file, but only one that is there. A matte on its clip is one all the same.
+    const files = clips.filter((c) => !known.has(c.media) && !this.isMade(p, c)).map((c) => c.media);
+    const mattes = clips.map((c) => (c.mask as { matte?: unknown } | undefined)?.matte).filter((m) => typeof m === "string");
+    return [...new Set([...files, ...mattes, ...[p.state.layers, ...scenes.map((s) => s.layers)].flatMap(mediaInLayers)])];
   }
 
   /**
@@ -1566,7 +1571,7 @@ export class EngineClient implements TomadaClient {
     if (sequenceDuration(p.seq) === 0) throw new EngineError("invalid_request", "There’s nothing on the timeline to export yet.");
     const revision = p.head;
     // A missing original is named before anything starts, as Media names it.
-    for (const hash of new Set([...p.seq.clips.map((c) => c.assetId), ...mediaInLayers(p.state.layers)])) {
+    for (const hash of this.filesOf(p)) {
       const m = p.media.get(hash);
       if (!m) continue;
       // Not "missing": the engine would refuse it as not found, though it is there (it's outside this app's root).

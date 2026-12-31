@@ -111,7 +111,7 @@ export function factsOf(s: EngineSequence, fps: Rational) {
     const from = frameAt(start, fps);
     return { start: from, end: timed.duration == null ? Math.max(from + 1, end) : from + spanFrames(start, parseTime(timed.duration), fps).duration, text: ["text", "title"].includes(l.kind ?? "text") };
   });
-  return sceneFacts({ fps: toNumber(fps), clips, layers });
+  return { ...sceneFacts({ fps: toNumber(fps), clips, layers }), uses: [...new Set([...(s.clips ?? []).map((c) => c.media), ...mediaInLayers(s.layers)])] };
 }
 
 export function graphicsEnd(layers: unknown, fps: Rational): number {

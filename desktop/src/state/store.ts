@@ -2568,4 +2568,4 @@ export function useEditorApi(): StoreApi<EditorStore> {
 /* Derived selectors shared by features. */
 export const selectDuration = (s: EditorState): Frames => (s.project ? sequenceDuration(s.project.sequence) : 0);
 export const selectActiveChat = (s: EditorState): Chat | undefined => s.chats.find((c) => c.id === s.activeChatId);
-export const selectUsedAssetIds = (s: EditorState): Set<Id> => new Set(s.project ? [...s.project.sequence.clips.map((c) => c.assetId), ...(s.project.sequence.layers ?? []).flatMap((l) => l.shows ?? [])] : []);
+export const selectUsedAssetIds = (s: EditorState): Set<Id> => new Set(s.project ? [...s.project.sequence.clips.map((c) => c.assetId), ...(s.project.sequence.layers ?? []).flatMap((l) => l.shows ?? []), ...(s.project.sequence.scenes ?? []).flatMap((x) => x.uses ?? [])] : []);

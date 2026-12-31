@@ -87,7 +87,7 @@ export class FixtureClient implements TomadaClient {
       const has = this.projects.get(sceneId(id, s.id))?.sequence;
       if (!has) return s;
       const sounds = new Set(has.tracks.filter(isAudioTrack).map((t) => t.id));
-      return { ...s, ...sceneFacts({ fps: has.fps, clips: has.clips.map((c) => ({ start: c.start, duration: c.duration, sound: sounds.has(c.trackId) })), layers: (has.layers ?? []).map((l) => ({ start: l.start, end: l.end, text: l.kind === "text" })) }) };
+      return { ...s, uses: [...new Set([...has.clips.map((c) => c.assetId), ...(has.layers ?? []).flatMap((l) => l.shows ?? [])])], ...sceneFacts({ fps: has.fps, clips: has.clips.map((c) => ({ start: c.start, duration: c.duration, sound: sounds.has(c.trackId) })), layers: (has.layers ?? []).map((l) => ({ start: l.start, end: l.end, text: l.kind === "text" })) }) };
     });
     return withScenes(film, scenes);
   }
