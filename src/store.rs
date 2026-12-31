@@ -26,6 +26,7 @@ use crate::timeline::{Library, Media};
 use crate::{image, media, shape, svg, text};
 
 pub mod effects;
+mod left;
 pub mod transcripts;
 
 /// "TOMA" in ASCII, stored as SQLite's application_id.
@@ -71,7 +72,10 @@ pub fn create(path: &Path, canvas: Canvas, timeline: Option<Timeline>) -> Result
             return Err(Error::new(Code::InvalidRequest, "frame_rate must be between 1 and 240 (for example 30 or \"30000/1001\") and audio_rate between 8000 and 192000"));
         }
     }
-    beside(path)?;
+    if let Some(journal) = beside(path)? {
+        // None of this film's, and SQLite would delete it.
+        left::aside(&journal)?;
+    }
     let mut conn = Connection::open(path).map_err(db)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
     tx.execute_batch(&format!(
@@ -106,8 +110,10 @@ pub fn create(path: &Path, canvas: Canvas, timeline: Option<Timeline>) -> Result
 /// project may come from somebody else, with these beside it. None of them may
 /// be a link, and an unfinished change (`-journal`) may not name a further file,
 /// which SQLite would look for wherever that is; the engine never writes one that does.
-fn beside(path: &Path) -> Result<()> {
-    let refuse = |file: &Path, why: &str| Err(Error::new(Code::UnsafePath, format!("{} {why}, and the engine does not follow it. If the project came from somebody else, ask for the .toma file alone; if it is yours, move that file away and open the project again", file.display())));
+/// Gives the unfinished change, if there is one with anything in it: see [`left`].
+fn beside(path: &Path) -> Result<Option<std::path::PathBuf>> {
+    let refuse = |file: &Path, why: &str| -> Result<Option<std::path::PathBuf>> { Err(Error::new(Code::UnsafePath, format!("{} {why}, and the engine does not follow it. If the project came from somebody else, ask for the .toma file alone; if it is yours, move that file away and open the project again", file.display()))) };
+    let mut journal = None;
     for ending in ["-journal", "-wal", "-shm"] {
         let mut name = path.as_os_str().to_owned();
         name.push(ending);
@@ -119,8 +125,11 @@ fn beside(path: &Path) -> Result<()> {
         if ending == "-journal" && names_another(&file).unwrap_or(false) {
             return refuse(&file, "names another file");
         }
+        if ending == "-journal" && meta.len() > 0 {
+            journal = Some(file);
+        }
     }
-    Ok(())
+    Ok(journal)
 }
 
 /// Whether a rollback journal ends in the name of a super-journal: the name,
@@ -163,8 +172,12 @@ pub fn open(path: &Path) -> Result<Connection> {
 
 /// [`open`] that gives way to a writer for as long as `patience`, also later.
 pub fn open_within(path: &Path, patience: std::time::Duration) -> Result<Connection> {
-    beside(path)?;
+    let journal = beside(path)?;
     let reads = ONLY_READ.load(std::sync::atomic::Ordering::Relaxed);
+    // One that only reads plays none back: SQLite refuses the film then.
+    if let Some(journal) = journal.filter(|_| !reads) {
+        left::settle(path, &journal, patience)?;
+    }
     let access = if reads { rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY } else { rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE };
     let conn = Connection::open_with_flags(path, access | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(|e| Error::new(Code::NotFound, format!("cannot open project: {e}")))?;

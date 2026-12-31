@@ -104,6 +104,23 @@ How it works, and what it costs:
 - A watch doesn't stand in the way of a project that is renamed, deleted or replaced. On Windows, where an open file can't be, it opens the file only for a moment: when something has changed, and once a second to be sure. Other calls open it as long as they run, so a rename that comes during a picture or an export fails there and is tried again. There the live preview plays from a copy of the project in memory, from a moment after Play. That is part of its gigabyte, so only a project of up to about 200 MB has one, and a smaller one on a computer with less than 10 GB; any other stays open while it plays.
 - `scripts/perf.py --only live` measures it with two servers on one project: the time from a commit in one to the notification in the other, a diff one revision apart on 200 clips, and the processor time of the watching server over five quiet seconds. The budgets are 100 ms, 20 ms and 0.1% of one core.
 
+## A save that was cut off
+
+While SQLite saves, `film.toma-journal` holds the pages as they were. When the program or the computer stops in the middle, it stays there, and the next one that opens the film puts it right with it. SQLite takes any file of that name for this film's own. So where another film was put in the place of one that crashed, it would overwrite that film with pages of the old one, often without anybody being told.
+
+The engine therefore looks before SQLite does, whenever a journal lies beside a film that nobody is writing to. A film needs one only if it isn't whole without it. Whole means that SQLite finds no fault in its pages, that every step of every version leads to the state whose hash is stored with it, and that what is embedded has the bytes its hash says. Both are tried on copies in the temporary folder, the film as it is and the film with the journal:
+
+| The film as it is | With the journal | What happens |
+|---|---|---|
+| whole | the same | SQLite puts it right as ever, and the journal goes |
+| whole | another, or not whole | The film stays as it is. The journal is kept as `film.toma-journal-left`, which nothing reads |
+| not whole | whole | SQLite puts it right with the journal, as ever. Only where the number of saves in the film's head says that the journal can be its own; otherwise as in the last row |
+| not whole | not whole | `corrupt`: nothing is opened and nothing changed, and the message names both files and says what to do |
+
+- When a film's own save was cut off after its last page, the film is whole without the journal. The save is kept then, and the journal goes aside too.
+- An engine that only reads (`--read-only`) changes nothing here either, so it can't open a film with such a journal.
+- A film without a journal is opened as fast as ever. With one, the check takes as long as reading the whole film and its history a few times.
+
 ## The app beside the server
 
 An agent's own server and the desktop app are two programs. So that "edit the project I have open" works, the app leaves two small records in the per-user Tomada folder and the server reads them. The server never writes those records. The only thing it may write in that folder is a `models` folder of models for cutouts and speech, and only when `TOMADA_MODELS` is unset and a call asks for a download (on macOS, or with `TOMADA_HOME` set; see [speech.md](speech.md)).

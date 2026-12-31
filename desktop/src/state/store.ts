@@ -1560,7 +1560,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           void get().lookAgain();
         } catch (e) {
           // The engine's words for a damaged file or some other kind of file ("not a .toma project file") name none.
-          const unreadable = (e as { code?: unknown }).code === "corrupt";
+          // But where a save that was cut off left its journal beside it, they say what is there and what to do (store/left.rs).
+          const unreadable = (e as { code?: unknown }).code === "corrupt" && !/-journal\b/.test((e as Error).message);
           set({ homeError: unreadable ? `Tomada can’t read ${id.split("/").pop()}. It isn’t a Tomada project, or it’s damaged.` : (e as Error).message });
         } finally {
           set({ busy: null });

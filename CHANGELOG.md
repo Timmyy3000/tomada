@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A film you put in the place of another is safe when that one crashed in the middle of a save. The crash leaves a file beside the film (`.toma-journal`). Until now that file could turn the new film into the old one, or damage it, without a word. Now Tomada checks whether the film needs it, keeps it under another name if not, and changes nothing where it can't tell.
+
 ## 0.9.8 (31 December 2026)
 
 Your agent can make bigger 3D scenes. Colours of texts and graphics can change over time. With an NVIDIA graphics card, films with footage can export faster. And the preview needs less memory.
