@@ -230,10 +230,13 @@ draw each cue on the frames from its start to its end, above every clip and
 layer. A cue's text is shaped like a text layer's: right-to-left and joined
 scripts, and font fallback. Every character has a glyph, because the ops
 refuse text that does not.
-Lines break at `\n` and wrap at spaces to 90% of the canvas width; the
-engine wraps, and a preview is what an export shows. Lines are 1.25 × `size`
-apart. The block is centred horizontally. With `bottom` and `top` it sits 8%
-of the canvas height from that edge; with `middle` it is centred.
+Lines break at `\n` and wrap at spaces to 90% of the canvas width, or after
+512 characters. A stretch of more than 512 characters without a space is
+broken to that width too: where its script allows it, such as between Chinese
+characters, and otherwise between any two letters. The engine wraps, and a
+preview is what an export shows. Lines are 1.25 × `size` apart. The block is
+centred horizontally. With `bottom` and `top` it sits 8% of the canvas height
+from that edge; with `middle` it is centred.
 
 The text is `color`, white by default. The outline is everything within
 `outline_width` of a letter, so its corners are round. It lies behind the

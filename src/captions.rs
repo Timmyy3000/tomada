@@ -3,6 +3,8 @@
 
 use std::collections::{hash_map::Entry, HashMap};
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::contract::{Align, AssetKind, CaptionBackground, CaptionPosition, CaptionStyle, Captions, Canvas, Code, Cue, CueStyle, Direction, Error, Result, Text, TextKind, Time, CAPTION_OUTLINE, CAPTION_SIZE, MAX_CUES, MAX_CUE_TEXT, MAX_CUE_TIME, State};
 use crate::letters::Letters;
 use crate::state::{parse_color, AssetCheck};
@@ -243,6 +245,9 @@ pub fn check_glyphs(c: &Captions, which: impl Fn(&Cue) -> bool, check: &dyn Asse
         if let Some(c) = cue.text.chars().find(|c| matches!(c, '\u{2028}' | '\u{2029}')) {
             return Err(invalid(format!("cue {:?} has the line break {c:?} (U+{:04X}); a new line is \\n alone, U+000A", cue.id, c as u32)));
         }
+        if cue.text.split([' ', '\n']).flat_map(|w| w.graphemes(true)).any(|g| g.chars().count() > crate::shape::MAX_CHARS) {
+            return Err(invalid(format!("cue {:?} has a letter with more than {} marks", cue.id, crate::shape::MAX_CHARS - 1)));
+        }
         let imported = fonts_of(&c.style, cue);
         let weight = style_of(&c.style, cue).weight;
         match chains.iter_mut().find(|(f, w, _)| *f == imported && *w == weight) {
@@ -267,7 +272,6 @@ pub fn check_glyphs(c: &Captions, which: impl Fn(&Cue) -> bool, check: &dyn Asse
     if all.is_empty() {
         return Ok(());
     }
-    use unicode_segmentation::UnicodeSegmentation;
     let lacks = |q: &Cue| {
         let (fonts, weight) = (fonts_of(&c.style, q), style_of(&c.style, q).weight);
         undrawn.iter().any(|(f, w, letters)| *f == fonts && *w == weight && q.text.graphemes(true).any(|g| letters.contains(g)))
@@ -325,24 +329,79 @@ pub(crate) fn text_at(text: &str, size: f64, x: f64, y: f64) -> Text {
     }
 }
 
-/// Lines of a cue's text: its own breaks, then words wrapped to `width`.
-fn wrap(fonts: &[crate::shape::Font], text: &str, size: f64, width: f64, letters: &mut Letters) -> Result<Vec<String>> {
+/// A line of a cue, and whether it goes on with the word that the line before it ended in.
+pub(crate) struct Row {
+    pub text: String,
+    pub goes_on: bool,
+}
+
+/// Lines of a cue's text: its own breaks, then words wrapped to `width`. A word longer than a line can be drawn is broken.
+fn wrap(fonts: &[crate::shape::Font], text: &str, size: f64, width: f64, letters: &mut Letters) -> Result<Vec<Row>> {
+    let long = |text: &str| text.chars().count() > crate::shape::MAX_CHARS;
     let mut out = Vec::new();
     for para in text.split('\n') {
-        let mut line = String::new();
+        let mut line = Row { text: String::new(), goes_on: false };
         for word in para.split(' ').filter(|w| !w.is_empty()) {
-            let tried = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-            if !line.is_empty() && crate::shape::width(fonts, &text_at(&tried, size, 0.0, 0.0), letters)? > width {
-                out.push(std::mem::replace(&mut line, word.to_string()));
+            let tried = if line.text.is_empty() { word.to_string() } else { format!("{} {word}", line.text) };
+            let over = !line.text.is_empty() && (long(&tried) || crate::shape::width(fonts, &text_at(&tried, size, 0.0, 0.0), letters)? > width);
+            if !over {
+                line.text = tried;
             } else {
-                line = tried;
+                out.push(std::mem::replace(&mut line, Row { text: word.to_string(), goes_on: false }));
+            }
+            if long(&line.text) {
+                let mut parts = broken(fonts, word, size, width, letters)?.into_iter();
+                line.text = parts.next().unwrap_or_default();
+                for text in parts {
+                    let goes_on = !line.text.ends_with(char::is_whitespace) && !text.starts_with(char::is_whitespace);
+                    out.push(std::mem::replace(&mut line, Row { text, goes_on }));
+                }
             }
         }
-        if !line.is_empty() {
+        if !line.text.is_empty() {
             out.push(line);
         }
     }
     Ok(out)
+}
+
+/// A word in parts that each fit on a line: broken where its script allows it, and else between any two letters.
+fn broken(fonts: &[crate::shape::Font], word: &str, size: f64, width: f64, letters: &mut Letters) -> Result<Vec<String>> {
+    let all: Vec<&str> = word.graphemes(true).collect();
+    let mut out = Vec::new();
+    let mut from = 0;
+    while from < all.len() {
+        let mut chars = 0;
+        let most = all[from..].iter().take_while(|g| { chars += g.chars().count(); chars <= crate::shape::MAX_CHARS }).count().max(1);
+        // The most that fit: one always does.
+        let (mut fits, mut over) = (1, most + 1);
+        while over - fits > 1 {
+            let n = (fits + over) / 2;
+            let is = crate::shape::width(fonts, &text_at(&all[from..from + n].concat(), size, 0.0, 0.0), letters)? <= width;
+            if is { fits = n } else { over = n }
+        }
+        let end = from + fits;
+        let end = if end == all.len() { end } else { (from + 1..=end).rev().find(|i| may_break(all[i - 1], all[*i])).unwrap_or(end) };
+        out.push(all[from..end].concat());
+        from = end;
+    }
+    Ok(out)
+}
+
+/// Whether a line may end between two letters that have no space between them: after a hyphen or a blank of another kind,
+/// and in the scripts that are written without spaces, where no opening mark ends a line, and no closing one or small
+/// letter begins it.
+fn may_break(before: &str, after: &str) -> bool {
+    use unicode_script::{Script, UnicodeScript};
+    let (Some(a), Some(b)) = (before.chars().next(), after.chars().next()) else { return false };
+    let free = |c: char| matches!(c.script(), Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul | Script::Bopomofo | Script::Yi) || matches!(c as u32, 0x3000..=0x30FF | 0xFF00..=0xFFEF);
+    // None of these ends a line, and none of the others begins one. A straight quote may be either.
+    const OPENS: &str = "([{（［｛「『【〔〈《〖〘｟｢“‘\"'$£¥￥\u{a0}\u{202f}\u{2007}\u{2060}";
+    const CLOSES: &str = ")]}）］｝」』】〕〉》〗〙｠｣”’\"'、。，．,.｡､・･：；:;！？!?‼⁇⁈⁉…‥—-/ー〜～々〻ゝゞヽヾ゛゜ｰﾞﾟぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶｧｨｩｪｫｬｭｮｯ％%\u{2060}";
+    if CLOSES.contains(b) || matches!(b, '\u{31f0}'..='\u{31ff}') || b.is_whitespace() || OPENS.contains(a) {
+        return false;
+    }
+    a.is_whitespace() || matches!(a, '-' | '/' | '\u{200b}' | '\u{2010}' | '\u{2012}'..='\u{2014}') || free(a) || free(b)
 }
 
 /// A rectangle with each corner a quarter circle of radius `r` (no more
@@ -448,7 +507,7 @@ pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> 
     };
     let middle = match style.position {
         CaptionPosition::At(p) => {
-            let widest = texts.iter().map(|t| crate::shape::width(&fonts, &text_at(t, size, 0.0, 0.0), &mut letters)).collect::<Result<Vec<_>>>()?.into_iter().fold(0.0, f64::max);
+            let widest = texts.iter().map(|t| crate::shape::width(&fonts, &text_at(&t.text, size, 0.0, 0.0), &mut letters)).collect::<Result<Vec<_>>>()?.into_iter().fold(0.0, f64::max);
             let least = 0.05 * w + widest / 2.0 + round;
             if least >= w / 2.0 { w / 2.0 } else { p.x.clamp(least, w - least) }
         }
@@ -456,7 +515,7 @@ pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> 
     };
     // The baseline sits under the ascent within each line's step.
     let baseline = |i: usize| top + step * i as f64 + 0.125 * size + 0.8 * size;
-    let at = |dx: f64, dy: f64, letters: &mut Letters| -> Result<Vec<crate::shape::Line>> { texts.iter().enumerate().map(|(i, t)| crate::shape::layout_in(&fonts, &text_at(t, size, middle + dx, baseline(i) + dy), letters)).collect() };
+    let at = |dx: f64, dy: f64, letters: &mut Letters| -> Result<Vec<crate::shape::Line>> { texts.iter().enumerate().map(|(i, t)| crate::shape::layout_in(&fonts, &text_at(&t.text, size, middle + dx, baseline(i) + dy), letters)).collect() };
     let lines = at(0.0, 0.0, &mut letters)?;
     let reach = style.outline_width.unwrap_or(0.0);
     let drop = 0.04 * size;
@@ -527,4 +586,41 @@ pub fn sidecar(c: &Captions, vtt: bool) -> Result<String> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_ends_where_its_script_allows_it() {
+        for (a, b) in [("漢", "字"), ("か", "な"), ("字", "a"), ("。", "字"), ("」", "と"), ("한", "국"), ("-", "a"), ("\u{3000}", "a"), ("—", "字"), ("ｱ", "ｲ")] {
+            assert!(may_break(a, b), "{a} {b}");
+        }
+        for (a, b) in [("a", "b"), ("e\u{301}", "t"), ("字", "。"), ("「", "字"), ("き", "ょ"), ("ラ", "ー"), ("字", "」"), ("\u{202f}", "!"), ("ب", "ا"), ("(", "字"), ("ｶ", "ｯ"), ("ﾗ", "ｰ"), ("｢", "ｱ"), ("—", "—"), ("\"", "字"), ("字", "\""), ("字", "/"), ("￥", "1"), ("\u{a0}", "字")] {
+            assert!(!may_break(a, b), "{a} {b}");
+        }
+    }
+
+    /// Longer than a line can be drawn, it is broken to the width: at its hyphens, and never inside a letter.
+    #[test]
+    fn a_word_longer_than_a_line_is_broken() {
+        let fonts = bundled(600).map(|b| crate::shape::Font::new(std::sync::Arc::new(b.to_vec())).unwrap());
+        let lines = |text: &str, width: f64| -> Vec<(String, bool)> { wrap(&fonts, text, 40.0, width, &mut Letters::new()).unwrap().into_iter().map(|r| (r.text, r.goes_on)).collect() };
+        let marked = "e\u{301}".repeat(400);
+        let all = lines(&marked, 500.0);
+        assert!(all.len() > 5 && all.iter().all(|(t, _)| t.starts_with('e') && t.ends_with('\u{301}')) && all.iter().map(|(t, _)| t.as_str()).collect::<String>() == marked);
+        assert!(!all[0].1 && all[1..].iter().all(|(_, on)| *on));
+        let hyphens = "abc-".repeat(200);
+        assert!(lines(&hyphens, 500.0).iter().all(|(t, _)| t.ends_with('-')));
+        // Up to there it is as it always was: on one line, however wide.
+        assert_eq!(lines(&"é".repeat(512), 500.0).len(), 1);
+        assert_eq!(lines(&format!("a {} b", "é".repeat(512)), 500.0).len(), 3);
+        // Short words are only on a line of their own when there is no more room, or no more letters to a line.
+        let many = "ab ".repeat(300);
+        let all = lines(many.trim_end(), 1.0e9);
+        assert!(all.len() == 2 && all.iter().all(|(t, on)| t.chars().count() <= 512 && !on));
+        // One letter wider than the line has one of its own.
+        assert_eq!(lines(&"W".repeat(600), 1.0).len(), 600);
+    }
 }
