@@ -205,7 +205,22 @@ fn one() -> Time {
 }
 
 /// Most videos in one scene.
-pub const MAX_VIDEOS: usize = 4;
+pub const MAX_VIDEOS: usize = 16;
+/// Up to so many may be of any size. More of them are read by smaller decoders, and may have so many pixels
+/// in their files together: as many as four in 4K, or 16 in 1080p.
+pub const FEW_VIDEOS: usize = 4;
+const FILM_PIXELS: u64 = 4 * 3840 * 2160;
+/// What they are laid on the scene with together at most, then: twice as much as four large ones, so that a fifth
+/// doesn't make the others smaller.
+pub const SHOWN_PIXELS: u64 = 8 * 2048 * 1152;
+
+/// Whether so many videos, with so many pixels a frame together, can be read at once.
+pub fn videos_fit(count: usize, pixels: u64) -> Result<()> {
+    if count > FEW_VIDEOS && pixels > FILM_PIXELS {
+        return Err(invalid(format!("the {count} videos of the scene have {:.1} million pixels a frame together, and more than {FEW_VIDEOS} of them may have {:.1} million: as many as 4 in 4K or 16 in 1080p. Import smaller copies of them", pixels as f64 / 1e6, FILM_PIXELS as f64 / 1e6)));
+    }
+    Ok(())
+}
 
 impl Video {
     fn valid(&self) -> Result<()> {
@@ -429,7 +444,7 @@ impl Space {
             return Err(invalid(format!("the scene has {copies} copies of its parts, and holds at most {MAX_COPIES}")));
         }
         if self.videos().count() > MAX_VIDEOS {
-            return Err(invalid(format!("a scene shows at most {MAX_VIDEOS} videos")));
+            return Err(invalid(format!("a scene shows at most {MAX_VIDEOS} videos, as each is read by itself. For more screens lay them beside each other in one file and give that as the video of one part, with sheet and copies: it counts as one")));
         }
         Ok(())
     }
@@ -845,6 +860,11 @@ impl Laid {
 
     pub fn videos(&self) -> impl Iterator<Item = (&String, &Video)> {
         self.scene.videos()
+    }
+
+    /// Whether the picture or video of a part is many small ones.
+    pub fn is_sheet(&self, part: &str) -> bool {
+        self.scene.parts.get(part).is_some_and(|p| p.sheet.is_some())
     }
 
     /// What the files of its parts say. `end`: the second at which a video's file is over.

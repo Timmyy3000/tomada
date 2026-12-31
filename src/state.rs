@@ -1687,6 +1687,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                             }
                         }
                     }
+                    let mut pixels = 0;
                     for (name, video) in new.videos() {
                         let said = |m: String| invalid(format!("part {name:?}: {m}"));
                         if state.timeline.is_none() {
@@ -1700,7 +1701,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                         if video.from >= of.end {
                             return Err(said(format!("video.from is {} s, and {:?} ends at {} s", video.from, media.name, of.end)));
                         }
+                        pixels += of.width as u64 * of.height as u64;
                     }
+                    crate::solid::videos_fit(new.videos().count(), pixels)?;
                     new.large = check.lay_scene(&new)?;
                 }
                 Ok(new)

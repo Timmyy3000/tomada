@@ -627,3 +627,32 @@ fn a_scene_too_large_for_older_engines_says_so_in_the_project() {
     s.edit(json!([{ "op": "set_scene", "layer": "crowd", "scene": { "parts": none } }]));
     assert!(!large(&mut s));
 }
+
+/// More videos than an engine had room for before: each read small, shown at its place, and alike in a preview and an export.
+#[test]
+fn a_wall_of_six_videos_plays() {
+    let mut s = Studio::new("six");
+    let colors = ["red", "lime", "blue", "white", "yellow", "cyan"];
+    let mut parts = serde_json::Map::new();
+    for (i, color) in colors.iter().enumerate() {
+        // Each turns black after a second.
+        let file = format!("v{i}.mp4");
+        ffmpeg(&s.root, &["-f", "lavfi", "-i", &format!("color={color}:s=640x360:r=10:d=1[a];color=black:s=640x360:r=10:d=1[b];[a][b]concat"), "-c:v", "libx264", "-pix_fmt", "yuv420p", &file]);
+        let media = s.call("media_import", json!({ "path": file })).unwrap()["hash"].as_str().unwrap().to_string();
+        parts.insert(format!("p{i}"), json!({ "shape": "box", "size": [1.6, 0.9, 0.02], "round": 0, "glow": 1, "at": [(i % 3) as f64 * 1.7 - 1.7, 1.0 - (i / 3) as f64, 0], "video": { "media": media } }));
+    }
+    s.edit(json!([
+        { "op": "set_scene", "layer": "wall", "scene": { "camera": { "eye": [0, 0.95, 5], "at": [0, 0.95, 0] }, "parts": parts } },
+        { "op": "set_layer", "layer": "wall", "start": 0, "duration": 2 }
+    ]));
+    // An engine that has room for four knows no such field, and says that the project is too new.
+    let state = s.call("project_status", json!({ "detail": "full" })).unwrap()["state"].to_string();
+    assert!(state.contains("\"large\":true"), "{state}");
+    let lit = |px: &[u8]| (0..6).map(|i| at(px, 96 + (i % 3) * 68 - 68, if i / 3 == 0 { 30 } else { 74 }).map(|v| v > 128)).collect::<Vec<_>>();
+    let (_, now) = s.frame(5);
+    assert_eq!(lit(&now), [[true, false, false], [false, true, false], [false, false, true], [true; 3], [true, true, false], [false, true, true]]);
+    assert_eq!(lit(&s.frame(15).1), [[false; 3]; 6]);
+    s.call("render_range", json!({ "output": "out.mkv" })).unwrap();
+    let film = ffmpeg(&s.root, &["-i", "out.mkv", "-vf", "select=eq(n\\,5)", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+    assert!(film.iter().zip(&now).all(|(a, b)| a.abs_diff(*b) <= 1));
+}

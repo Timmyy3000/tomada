@@ -130,7 +130,9 @@ Times and the speed are whole numbers or fractions, such as `"3/2"`. With `glow`
 
 - **Its sound** is not heard. Put the file's `audio` stream on the timeline as a clip, with the same start.
 - **For a screen of a model,** lay a thin box on it: a model has its own pictures.
-- At most 4 in a scene, each used at up to 2048 pixels a side. One with transparency shows the part's `color` where it is clear.
+- **At most 16 in a scene.** Each is read by a program of its own, which takes 60 to 180 MB of memory. Up to 4 may be of any size, and each is used at up to 2048 pixels a side. More than 4 may have 33 million pixels a frame together in their files, as many as four in 4K or 16 in 1080p, and share 19 million pixels as they are used: from the tenth on 1080p is used at half its width and height, and 720p always at its own. A sheet, or one with transparency, keeps its size.
+- **A wall of more screens** is one video with the small films beside each other, as a [`sheet`](#one-part-at-many-places) on copies of one part. It counts as one: `ffmpeg` with `xstack` or `tile` makes it.
+- One with transparency shows the part's `color` where it is clear.
 - Not yet: other speeds on the way, backwards, keys on these values, and a `start` that hangs on a moment.
 - Which frame of the file shows is worked out from the project and the frame's time, as for a clip. In a preview that can't keep up frames are left out.
 - `replace_media` changes clips. If a scene shows the old file too, the notes name it: `set_scene` with the new `media`.
