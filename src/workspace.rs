@@ -6925,11 +6925,9 @@ impl Workspace {
             let then = |tl: &Timeline| Time::int(k).over(tl.frame_rate).ok();
             then(tl_a).map(|t| whole::changing_at(&whole_a, t)) != then(tl_b).map(|t| whole::changing_at(&whole_b, t))
         };
-        // A hidden scene shows in what follows its camera.
-        let lent = |state: &State| {
-            let followed = crate::effects::stored::all_leaders(&order::shown(state));
-            state.layers.iter().filter(|l| followed.contains(l.id())).map(order::pictured).collect::<Vec<_>>()
-        };
+        // A hidden scene shows in what follows its camera. Where only one side follows it, the effect itself differs, and only where that is.
+        let (follows_a, follows_b) = (crate::effects::stored::all_leaders(&order::shown(&state_a)), crate::effects::stored::all_leaders(&order::shown(&state_b)));
+        let lent = |state: &State| state.layers.iter().filter(|l| follows_a.contains(l.id()) && follows_b.contains(l.id())).map(order::pictured).collect::<Vec<_>>();
         let scene_differs = drawn(&state_a) != drawn(&state_b) || lent(&state_a) != lent(&state_b) || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
         // The cue a frame shows, by its text and resolved style.
         type Shown = (i64, i64, (String, CaptionStyle, Vec<String>, Vec<i64>));

@@ -641,5 +641,11 @@ fn an_effect_sees_through_the_camera_of_the_scene_it_follows() {
     }
     assert_eq!(s.frame(12).0, before);
     assert_ne!(both, before);
+    // An effect that begins to follow a scene changes only the frames it is on.
+    s.edit(json!([{ "op": "remove_layer", "id": "dot" }, { "op": "split_clip", "id": "film", "at": 1, "new_id": "rest" }]));
+    let without = s.head;
+    s.edit(json!([{ "op": "add_effect", "clip": "film", "effect": "mark", "id": "m", "follow": "room" }]));
+    let told = s.call("render_compare", json!({ "a": without, "b": s.head, "start": "4/5", "end": "6/5" })).unwrap();
+    assert!(told["unexpected_frames"] == json!([]) && told["affected_frames"] == json!([[8, 10]]), "{told}");
     assert_eq!(s.call("project_replay", json!({})).unwrap()["head_revision"], json!(s.head));
 }
