@@ -1303,6 +1303,8 @@ pub struct Workspace {
     /// for which project and revision its triangles were counted.
     scene_ahead: Option<(String, i64, i64)>,
     scenes_counted: Option<(String, i64)>,
+    /// The card had no room for scenes that are not on screen, or was lost with them: see [`Workspace::live_scenes`].
+    scenes_unready: bool,
     /// The clips of the film a live preview shows that play from small copies, or their mattes do: by their ids, and whether it is the matte.
     from_small: HashSet<(String, bool)>,
     /// The answers to come of [`media::key_before`], by media and its how manieth decoder, and for which frame it was asked.
@@ -2663,7 +2665,7 @@ impl Workspace {
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
         let root = Root::new(root.as_ref())?;
         OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, scenes_counted: None, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), laid_in: None, laid_all: None, led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, scenes_counted: None, scenes_unready: false, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), laid_in: None, laid_all: None, led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3998,6 +4000,17 @@ impl Workspace {
     #[doc(hidden)]
     pub fn fail_gpu(&mut self, frames: u32, fault: GpuFault) {
         self.gpu_fault = Some((frames, fault));
+    }
+
+    /// The same for the next time 3D scenes are made ready, and whether a renderer is there. For tests.
+    #[doc(hidden)]
+    pub fn fail_scenes(&mut self, fault: GpuFault) {
+        self.renderer.as_mut().expect("a frame was drawn").fail_next(fault);
+    }
+
+    #[doc(hidden)]
+    pub fn renderer_there(&self) -> bool {
+        self.renderer.is_some()
     }
 
     /// Lay one layer out in device space: shape its text, or place its

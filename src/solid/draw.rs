@@ -151,6 +151,8 @@ struct Held {
     /// The drawing that used it last: see [`Gpu::drawn`].
     used: u64,
     passing: bool,
+    /// How near its scene is to the picture that the film rested at last, from 0 on: see [`Gpu::prepare`].
+    far: usize,
     verts: wgpu::Buffer,
     index: wgpu::Buffer,
     count: u32,
@@ -171,11 +173,13 @@ struct Targets {
     sum: wgpu::TextureView,
 }
 
-/// Most bytes of pictures unpacked and handed to the card in one go.
+/// Most bytes of pictures unpacked and handed to the card in one go, and of such that nobody waits for: somebody who asks
+/// for a picture then waits until that is done. A larger one is only unpacked when it is drawn.
 const AT_ONCE: usize = 64 << 20;
+const AT_ONCE_AHEAD: usize = 32 << 20;
 /// Most bytes of shapes and pictures kept for later, and of those that the last drawings used: a frame may
 /// show several scenes, and none of them may throw out what the next frame needs of the others.
-const KEEP: u64 = 256 << 20;
+pub const KEEP: u64 = 256 << 20;
 const KEEP_USED: u64 = 1536 << 20;
 const LAST: u64 = 16;
 /// One frame of a video may show for longer than one of the film.
@@ -184,32 +188,75 @@ const LAST_FILM: u64 = 3;
 /// The card has once had too little memory: from then on no more is kept than for later.
 static SHORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Said by whoever hears it from the card. The renderer that was at work is let go with all it kept.
+/// Scenes lie on the card that nobody has asked for: see [`Gpu::prepare`].
+static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Said by whoever hears it from the card. The renderer that was at work is let go with all it kept. Where scenes had been
+/// made ready it was those that were too much, and what is kept without them stays as it was.
 pub fn memory_was_short() {
-    SHORT.store(true, std::sync::atomic::Ordering::Relaxed);
+    use std::sync::atomic::Ordering::Relaxed;
+    if !READY.swap(false, Relaxed) {
+        SHORT.store(true, Relaxed);
+    }
 }
 
-/// Which of these, the oldest first, are let go: each with its bytes, the drawing that used it last, and
-/// whether it is one frame of a video, which is soon over. `short`: see [`memory_was_short`].
-fn let_go(held: &[(u64, u64, bool)], now: u64, short: bool) -> Vec<bool> {
-    let mut all: u64 = held.iter().map(|h| h.0).sum();
+/// Whether that was said.
+pub fn is_short() -> bool {
+    short()
+}
+
+/// The renderer is let go, and all that lay ready with it.
+pub fn nothing_is_ready() {
+    READY.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn short() -> bool {
+    SHORT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether what was used in drawing `used` counts as used lately: one frame of a video does not for long.
+fn lately(used: u64, passing: bool, now: u64) -> bool {
+    used + if passing { LAST_FILM } else { LAST } > now
+}
+
+/// Which of these are let go, in the order of [`Held::rank`]: each with its bytes, the drawing that used it last, and
+/// whether it is one frame of a video, which is soon over. `later`: how much stays that was not used lately. `more`: bytes
+/// that room is made for. `short`: see [`memory_was_short`].
+fn let_go(held: &[(u64, u64, bool)], now: u64, later: u64, more: u64, short: bool) -> Vec<bool> {
+    let mut all: u64 = more + held.iter().map(|h| h.0).sum::<u64>();
     let gone = held.iter().map(|(bytes, used, passing)| {
-        let lately = used + if *passing { LAST_FILM } else { LAST } > now;
-        let go = *used < now && all > if lately && !short { KEEP_USED } else { KEEP };
+        let most = if lately(*used, *passing, now) && !short { KEEP_USED } else if *passing { KEEP } else { later };
+        let go = *used < now && all > most;
         if go { all -= bytes; }
         go
     });
     gone.collect()
 }
 
+impl Held {
+    /// In which order they go: video frames that are over, then what was not used lately, the furthest first, and then
+    /// the rest, the oldest first.
+    fn rank(&self, now: u64) -> (u8, std::cmp::Reverse<usize>, u64) {
+        match (lately(self.used, self.passing, now), self.passing) {
+            (true, _) => (2, std::cmp::Reverse(0), self.used),
+            (false, true) => (0, std::cmp::Reverse(0), self.used),
+            (false, false) => (1, std::cmp::Reverse(self.far), self.used),
+        }
+    }
+}
+
 pub struct Gpu {
-    /// Those used last are at the end.
+    /// In the order of [`Held::rank`].
     shapes: Vec<Held>,
     targets: Option<Targets>,
     /// The pictures of the shapes above: many shapes may share one, and it goes with the last of them.
     pics: Vec<(std::sync::Weak<Leaf>, bool, std::sync::Weak<OnCard>)>,
+    /// The shapes whose pictures could not be read when they were to be made ready.
+    unread: std::collections::HashSet<String>,
     /// How many scenes have been drawn.
     drawn: u64,
+    /// Most bytes of shapes and pictures that stay for later: see [`Gpu::prepare`].
+    later: u64,
     look_bgl: wgpu::BindGroupLayout,
     thing_bgl: wgpu::BindGroupLayout,
     pics_bgl: wgpu::BindGroupLayout,
@@ -326,7 +373,10 @@ impl Gpu {
             }),
             tasted: Vec::new(),
             shapes: Vec::new(),
-            drawn: 0,
+            // So that nothing that is only made ready counts as drawn lately.
+            drawn: LAST,
+            later: KEEP,
+            unread: Default::default(),
             targets: None,
             pics: Vec::new(),
             bare,
@@ -341,9 +391,11 @@ impl Gpu {
 
     /// Give back what was kept for the next frame.
     pub fn release(&mut self) {
+        READY.store(false, std::sync::atomic::Ordering::Relaxed);
         self.shapes.clear();
         self.targets = None;
         self.pics.clear();
+        self.unread.clear();
     }
 
     /// The view of a picture that is on the card, for colours as they are `encoded` or for plain numbers.
@@ -352,8 +404,8 @@ impl Gpu {
     }
 
     /// Give the card the pictures of `shapes` that it does not have: a few at a time, so that they need not all be
-    /// unpacked at once, nor wait in memory for the card at once.
-    fn hand_over(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, shapes: &[&Shape]) -> Result<Vec<Arc<OnCard>>> {
+    /// unpacked at once, nor wait in memory for the card at once. `stop`: nobody waits for them, and None when it ended this.
+    fn hand_over(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, shapes: &[&Shape], stop: Option<&dyn Fn() -> bool>) -> Result<Option<Vec<Arc<OnCard>>>> {
         self.pics.retain(|(pic, _, view)| pic.strong_count() > 0 && view.strong_count() > 0);
         let mut there = Vec::new();
         let mut wanted: Vec<(Arc<Leaf>, bool)> = Vec::new();
@@ -364,14 +416,18 @@ impl Gpu {
                 None => wanted.push((sheet.clone(), i % 3 == 0)),
             }
         }
-        let _now = (!wanted.is_empty()).then(shelf::now);
+        let _now = (!wanted.is_empty() && stop.is_none()).then(shelf::now);
         let mut from = 0;
         while from < wanted.len() {
             let mut bytes = 0;
-            let count = wanted[from..].iter().take_while(|(s, _)| { bytes += s.bytes(); bytes <= AT_ONCE }).count().max(1);
+            let count = match stop {
+                None => wanted[from..].iter().take_while(|(s, _)| { bytes += s.bytes(); bytes <= AT_ONCE }).count().max(1),
+                Some(stop) if stop() => return Ok(None),
+                Some(_) => wanted[from..].iter().take_while(|(s, _)| { bytes += s.whole(); bytes <= AT_ONCE_AHEAD }).count().max(1),
+            };
             let some = &wanted[from..from + count];
             let sheets: Vec<Arc<Leaf>> = some.iter().map(|(s, _)| s.clone()).collect();
-            for ((sheet, encoded), pic) in some.iter().zip(shelf::unpacked(&sheets)?) {
+            for ((sheet, encoded), pic) in some.iter().zip(if stop.is_some() { shelf::in_passing(&sheets)? } else { shelf::unpacked(&sheets)? }) {
                 let view = Arc::new(OnCard { view: texture(device, queue, &pic, *encoded), bytes: pic.data.len() as u64 / 3 * 4 });
                 self.pics.push((Arc::downgrade(sheet), *encoded, Arc::downgrade(&view)));
                 there.push(view);
@@ -380,10 +436,139 @@ impl Gpu {
             if from < wanted.len() {
                 // What lies ready for the card is let go once it has it.
                 queue.submit([]);
-                idle(device);
+                idle_until(device, stop.unwrap_or(&|| false));
             }
         }
-        Ok(there)
+        Ok(Some(there))
+    }
+
+    /// The shapes with their bytes, as [`let_go`] takes them. A picture that several have counts with the last of them:
+    /// it goes with that.
+    fn sizes(&self) -> Vec<(u64, u64, bool)> {
+        self.sizes_beside(&[])
+    }
+
+    /// The same without these pictures, which stay whatever goes.
+    fn sizes_beside(&self, stay: &[Arc<OnCard>]) -> Vec<(u64, u64, bool)> {
+        let mut pictures: std::collections::HashSet<*const OnCard> = stay.iter().map(Arc::as_ptr).collect();
+        let mut held: Vec<(u64, u64, bool)> = self.shapes.iter().rev().map(|s| (s.bytes + s.views.iter().filter(|v| pictures.insert(Arc::as_ptr(v))).map(|v| v.bytes).sum::<u64>(), s.used, s.passing)).collect();
+        held.reverse();
+        held
+    }
+
+    /// No scene is in sight: give back what was drawn into, and of the scenes all but what stays for later. None of them counts
+    /// as drawn lately.
+    pub fn pause(&mut self) {
+        self.targets = None;
+        let now = self.drawn + LAST;
+        self.shapes.sort_by_key(|s| s.rank(now));
+        let mut gone = let_go(&self.sizes(), now, if short() { KEEP } else { self.later }, 0, short()).into_iter();
+        self.shapes.retain(|_| !gone.next().unwrap_or(false));
+    }
+
+    /// These are used in the next drawings, those that are there: they stay as if they had been drawn, until a picture without
+    /// a scene ([`Gpu::pause`]). Whether all are.
+    pub fn touch(&mut self, shapes: &[Arc<Shape>]) -> bool {
+        let wanted: std::collections::HashSet<&str> = shapes.iter().map(|s| s.key.as_str()).collect();
+        let now = self.drawn;
+        self.shapes.iter_mut().filter(|s| wanted.contains(s.key.as_str())).map(|s| s.used = now).count() == wanted.len()
+    }
+
+    /// The pictures of these that the card has, each once.
+    fn views(&self, shapes: &[&Shape]) -> Vec<Arc<OnCard>> {
+        let mut seen = std::collections::HashSet::new();
+        let pics = shapes.iter().flat_map(|s| s.pics.iter().enumerate()).filter_map(|(i, p)| self.view(p.as_ref()?, i % 3 == 0));
+        pics.filter(|v| seen.insert(Arc::as_ptr(v))).collect()
+    }
+
+    /// What `shape` takes on the card beside what is there, and what is in `new` already.
+    fn takes<'a>(&self, shape: &'a Shape, new: &mut std::collections::HashSet<(*const Leaf, bool)>) -> u64 {
+        let pics = shape.pics.iter().enumerate().filter_map(|(i, p)| Some((p.as_ref()?, i % 3 == 0)));
+        let pics: u64 = pics.filter(|(p, encoded)| self.view(p, *encoded).is_none() && new.insert((Arc::as_ptr(p), *encoded))).map(|(p, _)| p.bytes() as u64 / 3 * 4).sum();
+        pics + shape.mesh.bytes() as u64
+    }
+
+    /// What all of these take on the card, each shape and picture once.
+    pub fn all(scenes: &[Vec<Arc<Shape>>]) -> u64 {
+        let (mut shapes, mut pictures) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+        let each = scenes.iter().flatten().filter(|s| shapes.insert(s.key.as_str())).map(|s| {
+            let pics = s.pics.iter().enumerate().filter_map(|(i, p)| Some((p.as_ref()?, i % 3 == 0)));
+            s.mesh.bytes() as u64 + pics.filter(|(p, encoded)| pictures.insert((Arc::as_ptr(p), *encoded))).map(|(p, _)| p.bytes() as u64 / 3 * 4).sum::<u64>()
+        });
+        each.sum()
+    }
+
+    /// Bytes of all shapes and pictures kept.
+    pub fn bytes(&self) -> u64 {
+        self.sizes().iter().map(|h| h.0).sum()
+    }
+
+    /// Give the card the scenes of a film, the nearest first, while nobody waits for a picture: those that have room in
+    /// `later`, which is how much stays from now on of what was not drawn lately. A further one makes room for a nearer
+    /// one, and what is in none of them goes. It ends when `stop` says so, and what is there by then stays.
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scenes: &[Vec<Arc<Shape>>], later: u64, stop: &dyn Fn() -> bool) {
+        self.later = if short() { KEEP } else { later };
+        // Before the first is there: that one can be too much already.
+        READY.store(!scenes.is_empty(), std::sync::atomic::Ordering::Relaxed);
+        let now = self.drawn;
+        let mut far: HashMap<&str, usize> = HashMap::new();
+        for (i, shapes) in scenes.iter().enumerate() {
+            shapes.iter().for_each(|s| { far.entry(s.key.as_str()).or_insert(i); });
+        }
+        self.shapes.retain_mut(|s| {
+            s.far = far.get(s.key.as_str()).copied().unwrap_or(usize::MAX);
+            if s.passing { lately(s.used, true, now) } else { s.far < usize::MAX }
+        });
+        for (i, shapes) in scenes.iter().enumerate() {
+            let there: std::collections::HashSet<&str> = self.shapes.iter().map(|s| s.key.as_str()).collect();
+            let mut seen = std::collections::HashSet::new();
+            let new: Vec<&Shape> = shapes.iter().map(|s| &**s).filter(|s| !there.contains(s.key.as_str()) && seen.insert(s.key.as_str())).collect();
+            let large = |s: &Shape| s.pics.iter().flatten().any(|p| p.whole() > AT_ONCE);
+            if new.is_empty() || new.iter().any(|s| self.unread.contains(&s.key) || large(s)) {
+                continue;
+            }
+            let mut pictures = std::collections::HashSet::new();
+            let takes: Vec<u64> = new.iter().map(|s| self.takes(s, &mut pictures)).collect();
+            self.shapes.sort_by_key(|s| s.rank(now));
+            // What they share with others is there, and stays.
+            let stay = self.views(&new);
+            let sizes = self.sizes_beside(&stay);
+            let all = sizes.iter().map(|h| h.0).chain(stay.iter().map(|v| v.bytes)).chain(takes.iter().copied()).sum::<u64>();
+            let over = all.saturating_sub(self.later);
+            // Those that may go for it are the first in this order.
+            let (mut freed, mut gone) = (0, 0);
+            while freed < over && self.shapes.get(gone).is_some_and(|s| s.far > i && !lately(s.used, s.passing, now)) {
+                (freed, gone) = (freed + sizes[gone].0, gone + 1);
+            }
+            if freed < over {
+                continue;
+            }
+            self.shapes.drain(..gone);
+            let mut from = 0;
+            while from < new.len() {
+                let mut bytes = 0;
+                let count = takes[from..].iter().take_while(|b| { bytes += **b; bytes <= AT_ONCE_AHEAD as u64 }).count().max(1);
+                let some = &new[from..from + count];
+                // One that cannot be read is told by the frame that needs it, and no room is made for it again.
+                let _there = match self.hand_over(device, queue, some, Some(stop)) {
+                    Ok(Some(there)) => there,
+                    Ok(None) => return,
+                    Err(_) => {
+                        self.unread.extend(some.iter().map(|s| s.key.clone()));
+                        break;
+                    }
+                };
+                for shape in some {
+                    let made = self.held(device, shape);
+                    // Behind all that was drawn.
+                    self.shapes.push(Held { used: now.saturating_sub(LAST), far: i, ..made });
+                }
+                queue.submit([]);
+                idle_until(device, stop);
+                from += count;
+            }
+        }
+        self.shapes.sort_by_key(|s| s.rank(now));
     }
 
     /// Its pictures are on the card.
@@ -406,6 +591,7 @@ impl Gpu {
             key: shape.key.clone(),
             bytes: (verts.len() + index.len()) as u64,
             used: self.drawn,
+            far: 0,
             passing: shape.passing,
             verts: buffer(verts, wgpu::BufferUsages::VERTEX),
             index: buffer(index, wgpu::BufferUsages::INDEX),
@@ -433,24 +619,21 @@ impl Gpu {
         let there: HashMap<&str, usize> = self.shapes.iter().enumerate().map(|(i, s)| (s.key.as_str(), i)).collect();
         let found: Vec<Option<usize>> = wanted.iter().map(|s| there.get(s.key.as_str()).copied()).collect();
         let new: Vec<&Shape> = wanted.iter().zip(&found).filter(|(_, at)| at.is_none()).map(|(s, _)| &***s).collect();
-        // Held until the shapes have them.
-        let _there = self.hand_over(device, queue, &new)?;
-        for (shape, at) in wanted.into_iter().zip(found) {
-            match at {
-                Some(at) => self.shapes[at].used = self.drawn,
-                None => {
-                    let made = self.held(device, shape);
-                    self.shapes.push(made);
-                }
-            }
-        }
-        self.shapes.sort_by_key(|s| s.used);
-        // A picture that several shapes have counts with the last of them: it goes with that.
+        found.iter().flatten().for_each(|at| self.shapes[*at].used = self.drawn);
+        // Room is made before it is filled.
         let mut pictures = std::collections::HashSet::new();
-        let mut held: Vec<(u64, u64, bool)> = self.shapes.iter().rev().map(|s| (s.bytes + s.views.iter().filter(|v| pictures.insert(Arc::as_ptr(v))).map(|v| v.bytes).sum::<u64>(), s.used, s.passing)).collect();
-        held.reverse();
-        let mut gone = let_go(&held, self.drawn, SHORT.load(std::sync::atomic::Ordering::Relaxed)).into_iter();
+        let stay = self.views(&new);
+        let more = new.iter().map(|s| self.takes(s, &mut pictures)).chain(stay.iter().map(|v| v.bytes)).sum();
+        let now = self.drawn;
+        self.shapes.sort_by_key(|s| s.rank(now));
+        let mut gone = let_go(&self.sizes_beside(&stay), now, if short() { KEEP } else { self.later }, more, short()).into_iter();
         self.shapes.retain(|_| !gone.next().unwrap_or(false));
+        // Held until the shapes have them.
+        let _there = self.hand_over(device, queue, &new, None)?;
+        for shape in new {
+            let made = self.held(device, shape);
+            self.shapes.push(made);
+        }
         let clock = crate::timing::add("gpu: give a 3D scene its shapes and pictures", clock);
         let index: HashMap<&str, usize> = self.shapes.iter().enumerate().map(|(i, s)| (s.key.as_str(), i)).collect();
         if self.targets.as_ref().is_none_or(|t| t.size != (w, h)) {
@@ -774,8 +957,12 @@ impl Frame {
 /// Until the card has done what it was given. It is asked and not waited for, as in `Renderer::finish`;
 /// one that has failed never is done, which whoever draws next finds out.
 fn idle(device: &wgpu::Device) {
+    idle_until(device, &|| false);
+}
+
+fn idle_until(device: &wgpu::Device, stop: &dyn Fn() -> bool) {
     let begun = std::time::Instant::now();
-    while !device.poll(wgpu::Maintain::Poll).is_queue_empty() && begun.elapsed().as_secs() < 60 {
+    while !device.poll(wgpu::Maintain::Poll).is_queue_empty() && begun.elapsed().as_secs() < 60 && !stop() {
         std::thread::sleep(std::time::Duration::from_micros(200));
     }
 }
@@ -816,7 +1003,7 @@ mod tests {
     #[test]
     fn a_scene_keeps_its_pictures_while_another_is_drawn() {
         const MB: u64 = 1 << 20;
-        let gone = |held: &[(u64, u64, bool)], now| let_go(held, now, false).into_iter().filter(|g| *g).count();
+        let gone = |held: &[(u64, u64, bool)], now| let_go(held, now, KEEP, 0, false).into_iter().filter(|g| *g).count();
         // A wheel of 40 pictures, 500 MB, and a small thing in a scene of its own: drawn in turn, all stay.
         let wheel = |used| vec![(12 * MB + MB / 2, used, false); 40];
         assert_eq!(gone(&[wheel(7), vec![(MB, 8, false)]].concat(), 8), 0);
@@ -824,14 +1011,20 @@ mod tests {
         assert_eq!(gone(&[wheel(7), vec![(MB, 40, false)]].concat(), 40), 20);
         // The frames of a video that have been shown go soon, and what lies between them stays.
         let film = [vec![(12 * MB, 4, true)], wheel(7), vec![(12 * MB, 5, true), (12 * MB, 7, true), (12 * MB, 8, true)]].concat();
-        let let_go_of = let_go(&film, 8, false);
+        let let_go_of = let_go(&film, 8, KEEP, 0, false);
         assert!(let_go_of[0] && let_go_of[41] && !let_go_of[42] && gone(&film, 8) == 2);
         // On a card that had too little memory no more stays than for later, but for what is being drawn.
-        assert_eq!(let_go(&[wheel(7), vec![(MB, 8, false)]].concat(), 8, true).iter().filter(|g| **g).count(), 20);
-        assert!(let_go(&wheel(8), 8, true).iter().all(|g| !g));
+        assert_eq!(let_go(&[wheel(7), vec![(MB, 8, false)]].concat(), 8, KEEP, 0, true).iter().filter(|g| **g).count(), 20);
+        assert!(let_go(&wheel(8), 8, KEEP, 0, true).iter().all(|g| !g));
         // What was drawn lately goes too when there is far too much, and what is being drawn never.
         assert_eq!(gone(&[(900 * MB, 1, false), (900 * MB, 2, false)], 2), 1);
         assert_eq!(gone(&[(9000 * MB, 2, false)], 2), 0);
+        // With much kept for later, the frames of a video that are over still go as soon as there is as much as before.
+        let ready = [vec![(12 * MB, 4, true); 3], vec![(100 * MB, 0, false); 8]].concat();
+        let let_go_of = let_go(&ready, 40, 1024 * MB, 0, false);
+        assert!(let_go_of[..3].iter().all(|g| *g) && let_go_of[3..].iter().all(|g| !g));
+        // And room for more is made before that is there.
+        assert_eq!(let_go(&ready[3..], 40, 1024 * MB, 400 * MB, false).iter().filter(|g| **g).count(), 2);
     }
 
     #[test]
