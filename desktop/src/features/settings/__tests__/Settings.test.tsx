@@ -299,7 +299,7 @@ describe("Settings > Project", () => {
     films = 1;
     await act(() => store.getState().syncExternal());
     expect(name()).toHaveValue(was);
-    expect(store.getState().toast?.text).toContain("What you typed in Settings wasn’t saved.");
+    expect(store.getState().toast?.text).toBe("What you typed in Settings wasn’t saved: this is another film now.");
   });
 
   it("is there only with a project open", () => {

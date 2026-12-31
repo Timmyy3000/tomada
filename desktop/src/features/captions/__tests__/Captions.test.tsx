@@ -276,7 +276,7 @@ describe("Captions: the transcript (18C, 18D)", () => {
     expect(screen.queryByRole("textbox", { name: "Caption at 0:12" })).toBeNull();
     await user.click(document.body);
     expect(cues(store)[1]!.text).toBe("This is our first poor.");
-    expect(store.getState().toast?.text).toContain("What you were typing (“This is our first poor. Half”) wasn’t saved.");
+    expect(store.getState().toast).toMatchObject({ text: "What you were typing wasn’t saved: this is another film now.", detail: expect.stringContaining("You were typing: This is our first poor. Half") });
   });
 
   it("corrects text with Enter, Escape cancels, and the times stay", async () => {
