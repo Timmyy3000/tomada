@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **A page that lies on a table:** in a 3D scene a picture or video can be on any one side of a box, such as its top.
 - **Long films with many texts and graphics are quicker to work on.** The preview gets ready what a picture shows, no longer every text, graphic and 3D scene of the whole film each time. Every picture looks as it did.
 - **No extra frame at the end any more** when the last sound is a few samples longer than the picture. That frame was mostly black. A film you have that ends so is one frame shorter when you export it again. Sound that goes on for a frame or more still counts.
 - **The length of a film:** your agent is told when a film ends before or after the length it was to have, also as it exports it. And it no longer hears that video is missing where a graphic or a 3D scene fills the time.
