@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { sceneLock, scenesIn, unheard } from "../../../domain/scenes";
+import { filmHere, filmVoice, sceneLock, scenesIn, unheard } from "../../../domain/scenes";
 import type { EditOp } from "../../../domain/edits";
 import { heardByEngine } from "../../../domain/mix";
 import { sceneId, sceneOf } from "../../../domain/versions";
@@ -113,6 +113,32 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
       return [440, 1000].map((hz) => tone(hz, { left: w.left, first: w.first, rate: pin.rate }) > 0.02);
     };
     expect([await at(0.25), await at(1.5), await at(3.5)]).toEqual([[true, false], [true, true], [false, true]]);
+  });
+
+  it("plays the film where it shows the scene, on the scene's clock, and nothing where it doesn't", async () => {
+    const { client, id, agent, open } = await setup();
+    // The film shows the scene from its second 1 to 2.5 and at its own 6 s; the voice is there from 6.5 s on. The scene is silent itself.
+    await agent("one", { op: "remove_clip", id: "in-sound" });
+    await agent(null, { op: "remove_clip", id: "shown" }, { op: "remove_clip", id: "voice" }, { op: "add_clip", id: "again", media: "sequence:one", stream: "video", track: 0, start: "6", source_in: "1", duration: "3/2" }, { op: "add_clip", id: "says", media: (await open()).media[0]!.id, stream: "audio", track: 1, start: "13/2", source_in: "0", duration: "3" });
+    await open();
+    const inside = await open(sceneId(id, "one"));
+    const place = filmHere(inside, "again")!;
+    expect(place).toEqual({ from: 30, to: 75, by: 150 });
+    expect(filmVoice(inside.film!, place).map((c) => [c.id, c.start, c.duration, c.sourceIn])).toEqual([["says", 45, 30, 0]]);
+    const { engine, pin } = client.previewFilm(inside.id, place)!;
+    expect([pin.sequence, pin.total]).toEqual(["one", 3 * 48000]);
+    const loud = async (from: number, to: number) => {
+      const w = await engine.window(pin, from * pin.rate, (to - from) * pin.rate);
+      expect([w.first, w.end, w.left.length]).toEqual([from * pin.rate, to * pin.rate, (to - from) * pin.rate]);
+      return Math.max(...w.left) > 0.01;
+    };
+    expect([await loud(0, 0.5), await loud(1, 1.5), await loud(1.5, 2), await loud(2.5, 3)]).toEqual([false, false, true, false]);
+    // Across the end of what the film shows: sound up to there, silence after.
+    const { left } = await engine.window(pin, 2.25 * pin.rate, 0.5 * pin.rate);
+    expect([Math.max(...left.subarray(0, 11_900)) > 0.01, Math.max(...left.subarray(12_000))]).toEqual([true, 0]);
+    expect(await engine.prewarm(pin, 0, pin.rate / 2)).toBeNull();
+    // Muted in the film, it isn't heard here either.
+    expect(client.previewFilm(inside.id, place, [])!.pin.sound!()).not.toBe(pin.sound!());
   });
 
   it("keeps an edit in the scene it was made in, with an Undo of its own, and the film knows of it", async () => {

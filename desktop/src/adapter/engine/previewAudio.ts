@@ -24,6 +24,11 @@ export interface PreviewPin {
   total: number;
   /** Engine audio track numbers to hear; undefined for every track, [] for silence. */
   tracks?: number[];
+  /**
+   * What the film plays while it shows the scene, on the scene's clock: sample s is the film's sample s + `by`. Outside
+   * [from, to) the film doesn't show the scene, and nothing is heard.
+   */
+  film?: { pin: PreviewPin; by: number; from: number; to: number };
   /** All that decides what is heard, as text: two revisions with the same sound alike. Worked out when asked. */
   sound?: () => string;
 }
@@ -180,10 +185,30 @@ export class PreviewAudio {
   /** Samples [a, min(a + w, N)) of the pinned mix. */
   async window(pin: PreviewPin, a: number, w: number, stateHash?: string, signal?: AbortSignal): Promise<PcmWindow> {
     if (a < 0 || a >= pin.total) throw new EngineError("invalid_request", `No window starts at sample ${a} of ${pin.total}.`);
+    if (pin.film) return this.filmWindow(pin, pin.film, a, w, signal);
     if (!this.keepWarm) this.warm?.abort();
     const mcp = await this.client();
     const body = await mcp.callTool("render_pcm_window", this.args(pin, a, w), { ...(signal ? { signal } : {}) });
     return decodeWindow(body, pin, a, w, stateHash);
+  }
+
+  /** Which of the film's samples are heard in [a, a + n) of the scene; null for none. */
+  private inFilm({ pin, by, from, to }: NonNullable<PreviewPin["film"]>, a: number, n: number): [first: number, n: number] | null {
+    const [lo, hi] = [Math.max(a, from, -by), Math.min(a + n, to, pin.total - by)];
+    return hi > lo ? [lo + by, hi - lo] : null;
+  }
+
+  private async filmWindow(pin: PreviewPin, film: NonNullable<PreviewPin["film"]>, a: number, w: number, signal?: AbortSignal): Promise<PcmWindow> {
+    const end = Math.min(a + w, pin.total);
+    const [left, right] = [new Float32Array(end - a), new Float32Array(end - a)];
+    const there = this.inFilm(film, a, end - a);
+    const heard = there && (await this.window(film.pin, ...there, undefined, signal));
+    if (heard) {
+      left.set(heard.left, heard.first - film.by - a);
+      right.set(heard.right, heard.first - film.by - a);
+    }
+    // Silence has no state of its own to name: the revision, which every window of the film was checked for, stands for both.
+    return { first: a, end, left, right, exact: heard?.exact ?? true, sha256: heard?.sha256 ?? "", stateHash: `film ${film.pin.revision}`, reused: heard?.reused ?? 0, decoded: heard?.decoded ?? 0 };
   }
 
   /**
@@ -193,6 +218,10 @@ export class PreviewAudio {
    */
   async prewarm(pin: PreviewPin, a: number, n: number, keep = false): Promise<{ reused: number; decoded: number; ms: number } | null> {
     if (a < 0 || a >= pin.total) return null;
+    if (pin.film) {
+      const there = this.inFilm(pin.film, a, n);
+      return there && this.prewarm(pin.film.pin, ...there, keep);
+    }
     this.warm?.abort();
     const ctrl = (this.warm = new AbortController());
     this.keepWarm = keep;

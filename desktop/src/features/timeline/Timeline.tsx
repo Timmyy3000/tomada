@@ -4,6 +4,7 @@ import { linkWords } from "../../domain/pairs";
 import { heldBy } from "../../domain/layers";
 import { scenesIn } from "../../domain/scenes";
 import { lanesOf, partIn, partNamed, partsOf } from "../../domain/parts";
+import { FILM_ROW, FilmRow, heardHere } from "../scenes/HearFilm";
 import { closedPart } from "./partEdits";
 import { PART_LANE, PartHandsContext, PartMenu, PartsRow, type PartHands } from "./PartsRow";
 import partStyles from "./PartsRow.module.css";
@@ -281,7 +282,10 @@ function TimelineBody({ project }: { project: Project }) {
   const folded = mixer && !picturesOpen && !landing.current;
   const gap = mixer && !manySounds ? MIXER_GAP : ROW_GAP;
   const foldTop = RULER_HEIGHT;
-  let y = RULER_HEIGHT + (mixer && pictures ? PICTURE_FOLD + PICTURE_FOLD_GAP : 0);
+  // In a scene that is heard as the film, the film's voice stays under the ruler and the rows begin below it.
+  const filmRow = useEditor((s) => heardHere(s) !== null) && !mixer;
+  const rowsFrom = RULER_HEIGHT + (filmRow ? FILM_ROW + ROW_GAP : 0);
+  let y = rowsFrom + (mixer && pictures ? PICTURE_FOLD + PICTURE_FOLD_GAP : 0);
   const partsTop = y;
   if (!folded) y += partLanes.length * (PART_LANE + ROW_GAP);
   const ccTop = y;
@@ -341,7 +345,7 @@ function TimelineBody({ project }: { project: Project }) {
     const track = clip && tracks.find((t) => t.id === clip.trackId);
     if (clip && track && rowTop.has(track.id)) found = { top: rowTop.get(track.id)!, height: rowHeight(track), start: clip.start, end: clip.start + clip.duration };
     const span = work ? going?.span : undefined;
-    if (found) el.scrollTop = scrollTo(el.scrollTop, el.clientHeight - RULER_HEIGHT, found.top - RULER_HEIGHT, found.top - RULER_HEIGHT + found.height, ROW_GAP);
+    if (found) el.scrollTop = scrollTo(el.scrollTop, el.clientHeight - rowsFrom, found.top - rowsFrom, found.top - rowsFrom + found.height, ROW_GAP);
     const [from, to] = span ?? (found ? [found.start, found.end] : []);
     if (from === undefined || to === undefined) return;
     const [x0, x1, wide] = [timeToX(from, ppf), timeToX(to, ppf), el.clientWidth - heads];
@@ -366,7 +370,7 @@ function TimelineBody({ project }: { project: Project }) {
     return links;
   }, [tracks, seq.clips]);
   const linkKey = (id: Id) => (linkUp.has(id) ? id : ([...linkUp].find(([, upper]) => upper === id)?.[0] ?? null));
-  const contentHeight = lastRowBottom + CONTENT_BOTTOM + (mixer ? MASTER_HEIGHT : 0);
+    const contentHeight = lastRowBottom + CONTENT_BOTTOM + (mixer ? MASTER_HEIGHT : 0);
   // The row under the pointer stays under it as the rows change height.
   const wasTall = useRef({ rowScale, contentHeight });
   useLayoutEffect(() => {
@@ -490,6 +494,7 @@ function TimelineBody({ project }: { project: Project }) {
             <DragReadouts heads={heads} project={project} fps={fps} ppf={ppf} drag={drag} pickDrag={pickDrag} trimClip={trimClip} trimAsset={trimAsset} reorder={reorder && { ...reorder, says }} slot={slot} fileSlot={fileSlot} pending={pending} />
             {mixer && loud && <span className={mixerStyles.loudMark} style={{ left: heads + timeToX(loud.at, ppf), width: Math.max(4, timeToX(fps / 3, ppf)) }} aria-hidden />}
           </RulerBand>
+          {filmRow && <FilmRow project={project} ppf={ppf} width={scale.contentWidth} headerWidth={heads} scroller={scrollerRef} />}
 
           {moved && (
             <span className="visually-hidden" role="status">

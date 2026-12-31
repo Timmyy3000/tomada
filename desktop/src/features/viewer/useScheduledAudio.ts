@@ -3,6 +3,7 @@ import type { StoreApi } from "zustand";
 import type { Id, Project } from "../../domain/types";
 import { sequenceDuration } from "../../domain/edits";
 import { heard, heardByEngine } from "../../domain/mix";
+import type { FilmPlace } from "../../domain/scenes";
 import { note } from "../../adapter/host/note";
 import type { EditorStore } from "../../state/store";
 import { reopenAt, scheduledRoute, setTrackMetersUnavailable } from "./mixer";
@@ -42,6 +43,12 @@ export function heardTracks(project: Project): Id[] | undefined {
   return on.length === unmuted.length ? undefined : on;
 }
 
+/** What is heard of the open project: itself, or the film around it at `film`. */
+function soundOf(api: StoreApi<EditorStore>, project: Project, film: FilmPlace | null, tracks: Id[] | undefined) {
+  const { client } = api.getState();
+  return (film ? client.previewFilm?.(project.id, film, tracks) : client.previewAudio?.(project.id, tracks)) ?? null;
+}
+
 /** What the playback clock asks while scheduled sound plays. */
 export interface AudioDriver {
   /** The frame whose sound is at the speaker when `paintMs` is seen; null when not driving. */
@@ -61,9 +68,9 @@ export interface AudioDriver {
  * runs (or can be made to run) at the project's sample rate. Once `playing` this way it stays so until playback stops:
  * the clip that needed it can be muted or taken out meanwhile, and the rest must not change over to elements for that.
  */
-export function useScheduledRoute(api: StoreApi<EditorStore>, project: Project, isSource: boolean, playing: boolean): boolean {
+export function useScheduledRoute(api: StoreApi<EditorStore>, project: Project, isSource: boolean, playing: boolean, film: FilmPlace | null = null): boolean {
   const stays = useRef(false);
-  const must = !isSource && ((playing && stays.current) || heardByEngine(project.sequence));
+  const must = !isSource && (!!film || (playing && stays.current) || heardByEngine(project.sequence));
   const r = must || (!isSource && scheduledAudioSwitch()) ? api.getState().client.previewAudio?.(project.id) : null;
   const rate = r?.pin.rate;
   const can = rate !== undefined && !!scheduledRoute(rate);
@@ -90,19 +97,21 @@ export function useScheduledAudio(
   /** On the scheduled route at all: the preview engine opens, and warms where the playhead settles. */
   enabled: boolean,
   frame: number,
+  /** "Hear the film" is on: where it shows the open scene. */
+  film: FilmPlace | null = null,
 ): RefObject<AudioDriver | null> {
   const driver = useRef<AudioDriver | null>(null);
   const scheduler = useRef<Scheduler | null>(null);
-  const tracks = heardTracks(project);
-  const tracksKey = tracks === undefined ? "all" : tracks.join(",");
+  const tracks = heardTracks(film ? { ...project, sequence: project.film! } : project);
+  const tracksKey = `${film ? "film " : ""}${tracks === undefined ? "all" : tracks.join(",")}`;
   /** Those of the project as it is now, for a start later in the play. */
-  const latest = useRef(tracks);
-  latest.current = tracks;
+  const latest = useRef({ film, tracks });
+  latest.current = { film, tracks };
 
   useEffect(() => {
     if (!active) return;
     // As the project is now, whenever it is asked.
-    const sound = () => api.getState().client.previewAudio?.(project.id, latest.current);
+    const sound = () => soundOf(api, project, latest.current.film, latest.current.tracks);
     const r = sound();
     const route = r && scheduledRoute(r.pin.rate);
     if (!r || !route) return;
@@ -159,9 +168,9 @@ export function useScheduledAudio(
   // Edited, refreshed, or other tracks heard, while it plays. Right after Play there is nothing to change yet.
   useEffect(() => {
     if (!active) return;
-    const r = api.getState().client.previewAudio?.(project.id, latest.current);
+    const r = soundOf(api, project, latest.current.film, latest.current.tracks);
     if (r && scheduler.current?.change(r.pin) && CAPTURE) void import("./capture/capture").then((cap) => cap.discard("the project changed."));
-  }, [api, active, project, tracksKey]);
+  }, [api, active, project, tracksKey, film]);
 
   useEffect(() => {
     if (!active) return;
@@ -174,12 +183,12 @@ export function useScheduledAudio(
   useEffect(() => {
     if (!enabled || active) return;
     const t = setTimeout(() => {
-      const r = api.getState().client.previewAudio?.(project.id, tracks);
+      const r = soundOf(api, project, film, tracks);
       if (!r || r.pin.total === 0) return;
       void r.engine.prewarm(r.pin, Math.min(sampleOfFrame(frame, r.pin), r.pin.total - 1), WARM_SETTLED_S * r.pin.rate).catch(() => {});
     }, SETTLE_MS);
     return () => clearTimeout(t);
-  }, [api, enabled, active, frame, project, tracksKey]);
+  }, [api, enabled, active, frame, project, tracksKey, film]);
 
   // The project closes: its preview engine goes with it.
   useEffect(
