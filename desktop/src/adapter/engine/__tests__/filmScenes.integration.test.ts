@@ -209,30 +209,31 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
 
   it("brings several projects in as one step, and says of one that doesn't fit why, before", async () => {
     const { client, id, open, mcp, media, root, text } = await setup();
-    const part = async (name: string, settings: object, seconds: string) => {
+    const part = async (name: string, settings: object, seconds: string, ...more: object[]) => {
       const project = `${name}.toma`;
       await mcp.callTool("project_create", { project, width: 1920, height: 1080, frame_rate: "30", ...settings });
       const { hash } = await mcp.callTool<{ hash: string }>("media_import", { project, path: "a.mp4" });
       expect(hash).toBe(media);
       const font = (await mcp.callTool<{ hash: string }>("asset_import", { project, path: "font.otf", kind: "font" })).hash;
       const { head_revision } = await mcp.callTool<{ head_revision: number }>("project_status", { project });
-      await mcp.callTool("edit_apply", { project, expected_revision: head_revision, batch_id: "fill", ops: [{ ...text("title", "0", "1"), font }, { op: "add_clip", id: "v", media: hash, stream: "video", track: 0, start: "0", source_in: "0", duration: seconds }, { op: "add_clip", id: "v-sound", media: hash, stream: "audio", track: 0, start: "0", source_in: "0", duration: seconds }] });
+      await mcp.callTool("edit_apply", { project, expected_revision: head_revision, batch_id: "fill", ops: [{ ...text("title", "0", "1"), font }, { op: "add_clip", id: "v", media: hash, stream: "video", track: 0, start: "0", source_in: "0", duration: seconds }, { op: "add_clip", id: "v-sound", media: hash, stream: "audio", track: 0, start: "0", source_in: "0", duration: seconds }, ...more] });
       return `${root}/${project}`;
     };
     const film = await open();
     const { width, height } = film.sequence.frame;
-    const files = [await part("part 1", { width, height }, "2"), await part("part 2", { width, height }, "4")];
+    const files = [await part("part 1", { width, height }, "2", { op: "set_master_gain", gain_db: -6 }), await part("part 2", { width, height }, "4")];
     const fits = await Promise.all(files.map((f) => client.projectFits(id, f)));
-    expect(fits).toEqual([2, 4].map((seconds) => ({ seconds, layers: 1, clips: 1, sounds: 1, why: null })));
+    expect(fits).toEqual([{ seconds: 2, layers: 1, clips: 1, sounds: 1, gainDb: -6, why: null }, { seconds: 4, layers: 1, clips: 1, sounds: 1, why: null }]);
     expect((await client.projectFits(id, await part("slow", { width, height, frame_rate: "25" }, "2"))).why).toBe("It has 25 frames a second, this film 30.");
     expect((await client.projectFits(id, await part("small", { width: 640, height: 360 }, "2"))).why).toBe(`It is 640 × 360, this film ${width} × ${height}.`);
     await expect(client.projectFits(id, "/tmp/elsewhere.toma")).rejects.toThrow(/^It lies outside the folder this film works in/);
 
     const at = 90;
-    const r = await client.applyEdit(id, { type: "importScenes", at, scenes: files.map((file, i) => ({ id: `p${i + 1}`, clipId: `c${i + 1}`, name: `Part ${i + 1}`, file, duration: [60, 120][i]!, sound: true })) }, "Bring in 2 projects");
+    const r = await client.applyEdit(id, { type: "importScenes", at, scenes: files.map((file, i) => ({ id: `p${i + 1}`, clipId: `c${i + 1}`, name: `Part ${i + 1}`, file, duration: [60, 120][i]!, sound: true, ...(fits[i]!.gainDb ? { gainDb: fits[i]!.gainDb } : {}) })) }, "Bring in 2 projects");
     expect(scenesIn(r.sequence).map(({ n, scene, clip }) => [n, scene.name, scene.runs, scene.layers, clip.start, clip.duration])).toEqual([[1, "The first", 90, 1, 0, 90], [2, "Part 1", 60, 1, 90, 60], [3, "Part 2", 120, 1, 150, 120]]);
     expect([start(r, "after"), start(r, "voice")]).toEqual([270, 60]);
-    // Each has its sound beside it.
+    // Each has its sound beside it, at the level its project had.
+    expect(["c1-sound", "c2-sound"].map((c) => r.sequence.clips.find((x) => x.id === c)!.levels!.gainDb)).toEqual([-6, 0]);
     expect(scenesIn(r.sequence).map((s) => unheard(r.sequence, s))).toEqual([false, false, false]);
     expect((await open(sceneId(id, "p2"))).sequence.clips.map((c) => c.duration)).toEqual([120, 120]);
     await open();
