@@ -108,18 +108,20 @@ How it works, and what it costs:
 
 While SQLite saves, `film.toma-journal` holds the pages as they were. When the program or the computer stops in the middle, it stays there, and the next one that opens the film puts it right with it. SQLite takes any file of that name for this film's own. So where another film was put in the place of one that crashed, it would overwrite that film with pages of the old one, often without anybody being told.
 
-The engine therefore looks before SQLite does, whenever a journal lies beside a film that nobody is writing to. A film needs one only if it isn't whole without it. Whole means that SQLite finds no fault in its pages, that every step of every version leads to the state whose hash is stored with it, and that what is embedded has the bytes its hash says. Both are tried on copies in the temporary folder, the film as it is and the film with the journal:
+The engine therefore looks before SQLite does, whenever a journal lies beside a film that nobody is writing to. It tries both on a copy, the film as it is and the film with the journal, and holds the two against each other. A film's own journal takes back one save and no more: the history before that save is the same, the film has counted one save more at the most, and the journal was written in the moment of that save. Whole means that SQLite finds no fault in the pages, that the history leads to the state whose hash is stored with it, and that what is embedded has the bytes its hash says.
 
-| The film as it is | With the journal | What happens |
-|---|---|---|
-| whole | the same | SQLite puts it right as ever, and the journal goes |
-| whole | another, or not whole | The film stays as it is. The journal is kept as `film.toma-journal-left`, which nothing reads |
-| not whole | whole | SQLite puts it right with the journal, as ever. Only where the number of saves in the film's head says that the journal can be its own; otherwise as in the last row |
-| not whole | not whole | `corrupt`: nothing is opened and nothing changed, and the message names both files and says what to do |
+| What it finds | What happens |
+|---|---|
+| The journal is the film's own, or changes nothing | SQLite plays it back, as ever. The film is what it was before the save that was cut off |
+| The film is whole, and the journal is another film's | The film stays as it is. The journal is kept as `film.toma-journal-left`, which nothing reads |
+| It can't be told | `corrupt`: nothing is opened and nothing changed. The message names both files and says what to do |
+| Nothing makes the film whole | The same |
 
-- When a film's own save was cut off after its last page, the film is whole without the journal. The save is kept then, and the journal goes aside too.
-- An engine that only reads (`--read-only`) changes nothing here either, so it can't open a film with such a journal.
-- A film without a journal is opened as fast as ever. With one, the check takes as long as reading the whole film and its history a few times.
+- One case is taken for the film's own and isn't: a copy of the film that crashed, changed by one save within ten seconds of the crash and put back in its place. It loses that save, as it did before.
+- The check needs room for one more copy of the film in the temporary folder. Without it nothing is changed, and the answer is `no_space`.
+- Meanwhile others wait for the film, and are told that it is locked after a while. It is done once: afterwards no journal lies there any more.
+- An engine that only reads (`--read-only`) changes nothing here either. It answers `unsupported` until the project was opened by one that may write.
+- A film without a journal is opened as fast as ever.
 
 ## The app beside the server
 

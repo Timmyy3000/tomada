@@ -175,8 +175,8 @@ pub fn open_within(path: &Path, patience: std::time::Duration) -> Result<Connect
     let journal = beside(path)?;
     let reads = ONLY_READ.load(std::sync::atomic::Ordering::Relaxed);
     // One that only reads plays none back: SQLite refuses the film then.
-    if let Some(journal) = journal.filter(|_| !reads) {
-        left::settle(path, &journal, patience)?;
+    if let Some(journal) = journal.as_ref().filter(|_| !reads) {
+        left::settle(path, journal, patience)?;
     }
     let access = if reads { rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY } else { rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE };
     let conn = Connection::open_with_flags(path, access | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
@@ -195,6 +195,7 @@ pub fn open_within(path: &Path, patience: std::time::Duration) -> Result<Connect
         }
         (Ok(APPLICATION_ID), Ok(v)) if v > FORMAT => Err(Error::new(Code::NewerFormat, format!("this project was saved by a newer Tomada (project format {v}; this engine reads up to {FORMAT}). {UPDATE}"))),
         (Ok(APPLICATION_ID), Ok(v)) => Err(corrupt(format!("project format {v} is not supported by this build (expects {FORMAT})"))),
+        _ if reads && journal.is_some() => Err(Error::new(Code::Unsupported, "a save of this project was cut off, or is under way, and this engine only reads (--read-only). It can be read again once the project was opened in Tomada, or by an engine that may write")),
         _ => Err(corrupt("not a .toma project file")),
     }
 }
