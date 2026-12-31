@@ -471,7 +471,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
         check.place_vector(&new, 1.0).map_err(|e| invalid(e.message))?;
     }
     let was = std::mem::replace(&mut state.layers[i], crate::contract::Layer::Vector(new));
-    Ok(Some((stored, back.unwrap_or_else(|| Op::RestoreLayer { index: i, layer: Box::new(was) }))))
+    Ok(Some((stored, back.unwrap_or_else(|| Op::RestoreLayer { index: i, layer: Box::new(was), keys_kept: false }))))
 }
 
 // ------------------------------------------------------------------ a frame

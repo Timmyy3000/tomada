@@ -1705,6 +1705,10 @@ pub enum Op {
     RestoreLayer {
         index: usize,
         layer: Box<Layer>,
+        /// Its keys are left out: they are those the layer has now. Of a layer with very many, whose
+        /// every other edit would store all of them again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keys_kept: bool,
     },
     AddClip {
         /// Assigned by the engine when omitted.
@@ -2786,6 +2790,9 @@ pub enum Op {
         /// Added to every time, in seconds.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start: Option<Time>,
+        /// What the file holds, once it was read.
+        #[serde(skip)]
+        table: Option<std::sync::Arc<Vec<u8>>>,
     },
     /// A formula as a graph that draws itself: layers in `group`, which are made anew when it
     /// is asked for again, with what is left out as it was. Never stored: it comes to those

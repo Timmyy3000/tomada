@@ -11,17 +11,18 @@ use crate::store::Seen;
 
 /// New clips named in one reply. The rest are counted.
 const NEW: usize = 20;
-/// Keys of one lane written out in a reply. Of more it says how many they are: a file of them
-/// can hold a value for every frame of every joint.
-const KEYS: usize = 200;
+/// Keys written out in one reply. Of a lane there is no room for any more, it says how many keys it
+/// has: a file of them can hold a value for every frame of every joint.
+const KEYS: usize = 400;
 
 /// The ops of a reply, with one row for each `take_out` that was asked for.
 /// `None`: none was, and they are told as they are stored.
 pub(super) fn ops(asked: &[Op], commit: &Commit, seen: Option<&Seen>) -> Option<Value> {
     // What moments did is in the notes; its stored form is for the engine.
+    let left = std::cell::Cell::new(KEYS);
     let row = |op: &Op| match op {
         Op::FollowMoments { .. } => json!({ "op": "follow_moments" }),
-        Op::SetKeyframes { clip, layer, property, effect, param, keys, part, repeat } if keys.len() > KEYS => {
+        Op::SetKeyframes { clip, layer, property, effect, param, keys, part, repeat } if left.get().checked_sub(keys.len()).map(|n| left.set(n)).is_none() => {
             let mut short = json!(Op::SetKeyframes { clip: clip.clone(), layer: layer.clone(), property: *property, effect: effect.clone(), param: *param, keys: Vec::new(), part: part.clone(), repeat: *repeat });
             short["keys"] = json!(format!("{} keys", keys.len()));
             short
@@ -29,7 +30,8 @@ pub(super) fn ops(asked: &[Op], commit: &Commit, seen: Option<&Seen>) -> Option<
         _ => json!(op),
     };
     if !asked.iter().any(|op| matches!(op, Op::TakeOut { .. } | Op::SetPlot { .. })) {
-        if commit.ops.iter().any(|op| matches!(op, Op::FollowMoments { .. }) || matches!(op, Op::SetKeyframes { keys, .. } if keys.len() > KEYS)) {
+        let keys: usize = commit.ops.iter().map(|op| if let Op::SetKeyframes { keys, .. } = op { keys.len() } else { 0 }).sum();
+        if keys > KEYS || commit.ops.iter().any(|op| matches!(op, Op::FollowMoments { .. })) {
             return Some(commit.ops.iter().map(row).collect());
         }
         return None;

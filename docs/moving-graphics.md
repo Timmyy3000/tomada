@@ -121,11 +121,12 @@ frame,x,y,arm.rotation,hand.x,hand.y
 { "op": "load_keys", "layer": "figure", "file": "walk.csv", "fps": 24 }
 ```
 
-- **The first column** is `frame`, with `fps` for how many make a second, or `time`, in seconds with decimals, to a millionth. Both count from when the layer appears; `start` is added to them. Each row is later than the one before.
-- **The other columns** are the layer's own `x`, `y`, `scale`, `rotation` and `opacity`; the same and `trim` of [a part of an SVG](figures.md), with its name in front, such as `arm.rotation`; or a value of [a 3D scene](scenes.md), such as `ball.at.x`, `ball.turn.y`, `ball.scale`, `camera.eye.z` or `camera.fov`. `x` and `y`, or `x`, `y` and `z`, go together. What the values mean is as above.
+- **The first column** is `frame`, with `fps` for how many make a second, or `time`, in seconds with decimals, to a millionth. Both count from when the layer appears; `start` is added to them, and a `time` with it is rounded to a millionth again. Each row is later than the one before.
+- **The other columns** are the layer's own `x`, `y`, `scale`, `rotation` and `opacity`; the same and `trim` of [a part of an SVG](figures.md), with its name in front, such as `arm.rotation`; or a value of [a 3D scene](scenes.md), such as `ball.at.x`, `ball.turn.y`, `ball.scale`, `light.turn`, `camera.eye.z` or `camera.fov`; colours are none. `x` and `y`, or `x`, `y` and `z`, go together. What the values mean is as above.
 - **An empty cell** is no key there: the value runs straight from the one before to the one after. All keys are `linear`.
 - It comes to one `set_keyframes` for each property and replaces the keys that were there. The project keeps the keys and not the file. One undo takes all of it back.
-- A file has at most 8 MB and 1,024 columns. One that does not fit is refused as a whole, with the row and the column and never with what stands there.
+- A file has at most 8 MB, 1,024 columns and 16,384 rows, and the files of one edit 32 MB together. One that does not fit is refused as a whole, with the line and the column and never with what stands there.
+- A reply writes out 400 keys. Of a lane beyond them it says how many there are, `"keys": "1440 keys"`; `project_status` with `detail` `full` has them all.
 
 ### The anchor
 

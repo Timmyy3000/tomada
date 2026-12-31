@@ -73,6 +73,11 @@ pub struct Staging {
     /// - `effect` is a parameter of one of the layer's effects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyframes: Vec<Keyframes>,
+    /// Whether it and its parts have more keys than an engine before contract 0.999.0 takes. The engine
+    /// sets it. Such an engine would take a stored state with them for its own, and refuse only the
+    /// edits of this layer: a field it doesn't know keeps it from that, and it answers `newer_format`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub many_keys: bool,
 }
 
 fn zero() -> Time {
@@ -96,6 +101,7 @@ impl Default for Staging {
             shutter: None,
             effects: Vec::new(),
             keyframes: Vec::new(),
+            many_keys: false,
         }
     }
 }
@@ -295,6 +301,66 @@ pub(crate) fn motion_within(state: &State, op: &Op) -> Result<Option<(Op, String
     }
     let note = if said.is_empty() { String::new() } else { format!("the motion of layer {id:?}: {}", said.join("; ")) };
     Ok(Some((made, note)))
+}
+
+/// Every lane of keys of a layer, and the part of a drawing it is of.
+fn keys_of(layer: &Layer) -> Vec<(Option<&String>, &Keyframes)> {
+    let own = layer.staging().into_iter().flat_map(|s| s.keyframes.iter().map(|l| (None, l)));
+    let figure = if let Layer::Vector(v) = layer { v.figure.as_ref() } else { None };
+    // What the whole of a figure goes through is told from the layer's own by its property.
+    own.chain(figure.into_iter().flat_map(|f| f.lanes())).collect()
+}
+
+/// Take all keys off a layer.
+pub(crate) fn take_keys(layer: &mut Layer) {
+    if let Some(s) = layer.staging_mut() {
+        s.keyframes.clear();
+    }
+    if let Layer::Vector(crate::contract::Vector { figure: Some(f), .. }) = layer {
+        f.keyframes.clear();
+        f.parts.values_mut().for_each(|p| p.keyframes.clear());
+    }
+}
+
+/// Put the keys of `from` on a layer whose own were taken off.
+fn put_keys(layer: &mut Layer, from: &Layer) {
+    if let (Some(s), Some(from)) = (layer.staging_mut(), from.staging()) {
+        s.keyframes.clone_from(&from.keyframes);
+    }
+    if let (Layer::Vector(crate::contract::Vector { figure: Some(f), .. }), Layer::Vector(crate::contract::Vector { figure: Some(from), .. })) = (layer, from) {
+        f.keyframes.clone_from(&from.keyframes);
+        for (name, part) in from.parts.iter().filter(|(_, p)| !p.keyframes.is_empty()) {
+            f.parts.entry(name.clone()).or_default().keyframes.clone_from(&part.keyframes);
+        }
+    }
+}
+
+fn many(layer: &Layer) -> bool {
+    keys_of(layer).iter().map(|(_, l)| l.keys.len()).sum::<usize>() > crate::contract::MAX_KEYS
+}
+
+/// Say of each layer whether it has [`Staging::many_keys`], once an edit is made.
+pub(crate) fn count_keys(state: &mut State) {
+    for layer in &mut state.layers {
+        let many = many(layer);
+        if let Some(s) = layer.staging_mut() {
+            s.many_keys = many;
+        }
+    }
+}
+
+/// The undo of an edit that `state` has behind it, without the keys of its layer where there are more
+/// than a layer once held and the edit left them alone. All of them in the undo of each edit would
+/// make the project grow by megabytes whenever something is hidden or moved.
+pub(crate) fn lighter(state: &State, undo: Op) -> Op {
+    let alone = |was: &Layer| many(was) && state.layers.iter().find(|l| l.id() == was.id()).is_some_and(|now| keys_of(now) == keys_of(was));
+    match undo {
+        Op::RestoreLayer { index, mut layer, keys_kept: false } if alone(&layer) => {
+            take_keys(&mut layer);
+            Op::RestoreLayer { index, layer, keys_kept: true }
+        }
+        undo => undo,
+    }
 }
 
 /// The rules of a layer's staging, whatever made it. Pure: replay runs it too.
@@ -616,23 +682,30 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                 Op::RestoreLayer {
                     index: i,
                     layer: Box::new(old),
+                    keys_kept: false,
                 },
             )
         }
-        Op::RestoreLayer { index, layer } => {
+        Op::RestoreLayer { index, layer, keys_kept } => {
             if live {
                 return Err(invalid(
                     "restore_layer is what the engine stores to undo an edit; use set_layer, set_keyframes, or add_text and add_vector",
                 ));
             }
-            self::check(layer)?;
-            let undo = match state.layers.iter().position(|l| l.id() == layer.id()) {
+            let held = state.layers.iter().position(|l| l.id() == layer.id());
+            let mut layer = (**layer).clone();
+            if *keys_kept {
+                put_keys(&mut layer, held.map(|i| &state.layers[i]).ok_or_else(|| invalid("a layer that is gone has no keys to keep"))?);
+            }
+            self::check(&layer)?;
+            let undo = match held {
                 Some(i) => Op::RestoreLayer {
                     index: i,
-                    layer: Box::new(std::mem::replace(&mut state.layers[i], (**layer).clone())),
+                    layer: Box::new(std::mem::replace(&mut state.layers[i], layer)),
+                    keys_kept: false,
                 },
                 None if *index <= state.layers.len() => {
-                    state.layers.insert(*index, (**layer).clone());
+                    state.layers.insert(*index, layer.clone());
                     Op::RemoveLayer { id: layer.id().to_string() }
                 }
                 None => return Err(invalid(format!("index {index} is past the top of {} layers", state.layers.len()))),
@@ -846,6 +919,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             let inverse = Op::RestoreLayer {
                 index: i,
                 layer: Box::new(old),
+                keys_kept: false,
             };
             (done, inverse)
         }

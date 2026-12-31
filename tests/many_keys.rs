@@ -145,7 +145,7 @@ fn a_table_is_the_same_as_its_keys_typed() {
 #[test]
 fn a_scene_takes_a_table_too() {
     let mut s = Stage::new("scene");
-    let parts: serde_json::Map<String, Value> = (0..JOINTS).map(|i| (format!("j{i}"), json!({ "shape": "sphere", "at": [i, 0, 0] }))).collect();
+    let parts: serde_json::Map<String, Value> = (0..JOINTS).map(|i| (format!("j{i}"), json!({ "shape": "ball", "at": [i, 0, 0] }))).collect();
     s.edit(json!([{ "op": "set_scene", "layer": "body", "scene": { "parts": parts } }, { "op": "set_layer", "layer": "body", "duration": 60 }]));
     let head: String = (0..JOINTS).map(|j| format!(",j{j}.turn.x,j{j}.turn.y,j{j}.turn.z")).collect();
     let rows: String = (0..ROWS).map(|r| format!("{r}{}\n", (0..JOINTS * 3).map(|c| format!(",{}", value(r, c))).collect::<String>())).collect();
@@ -157,7 +157,14 @@ fn a_scene_takes_a_table_too() {
     let lanes = state["layers"][0]["keyframes"].as_array().unwrap();
     assert_eq!((lanes.len(), lanes[0]["keys"].as_array().unwrap().len()), (JOINTS, ROWS));
     s.file("no.csv", "frame,nobody.turn.x,nobody.turn.y,nobody.turn.z\n0,1,2,3\n");
-    s.refused(json!({ "op": "load_keys", "layer": "body", "file": "no.csv", "fps": 24 }), Code::InvalidOp, "no part \"nobody\"");
+    s.refused(json!({ "op": "load_keys", "layer": "body", "file": "no.csv", "fps": 24 }), Code::InvalidRequest, "line 2, column 2: the scene has no part <the name in that column>");
+    // One number of a part, and of what is no part.
+    s.file("one.csv", "time,j0.scale,light.turn,opacity\n0,1,0,1\n1,2,90,0.5\n");
+    s.edit(json!([{ "op": "load_keys", "layer": "body", "file": "one.csv" }]));
+    let state = s.state();
+    let lanes = state["layers"][0]["keyframes"].as_array().unwrap();
+    let of = |what: &str| lanes.iter().find(|l| l["param"] == what || (l["param"].is_null() && l["property"] == what)).unwrap_or_else(|| panic!("no {what}"))["keys"][1]["value"].clone();
+    assert_eq!([of("j0.scale"), of("light.turn"), of("opacity")], [json!(2.0), json!(90.0), json!(0.5)]);
 }
 
 #[test]
@@ -173,7 +180,7 @@ fn what_does_not_fit_changes_nothing() {
     s.file("keys.txt", "frame,rotation\n0,1\n");
     assert!(s.call("edit_apply", json!({ "expected_revision": s.head, "ops": [load("keys.txt")] })).is_err());
     s.file("part.csv", "frame,nobody.rotation\n0,1\n");
-    s.refused(load("part.csv"), Code::InvalidOp, "no part \"nobody\"");
+    s.refused(load("part.csv"), Code::InvalidRequest, "line 1, column 2: layer \"figure\" has no part <the name in that column>");
     s.file("much.csv", "frame,opacity\n0,7\n");
     s.refused(load("much.csv"), Code::InvalidRequest, "line 2, column 2");
     s.file("large.csv", &"0".repeat((8 << 20) + 1));
@@ -183,4 +190,69 @@ fn what_does_not_fit_changes_nothing() {
     s.refused(json!({ "op": "set_keyframes", "layer": "figure", "property": "rotation", "keys": keys }), Code::InvalidOp, "at most 16384 keys");
     s.refused(json!({ "op": "set_keyframes", "layer": "figure", "part": "j0", "property": "rotation", "keys": keys }), Code::InvalidOp, "at most 16384 keys");
     assert_eq!(s.head, 1);
+    // An edit after a table is named by its own place in the batch, and a table that is there already is left out.
+    s.file("good.csv", "frame,rotation,opacity,j0.x,j0.y\n0,1,1,0,0\n9,2,0.5,3,4\n");
+    let e = s.call("edit_apply", json!({ "expected_revision": 1, "ops": [load("good.csv"), { "op": "remove_layer", "id": "none" }] })).unwrap_err();
+    assert!(e.message.starts_with("ops[1]"), "{e}");
+    s.edit(json!([load("good.csv")]));
+    // Few keys leave nothing in the project that an engine from before many doesn't know.
+    assert_eq!(s.state()["layers"][0].get("many_keys"), None);
+    s.refused(load("good.csv"), Code::InvalidOp, "load_keys changes nothing");
+}
+
+/// Five seconds have few keys in each lane and many in all: the reply is short for them too.
+#[test]
+fn the_reply_to_a_short_table_is_short() {
+    let mut s = Stage::new("short");
+    s.figure(JOINTS);
+    let head: String = (0..JOINTS).map(|j| format!(",j{j}.rotation,j{j}.x,j{j}.y")).collect();
+    let rows: String = (0..120).map(|r| format!("{r}{}\n", (0..JOINTS * 3).map(|c| format!(",{}", value(r, c))).collect::<String>())).collect();
+    s.file("walk.csv", &format!("frame{head}\n{rows}"));
+    let said = s.edit(json!([{ "op": "load_keys", "layer": "figure", "file": "walk.csv", "fps": 24 }])).to_string();
+    assert!(said.len() < 50_000 && said.contains("\"120 keys\""), "{} bytes", said.len());
+    // What an agent types itself comes back as it was.
+    let few = s.edit(json!([{ "op": "set_keyframes", "layer": "figure", "property": "rotation", "keys": [{ "at": 0, "value": 0 }, { "at": 1, "value": 9 }] }]));
+    assert_eq!(few["ops"][0]["keys"].as_array().unwrap().len(), 2);
+}
+
+/// Every other edit of such a layer stores what it changed and not all the keys once more.
+#[test]
+fn an_edit_beside_many_keys_is_small() {
+    let mut s = Stage::new("beside");
+    s.figure(JOINTS);
+    let head: String = (0..JOINTS).map(|j| format!(",j{j}.rotation")).collect();
+    let rows: String = (0..ROWS).map(|r| format!("{r}{}\n", (0..JOINTS).map(|c| format!(",{}", value(r, c))).collect::<String>())).collect();
+    s.file("walk.csv", &format!("frame{head}\n{rows}"));
+    s.edit(json!([{ "op": "load_keys", "layer": "figure", "file": "walk.csv", "fps": 24 }]));
+    let (loaded, state) = (s.head, s.state());
+    // Said, so that an engine from before there could be so many doesn't take a stored state for its own.
+    assert_eq!(state["layers"][0]["many_keys"], true);
+    let stored = |s: &Stage| -> i64 { rusqlite::Connection::open(s.root.join(P)).unwrap().query_row("SELECT sum(length(ops) + length(inverse)) FROM revisions", [], |r| r.get(0)).unwrap() };
+    let before = stored(&s);
+    let mut states = vec![state.clone()];
+    for op in [
+        json!({ "op": "set_layer", "layer": "figure", "hidden": true }),
+        json!({ "op": "set_layer", "layer": "figure", "start": 1 }),
+        json!({ "op": "add_effect", "layer": "figure", "id": "soft", "effect": "blur", "radius": 2 }),
+        json!({ "op": "set_figure", "layer": "figure", "parts": { "j0": { "pivot": [4, 12] } } }),
+        json!({ "op": "set_keyframes", "layer": "figure", "part": "j1", "property": "opacity", "keys": [{ "at": 0, "value": 0.5 }] }),
+    ] {
+        s.edit(json!([op]));
+        states.push(s.state());
+    }
+    while let Some(want) = states.pop() {
+        assert!(s.state() == want, "after {} steps", states.len());
+        if !states.is_empty() {
+            s.head = s.call("edit_undo", json!({ "expected_revision": s.head })).unwrap()["revision"].as_i64().unwrap();
+        }
+    }
+    let grown = stored(&s) - before;
+    assert!(grown < 100_000, "{grown} bytes for ten small edits");
+    for _ in 0..5 {
+        s.head = s.call("edit_redo", json!({ "expected_revision": s.head })).unwrap()["revision"].as_i64().unwrap();
+    }
+    s.call("edit_undo", json!({ "expected_revision": s.head, "from": loaded + 1 })).unwrap();
+    s.ws = Workspace::new(&s.root).unwrap();
+    assert!(s.state() == state);
+    s.call("project_replay", json!({})).unwrap();
 }
