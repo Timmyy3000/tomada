@@ -1231,6 +1231,7 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
         o.op === "shift_from" ? [o] : o.op !== "add_clip" ? [] : placesOf(op).flatMap((s): EngineOp[] => [
           { op: "set_sequence", id: s.id, name: s.name, file: s.file },
           { ...o, id: s.clipId, media: sceneAsset(s.id), start: at(s.start), duration: at(s.duration), ...(s.sound ? { sound: true } : {}) },
+          ...(s.sound && s.gainDb ? [{ op: "set_clip_gain" as const, clip: soundIdFor(s.clipId), gain_db: s.gainDb }] : []),
         ]),
       );
     case "sceneSound": {

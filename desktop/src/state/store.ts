@@ -1830,7 +1830,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (!p) return "No project is open.";
         if (!from.length) return null;
         const { at } = newSceneAt(p.sequence, get().frame);
-        const op = { type: "importScenes" as const, at, scenes: from.map(({ file, name, fit }) => ({ id: uid("scene"), clipId: uid("c"), name: name.slice(0, 60), file, duration: Math.max(1, Math.round(fit.seconds * p.sequence.fps)), sound: fit.sounds > 0 })) };
+        const op = { type: "importScenes" as const, at, scenes: from.map(({ file, name, fit }) => ({ id: uid("scene"), clipId: uid("c"), name: name.slice(0, 60), file, duration: Math.max(1, Math.round(fit.seconds * p.sequence.fps)), sound: fit.sounds > 0, ...(fit.gainDb ? { gainDb: fit.gainDb } : {}) })) };
         const { across, problem } = placeImports(p.sequence, op, (c) => clipName(p.media, c));
         const [what, as, it] = from.length === 1 ? [from[0]!.name, "a scene", "it"] : [`${from.length} projects`, "scenes", "them"];
         if (problem) return problem;

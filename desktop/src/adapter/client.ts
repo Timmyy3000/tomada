@@ -177,6 +177,8 @@ export interface ProjectFit {
   layers: number;
   clips: number;
   sounds: number;
+  /** The level of its whole mix in dB, when it has one: as a scene it plays at that. */
+  gainDb?: number;
   /** Why it can't come in, in a sentence; null when it can. */
   why: string | null;
 }

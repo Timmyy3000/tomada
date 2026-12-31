@@ -27,6 +27,8 @@ export interface SceneImport {
   file: string;
   duration: Frames;
   sound: boolean;
+  /** The level of its whole mix, which goes to the clip with its sound. */
+  gainDb?: number;
 }
 type ImportScenes = Extract<SceneMaking, { type: "importScenes" }>;
 

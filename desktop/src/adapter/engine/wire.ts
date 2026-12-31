@@ -287,6 +287,8 @@ export interface EngineFit {
   layers: number;
   clips: number;
   sounds: number;
+  /** The level of its whole mix. Absent: 0. */
+  master_gain_db?: number;
   /** Names of the files it plays that can't be read from here. */
   missing: string[];
   /** Why it can't be a scene, for an agent. Absent: it can. */
