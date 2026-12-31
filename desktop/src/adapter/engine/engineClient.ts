@@ -564,7 +564,9 @@ export class EngineClient implements TomadaClient {
   async projectFits(projectId: Id, file: string): Promise<ProjectFit> {
     const p = await this.require(projectId);
     const r = await this.mcp.callTool<EngineFit>("project_fits", { project: p.rel, file: relativeTo(this.root, file) ?? file }).catch((e: unknown) => {
-      throw e instanceof EngineError && e.code === "unsafe_path" ? EngineError.own(e.code, "It lies outside the folder this film works in, so it can’t be read from here. Copy it in beside the film first.") : e;
+      const code = e instanceof EngineError ? e.code : "";
+      if (code === "unsafe_path") throw EngineError.own(code, "It lies outside the folder this film works in, so it can’t be read from here. Copy it in beside the film first.");
+      throw code === "corrupt" ? EngineError.own(code, "It is no Tomada project, or it is damaged.") : e;
     });
     return { seconds: r.duration === undefined ? 0 : toNumber(parseTime(r.duration)), layers: r.layers, clips: r.clips, sounds: r.sounds, ...(r.master_gain_db ? { gainDb: r.master_gain_db } : {}), why: whyNot(r, p) };
   }

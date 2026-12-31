@@ -227,6 +227,9 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
     expect((await client.projectFits(id, await part("slow", { width, height, frame_rate: "25" }, "2"))).why).toBe("It has 25 frames a second, this film 30.");
     expect((await client.projectFits(id, await part("small", { width: 640, height: 360 }, "2"))).why).toBe(`It is 640 × 360, this film ${width} × ${height}.`);
     await expect(client.projectFits(id, "/tmp/elsewhere.toma")).rejects.toThrow(/^It lies outside the folder this film works in/);
+    const fs = await nodeModule<{ writeFile(p: string, text: string): Promise<void> }>("node:fs/promises");
+    await fs.writeFile(`${root}/no.toma`, "Not a project.");
+    await expect(client.projectFits(id, `${root}/no.toma`)).rejects.toThrow("It is no Tomada project, or it is damaged.");
 
     const at = 90;
     const r = await client.applyEdit(id, { type: "importScenes", at, scenes: files.map((file, i) => ({ id: `p${i + 1}`, clipId: `c${i + 1}`, name: `Part ${i + 1}`, file, duration: [60, 120][i]!, sound: true, ...(fits[i]!.gainDb ? { gainDb: fits[i]!.gainDb } : {}) })) }, "Bring in 2 projects");
