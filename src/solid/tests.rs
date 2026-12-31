@@ -717,7 +717,7 @@ fn a_key_far_away_changes_nothing_of_a_quick_move() {
         assert!(whirl(&laid, 30).0 < 0.01, "a last key at {last} s");
     }
     // Slow for hours, but for the moment it is above.
-    let laid = filmed(&[(0.0, [0.0, 5.0, 60_000.0]), (7200.0, [0.0, 5.0, -60_000.0])], [0.0; 3]);
+    let laid = filmed(&[(0.0, [0.0, 1.0, 1000.0]), (7200.0, [0.0, 1.0, -1000.0])], [0.0; 3]);
     let near: Vec<_> = (107_940..=108_060).map(|k| held(&laid, k)).collect();
     assert!(near.iter().all(|h| h[0][0] > 0.999), "what is to the right stays there");
 }
