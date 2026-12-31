@@ -71,6 +71,21 @@ pub struct Asked {
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ink: Option<String>,
+    /// Whether it has the formula in words, the point on the curve and the point's value. At first all of them.
+    /// The file says it apart from the rest: see [`WITHOUT`].
+    #[serde(skip)]
+    pub formula: Option<bool>,
+    #[serde(skip)]
+    pub point: Option<bool>,
+    #[serde(skip)]
+    pub value: Option<bool>,
+}
+
+impl Asked {
+    /// What the graph is without, by the ends of the layers' ids.
+    fn without(&self) -> Vec<&'static str> {
+        [("formula", self.formula), ("point", self.point), ("value", self.value)].into_iter().filter(|(_, on)| *on == Some(false)).map(|(what, _)| what).collect()
+    }
 }
 
 fn invalid(msg: impl Into<String>) -> Error {
@@ -614,6 +629,9 @@ fn reach(f: &Sum, from: f64, to: f64, text: &str) -> Result<(f64, f64)> {
 /// The curve's file says what it was asked with here.
 const OPEN: &str = "<desc>plot ";
 const SHUT: &str = "</desc>";
+/// And here what it is without, when it is without something. An engine from before 0.101.0 passes this by: it still knows
+/// the graph, and asked for it again gives it all it can have.
+const WITHOUT: &str = "<desc>plot-without ";
 /// It says so at its beginning: within this many bytes.
 const HEAD: usize = 16 * 1024;
 /// Bytes of drawings that are read to find the graphs of a project, and letters of a formula that are told.
@@ -625,8 +643,18 @@ fn before(svg: &[u8]) -> Option<Asked> {
     // Cut in the middle of a letter, it is good up to there.
     let text = std::str::from_utf8(head).or_else(|e| std::str::from_utf8(&head[..e.valid_up_to()])).ok()?;
     let from = text.find(OPEN)? + OPEN.len();
-    let words = &text[from..from + text[from..].find(SHUT)?];
-    serde_json::from_str(&words.replace("&lt;", "<").replace("&amp;", "&")).ok()
+    let end = from + text[from..].find(SHUT)?;
+    let mut asked: Asked = serde_json::from_str(&text[from..end].replace("&lt;", "<").replace("&amp;", "&")).ok()?;
+    let rest = text[end + SHUT.len()..].strip_prefix(WITHOUT).and_then(|t| t.split_once(SHUT)).map_or("", |(words, _)| words);
+    for what in rest.split(' ') {
+        match what {
+            "formula" => asked.formula = Some(false),
+            "point" => asked.point = Some(false),
+            "value" => asked.value = Some(false),
+            _ => {}
+        }
+    }
+    Some(asked)
 }
 
 /// A graph that is there: what its layers' ids begin with, the group it is in, and what it was asked with, as it lies now.
@@ -638,10 +666,11 @@ struct There {
     lead: Time,
 }
 
-/// Whether an id is one of those the graph called `name` gives.
-fn own(id: &str, name: &str) -> bool {
+/// Whether an id is one of those the graph called `name` gives, which is `without` some: a layer that is called so is
+/// somebody's own.
+fn own(id: &str, name: &str, without: &[&str]) -> bool {
     id.strip_prefix(name).and_then(|r| r.strip_prefix('-')).is_some_and(|what| {
-        ["axes", "curve", "point", "value", "formula"].contains(&what) || what.strip_prefix(['x', 'y']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        !without.contains(&what) && ["axes", "curve", "point", "value", "formula"].contains(&what) || what.strip_prefix(['x', 'y']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     })
 }
 
@@ -681,9 +710,9 @@ fn there(state: &State, group: &str, read: impl Fn(&str) -> Result<Vec<u8>>) -> 
 /// project and the size of all of it. A file may be a stranger's: one that cannot be read, or
 /// says nothing that is a formula, is a drawing like any other.
 pub(crate) fn graphs(state: &State, mut read: impl FnMut(&str, usize) -> Option<(Vec<u8>, usize)>) -> Vec<Graph> {
-    let mut known: HashMap<&str, Option<(String, Option<Frame>)>> = HashMap::new();
+    let mut known: HashMap<&str, Option<(String, Option<Frame>, Vec<&'static str>)>> = HashMap::new();
     let mut left = READ;
-    let mut found: Vec<(&crate::contract::Vector, &str, &str, String, Option<Frame>)> = Vec::new();
+    let mut found: Vec<(&crate::contract::Vector, &str, &str, String, Option<Frame>, Vec<&'static str>)> = Vec::new();
     for l in &state.layers {
         let Layer::Vector(v) = l else { continue };
         let (Some(name), Some(group)) = (v.id.strip_suffix("-curve"), v.staging.group.as_deref()) else { continue };
@@ -694,10 +723,11 @@ pub(crate) fn graphs(state: &State, mut read: impl FnMut(&str, usize) -> Option<
             let (head, all) = read(&v.svg, HEAD).filter(|_| left > 0)?;
             left = left.saturating_sub(all);
             let asked = before(&head)?;
-            Some((told(&asked.y?)?, asked.frame))
+            let without = asked.without();
+            Some((told(&asked.y?)?, asked.frame, without))
         });
-        if let Some((y, frame)) = y {
-            found.push((v, name, group, y.clone(), *frame));
+        if let Some((y, frame, without)) = y {
+            found.push((v, name, group, y.clone(), *frame, without.clone()));
         }
     }
     if found.is_empty() {
@@ -709,8 +739,8 @@ pub(crate) fn graphs(state: &State, mut read: impl FnMut(&str, usize) -> Option<
             within.entry(group).or_default().push(l);
         }
     }
-    let of = |(curve, name, group, y, frame): (&crate::contract::Vector, &str, &str, String, Option<Frame>)| {
-        let all = || within.get(group).into_iter().flatten().filter(|l| own(l.id(), name));
+    let of = |(curve, name, group, y, frame, without): (&crate::contract::Vector, &str, &str, String, Option<Frame>, Vec<&'static str>)| {
+        let all = || within.get(group).into_iter().flatten().filter(|l| own(l.id(), name, &without));
         let axes = all().find_map(|l| if let Layer::Vector(v) = l { Some(v).filter(|v| v.id.ends_with("-axes")) } else { None });
         let frame = frame.and_then(|f| lies(f, curve, axes));
         let mut g = Graph { group: group.into(), y, frame, axes: None, curves: Vec::new(), points: Vec::new(), values: Vec::new(), formulas: Vec::new(), numbers: Vec::new() };
@@ -773,6 +803,7 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, index: Option<usi
     let lead = was.as_ref().filter(|_| asked.start.is_none()).map_or(Time::int(LEAD), |t| t.lead);
     let (known, was_in) = (was.is_some(), was.as_ref().and_then(|t| t.group.clone()));
     let old = was.map(|t| t.asked).unwrap_or_default();
+    let off = old.without();
     let mut now = Asked {
         y: asked.y.clone().or(old.y),
         x: asked.x.clone().or(old.x),
@@ -783,6 +814,9 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, index: Option<usi
         duration: asked.duration.or(old.duration),
         color: asked.color.clone().or(old.color),
         ink: asked.ink.clone().or(old.ink),
+        formula: asked.formula.or(old.formula),
+        point: asked.point.or(old.point),
+        value: asked.value.or(old.value),
     };
     let text = now.y.clone().ok_or_else(|| invalid(format!("there is no graph {group:?} yet: a new one needs y, a formula such as \"sin(x)\"")))?;
     let f = formula(&text)?;
@@ -857,7 +891,9 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, index: Option<usi
     }
     let d: String = curve.pieces.iter().flat_map(|p| p.iter().enumerate().map(|(i, d)| format!("{}{} {}", if i == 0 { 'M' } else { 'L' }, d.at.0, d.at.1))).collect();
     let words = serde_json::to_string(&now).expect("it serialises").replace('&', "&amp;").replace('<', "&lt;");
-    let drawing = file(&format!("{OPEN}{words}{SHUT}<path id=\"line\" d=\"{d}\" fill=\"none\" stroke=\"{line}\" stroke-width=\"{}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>", px(8.0 * unit).max(0.01)));
+    let without = now.without();
+    let less = if without.is_empty() { String::new() } else { format!("{WITHOUT}{}{SHUT}", without.join(" ")) };
+    let drawing = file(&format!("{OPEN}{words}{SHUT}{less}<path id=\"line\" d=\"{d}\" fill=\"none\" stroke=\"{line}\" stroke-width=\"{}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>", px(8.0 * unit).max(0.01)));
 
     // ---- the keys, one for each frame: the point goes evenly to the right, and the curve is drawn as far as it is
     let from_curve = start.plus(lead)?;
@@ -964,10 +1000,11 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, index: Option<usi
     ];
     value.extend(hidden("value"));
     out.push(value);
+    out.retain(|o| !without.iter().any(|what| o[0]["id"] == named(what).as_str()));
 
     // ---- in the place of what was there, layer by layer: what lies between them stays between them
     let new: Vec<String> = out.iter().map(|o| o[0]["id"].as_str().unwrap_or_default().to_string()).collect();
-    let mine = |l: &Layer| known && own(l.id(), &name);
+    let mine = |l: &Layer| known && own(l.id(), &name, &off);
     if let Some(taken) = state.layers.iter().find(|l| new.iter().any(|id| id == l.id()) && !mine(l)) {
         return Err(invalid(format!("there is a layer {:?} that is not of the graph {group:?}: give the graph another group", taken.id())));
     }
@@ -981,9 +1018,24 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, index: Option<usi
         }
     }
     let mut after = index.unwrap_or(state.layers.iter().position(mine).map_or(order.len(), |i| state.layers[..i].iter().filter(|l| order.contains(&l.id())).count()));
+    // One that the graph was without until now comes right over the curve, as it lies in a new one.
+    let back = |id: &str| off.iter().any(|what| id == named(what));
+    let right_over = |order: &[&str], id: &str| {
+        // The graph's own: somebody else's layer may be called like a part it is without.
+        let at = |what: &str| order.iter().position(|o| *o == named(what) && new.iter().any(|n| n == o));
+        let curve = at("curve")? + 1;
+        let formula = at("formula").filter(|f| *f == curve).map_or(curve, |f| f + 1);
+        let point = at("point").filter(|p| *p >= curve).map_or(formula, |p| p + 1);
+        Some(if id == named("formula") { curve } else if id == named("value") { point } else { formula })
+    };
     for id in &new {
         after = match order.iter().position(|o| o == id) {
             Some(i) => i + 1,
+            None if index.is_none() && back(id) => {
+                let i = right_over(&order, id).unwrap_or(after);
+                order.insert(i, id);
+                i + 1
+            }
             None => {
                 order.insert(after, id);
                 after + 1
@@ -997,11 +1049,24 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, index: Option<usi
         all[0]["index"] = json!(index);
         // How it was shown is the person's: hidden, under a track, mixed with what is below, in
         // another group, hanging on a moment. A label there was none of goes by the axes.
-        let same = gone.iter().find(|l| l.id() == *id);
-        if let Some(s) = same.or_else(|| gone.iter().find(|l| l.id() == named("axes"))).and_then(|l| l.staging()) {
-            let v = serde_json::to_value(s).map_err(|e| Error::new(Code::Corrupt, e.to_string()))?;
-            let hung = [("start_on", asked.start.is_none()), ("end_on", asked.duration.is_none())].into_iter().filter(|(_, left)| same.is_some() && *left).map(|(on, _)| on);
-            let mut kept: serde_json::Map<String, Value> = ["hidden", "below_track", "blend"].into_iter().chain(hung).filter_map(|k| Some((k.to_string(), v.get(k)?.clone()))).collect();
+        // One the graph was without looks as the curve does, and hangs on what began with it.
+        let was = |what: &str| gone.iter().find(|l| l.id() == named(what)).and_then(|l| l.staging());
+        let same = gone.iter().find(|l| l.id() == *id).and_then(|l| l.staging());
+        let looks = same.or_else(|| was(if back(id) { "curve" } else { "axes" }));
+        let hangs = same.or_else(|| if back(id) { was(if *id == named("formula") { "axes" } else { "curve" }) } else { None });
+        if let Some(s) = hangs.or(looks) {
+            let told = |s: &crate::staging::Staging| serde_json::to_value(s).map_err(|e| Error::new(Code::Corrupt, e.to_string()));
+            let (look, v) = (looks.map(told).transpose()?.unwrap_or_default(), told(s)?);
+            let hung = [("start_on", asked.start.is_none()), ("end_on", asked.duration.is_none())].into_iter().filter(|(_, left)| hangs.is_some() && *left).map(|(on, _)| on);
+            let of = |v: &Value, k: &str| Some((k.to_string(), v.get(k)?.clone()));
+            let mut kept: serde_json::Map<String, Value> = ["hidden", "below_track", "blend"].into_iter().filter_map(|k| of(&look, k)).chain(hung.filter_map(|k| of(&v, k))).collect();
+            // An end that came to lie before the start is no end for a layer that is new.
+            if let Some(tie) = s.end_on.as_ref().filter(|_| same.is_none()) {
+                let from = serde_json::from_value(all[0]["start"].clone()).unwrap_or(s.start);
+                if crate::moments::lasts(state, tie, from)?.is_none() {
+                    kept.remove("end_on");
+                }
+            }
             if let Some(other) = s.group.as_ref().filter(|g| same.is_some() && Some(*g) != was_in.as_ref() && *g != group) {
                 kept.insert("group".into(), json!(other));
             }
