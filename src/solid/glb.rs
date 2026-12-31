@@ -369,3 +369,46 @@ pub fn read(bytes: &[u8], room: &mut Room) -> Result<Read, String> {
     }
     Ok((parts, pics))
 }
+
+/// How the cells of a sheet lie on the card: the part of its place that each fills, across and down, and how
+/// often they may be halved before one has something of the next.
+pub type Cells = [f64; 3];
+
+/// Longest side of a picture on the card.
+const CARD_SIDE: u32 = 8192;
+
+/// The cells of a sheet with a little room between them where their size asks for it, filled with what is at
+/// their edge. So each has pixels of its own in the smaller sizes too, down to four or so a side: smaller
+/// than that it is never read, as the looks at a scene are the mean of it.
+pub fn tiled(pic: Pic, columns: u32, rows: u32) -> (Pic, Cells) {
+    let (w, h) = (pic.width / columns, pic.height / rows);
+    // More cells than it has pixels: there is nothing to keep apart.
+    if w == 0 || h == 0 {
+        return (pic, [1.0, 1.0, 0.0]);
+    }
+    let mut levels = (w.min(h) / 4).max(1).ilog2();
+    let place = |levels: u32| (w.next_multiple_of(1 << levels), h.next_multiple_of(1 << levels));
+    while levels > 0 && (place(levels).0 * columns > CARD_SIDE || place(levels).1 * rows > CARD_SIDE) {
+        levels -= 1;
+    }
+    let (wide, high) = place(levels);
+    let cells = [w as f64 / wide as f64, h as f64 / high as f64, levels as f64];
+    if (wide * columns, high * rows) == (pic.width, pic.height) {
+        return (pic, cells);
+    }
+    let long = pic.width as usize * 4;
+    let mut data = Vec::with_capacity((wide * columns) as usize * (high * rows) as usize * 4);
+    for y in 0..high * rows {
+        let (row, down) = (y / high, (y % high).min(h - 1));
+        // Of cells that aren't whole pixels large only the whole ones are taken.
+        let from = (row * pic.height).div_ceil(rows) as usize + down as usize;
+        let line = &pic.data[from * long..][..long];
+        for c in 0..columns {
+            let at = (c * pic.width).div_ceil(columns) as usize * 4;
+            let cell = &line[at..][..w as usize * 4];
+            data.extend_from_slice(cell);
+            (w..wide).for_each(|_| data.extend_from_slice(&cell[cell.len() - 4..]));
+        }
+    }
+    (Pic { width: wide * columns, height: high * rows, data }, cells)
+}

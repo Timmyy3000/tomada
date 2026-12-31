@@ -48,6 +48,12 @@ pub fn shares(limit: u64) -> Shares {
     Shares { decoders: limit - super::MOST_BYTES as u64 - 2 * part, frames: part as usize, copies: part as usize, pictures: 2 * part as usize }
 }
 
+/// The largest project that is kept in memory, which the decoders then have less: no more than a quarter of theirs, and
+/// never what the clip of 1080p that is shown and the next one need. Only Windows needs it: see `Film::let_go`.
+pub fn project(decoders: u64) -> u64 {
+    if cfg!(windows) { decoders.saturating_sub(2 * decoder(1920 * 1080, 1)).min(decoders / 4) } else { 0 }
+}
+
 /// The program itself, and bytes to a pixel: whatever its threads, and more for each of them.
 /// Counted with H.264 of four pictures to refer to. The first is FFmpeg 9.0.2 as the app
 /// ships it for Windows, the second Ubuntu's 8.0.1, whose pictures take twice the room.
@@ -108,7 +114,7 @@ mod tests {
         for limit in [LEAST, 700 << 20, MOST] {
             let s = shares(limit);
             assert_eq!(s.decoders + s.frames as u64 + s.copies as u64 + super::super::MOST_BYTES as u64, limit);
-            assert!(s.decoders >= if cfg!(windows) { 2 } else { 1 } * decoder(1920 * 1080, 1), "{limit}");
+            assert!(s.decoders - project(s.decoders) >= if cfg!(windows) { 2 } else { 1 } * decoder(1920 * 1080, 1), "{limit}");
         }
         #[cfg(any(windows, target_os = "linux"))]
         assert!(memory().is_some_and(|m| m > 1 << 29));

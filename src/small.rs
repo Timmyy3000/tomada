@@ -173,6 +173,10 @@ struct Kept {
     halts: u64,
     /// Pieces that were on disk.
     read: usize,
+    /// Whether what is not on disk is made. Until then only what is there is read.
+    make: bool,
+    /// Somebody waits for a sharp picture: what is being made stands still, and goes on where it was.
+    held: bool,
     /// The most bytes they may take, where that is not [`MOST_BYTES`].
     most: Option<usize>,
     closed: bool,
@@ -212,6 +216,14 @@ impl Desk {
     fn look(&self) -> MutexGuard<'_, Kept> {
         self.kept.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// Wait for as long as making stands still. An FFmpeg that nobody reads from does nothing either.
+    fn wait(&self, halts: u64) {
+        let mut kept = self.look();
+        while kept.held && !kept.closed && kept.halts == halts {
+            kept = self.rung.wait(kept).unwrap_or_else(|e| e.into_inner());
+        }
+    }
 }
 
 /// The copies, and the thread that makes them.
@@ -231,11 +243,14 @@ pub fn size(width: u32, height: u32) -> (u32, u32) {
 
 impl Small {
     /// Copy these pieces next, in this order, in place of what was wanted before.
-    /// `near`: how far every piece the film shows is from the playhead.
-    pub fn want(&mut self, pieces: impl IntoIterator<Item = Piece>, near: HashMap<(String, i64), i64>) {
+    /// `near`: how far every piece the film shows is from the playhead. Without `make` only those that are on disk.
+    pub fn want(&mut self, pieces: impl IntoIterator<Item = Piece>, near: HashMap<(String, i64), i64>, make: bool) {
+        if !make && self.shelf.is_none() {
+            return;
+        }
         {
             let mut kept = self.desk.look();
-            kept.near = near;
+            (kept.near, kept.make) = (near, make);
             let todo = pieces.into_iter().filter(|p| !kept.begun.contains(&p.key())).collect();
             kept.todo = todo;
             if kept.todo.is_empty() {
@@ -265,6 +280,12 @@ impl Small {
         self.desk.look().begun.contains(&(media.to_string(), first))
     }
 
+    /// Whether making stands still. What is on disk is read all the same.
+    pub fn hold(&mut self, on: bool) {
+        self.desk.look().held = on;
+        self.desk.rung.notify_all();
+    }
+
     /// Stop making copies. Those made stay.
     pub fn halt(&mut self) {
         self.halt_but(|_| false);
@@ -276,6 +297,8 @@ impl Small {
         kept.todo.retain(|p| go_on(&p.key()));
         if !kept.making.front().is_some_and(go_on) {
             kept.halts += 1;
+            drop(kept);
+            self.desk.rung.notify_all();
         }
     }
 
@@ -289,6 +312,8 @@ impl Small {
         let mut kept = self.desk.look();
         let halts = kept.halts + 1;
         *kept = Kept { halts, most: kept.most, ..Kept::default() };
+        drop(kept);
+        self.desk.rung.notify_all();
     }
 
     /// The copy of a source frame, if it is there.
@@ -402,6 +427,16 @@ fn work(desk: &Desk, shelf: Option<&Shelf>) {
                     Box::new(there.into_iter())
                 }
                 None => {
+                    {
+                        // Asked now, not when it was taken up: by now it may be wanted all the same.
+                        let mut kept = desk.look();
+                        if !kept.make && !piece.alone {
+                            kept.begun.remove(&piece.key());
+                            kept.making.pop_front();
+                            continue;
+                        }
+                    }
+                    desk.wait(halts);
                     if jpegs.is_none() {
                         let last = run.last().expect("one at least");
                         let seek = piece.seek.as_ref().map(|seek| seek.until(last.seek.as_ref()));
@@ -429,6 +464,10 @@ fn work(desk: &Desk, shelf: Option<&Shelf>) {
                 made.push(jpeg.clone());
                 if let Some(old) = kept.frames.insert((piece.media.clone(), frame), jpeg) {
                     kept.bytes -= old.len();
+                }
+                drop(kept);
+                if !found {
+                    desk.wait(halts);
                 }
             }
             let whole = made.len() as i64 == piece.last - piece.first + 1;
@@ -543,7 +582,7 @@ mod tests {
         let mut small = Small::default();
         let one = Piece { last: 0, alone: true, ..piece("a", 0) };
         assert!(one.key() != piece("a", 0).key());
-        small.want([one], HashMap::new());
+        small.want([one], HashMap::new(), true);
         until(|| small.desk.look().begun.len() == 1 && small.desk.look().making.is_empty());
         assert!(small.coming("a", 0), "the piece is still to come");
     }
@@ -552,9 +591,57 @@ mod tests {
     fn a_piece_that_fails_is_not_waited_for() {
         let mut small = Small::default();
         assert!(!small.coming("a", 7), "nobody makes any");
-        small.want([piece("a", 0), piece("a", PIECE)], HashMap::new());
+        small.want([piece("a", 0), piece("a", PIECE)], HashMap::new(), true);
         until(|| !small.coming("a", 7) && !small.coming("a", PIECE + 7));
         assert!(small.get("a", 7).is_none() && small.coming("a", 2 * PIECE), "only what was tried");
+    }
+
+    /// Before the first picture nothing is made: what is on disk is read, and what is not stays to be made.
+    #[test]
+    fn until_they_are_to_be_made_only_those_on_disk_are_read() {
+        let dir = std::env::temp_dir().join(format!("tomada-there-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut small = Small::default();
+        small.want([piece("a", 0)], HashMap::new(), false);
+        assert!(!small.started && !small.begun("a", 0), "without a folder there is nothing to read");
+        small.keep_in(&dir);
+        let shelf = small.shelf.clone().unwrap();
+        for n in [0, 2] {
+            shelf.write(&piece("a", n * PIECE), &vec![vec![1u8; 100].into(); PIECE as usize]).unwrap();
+        }
+        let idle = |small: &Small| small.desk.look().making.is_empty() && small.desk.look().todo.is_empty();
+        small.want([0, 1, 2].map(|n| piece("a", n * PIECE)), HashMap::new(), false);
+        until(|| small.whole("a", 2 * PIECE, 3 * PIECE - 1) && idle(&small));
+        assert!(small.whole("a", 0, PIECE - 1) && small.held().0 == 2 * PIECE as usize);
+        assert!(!small.begun("a", PIECE) && small.coming("a", PIECE), "that one is still to be made");
+        // Its file is not there: that it was tried is all there is to see.
+        small.want([piece("a", PIECE)], HashMap::new(), true);
+        until(|| small.begun("a", PIECE) && idle(&small));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Held, nothing is begun; let go, it is tried. What is on disk comes all the same, and a halt ends the wait.
+    #[test]
+    fn making_stands_still_while_somebody_waits() {
+        let dir = std::env::temp_dir().join(format!("tomada-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut small = Small::default();
+        small.keep_in(&dir);
+        small.shelf.clone().unwrap().write(&piece("a", 0), &vec![vec![1u8; 100].into(); PIECE as usize]).unwrap();
+        small.hold(true);
+        small.want([piece("a", 0), piece("a", 4 * PIECE)], HashMap::new(), true);
+        until(|| small.whole("a", 0, PIECE - 1) && small.begun("a", 4 * PIECE));
+        std::thread::sleep(Duration::from_millis(50));
+        let making = |small: &Small| small.desk.look().making.len();
+        assert_eq!(making(&small), 1, "it waits");
+        small.hold(false);
+        until(|| making(&small) == 0);
+        small.hold(true);
+        small.want([piece("b", 0)], HashMap::new(), true);
+        until(|| making(&small) == 1);
+        small.halt();
+        until(|| making(&small) == 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// With room for two and a half: the nearest are whole, and nothing is made again and again.
@@ -574,7 +661,7 @@ mod tests {
         let mut want = |at: i64| {
             let mut next: Vec<i64> = all.iter().copied().filter(|first| !small.begun("a", *first)).collect();
             next.sort_by_key(|first| (first - at).abs());
-            small.want(next.into_iter().map(|first| piece("a", first)), near(at));
+            small.want(next.into_iter().map(|first| piece("a", first)), near(at), true);
             let whole = |n: i64| small.whole("a", n * PIECE, (n + 1) * PIECE - 1);
             until(|| whole(at / PIECE) && small.desk.look().making.is_empty() && small.desk.look().todo.is_empty());
             assert!(small.held().1 <= 251 * PIECE as usize);

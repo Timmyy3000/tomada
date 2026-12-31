@@ -2924,7 +2924,15 @@ pub enum Request {
         #[serde(default)]
         detail: Option<StatusDetail>,
     },
-    AssetImport { project: String, path: String, kind: AssetKind },
+    AssetImport {
+        project: String,
+        path: String,
+        kind: AssetKind,
+        /// When the project is full: first take out as much as it needs of what was imported and never placed, by
+        /// anyone. No version, undo or step of the history can ask for that. The reply names it.
+        #[serde(default)]
+        make_room: bool,
+    },
     MediaImport { project: String, path: String },
     /// Import many files in one call, several read at once.
     MediaImportMany { project: String, paths: Vec<String> },
@@ -3667,6 +3675,21 @@ pub struct AssetInfo {
     /// Of a model, when it is imported: the names of its materials, for `materials` of a part in `set_scene`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub materials: Vec<String>,
+    /// When it is imported: how much the project holds with it, and how much more it can take.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_bytes_left: Option<u64>,
+    /// With `make_room`: the files that made room.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taken_out: Vec<TakenOut>,
+}
+
+/// An asset that a project no longer holds.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TakenOut {
+    pub hash: String,
+    pub name: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -5740,6 +5763,12 @@ pub struct RevisionNotice {
     pub author: Option<String>,
     /// True when `revision` was committed through this workspace.
     pub own: bool,
+    /// Another film is in the place of the one that was watched: read all of it
+    /// again. Its revisions count anew, and the workspace commits nothing to it
+    /// before a `project_status` of it was read. `branch` is `main` when this
+    /// film has none of the name that was watched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaced: bool,
 }
 
 /// A branch of a watched project was made, given another title, or moved. Sent

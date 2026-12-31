@@ -40,6 +40,7 @@ export function SettingsHost() {
   const api = useEditorApi();
   useDailyLook();
   const project = useEditor((s) => (s.screen === "editor" ? s.project?.id : undefined));
+  const replaced = useEditor((s) => s.replaced);
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (!isSettingsKey(e) || e.defaultPrevented || api.getState().settings) return;
@@ -51,8 +52,8 @@ export function SettingsHost() {
     return () => window.removeEventListener("keydown", onKey);
   }, [api]);
   if (!page) return null;
-  // Another project, another dialog: what was typed for one is never shown with, or saved into, the next.
-  return <SettingsDialog key={project ?? ""} page={page} onPage={(p) => api.getState().openSettings(p)} onClose={() => api.getState().closeSettings()} />;
+  // Another project, or another film in its file, another dialog: what was typed for one is never shown with, or saved into, the next.
+  return <SettingsDialog key={`${project ?? ""} ${replaced}`} page={page} onPage={(p) => api.getState().openSettings(p)} onClose={() => api.getState().closeSettings()} />;
 }
 
 const PAGES: { id: SettingsPage; label: string; icon: typeof Keyboard }[] = [
