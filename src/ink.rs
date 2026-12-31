@@ -59,6 +59,15 @@ pub fn colour_at(keys: &[Keyframe], at: Time) -> Result<Rgb> {
     }
 }
 
+/// Whether the colour a lane has at `at` is one a screen can't show, held to the nearest it can. Between
+/// two strong colours the way may go through such, and a key there has no longer what the way goes by.
+pub fn beyond(keys: &[Keyframe], at: Time) -> Result<bool> {
+    Ok(match between(keys, at)? {
+        (KeyValue::Color(a), KeyValue::Color(b), w) if a != b && w != 0.0 && w != 1.0 => lights(on_the_way(a, b, w)).iter().any(|v| !(-1e-6..=1.0 + 1e-6).contains(v)),
+        _ => false,
+    })
+}
+
 /// `w` of the way from one colour to another. An easing may ask for less than nothing or more than all of it.
 pub fn mix(a: Rgb, b: Rgb, w: f64) -> Rgb {
     if a == b || w == 0.0 {
@@ -67,8 +76,12 @@ pub fn mix(a: Rgb, b: Rgb, w: f64) -> Rgb {
     if w == 1.0 {
         return b;
     }
+    from_lab(on_the_way(a, b, w))
+}
+
+fn on_the_way(a: Rgb, b: Rgb, w: f64) -> [f64; 3] {
     let (a, b) = (to_lab(a), to_lab(b));
-    from_lab([0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * w))
+    [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * w)
 }
 
 /// The `n`th root of `x`, which is from 0 to a little over 1: Newton's steps down from above it.
@@ -117,9 +130,14 @@ fn to_lab(c: Rgb) -> [f64; 3] {
     through([[0.2104542553, 0.7936177850, -0.0040720468], [1.9779984951, -2.4285922050, 0.4505937099], [0.0259040371, 0.7827717662, -0.8086757660]], cones.map(|v| root(v, 3)))
 }
 
-fn from_lab(lab: [f64; 3]) -> Rgb {
+/// How much red, green and blue light it is, which a screen has from 0 to 1.
+fn lights(lab: [f64; 3]) -> [f64; 3] {
     let cones = through([[1.0, 0.3963377774, 0.2158037573], [1.0, -0.1055613458, -0.0638541728], [1.0, -0.0894841775, -1.2914855480]], lab).map(|v| v * v * v);
-    Rgb(through([[4.0767416621, -3.3077115913, 0.2309699292], [-1.2684380046, 2.6097574011, -0.3413193965], [-0.0041960863, -0.7034186147, 1.7076147010]], cones).map(|v| channel(v) * 255.0))
+    through([[4.0767416621, -3.3077115913, 0.2309699292], [-1.2684380046, 2.6097574011, -0.3413193965], [-0.0041960863, -0.7034186147, 1.7076147010]], cones)
+}
+
+fn from_lab(lab: [f64; 3]) -> Rgb {
+    Rgb(lights(lab).map(|v| channel(v) * 255.0))
 }
 
 #[cfg(test)]

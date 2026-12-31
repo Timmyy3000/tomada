@@ -34,6 +34,7 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
     let overruled = clips(after).into_iter().filter(|c| keyed(c) && old.iter().any(|b| b.id == c.id && (b.gain_db != c.gain_db || !keyed(b) && c.gain_db != 0.0)));
     out.splice(0..0, crate::footage::darkened(before, after));
     out.extend(few(overruled.map(|c| format!("clip {:?} takes its level from its keys of property gain, so its own gain_db ({} dB) is not heard while it has them: change the keys, or clear them with clear_keyframes", c.id, c.gain_db)).collect()));
+    out.extend(few(after.layers.iter().filter_map(|l| painted_over(before.layers.iter().find(|b| b.id() == l.id())?, l)).collect()));
     out.extend(few(unmoved(before, after)));
     if black_end(before).is_none() {
         out.extend(black_end(after));
@@ -166,6 +167,24 @@ fn never_seen(state: &State, layer: &Layer, total: i64) -> Option<String> {
     match lane(layer, Animated::Opacity) {
         Some(keys) => zero(keys, from.minus(start).ok()?, to.map(|t| t.minus(start)).transpose().ok()?).then(|| "its opacity keys are at 0 all the time it is on screen".to_string()),
         None => (opacity <= 0.0 && layer.motion().is_none()).then(|| "its opacity is 0".to_string()),
+    }
+}
+
+/// A colour that was given under keys of that colour.
+fn painted_over(before: &Layer, after: &Layer) -> Option<String> {
+    let id = after.id();
+    match (before, after) {
+        (Layer::Text(b), Layer::Text(a)) if a.color != b.color => {
+            lane(after, Animated::Color)?;
+            Some(format!("layer {id:?} takes its colour from its keys of property color, so its own ({}) is not seen while it has them: change the keys, or clear them with clear_keyframes", a.color))
+        }
+        (Layer::Vector(b), Layer::Vector(a)) => {
+            let own = |v: &crate::contract::Vector, path: &str| v.paths.iter().find(|e| e.path == path).and_then(|e| e.fill.clone());
+            let keyed = |path: &str| lane(after, Animated::Fill).is_some() || a.figure.as_ref().and_then(|f| f.parts.get(path)).is_some_and(|p| find(&p.keyframes, Animated::Fill).is_some());
+            let path = a.paths.iter().find(|e| e.fill.as_deref().is_some_and(|f| f != "none") && e.fill != own(b, &e.path) && keyed(&e.path))?;
+            Some(format!("path {:?} of layer {id:?} takes its fill from keys of property fill, so the one given to it is not seen while they are there: change the keys, or clear them with clear_keyframes", path.path))
+        }
+        _ => None,
     }
 }
 

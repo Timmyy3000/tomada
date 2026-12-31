@@ -210,15 +210,23 @@ fn colour_keys_follow_moments_and_cuts() {
     near(at(&s.frame(20), 100, 50), RED, "the moment is later");
     near(at(&s.frame(30), 100, 50), BLUE, "and the colour with it");
 
-    // Half a second cut out of the middle of the way: what is left is what it was there.
-    let mut s = Stage::new("cut");
-    s.text(json!({}));
-    s.edit(json!([{ "op": "set_keyframes", "layer": "t", "property": "color", "keys": [{ "at": 0, "value": "#ff0000" }, { "at": 2, "value": "#0000ff" }] }]));
-    s.edit(json!([{ "op": "take_out", "clips": [], "stretches": [["3/2", 2]] }]));
-    for (k, was) in [(10, 0.0), (13, 0.15), (15, 0.5), (20, 0.75), (25, 1.0)] {
-        let got = at(&s.frame(k), 100, 50);
-        let want = between(RED, BLUE, was);
-        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 2), "frame {k}: {got:?}, not {want:?}");
+    // Half a second cut out of the middle of the way: what is left is what it was there. The way from blue
+    // to a strong green goes through colours no screen shows, and `back` goes past its key.
+    for (name, from, to, ease) in [("cut", "#ff0000", "#0000ff", "linear"), ("strong", "#0000ff", "#80ff00", "linear"), ("back", "#ff2000", "#00f0ff", "back")] {
+        let mut s = Stage::new(name);
+        s.text(json!({}));
+        s.edit(json!([{ "op": "set_keyframes", "layer": "t", "property": "color", "keys": [{ "at": 0, "value": from }, { "at": 2, "value": to, "ease": ease }] }]));
+        for (a, b, cut) in [("3/2", "2", 15), ("6/5", "3/2", 12), ("27/10", "14/5", 27)] {
+            let long: Vec<_> = (10..35).map(|k| at(&s.frame(k), 100, 50)).collect();
+            s.edit(json!([{ "op": "take_out", "clips": [], "stretches": [[a, b]] }]));
+            let gone = match a { "3/2" => 5, "6/5" => 3, _ => 1 };
+            for k in 10..30 {
+                let got = at(&s.frame(k), 100, 50);
+                let want = long[if (k as usize) < cut { k as usize - 10 } else { k as usize - 10 + gone }];
+                assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 2), "{name}, {a} to {b}, frame {k}: {got:?}, not {want:?}");
+            }
+            s.step("edit_undo");
+        }
     }
 }
 
@@ -237,5 +245,38 @@ fn what_has_no_such_colour_is_refused_in_words() {
     s.refused(part("dot", "color"), "a part has no color");
     s.edit(json!([part("dot", "fill")]));
     s.refused(json!({ "op": "update_path", "layer": "d", "path": "dot", "fill": "none" }), "has no fill for keys");
-    s.refused(json!({ "op": "set_group", "group": "g", "keyframes": [{ "property": "color", "keys": [{ "at": 0, "value": "#ff0000" }] }] }), "");
+    s.edit(json!([{ "op": "set_layer", "layer": "t", "group": "g" }]));
+    s.refused(json!({ "op": "set_group", "group": "g", "keyframes": [{ "property": "color", "keys": [{ "at": 0, "value": "#ff0000" }] }] }), "a group's keyframes set position, scale, rotation and opacity");
+}
+
+#[test]
+fn a_colour_given_under_its_keys_is_told() {
+    let mut s = Stage::new("told");
+    s.text(json!({}));
+    s.drawing();
+    let keys = |layer: &str, property: &str| json!({ "op": "set_keyframes", "layer": layer, "property": property, "keys": [{ "at": 0, "value": "#ff0000" }] });
+    let text = |color: &str| json!([{ "op": "update_text", "layer": "t", "color": color }]);
+    let path = |color: &str| json!([{ "op": "update_path", "layer": "d", "path": "dot", "fill": color }]);
+    for edit in [text("#00ff00"), path("#00ff00")] {
+        assert!(!s.edit(edit).to_string().contains("not seen"));
+    }
+    s.edit(json!([keys("t", "color"), keys("d", "fill")]));
+    for (edit, what) in [(text("#0000ff"), "keys of property color"), (path("#0000ff"), "keys of property fill")] {
+        let said = s.edit(edit).to_string();
+        assert!(said.contains(what), "{said}");
+    }
+}
+
+#[test]
+fn undone_and_done_again_it_is_the_same() {
+    let mut s = Stage::new("again");
+    s.text(json!({}));
+    s.drawing();
+    s.edit(json!([{ "op": "set_keyframes", "layer": "t", "property": "color", "keys": [{ "at": 0, "value": "#ff0000" }, { "at": 1, "value": "#0000ff" }] }, { "op": "set_keyframes", "layer": "d", "part": "dot", "property": "fill", "keys": [{ "at": 0, "value": "#ff0000" }, { "at": 2, "value": "#ffff00" }] }]));
+    let (state, frame) = (s.state(), s.frame(15));
+    s.step("edit_undo");
+    assert!(s.state() != state && s.frame(15) != frame);
+    s.step("edit_redo");
+    assert_eq!(s.state()["layers"], state["layers"]);
+    assert!(s.frame(15) == frame);
 }

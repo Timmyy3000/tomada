@@ -253,7 +253,9 @@ fn part(lane: &Keyframes, p: Time, q: Time, gone: &Gone, from: Time, rate: Time,
     let span = b.at.minus(a.at)?.as_f64();
     let place = |t: Time| Ok::<_, Error>((t.minus(a.at)?.as_f64() / span).clamp(0.0, 1.0));
     let begins = lane.value_at(p)?;
-    let kept = raw == value && begins == held(begins)?;
+    // A colour cut off where no screen shows it isn't on the curve any more.
+    let beyond = |t: Time| Ok::<_, Error>(crate::ink::colours(lane.property) && crate::ink::beyond(&lane.keys, t)?);
+    let kept = raw == value && begins == held(begins)? && !beyond(p)? && !beyond(q)?;
     match easing::part(b.ease, place(p)?, place(q)?).filter(|_| kept) {
         Some(ease) => out.push(Keyframe { at: local(q)?, value, ease, on }),
         None if begins == raw && a.value == b.value => out.push(Keyframe { at: local(q)?, value, ease: KeyEase::Linear, on }),

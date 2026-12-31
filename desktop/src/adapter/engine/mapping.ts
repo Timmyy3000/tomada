@@ -204,8 +204,11 @@ function scenePart(id: string, p: RawPart | null, moves: boolean): ScenePart {
   };
 }
 
+/** Keys of these properties set a colour of a layer or of a part of a drawing. */
+const PAINTS = ["color", "fill", "stroke"];
+
 /** Whether a drawing is a character: it has poses, joints or shapes to change into. A line that only draws itself, as the curve of a graph, or changes its colour, is none. */
-const jointed = ({ poses, parts }: RawFigure): boolean => Object.keys(poses ?? {}).length > 0 || Object.values(parts ?? {}).some((p) => !!p?.pivot || Object.keys(p?.shapes ?? {}).length > 0 || (p?.keyframes ?? []).some((k) => !["trim", "fill", "stroke"].includes(k.property)));
+const jointed = ({ poses, parts }: RawFigure): boolean => Object.keys(poses ?? {}).length > 0 || Object.values(parts ?? {}).some((p) => !!p?.pivot || Object.keys(p?.shapes ?? {}).length > 0 || (p?.keyframes ?? []).some((k) => !["trim", ...PAINTS].includes(k.property)));
 
 /** What a layer is besides text or a drawing, and what is in it. */
 function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; scene?: RawScene; figure?: RawFigure | null; effects?: { id: string; effect: string; bypass?: boolean; params?: unknown }[]; blend?: string; paths?: unknown[]; motion?: unknown }): Partial<Layer> & Pick<Layer, "kind"> {
@@ -215,10 +218,10 @@ function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; s
     ...(l.effects?.length ? { effects: l.effects.map((e) => ({ name: spoken(e.effect), ...(e.bypass ? { off: true as const } : {}) })) } : {}),
     ...(l.blend && l.blend !== "normal" ? { blend: l.blend } : {}),
   };
-  // Keys of an effect or of what is in a scene, which nothing else here shows.
-  const lanes = l.keyframes?.filter((k) => laneKey(k) !== k.property || k.property === "pose") ?? [];
-  const params = l.effects?.length || l.figure ? { inside: JSON.stringify([l.effects, l.figure, lanes]) } : {};
-  if (kind === "text" || kind === "title") return { kind: "text", ...shared, ...params };
+  // Keys of an effect, of a colour or of what is in a scene, which nothing else here shows.
+  const lanes = l.keyframes?.filter((k) => laneKey(k) !== k.property || ["pose", ...PAINTS].includes(k.property)) ?? [];
+  const params = l.effects?.length || l.figure || lanes.length ? { inside: JSON.stringify([l.effects, l.figure, lanes]) } : {};
+  if (kind === "text" || kind === "title") return { kind: "text", ...shared, ...params, ...(lanes.some((k) => k.property === "color") ? { colorMoves: true as const } : {}) };
   if (kind === "vector") {
     // ponytail: the state doesn't say that a layer is empty but for its effect. add_vector with an effect gives that the
     // layer's id; a shape given a filter of the project's own that way is called an effect too.
