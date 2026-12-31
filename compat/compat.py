@@ -195,6 +195,7 @@ CASES = {
     # For 0.9.8. Left out, and said so, where the new engine doesn't have it yet.
     "a text whose colour changes": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "set_keyframes", "layer": "label", "property": "color", "keys": [{"at": 0, "value": "#ffffff"}, {"at": 1, "value": "#ff8800"}]}))),
     "a drawing whose fill changes": (False, lambda e, f: (e.edit(f, {"op": "add_vector", "id": "bar", "path": "M0 0H400V80H0Z", "fill": "#ff0000", "start": 0, "duration": 5}), e.edit(f, {"op": "set_keyframes", "layer": "bar", "property": "fill", "keys": [{"at": 0, "value": "#ff0000"}, {"at": 1, "value": "#0000ff"}]}))),
+    "copies of a part in a 3D scene": (False, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"parts": {"dot": {"shape": "box", "size": [0.2, 0.2, 0.2], "copies": {"grid": {"count": [10, 5, 1], "step": [0.3, 0.3, 0.3]}}}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})),
     "a camera that is rolled": (False, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"camera": {"eye": [0, 5, 7], "at": [0, 0, 0], "roll": 90}, "parts": {"road": {"shape": "box", "size": [2.2, 0.05, 9]}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})),
     "LATER more than 4,096 keys in a layer": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "set_keyframes", "layer": "label", "property": "position", "keys": [{"at": f"{i}/1200", "value": {"x": 10 + i % 300, "y": 100}} for i in range(5000)]}))),
     "more than 64 MB of pictures": (True, lambda e, f: many_pictures(e, f)),
