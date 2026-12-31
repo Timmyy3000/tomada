@@ -405,6 +405,9 @@ impl Workspace {
             return e;
         }
         let failed = self.renderer.take();
+        // Too much with the scenes that were made ready, or lost over them: without them from now on.
+        self.scenes_unready |= failed.as_ref().is_some_and(|r| r.readied()) && matches!(e.code, Code::GpuMemory | Code::GpuLost);
+        crate::solid::draw::nothing_is_ready();
         // wgpu may panic while it waits for a device that is gone.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(failed)));
         let files: Vec<&Arc<File>> = files.iter().filter(|f| blamed.is_none_or(|b| f.hash == b)).collect();

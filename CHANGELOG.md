@@ -8,6 +8,7 @@
 - **The length of a film:** your agent is told when a film ends before or after the length it was to have, also as it exports it. And it no longer hears that video is missing where a graphic or a 3D scene fills the time.
 - **Your agent finds words in a film at once.** Ask it to change a line, and it looks up where that line is, in titles, captions and 3D words, with no need to read the whole film first. In a long film that saves a lot of reading. See [finding words](docs/reference.md#finding-words).
 - **Each change to a long film is taken in more quickly.** In a film of 1,300 texts and graphics the engine has about half as much to do for one.
+- **A jump to a 3D scene you have not looked at yet shows it sooner.** Once the preview has stood still for a moment, the film's other scenes are made ready too, the nearest first and as many as fit: up to 1 GB, depending on the graphics card.
 
 ## 0.9.9 (31 December 2026)
 

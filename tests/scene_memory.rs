@@ -94,10 +94,14 @@ const PICTURES: usize = 4 * (SIDE * SIDE * 4) as usize;
 
 /// One scene a second, each with a model of its own, and one more with the first model again.
 fn film(name: &str) -> Studio {
+    film_of(name, SIDE)
+}
+
+fn film_of(name: &str, side: u32) -> Studio {
     let mut s = Studio::new(name);
     let mut hashes = Vec::new();
     for i in 0..SCENES {
-        std::fs::write(s.root.join(format!("m{i}.glb")), model(i as u32, SIDE)).unwrap();
+        std::fs::write(s.root.join(format!("m{i}.glb")), model(i as u32, side)).unwrap();
         hashes.push(s.ws.asset_import(P, &format!("m{i}.glb"), AssetKind::Model).unwrap().hash);
     }
     hashes.push(hashes[0].clone());
@@ -129,6 +133,8 @@ fn both_unpacked(ws: &Workspace) {
 fn a_film_of_many_scenes_takes_the_memory_of_those_near() {
     let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = film("near");
+    // Nothing of a test before this one in the same process.
+    tomada::solid::shelf::clear();
     // An engine that has only just opened it, with the card at work.
     s.ws = Workspace::without_cache(&s.root).unwrap();
     #[cfg(target_os = "linux")]
@@ -316,4 +322,220 @@ fn a_film_that_goes_on_from_memory_still_shows_its_scenes() {
     let mut film = other.live_film(P, None).unwrap();
     film.let_go_anyway();
     assert!(other.live_frame(&film, 3, (160, 90)).unwrap() == seen);
+}
+
+/// Rested once, every scene that has room on the card is there: a jump to one, or back, unpacks nothing.
+#[test]
+fn a_jump_to_a_scene_unpacks_nothing_once_the_preview_has_rested() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = film_of("jumps", 512);
+    s.ws = Workspace::without_cache(&s.root).unwrap();
+    s.ws.watch_live();
+    s.ws.live_limit(1 << 30);
+    let film = s.ws.live_film(P, None).unwrap();
+    let look = |ws: &mut Workspace, i: usize| ws.live_frame(&film, i as i64 * 10 + 3, (160, 90)).unwrap();
+    let first = look(&mut s.ws, 0);
+    // Given up before it began, after the first lot, and then not.
+    let one = s.ws.scenes_on_card();
+    s.ws.live_scenes(&film, 3, || true).unwrap();
+    assert_eq!(s.ws.scenes_on_card(), one);
+    // It is asked before each lot, and while the card takes it.
+    assert!(s.ws.live_prepare(&film, || false));
+    let asked = std::cell::Cell::new(0);
+    s.ws.live_scenes(&film, 3, || asked.replace(asked.get() + 1) > 0).unwrap();
+    let some = s.ws.scenes_on_card();
+    assert!(some > one && some < SCENES as u64 * one, "{one} {some}");
+    s.ws.live_scenes(&film, 3, || false).unwrap();
+    // Until what was being unpacked beside it is done.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let unpacked = tomada::solid::shelf::count();
+    let all: Vec<_> = [7, 0, 5, 2, 9, 0, 7].map(|i| look(&mut s.ws, i)).into();
+    assert!(all[1] == first && all[5] == first && all[0] == all[6] && all[0] != first);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(tomada::solid::shelf::count(), unpacked, "pictures unpacked again");
+    // Drawn from what lay ready it is the picture it is without.
+    let mut other = Workspace::without_cache(&s.root).unwrap();
+    other.watch_live();
+    other.live_limit(1 << 30);
+    let film = other.live_film(P, None).unwrap();
+    assert!(other.live_frame(&film, 73, (160, 90)).unwrap() == all[0]);
+}
+
+/// Looks at frame `frame`, and has the other scenes made ready from there.
+fn rested(ws: &mut Workspace, film: &tomada::Film, frame: i64) -> Vec<u8> {
+    let seen = ws.live_frame(film, frame, (160, 90)).unwrap();
+    ws.live_scenes(film, frame, || false).unwrap();
+    seen.to_vec()
+}
+
+/// What is not on screen has a limit on the card, 256 MB where a processor stands in for one: the nearest are there, also
+/// after a jump, one that is too large holds up none behind it, and what no scene has any more goes.
+#[test]
+fn the_nearest_scenes_are_ready_and_the_limit_holds() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = film("limit");
+    s.ws = Workspace::without_cache(&s.root).unwrap();
+    s.ws.watch_live();
+    s.ws.live_limit(1 << 30);
+    let film = s.ws.live_film(P, None).unwrap();
+    let mib = |s: &Studio| s.ws.scenes_on_card() >> 20;
+    // Two of 85 MB fit, with their shapes no third.
+    rested(&mut s.ws, &film, 3);
+    assert!((160..=256).contains(&mib(&s)), "{}", mib(&s));
+    // So many drawings later what was seen first counts as old, and the scenes round the new place take its room.
+    for k in 0..20 {
+        s.ws.live_frame(&film, 70 + k % 9, (160, 90)).unwrap();
+    }
+    rested(&mut s.ws, &film, 79);
+    assert!((160..=256).contains(&mib(&s)), "{}", mib(&s));
+    let settled = |unpacked: u64| {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let now = tomada::solid::shelf::count();
+        now - unpacked
+    };
+    settled(0);
+    let unpacked = tomada::solid::shelf::count();
+    s.ws.live_rest();
+    assert_eq!(s.ws.scenes_on_card(), 0, "the window is covered: nothing stays");
+    rested(&mut s.ws, &film, 79);
+    assert!(settled(unpacked) > 0 && mib(&s) <= 256);
+
+    // A small scene behind one that has no room is ready all the same.
+    let small = model(77, 64);
+    std::fs::write(s.root.join("small.glb"), &small).unwrap();
+    let hash = s.ws.asset_import(P, "small.glb", AssetKind::Model).unwrap().hash;
+    s.edit(json!([{ "op": "set_scene", "layer": "s9", "scene": { "parts": { "thing": { "model": hash } } } }]));
+    let film = s.ws.live_film(P, None).unwrap();
+    s.ws.live_rest();
+    rested(&mut s.ws, &film, 3);
+    settled(0);
+    let unpacked = tomada::solid::shelf::count();
+    s.ws.live_frame(&film, 93, (160, 90)).unwrap();
+    // Nor for the next, which shows the model of the first.
+    assert!(settled(unpacked) == 0 && mib(&s) <= 256);
+
+    // The scenes go, and with them all of theirs but what was drawn.
+    s.edit(json!((0..=SCENES).filter(|i| *i != 9).map(|i| json!({ "op": "remove_layer", "id": format!("s{i}") })).collect::<Vec<_>>()));
+    let film = s.ws.live_film(P, None).unwrap();
+    rested(&mut s.ws, &film, 93);
+    assert_eq!(mib(&s), 0, "only the small one is left");
+    assert!(s.ws.scenes_on_card() > 0);
+    // And with the last one all of it, also where it is another film that has none.
+    s.edit(json!([{ "op": "remove_layer", "id": "s9" }, { "op": "add_text", "id": "t", "text": "Words", "font": "DM Sans", "size_px": 20, "x": 9, "y": 40, "start": 0, "duration": 10 }]));
+    let film = s.ws.live_film(P, None).unwrap();
+    rested(&mut s.ws, &film, 93);
+    assert_eq!(s.ws.scenes_on_card(), 0);
+}
+
+/// Nobody asked for scenes to be made ready: a card without room for them goes on as before, and is not asked again.
+#[test]
+fn a_card_without_room_for_more_goes_on() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = film_of("full", 256);
+    s.ws = Workspace::without_cache(&s.root).unwrap();
+    s.ws.watch_live();
+    s.ws.live_limit(1 << 30);
+    let film = s.ws.live_film(P, None).unwrap();
+    let seen = s.ws.live_frame(&film, 3, (160, 90)).unwrap();
+    s.ws.fail_scenes(tomada::render::GpuFault::Memory);
+    assert!(s.ws.live_scenes(&film, 3, || false).is_err());
+    assert!(!s.ws.renderer_there(), "work it was given may be half done");
+    assert!(s.ws.live_frame(&film, 4, (160, 90)).unwrap() == seen);
+    let one = s.ws.scenes_on_card();
+    s.ws.live_scenes(&film, 4, || false).unwrap();
+    assert_eq!(s.ws.scenes_on_card(), one, "asked again");
+    assert!(!tomada::solid::draw::is_short(), "what was drawn lately is kept as before");
+    // One that is lost over it is told, and the next picture comes from a new start.
+    let mut other = Workspace::without_cache(&s.root).unwrap();
+    other.watch_live();
+    other.live_limit(1 << 30);
+    let film = other.live_film(P, None).unwrap();
+    assert!(other.live_frame(&film, 3, (160, 90)).unwrap() == seen);
+    other.fail_scenes(tomada::render::GpuFault::Lost);
+    assert!(other.live_scenes(&film, 3, || false).is_err());
+    assert!(other.live_frame(&film, 4, (160, 90)).unwrap() == seen);
+    other.live_scenes(&film, 4, || false).unwrap();
+    // And one that is full with the next picture is so for the scenes that lie ready: they go, and the rest is as before.
+    let mut third = Workspace::without_cache(&s.root).unwrap();
+    third.watch_live();
+    third.live_limit(1 << 30);
+    let film = third.live_film(P, None).unwrap();
+    rested(&mut third, &film, 3);
+    assert!(third.scenes_on_card() > one);
+    third.fail_scenes(tomada::render::GpuFault::Memory);
+    assert!(third.live_frame(&film, 4, (160, 90)).is_err());
+    assert!(third.live_frame(&film, 4, (160, 90)).unwrap() == seen);
+    third.live_scenes(&film, 4, || false).unwrap();
+    assert_eq!(third.scenes_on_card(), one);
+    assert!(!tomada::solid::draw::is_short());
+}
+
+/// Where no scene shows for a while, no more stays than for later, however much was drawn lately.
+#[test]
+fn a_picture_without_a_scene_leaves_no_more_than_the_limit() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = film("trimmed");
+    s.edit(json!([{ "op": "remove_layer", "id": "s4" }, { "op": "add_text", "id": "t", "text": "Words", "font": "DM Sans", "size_px": 20, "x": 9, "y": 40, "start": 4, "duration": 1 }]));
+    s.ws = Workspace::without_cache(&s.root).unwrap();
+    s.ws.watch_live();
+    s.ws.live_limit(1 << 30);
+    let film = s.ws.live_film(P, None).unwrap();
+    rested(&mut s.ws, &film, 3);
+    for i in [5, 6, 7, 8, 9] {
+        s.ws.live_frame(&film, i * 10 + 3, (160, 90)).unwrap();
+    }
+    assert!(s.ws.scenes_on_card() > 256 << 20);
+    s.ws.live_frame(&film, 43, (160, 90)).unwrap();
+    assert!((1..=256 << 20).contains(&s.ws.scenes_on_card()));
+}
+
+/// A title between two scenes is no reason to let go of what lies ready.
+#[test]
+fn a_picture_without_a_scene_leaves_the_others_ready() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = film_of("between", 256);
+    s.edit(json!([{ "op": "remove_layer", "id": "s4" }, { "op": "add_text", "id": "t", "text": "Words", "font": "DM Sans", "size_px": 20, "x": 9, "y": 40, "start": 4, "duration": 1 }]));
+    s.ws = Workspace::without_cache(&s.root).unwrap();
+    s.ws.watch_live();
+    s.ws.live_limit(1 << 30);
+    let film = s.ws.live_film(P, None).unwrap();
+    rested(&mut s.ws, &film, 3);
+    let ready = s.ws.scenes_on_card();
+    rested(&mut s.ws, &film, 43);
+    assert_eq!(s.ws.scenes_on_card(), ready);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let unpacked = tomada::solid::shelf::count();
+    s.ws.live_frame(&film, 73, (160, 90)).unwrap();
+    assert_eq!(tomada::solid::shelf::count(), unpacked);
+}
+
+/// A frame lays out only the scene it shows. The others are not gone for that: they lie ready, and stay so.
+#[test]
+fn a_scene_that_is_not_laid_out_is_not_gone() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = film_of("unlaid", 256);
+    s.ws.project_create_timeline("plain.toma", 160, 90, Time::int(10), None).unwrap();
+    let ops: Vec<Op> = serde_json::from_value(json!([{ "op": "add_text", "id": "t", "text": "Words", "font": "DM Sans", "size_px": 20, "x": 9, "y": 40, "start": 0, "duration": 5 }])).unwrap();
+    s.ws.edit_apply("plain.toma", 0, &ops, None, None).unwrap();
+    s.ws = Workspace::without_cache(&s.root).unwrap();
+    s.ws.watch_live();
+    s.ws.live_limit(1 << 30);
+    let film = s.ws.live_film(P, None).unwrap();
+    s.ws.live_frame(&film, 3, (160, 90)).unwrap();
+    let one = s.ws.scenes_on_card();
+    s.ws.live_scenes(&film, 3, || false).unwrap();
+    let ready = s.ws.scenes_on_card();
+    assert!(ready >= (SCENES as u64 - 1) * one, "{one} {ready}");
+    // A look at another film lets go of how this one's scenes lie. Back in it, and only one of them is laid out again.
+    let plain = s.ws.live_film("plain.toma", None).unwrap();
+    s.ws.live_frame(&plain, 3, (160, 90)).unwrap();
+    let film = s.ws.live_film(P, None).unwrap();
+    s.ws.live_frame(&film, 4, (160, 90)).unwrap();
+    // Given up at once it throws nothing away either.
+    s.ws.live_scenes(&film, 4, || true).unwrap();
+    assert_eq!(s.ws.scenes_on_card(), ready);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let unpacked = tomada::solid::shelf::count();
+    s.ws.live_scenes(&film, 4, || false).unwrap();
+    assert_eq!((s.ws.scenes_on_card(), tomada::solid::shelf::count()), (ready, unpacked));
 }
