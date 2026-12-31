@@ -15,6 +15,7 @@ use crate::contract::{Clip, Code, Cue, Error, Effect, Keyframes, Layer, Result, 
 use crate::footage;
 use crate::groups::LayerGroup;
 use crate::sequence;
+use crate::staging::Follow;
 use crate::timeline;
 
 /// Between the clip that shows a scene and the id of something in it. No id of
@@ -115,6 +116,13 @@ pub fn window(tl: &Timeline, clip: &Clip) -> Option<(i64, i64)> {
 /// What hangs on a layer by its id, by the name it has in the film.
 fn followed(effects: &mut [Effect], clip: &str) {
     effects.iter_mut().filter_map(|e| e.follow.as_mut()).for_each(|f| *f = named(clip, f));
+}
+
+/// And what holds on to a point of a 3D scene of its own.
+fn held(follow: &mut Option<Follow>, clip: &str) {
+    if let Some(Follow::Scene(p)) = follow {
+        p.scene = named(clip, &p.scene);
+    }
 }
 
 pub(crate) fn later(lanes: &mut [Keyframes], by: Time) -> Result<()> {
@@ -253,6 +261,7 @@ pub fn seen_in(state: State, within: Option<(i64, i64)>) -> Result<State> {
             let mut g = LayerGroup { group: at(&g.group), ..g.clone() };
             later(&mut g.keyframes, by)?;
             followed(&mut g.effects, &c.id);
+            self::held(&mut g.follow, &c.id);
             Ok(g)
         };
         for g in &own.layer_groups {
@@ -279,6 +288,7 @@ pub fn seen_in(state: State, within: Option<(i64, i64)>) -> Result<State> {
                 // Over all of its own scene, and below what the film has over that.
                 s.below_track = Some(s.below_track.map_or(top + most, |t| (t + top).min(top + most)));
                 followed(&mut s.effects, &c.id);
+                self::held(&mut s.follow, &c.id);
             }
             out.layers.push(layer);
         }

@@ -379,3 +379,161 @@ fn a_graph_says_where_it_is_now() {
     edit(&mut b, json!([{ "op": "set_keyframes", "layer": "g-axes", "property": "scale", "keys": [{ "at": 0, "value": 2 }] }]));
     assert!(place(&mut b).is_null());
 }
+
+#[test]
+fn a_graph_can_do_without_its_formula_point_and_value() {
+    let mut b = Board::new("without");
+    let ids = |b: &mut Board| -> Vec<String> { b.layers().iter().map(|l| l["id"].as_str().unwrap().to_string()).filter(|id| ["g-formula", "g-curve", "g-point", "g-value"].contains(&id.as_str())).collect() };
+    b.plot(json!({ "y": "sin(x)", "frame": frame(), "draw": 2, "duration": 6 })).unwrap();
+    assert_eq!(ids(&mut b), ["g-curve", "g-formula", "g-point", "g-value"]);
+    let whole = b.frame(40);
+    b.plot(json!({ "point": false, "value": false })).unwrap();
+    assert_eq!(ids(&mut b), ["g-curve", "g-formula"]);
+    // It stays so, and each comes back when it is asked for, to its place.
+    b.plot(json!({ "y": "cos(x)", "formula": false })).unwrap();
+    assert_eq!(ids(&mut b), ["g-curve"]);
+    let graph = b.call("project_status", json!({ "detail": "full" })).unwrap()["graphs"][0].clone();
+    assert!(graph["points"] == json!([]) && graph["values"] == json!([]) && graph["formulas"] == json!([]) && graph["y"] == "cos(x)" && graph["frame"]["x"] == 100.0, "{graph}");
+    let bare = b.frame(40);
+    assert!(dot(&bare).is_none() && blue(&bare, 500) > 0);
+    b.plot(json!({ "y": "sin(x)", "point": true })).unwrap();
+    assert_eq!(ids(&mut b), ["g-curve", "g-point"]);
+    b.plot(json!({ "formula": true, "value": true })).unwrap();
+    assert!(b.frame(40) == whole, "all of it is what it was");
+    // One that is without them from the first.
+    b.head = b.call("edit_apply", json!({ "expected_revision": b.head, "ops": [{ "op": "set_plot", "group": "h", "y": "x", "formula": false, "point": false, "value": false }] })).unwrap()["revision"].as_i64().unwrap();
+    assert!(b.layers().iter().all(|l| !["h-formula", "h-point", "h-value"].contains(&l["id"].as_str().unwrap())));
+}
+
+/// Every step of these edits: the ops as they are, on the newest revision.
+fn edit(b: &mut Board, ops: Value) -> tomada::Result<Value> {
+    let done = b.call("edit_apply", json!({ "expected_revision": b.head, "ops": ops }))?;
+    b.head = done["revision"].as_i64().unwrap();
+    Ok(done)
+}
+
+fn order(b: &mut Board) -> Vec<String> {
+    b.layers().iter().map(|l| l["id"].as_str().unwrap().to_string()).filter(|id| !id.starts_with("g-x") && !id.starts_with("g-y")).collect()
+}
+
+#[test]
+fn a_layer_of_ones_own_is_kept_under_a_name_the_graph_does_without() {
+    let mut b = Board::new("own");
+    let mine = |group: Value| json!({ "op": "add_text", "id": "g-value", "text": "Mine", "font": "DM Sans 700", "size_px": 40, "x": 20, "y": 60, "group": group });
+    // Before the graph is there, or after, and in its group too.
+    edit(&mut b, json!([mine(Value::Null)])).unwrap();
+    b.plot(json!({ "y": "x", "value": false, "duration": 6 })).unwrap();
+    edit(&mut b, json!([{ "op": "set_layer", "layer": "g-value", "group": "g" }])).unwrap();
+    b.plot(json!({ "color": "#ff0000" })).unwrap();
+    b.plot(json!({ "point": false })).unwrap();
+    assert_eq!(b.layer("g-value")["text"], "Mine");
+    let graph = b.call("project_status", json!({ "detail": "full" })).unwrap()["graphs"][0].clone();
+    assert_eq!(graph["values"], json!([]), "it is no part of the graph");
+    let e = b.plot(json!({ "value": true })).unwrap_err();
+    assert!(e.message.contains("\"g-value\" that is not of the graph"), "{e}");
+    assert_eq!(b.layer("g-value")["text"], "Mine");
+    edit(&mut b, json!([{ "op": "remove_layer", "id": "g-value" }])).unwrap();
+    b.plot(json!({ "value": true })).unwrap();
+    assert_ne!(b.layer("g-value")["text"], "Mine");
+}
+
+#[test]
+fn what_comes_back_lies_over_the_curve_and_goes_with_it() {
+    let mut b = Board::new("back");
+    b.plot(json!({ "y": "sin(x)", "duration": 6 })).unwrap();
+    // A graph that is without nothing says nothing of it: this is the file Tomada 0.9.10 makes.
+    assert_eq!(b.layer("g-curve")["svg"], "8ac7e67eb7a763cb3751c1dcce948295bcfada5ba514a33e18496b3a452e6d33");
+    b.plot(json!({ "color": "#ff0000" })).unwrap();
+    let svg = b.layer("g-curve")["svg"].clone();
+    let whole = order(&mut b);
+    // Wherever the formula is.
+    edit(&mut b, json!([{ "op": "set_layer", "layer": "g-formula", "index": 0 }])).unwrap();
+    b.plot(json!({ "point": false, "value": false })).unwrap();
+    b.plot(json!({ "value": true })).unwrap();
+    b.plot(json!({ "point": true })).unwrap();
+    let now = order(&mut b);
+    assert!(now[0] == "g-formula" && now.iter().position(|i| i == "g-curve") < now.iter().position(|i| i == "g-point"), "{now:?}");
+    b.plot(json!({ "formula": false, "point": false, "value": false })).unwrap();
+    assert_ne!(b.layer("g-curve")["svg"], svg);
+    b.plot(json!({ "formula": true, "point": true, "value": true })).unwrap();
+    assert_eq!(order(&mut b), whole);
+    assert_eq!(b.layer("g-curve")["svg"], svg);
+
+    // It shows as the curve does, not as hidden axes do, and hangs on what the curve hangs on.
+    let ids: Vec<Value> = b.layers().iter().map(|l| l["id"].clone()).collect();
+    edit(&mut b, json!([{ "op": "set_moment", "id": "boom", "at": 1 }])).unwrap();
+    let hang: Vec<Value> = ids.iter().map(|id| json!({ "op": "set_layer", "layer": id, "start": { "moment": "boom", "offset": if ["g-curve", "g-point", "g-value"].contains(&id.as_str().unwrap()) { 1 } else { 0 } } })).collect();
+    edit(&mut b, json!(hang)).unwrap();
+    edit(&mut b, json!([{ "op": "set_layer", "layer": "g-axes", "hidden": true }])).unwrap();
+    let staged = |b: &mut Board, id: &str| { let l = b.layer(id); (l["start"].clone(), l["start_on"].clone(), l["hidden"].clone()) };
+    let before = ["g-formula", "g-point", "g-value"].map(|id| staged(&mut b, id));
+    b.plot(json!({ "formula": false, "point": false, "value": false })).unwrap();
+    b.plot(json!({ "formula": true, "point": true, "value": true })).unwrap();
+    assert_eq!(["g-formula", "g-point", "g-value"].map(|id| staged(&mut b, id)), before);
+    edit(&mut b, json!([{ "op": "set_moment", "id": "boom", "at": 2 }])).unwrap();
+    assert_eq!(b.layer("g-point")["start"], b.layer("g-curve")["start"]);
+
+    // Also when the moment its end hangs on came to lie before its start: it is there as long as the curve is.
+    edit(&mut b, json!([{ "op": "set_moment", "id": "end", "at": 7 }, { "op": "set_layer", "layer": "g-curve", "end": { "moment": "end" } }])).unwrap();
+    b.plot(json!({ "value": false })).unwrap();
+    edit(&mut b, json!([{ "op": "set_moment", "id": "end", "at": 1 }])).unwrap();
+    b.plot(json!({ "value": true })).unwrap();
+    assert_eq!(b.layer("g-value")["duration"], b.layer("g-curve")["duration"]);
+
+    // Undone and made again from the edits it is the same.
+    let state = b.call("project_status", json!({})).unwrap()["state_hash"].clone();
+    b.plot(json!({ "point": false })).unwrap();
+    b.head = b.call("edit_undo", json!({ "expected_revision": b.head })).unwrap()["revision"].as_i64().unwrap();
+    assert_eq!(b.call("project_status", json!({})).unwrap()["state_hash"], state);
+    b.call("project_replay", json!({})).unwrap();
+}
+
+#[test]
+fn a_value_comes_back_over_the_curve_wherever_a_point_lies() {
+    let place = |b: &mut Board, id: &str| b.layers().iter().position(|l| l["id"] == id).unwrap();
+    let mut b = Board::new("point-below");
+    b.plot(json!({ "y": "sin(x)", "duration": 6 })).unwrap();
+    edit(&mut b, json!([{ "op": "set_layer", "layer": "g-point", "index": 0 }])).unwrap();
+    b.plot(json!({ "value": false })).unwrap();
+    b.plot(json!({ "value": true })).unwrap();
+    assert!(place(&mut b, "g-point") == 0 && place(&mut b, "g-value") > place(&mut b, "g-curve"), "{:?}", order(&mut b));
+    // Nor by a layer of one's own that is called so, below or on top.
+    for (name, index) in [("below", json!(0)), ("top", Value::Null)] {
+        let mut b = Board::new(name);
+        b.plot(json!({ "y": "sin(x)", "point": false, "value": false, "duration": 6 })).unwrap();
+        edit(&mut b, json!([{ "op": "add_vector", "id": "plate", "path": "M0 0H9V9H0Z", "fill": "#123456" }, { "op": "add_vector", "id": "g-point", "path": "M0 0H9V9H0Z", "fill": "#123456", "index": index }])).unwrap();
+        b.plot(json!({ "value": true })).unwrap();
+        let (value, curve, plate) = (place(&mut b, "g-value"), place(&mut b, "g-curve"), place(&mut b, "plate"));
+        assert!(curve < value && value < plate, "{:?}", order(&mut b));
+    }
+}
+
+/// The note of what a graph is without can be anybody's: three words count, and none of the rest is told.
+#[test]
+fn a_strangers_note_leaves_out_what_it_names_and_nothing_else() {
+    let mut b = Board::new("note");
+    let long = format!("EVIL {}", "x ".repeat(20_000));
+    // The part that is read ends within a word, which is none of the three then.
+    let head = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 960 540\"><desc>plot {\"y\":\"x\"}</desc><desc>plot-without ";
+    let cut = format!("{} pointless", "x".repeat(16 * 1024 - head.len() - " point".len()));
+    for (n, note, without) in [
+        (1, "point <b>EVIL</b> value ../../x formulas Point", vec!["point", "value"]),
+        (2, "EVIL", vec![]),
+        (3, long.as_str(), vec![]),
+        (4, "formula\u{202e} formula", vec!["formula"]),
+        (5, cut.as_str(), vec![]),
+    ] {
+        let name = format!("s{n}");
+        std::fs::write(b.root.join("s.svg"), format!("{head}{note}</desc><path id=\"line\" d=\"M0 {n}L99 99\" fill=\"none\" stroke=\"#fff\"/></svg>")).unwrap();
+        let svg = b.call("asset_import", json!({ "path": "s.svg", "kind": "svg" })).unwrap()["hash"].clone();
+        let made = b.call("edit_apply", json!({ "expected_revision": b.head, "ops": [{ "op": "add_vector", "id": format!("{name}-curve"), "group": name, "svg": svg.clone() }] })).unwrap();
+        let again = b.call("edit_apply", json!({ "expected_revision": made["revision"], "ops": [{ "op": "set_plot", "group": name, "color": "#ff0000" }] })).unwrap();
+        b.head = again["revision"].as_i64().unwrap();
+        let status = b.call("project_status", json!({ "detail": "full" })).unwrap();
+        assert!(![&made, &again, &status].iter().any(|said| said.to_string().contains("EVIL")), "{n}");
+        for what in ["formula", "point", "value"] {
+            let there = b.layers().iter().any(|l| l["id"] == format!("{name}-{what}"));
+            assert_eq!(there, !without.contains(&what), "{n}: {what}");
+        }
+    }
+}

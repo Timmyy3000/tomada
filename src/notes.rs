@@ -143,7 +143,7 @@ fn unmoved(was_layer: &HashMap<&str, &Layer>, was_clip: &HashMap<&str, &Clip>, a
     for l in &after.layers {
         let Some(s) = l.staging().filter(|s| s.shutter.is_some()) else { continue };
         let was = was_layer.get(l.id()).is_some_and(|b| b.staging().is_some_and(|s| s.shutter.is_none()));
-        if was && !moved(&s.keyframes) && !groups::around(after, groups::of(l)).any(|g| moved(&g.keyframes)) {
+        if was && !moved(&s.keyframes) && crate::hold::of_layer(l).is_none() && !groups::around(after, groups::of(l)).any(crate::hold::moves) {
             out.push(nothing(format!("layer {:?}", l.id())));
         }
     }

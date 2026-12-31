@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use super::{find, invalid, opened, put, Sequence, Shared, MEDIA, MOST};
 use crate::contract::{AudioTrack, Captions, Clip, Code, Cue, Edge, Effect, Error, Keyframes, Layer, LayerGroup, Op, Result, Role, State, Stream, Tie, Time, Timeline, VideoTrack};
 use crate::moments::Follows;
+use crate::staging::Follow;
 use crate::state::{audio_track, place_clip, put_audio_track, AssetCheck, MAX_TRACK};
 use crate::{footage, groups, locks, placed, timeline};
 
@@ -216,21 +217,26 @@ fn carrier(f: &mut Follows) -> &mut String {
     clip
 }
 
-/// Every name in `state` that means a layer (true) or a clip of it: what an effect takes its camera from, and what a
-/// layer or group is held on.
+/// Every name in `state` that means a layer (true) or a clip of it: what an effect takes its camera from, the clip that a
+/// layer or group follows, and the 3D scene it holds on to.
 fn meant(state: &mut State, mut each: impl FnMut(&str, bool, &mut String)) {
     let camera = |name: &str, effects: &mut [Effect], each: &mut dyn FnMut(&str, bool, &mut String)| effects.iter_mut().filter_map(|e| e.follow.as_mut()).for_each(|f| each(name, true, f));
+    let held = |name: &str, follow: &mut Option<Follow>, each: &mut dyn FnMut(&str, bool, &mut String)| match follow {
+        Some(Follow::Clip(f)) => each(name, false, &mut f.clip),
+        Some(Follow::Scene(p)) => each(name, true, &mut p.scene),
+        None => {}
+    };
     for l in &mut state.layers {
         let name = format!("layer {:?}", l.id());
         if let Some(s) = l.staging_mut() {
             camera(&name, &mut s.effects, &mut each);
-            s.follow.iter_mut().for_each(|f| each(&name, false, &mut f.clip));
+            held(&name, &mut s.follow, &mut each);
         }
     }
     for g in &mut state.layer_groups {
         let name = format!("group {:?}", g.group);
         camera(&name, &mut g.effects, &mut each);
-        g.follow.iter_mut().for_each(|f| each(&name, false, &mut f.clip));
+        held(&name, &mut g.follow, &mut each);
     }
     for c in state.timeline.iter_mut().flat_map(|tl| &mut tl.clips) {
         let name = format!("clip {:?}", c.id);
@@ -273,6 +279,10 @@ pub(crate) fn taken_in(film: &State, id: &str, name: &str, chosen: &Chosen) -> R
     };
     if let Some(c) = tl.clips.iter().find(|c| clip(c) && c.sequence().is_some()) {
         return Err(invalid(format!("clip {:?} shows a scene, and a scene can't hold another scene. Leave it out", c.id)));
+    }
+
+    if let Some(q) = cues(tl).iter().find(|q| cue(q)).filter(|_| tl.captions.as_ref().is_some_and(|c| c.locked)) {
+        return Err(invalid(format!("caption {:?} would go into the scene, and the caption track is locked; unlock it with set_caption_track first", q.id)));
     }
 
     // From when to when, on whole frames of the film.
@@ -486,6 +496,7 @@ fn whole(before: &State, state: &State) -> Result<()> {
     state.layers.iter().try_for_each(crate::staging::check)?;
     crate::captions::apart(state)?;
     footage::settled(state)?;
+    crate::hold::settled(state)?;
     crate::whole::judge(before, state)
 }
 
@@ -577,6 +588,12 @@ pub(crate) fn taken_apart(film: &State, id: &str, check: &dyn AssetCheck) -> Res
     into.transitions.extend(own.transitions);
     crate::state::sort_transitions(into);
     if let Some(captions) = own.captions.filter(|c| !c.cues.is_empty()) {
+        if captions.locked {
+            return Err(invalid(format!("the caption track of sequence {id:?} is locked, and its captions would come into the film; unlock it with set_caption_track first, in the scene")));
+        }
+        if into.captions.as_ref().is_some_and(|c| c.locked) {
+            return Err(invalid(format!("the captions of sequence {id:?} would come into the film, whose caption track is locked; unlock it with set_caption_track first")));
+        }
         match &mut into.captions {
             Some(there) if !there.cues.is_empty() => {
                 if (&there.style, there.hidden) != (&captions.style, captions.hidden) {

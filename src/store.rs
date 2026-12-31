@@ -1452,6 +1452,10 @@ impl AssetCheck for Check<'_> {
     fn svg(&self, hash: &str) -> Result<Vec<u8>> {
         asset_bytes(self.0, hash)
     }
+    fn camera(&self, scene: &crate::contract::Scene, t: Time) -> Result<crate::effects::look::Camera> {
+        let read = |hash: &str| Ok(std::sync::Arc::new(asset_bytes(self.0, hash)?));
+        crate::solid::Laid::with(&scene.scene, &scene.staging.keyframes, crate::solid::seen::Canvas::LARGE, read, Some(&crate::solid::shelf::Files::nowhere()))?.seen(t)
+    }
     fn lay_scene(&self, scene: &crate::solid::Space) -> Result<crate::solid::Past> {
         crate::solid::Laid::with(scene, &[], crate::solid::seen::Canvas::LARGE, |hash| Ok(std::sync::Arc::new(asset_bytes(self.0, hash)?)), Some(&crate::solid::shelf::Files::nowhere())).map(|laid| laid.past)
     }
@@ -1850,7 +1854,7 @@ fn committed(conn: &mut Connection, branch: &str, sequence: Option<&str>, expect
             inverse.push(inv);
         }
     }
-    held.finish(&state).and_then(|()| crate::captions::apart(&state)).and_then(|()| crate::footage::settled(&state)).and_then(|()| crate::whole::judge(base, &state)).and_then(|()| crate::effects::stored::followed(&state)).and_then(|()| crate::sequence::settled(&state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
+    held.finish(&state).and_then(|()| crate::captions::apart(&state)).and_then(|()| crate::footage::settled(&state)).and_then(|()| crate::whole::judge(base, &state)).and_then(|()| crate::effects::stored::followed(&state)).and_then(|()| crate::hold::settled(&state)).and_then(|()| crate::sequence::settled(&state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
     let clock = timing::add("edit: hold it to the rules", clock);
     let left_out = nothing.is_some();
     let mut first = links.told();
@@ -1860,6 +1864,7 @@ fn committed(conn: &mut Connection, branch: &str, sequence: Option<&str>, expect
     notes.splice(0..0, first);
     let mut said = crate::notes::few(along);
     said.extend(crate::notes::of(base, &state));
+    said.extend(crate::hold::notes(base, &state));
     said.extend(crate::notes::upside_down(base, &state, |hash| Ok(std::sync::Arc::new(asset_bytes(&tx, hash)?))));
     said.extend(crate::bare::notes(base, &state, &Check(&tx)));
     said.extend(crate::notes::few(scenes_filled(&tx, base, &state)));
@@ -1974,8 +1979,8 @@ fn plotted(tx: &Connection, state: &State, op: &Op) -> Result<Option<Vec<crate::
         let steps = crate::keysheet::steps(state, op, &Check(tx))?;
         return Ok(Some(steps.into_iter().map(|op| crate::links::Step { op, partner: None }).collect()));
     }
-    let Op::SetPlot { group, y, x, range, frame, start, draw, duration, color, ink, index } = op else { return Ok(None) };
-    let asked = crate::plot::Asked { y: y.clone(), x: x.clone(), range: range.clone(), frame: *frame, start: *start, draw: *draw, duration: *duration, color: color.clone(), ink: ink.clone() };
+    let Op::SetPlot { group, y, x, range, frame, start, draw, duration, color, ink, formula, point, value, index } = op else { return Ok(None) };
+    let asked = crate::plot::Asked { y: y.clone(), x: x.clone(), range: range.clone(), frame: *frame, start: *start, draw: *draw, duration: *duration, color: color.clone(), ink: ink.clone(), formula: *formula, point: *point, value: *value };
     let embed = |file: &str| Ok(embed(tx, "graph.svg", AssetKind::Svg, file.as_bytes())?.hash);
     let ops = crate::plot::steps(state, group, &asked, *index, |hash| asset_bytes(tx, hash), embed)?;
     let steps = ops.into_iter().map(|op| {

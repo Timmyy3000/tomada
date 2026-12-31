@@ -34,6 +34,7 @@ mod finding;
 pub mod plot;
 pub mod folder;
 mod follow;
+mod hold;
 pub mod footage;
 pub mod frames;
 pub mod guide;

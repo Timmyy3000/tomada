@@ -18,12 +18,15 @@ The first makes a graph that draws itself, the second changes its formula and no
 | `index` | the place of its lowest layer in the paint order, from 0 | on top |
 | `draw` | seconds the curve takes. The axes come in the second before | 5 |
 | `color`, `ink` | of the curve; of the axes and words | `#4cc9f0`, white |
+| `formula`, `point`, `value` | `false`: without the formula in words, the point that runs along the curve, or its value | all three |
 
 **A formula** has `x`, numbers (`1e-3` too), `pi`, `e`, `+ - * / ^`, brackets and sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, exp, ln, log (to 10), sqrt and abs. `2x` and `(x+1)(x-1)` multiply. It is at most 500 characters. It is worked out once, when it is asked for, and more closely where the curve bends, ends or tears: nothing is worked out while a frame is drawn. Above the axes it stands as a person writes it, on one line: `x²`, `e^(−x²)`, `√x`, `2 · 3 · x`.
 
 **It becomes ordinary layers** in the group: `wave-axes`, `wave-x0` and on, `wave-y0` and on, `wave-curve`, `wave-formula`, `wave-point`, `wave-value`. The point goes evenly to the right, and the curve is drawn as far as it is, with a key for each frame. A curve that takes more than 1,200 frames has one for every second, third and so on, and between them the point goes straight.
 
 **Asked again**, those layers are made anew, each in its place of the order. The graph stays where its group was moved to, in time and on the canvas, keeps the length it was trimmed to, and is found under a new name of the group too. A layer that was hidden, put below a track, blended, hung on a moment or put in another group stays so. What else was changed on those layers by hand goes; other layers in the group stay. What the graph was asked with is kept in the file of its curve.
+
+**Without some of it** (contract 0.101.0): `{ "op": "set_plot", "group": "wave", "formula": false, "point": false, "value": false }` leaves the axes and the curve. The graph stays so when it is asked again, until one is `true`; it then comes right over the curve, whatever its place was before. While the graph is without one, a layer of your own can have its name, such as `wave-value`: it is yours, and has to go before the graph can have that again. An older engine opens such a project and draws it the same; only when it is asked for the graph again there, all three come back.
 
 **Gaps:** where the formula has no value, or one outside `range`, nothing is drawn, and the point and its value are away. From one side of a pole or a jump to the other there is no line. A formula that grows past all bounds needs `range`, and one that goes up and down many hundred times a shorter `x`.
 

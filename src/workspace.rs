@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::contract::*;
 use crate::effects::Rgb;
 use crate::frames::Frames;
+use crate::hold::{self, Lead, Leads};
 use crate::ink::{self, Tint};
 use crate::live::budget;
 use crate::media::{Ahead, Encoder, Format, FrameReader, SoundReader};
@@ -1649,8 +1650,8 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
             (Some(_), pose) => {
                 field(&mut h, "moving layer", &layer.stored);
                 field(&mut h, "at frame", &frame.to_le_bytes());
-                // Its own keys are in what is stored of it; those of a group are not.
-                if let Some(pose) = pose.filter(|_| layer.poser.as_ref().is_some_and(|p| p.in_moving_group())) {
+                // Its own keys are in what is stored of it; those of a group are not, nor the camera of a scene it holds on to.
+                if let Some(pose) = pose.filter(|_| layer.poser.as_ref().is_some_and(|p| p.in_moving_group() || p.holds())) {
                     field(&mut h, "moved with its group", &pose.bits());
                 }
             }
@@ -1729,6 +1730,24 @@ struct Assets<'a> {
 
 /// The cameras that effects follow, by the layer each is of.
 type Cameras = HashMap<String, look::Seen>;
+
+/// The 3D scenes that something holds on to: as the film as drawn calls them and on its clock, and those of each scene
+/// that is placed in it as they are called there, on the clock there.
+#[derive(Default)]
+struct Held {
+    film: Leads,
+    scenes: Vec<Leads>,
+    none: Leads,
+}
+
+impl Held {
+    /// Those for what is laid out in the scene `whose`, or in the film itself. Two clips that show one scene have the same.
+    fn of_scene(&self, film: &State, whose: Option<&str>) -> &Leads {
+        let Some(whose) = whose else { return &self.film };
+        let there = film.timeline.as_ref().and_then(|tl| tl.placed.iter().position(|p| p.sequence == whose));
+        there.and_then(|i| self.scenes.get(i)).unwrap_or(&self.none)
+    }
+}
 
 /// Fonts kept from call to call, by the hash of what is in them. One for
 /// Chinese or Japanese is many megabytes to read and check.
@@ -2075,6 +2094,14 @@ impl Drawn {
         (self.whose.as_deref(), &self.id)
     }
 
+    /// Of a 3D scene where its camera is so many seconds after it appears.
+    fn camera(&self, t: Time) -> Result<look::Camera> {
+        match &self.laid {
+            Laid::Scene(laid, _) => laid.seen(t),
+            _ => Err(Error::new(Code::Corrupt, "a camera of what is no 3D scene")),
+        }
+    }
+
     /// What stands for a layer that is on screen only outside the frames asked for. It keeps the place of
     /// the layer among the others, and when it shows; every frame it is asked about it is not on screen.
     fn away(span: rig::Span) -> Drawn {
@@ -2414,7 +2441,7 @@ impl Scene {
     }
 
     /// Give the effects the cameras they follow, and those in a scene the files of the film.
-    fn led_by(files: &mut look::Files, placed: &mut [(Arc<InFilm>, look::Files)], (cameras, inside): (Cameras, Vec<Cameras>)) {
+    fn led_by(files: &mut look::Files, placed: &mut [(Arc<InFilm>, look::Files)], cameras: Cameras, inside: Vec<Cameras>) {
         for ((_, own), cameras) in placed.iter_mut().zip(inside) {
             *own = files.clone();
             own.cameras = cameras;
@@ -4162,13 +4189,46 @@ impl Workspace {
 
     /// Lay one layer out in device space: shape its text, or place its
     /// paths. With a frame rate, a layer that has a motion also gets its rig.
-    fn lay(conn: &Connection, layer: &Layer, state: &State, rate: Option<Time>) -> Result<Drawn> {
-        Self::lay_with(&mut Assets::new(conn, &mut Fonts::new()), layer, state, rate)
+    fn lay(&mut self, conn: &Connection, layer: &Layer, state: &State, rate: Option<Time>) -> Result<Drawn> {
+        let mut fonts = Fonts::new();
+        let mut assets = Assets::new(conn, &mut fonts);
+        let leads = self.leads_of(&mut assets, layer, state, rate)?;
+        Self::lay_with(&mut assets, layer, state, rate, &leads)
+    }
+
+    /// The scenes that one layer holds on to, by itself or with a group round it.
+    fn leads_of(&mut self, assets: &mut Assets, layer: &Layer, state: &State, rate: Option<Time>) -> Result<Leads> {
+        let mut out = Leads::new();
+        if rate.is_none() {
+            return Ok(out);
+        }
+        let points = hold::of_layer(layer).into_iter().chain(groups::around(state, groups::of(layer)).filter_map(hold::of_group));
+        for point in points {
+            let Some(scene) = state.layers.iter().find(|l| *l.id() == point.scene).filter(|l| matches!(l, Layer::Scene(_))) else { continue };
+            let key = Self::laid_key(assets.conn, scene, state, rate, &Leads::new());
+            let drawn = match self.laid.get(&key).or_else(|| self.led.get(&key)) {
+                Some(drawn) => drawn.clone(),
+                None => Arc::new(Self::lay_with(assets, scene, state, rate, &Leads::new())?),
+            };
+            out.insert(point.scene.clone(), Self::lead(&key, &drawn, scene)?);
+            // Large, as they are elsewhere: only the way it is now is kept.
+            self.led.retain(|_, d| d.id != point.scene);
+            self.led.insert(key, drawn);
+        }
+        Ok(out)
+    }
+
+    /// A scene that something holds on to, laid out as `drawn` under `key`.
+    fn lead(key: &[u8], drawn: &Arc<Drawn>, scene: &Layer) -> Result<Lead> {
+        let lies = drawn.poser.clone().ok_or_else(|| Error::new(Code::Corrupt, "a scene without a timeline is held on to"))?;
+        let (drawn, start) = (drawn.clone(), scene.time().map_or(Time::ZERO, |(start, _)| start));
+        Ok(Lead { name: sha256_hex(key).into(), seen: Arc::new(move |t| drawn.camera(t.minus(start)?)), lies: Arc::new(lies), path: groups::of(scene).map(Arc::from) })
     }
 
     /// A layer laid out, as it was the last time when nothing about that changed.
     fn laid_layer(&mut self, assets: &mut Assets, layer: &Layer, state: &State, rate: Option<Time>) -> Result<Arc<Drawn>> {
-        let key = Self::laid_key(assets.conn, layer, state, rate);
+        let leads = self.leads_of(assets, layer, state, rate)?;
+        let key = Self::laid_key(assets.conn, layer, state, rate, &leads);
         if let Some(drawn) = self.laid.get(&key) {
             return Ok(drawn.clone());
         }
@@ -4176,7 +4236,7 @@ impl Workspace {
         if self.laid.len() > 4 * state.layers.len() + 1000 {
             self.laid.clear();
         }
-        let drawn = Arc::new(Self::lay_with(assets, layer, state, rate)?);
+        let drawn = Arc::new(Self::lay_with(assets, layer, state, rate, &leads)?);
         self.laid_all = None;
         // Models and their pictures are large: of a scene only the way it is now is kept.
         self.laid.retain(|_, d| !matches!(d.laid, Laid::Scene(..)) || (d.id != drawn.id && state.layers.iter().any(|l| l.id() == d.id)));
@@ -4188,13 +4248,16 @@ impl Workspace {
     /// changes no picture, the keys of the groups it is in, the canvas and the
     /// frame rate. The assets it names are named by their content.
     /// And of a 3D scene the project: its pictures are read from there again.
-    fn laid_key(conn: &Connection, layer: &Layer, state: &State, rate: Option<Time>) -> Vec<u8> {
+    /// Of one that holds on to a scene also how that is seen, as `leads` have it.
+    fn laid_key(conn: &Connection, layer: &Layer, state: &State, rate: Option<Time>, leads: &Leads) -> Vec<u8> {
         let whose = matches!(layer, Layer::Scene(_)).then(|| store::file_of(conn).unwrap_or_default());
         let moved: Vec<_> = groups::around(state, groups::of(layer)).filter(|g| !g.keyframes.is_empty()).map(|g| (&g.group, g.anchor, &g.keyframes)).collect();
         let shutter = groups::shutter(state, layer);
         // Of a count to the end of the timeline, where that is.
         let arrives = Self::arrives(layer, state, rate).ok().flatten();
-        serde_json::to_vec(&(state.canvas, rate, moved, shutter, order::pictured(layer), arrives, whose)).expect("a layer serialises")
+        let mut key = serde_json::to_vec(&(state.canvas, rate, moved, shutter, order::pictured(layer), arrives, whose)).expect("a layer serialises");
+        key.extend(hold::name(state, layer, leads).into_iter().flatten());
+        key
     }
 
     /// From when on a counting layer shows its last number: see [`crate::telling::arrives`].
@@ -4206,7 +4269,7 @@ impl Workspace {
     }
 
     /// [`Workspace::lay`], with `assets` to read the embedded files it needs.
-    fn lay_with(assets: &mut Assets, layer: &Layer, state: &State, rate: Option<Time>) -> Result<Drawn> {
+    fn lay_with(assets: &mut Assets, layer: &Layer, state: &State, rate: Option<Time>, leads: &Leads) -> Result<Drawn> {
         let canvas = state.canvas;
         let stored = |color: &str, opacity: f64| parse_color(color).map(|rgb| rgba(rgb, opacity)).ok_or_else(|| Error::new(Code::Corrupt, "stored colour is invalid"));
         let id = layer.id().to_string();
@@ -4247,7 +4310,7 @@ impl Workspace {
         if rate.is_some() {
             drawn.inks = layer.staging().into_iter().flat_map(|s| &s.keyframes).filter(|l| ink::colours(l.property)).cloned().collect();
         }
-        drawn.poser = rate.map(|rate| Poser::new(layer, bounds, rate).grouped(state, layer));
+        drawn.poser = rate.map(|rate| Poser::new(layer, bounds, rate).grouped(state, layer).held(state, layer, leads)).transpose()?;
         if let Some(s) = layer.staging().filter(|s| s.effects.iter().any(|e| !e.bypass) || !s.blend.is_normal()) {
             let opacity = std::mem::replace(&mut drawn.color[3], 1.0);
             drawn.stack = Some(LayerStack { effects: s.effects.clone(), lanes: s.keyframes.clone(), bounds, opacity, blend: s.blend });
@@ -4255,58 +4318,80 @@ impl Workspace {
         Ok(drawn)
     }
 
-    /// The cameras of the 3D scenes that effects follow, also of a hidden one. Asked after [`Workspace::scene`],
-    /// which has laid out those that show.
-    ///
-    /// Second, those that the effects in each placed scene follow, as they are called and on the clock there.
-    fn cameras(&mut self, conn: &Connection, state: &State) -> Result<(Cameras, Vec<Cameras>)> {
+    /// The cameras of the 3D scenes that effects follow or layers hold on to, also of a hidden one: `state` is
+    /// with its hidden layers. Asked before [`Workspace::scene`], which then has these laid out already.
+    fn cameras(&mut self, conn: &Connection, state: &State) -> Result<(Cameras, Vec<Cameras>, Held)> {
         let film = state;
         let mut before = std::mem::take(&mut self.led);
         let followed = crate::effects::stored::all_leaders(state);
         let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
-        let mut out = HashMap::new();
-        let mut inside = vec![HashMap::new(); state.timeline.as_ref().map_or(0, |tl| tl.placed.len())];
+        let held: std::collections::BTreeSet<&String> = hold::leaders(state).filter(|_| rate.is_some()).collect();
+        let count = state.timeline.as_ref().map_or(0, |tl| tl.placed.len());
+        let (mut out, mut inside) = (HashMap::new(), vec![HashMap::new(); count]);
+        let mut leads = Held { scenes: vec![Leads::new(); count], ..Held::default() };
         for flat in state.layers.iter().filter(|l| followed.contains(l.id())) {
             let (layer, state, of) = Self::laid_in_its_own(state, flat);
             let Layer::Scene(s) = layer else { continue };
-            let key = Self::laid_key(conn, layer, state, rate);
-            let drawn = match self.laid.get(&key).cloned().or_else(|| before.remove(&key)) {
+            // A scene holds on to nothing.
+            let key = Self::laid_key(conn, layer, state, rate, &Leads::new());
+            // One that two clips show was laid out for the first of them.
+            let drawn = match self.laid.get(&key).or_else(|| self.led.get(&key)).cloned().or_else(|| before.remove(&key)) {
                 Some(drawn) => drawn,
-                None => Arc::new(Self::lay_with(&mut Assets::new(conn, &mut self.fonts), layer, state, rate)?),
+                None => Arc::new(Drawn { whose: of.map(|p| p.sequence.clone()), ..Self::lay_with(&mut Assets::new(conn, &mut self.fonts), layer, state, rate, &Leads::new())? }),
             };
+            let there = of.and_then(|p| timeline::of(film).ok()?.placed.iter().position(|q| Arc::ptr_eq(p, q)));
+            if held.iter().any(|h| *h == flat.id()) {
+                let lead = Self::lead(&key, &drawn, layer)?;
+                if let Some(there) = there {
+                    // What is in the scene holds on there, on its clock. A group that goes as one is drawn in the film, on that of the film.
+                    let lies = Poser::new(flat, drawn.line_box(flat), rate.expect("nothing holds on without")).grouped(film, flat);
+                    let (own, by) = (lead.seen.clone(), of.expect("it is there").by);
+                    leads.film.insert(flat.id().to_string(), Lead { name: lead.name.clone(), seen: Arc::new(move |t| own(t.minus(by)?)), lies: Arc::new(lies), path: groups::of(flat).map(Arc::from) });
+                    leads.scenes[there].insert(s.id.clone(), lead);
+                } else {
+                    leads.film.insert(s.id.clone(), lead);
+                }
+            }
             self.led.insert(key, drawn.clone());
             let seen = |start: Time| -> look::Seen {
                 let drawn = drawn.clone();
-                Arc::new(move |now| match &drawn.laid {
-                    Laid::Scene(laid, _) => laid.seen(now.map_or(Ok(Time::ZERO), |now| now.minus(start))?),
-                    _ => Err(Error::new(Code::Corrupt, "a camera of what is no 3D scene")),
-                })
+                Arc::new(move |now| drawn.camera(now.map_or(Ok(Time::ZERO), |now| now.minus(start))?))
             };
             let start = s.staging.start;
-            if let Some((p, there)) = of.and_then(|p| Some((p, timeline::of(film).ok()?.placed.iter().position(|q| Arc::ptr_eq(p, q))?))) {
+            if let Some((p, there)) = of.zip(there) {
                 inside[there].insert(layer.id().to_string(), seen(start));
                 out.insert(flat.id().to_string(), seen(start.plus(p.by)?));
             } else {
                 out.insert(layer.id().to_string(), seen(start));
             }
         }
-        Ok((out, inside))
+        Ok((out, inside, leads))
+    }
+
+    /// Only what layers hold on to, of the same: nothing is laid out for a film without that.
+    fn leads(&mut self, conn: &Connection, state: &State) -> Result<Held> {
+        if hold::leaders(state).next().is_none() {
+            return Ok(Held::default());
+        }
+        Ok(self.cameras(conn, state)?.2)
     }
 
     /// The layers of `state` laid out: with a range, only those on screen in some of its frames, and of the others when
     /// they are. One laid out before, for a frame or for the boxes asked for since, is as it was. What is known of
     /// a layer that is not on screen now is kept for when it is: at most one way for each layer the project has.
-    fn lay_out(&mut self, conn: &Connection, state: &State, range: Option<(i64, i64)>) -> Result<Vec<Lain>> {
+    fn lay_out(&mut self, conn: &Connection, state: &State, leads: &Held, range: Option<(i64, i64)>) -> Result<Vec<Lain>> {
         let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
         self.laid_for(conn);
         let mut assets = Assets::new(conn, &mut self.fonts);
         let mut layers = Vec::with_capacity(state.layers.len());
         let (mut now, mut away, mut failed) = (HashMap::new(), HashSet::new(), None);
+        let film = state;
         let placed = state.timeline.as_ref().map_or(&[][..], |tl| &tl.placed);
         for flat in &state.layers {
             // One of a scene is laid out as it is there, wherever that lies.
             let (layer, state, of) = Self::laid_in_its_own(state, flat);
             let whose = of.map(|p| p.sequence.as_str());
+            let leads = leads.of_scene(film, whose);
             if failed.is_some() {
                 away.insert((whose, layer.id()));
                 continue;
@@ -4323,11 +4408,11 @@ impl Workspace {
                 away.insert((whose, layer.id()));
                 continue;
             }
-            let key = Self::laid_key(conn, layer, state, rate);
-            // One whose camera an effect follows may be known from that.
+            let key = Self::laid_key(conn, layer, state, rate, leads);
+            // One whose camera something follows may be known from that.
             let drawn = match self.laid.get(&key).or_else(|| self.led.get(&key)) {
                 Some(drawn) => drawn.clone(),
-                None => match Self::lay_with(&mut assets, layer, state, rate) {
+                None => match Self::lay_with(&mut assets, layer, state, rate, leads) {
                     Ok(drawn) => Arc::new(Drawn { whose: whose.map(str::to_string), ..drawn }),
                     // What was laid out for this before is let go of all the same.
                     Err(e) => {
@@ -4342,8 +4427,10 @@ impl Workspace {
             }
             now.insert((whose, layer.id()), key);
         }
+        // One that holds on to a scene has that with it, which is large: as it was before an edit it is not kept.
+        let outdated = |drawn: &Drawn| drawn.poser.as_ref().is_some_and(|p| p.outdated(leads.of_scene(state, drawn.whose.as_deref())));
         let held = self.laid.len();
-        self.laid.retain(|key, drawn| now.get(&drawn.called()).map_or_else(|| away.contains(&drawn.called()), |k| k == key));
+        self.laid.retain(|key, drawn| now.get(&drawn.called()).map_or_else(|| away.contains(&drawn.called()) && !outdated(drawn), |k| k == key));
         if self.laid.len() < held {
             self.laid_all = None;
         }
@@ -4353,29 +4440,34 @@ impl Workspace {
     /// Lay out every layer of `state` that is not yet, one after the other, until `stop` says so: then false.
     /// What fails is told by the frame that needs it.
     fn lay_ahead(&mut self, conn: &Connection, state: &State, stop: impl Fn() -> bool) -> bool {
+        self.laid_for(conn);
+        // Without its scene, what holds on is not laid out here.
+        let leads = &self.leads(conn, state).unwrap_or_default();
         let state = &*order::shown(state);
         let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
-        self.laid_for(conn);
         let mut assets = Assets::new(conn, &mut self.fonts);
         let (mut now, mut left) = (HashMap::new(), HashSet::new());
+        let film = state;
         for flat in &state.layers {
             let (layer, state, of) = Self::laid_in_its_own(state, flat);
             let whose = of.map(|p| p.sequence.as_str());
+            let leads = leads.of_scene(film, whose);
             if !left.is_empty() || stop() {
                 left.insert((whose, layer.id()));
                 continue;
             }
-            let key = Self::laid_key(conn, layer, state, rate);
+            let key = Self::laid_key(conn, layer, state, rate, leads);
             if !self.laid.contains_key(&key) {
                 let known = self.led.get(&key).cloned();
-                let Some(drawn) = known.or_else(|| Self::lay_with(&mut assets, layer, state, rate).ok().map(|d| Arc::new(Drawn { whose: whose.map(str::to_string), ..d }))) else { continue };
+                let Some(drawn) = known.or_else(|| Self::lay_with(&mut assets, layer, state, rate, leads).ok().map(|d| Arc::new(Drawn { whose: whose.map(str::to_string), ..d }))) else { continue };
                 self.laid.insert(key.clone(), drawn);
                 self.scenes_counted = None;
             }
             now.insert((whose, layer.id()), key);
         }
+        let outdated = |drawn: &Drawn| drawn.poser.as_ref().is_some_and(|p| p.outdated(leads.of_scene(state, drawn.whose.as_deref())));
         // Of those it came to, only the way they are now is kept, also when it was ended.
-        self.laid.retain(|key, drawn| now.get(&drawn.called()).map_or_else(|| left.contains(&drawn.called()), |k| k == key));
+        self.laid.retain(|key, drawn| now.get(&drawn.called()).map_or_else(|| left.contains(&drawn.called()) && !outdated(drawn), |k| k == key));
         left.is_empty()
     }
 
@@ -4397,8 +4489,8 @@ impl Workspace {
         }
     }
 
-    /// With a range, only the layers on screen in some of its frames are laid out.
-    fn scene(&mut self, conn: &Connection, state: &State, range: Option<(i64, i64)>) -> Result<Scene> {
+    /// `leads` are those of the state with its hidden layers. With a range, only the layers on screen in some of its frames are laid out.
+    fn scene(&mut self, conn: &Connection, state: &State, leads: &Held, range: Option<(i64, i64)>) -> Result<Scene> {
         let background = match &state.background {
             Some(hash) => Some(match parts::still(hash) {
                 Some(still) => still,
@@ -4406,8 +4498,8 @@ impl Workspace {
             }),
             None => None,
         };
-        let layers = self.lay_out(conn, state, range)?;
-        Ok(Scene { canvas: state.canvas, layers, placed: state.timeline.iter().flat_map(|tl| &tl.placed).map(|p| (p.clone(), look::Files::default())).collect(), captions: Vec::new(), background, still: state.background.clone(), files: Default::default(), masks: HashMap::new(), shown: Default::default(), coarse: self.coarse, wholes: whole::Wholes::of(state)?, paths: state.layers.iter().map(|l| groups::of(l).map(str::to_string)).collect(), rate: state.timeline.as_ref().map(|tl| tl.frame_rate) })
+        let layers = self.lay_out(conn, state, leads, range)?;
+        Ok(Scene { canvas: state.canvas, layers, placed: state.timeline.iter().flat_map(|tl| &tl.placed).map(|p| (p.clone(), look::Files::default())).collect(), captions: Vec::new(), background, still: state.background.clone(), files: Default::default(), masks: HashMap::new(), shown: Default::default(), coarse: self.coarse, wholes: whole::Wholes::of(state, &leads.film)?, paths: state.layers.iter().map(|l| groups::of(l).map(str::to_string)).collect(), rate: state.timeline.as_ref().map(|tl| tl.frame_rate) })
     }
 
     /// The cues that show on output frames `first .. end`, laid out, unless
@@ -4530,9 +4622,10 @@ impl Workspace {
         self.effects.spent.clear();
         let all = state;
         let state = &*order::shown(state);
-        let mut scene = self.scene(conn, state, None)?;
+        let (cameras, inside, leads) = self.cameras(conn, all)?;
+        let mut scene = self.scene(conn, state, &leads, None)?;
         scene.files = self.effect_files(conn, state, &[], None, None)?;
-        Scene::led_by(&mut scene.files, &mut scene.placed, self.cameras(conn, all)?);
+        Scene::led_by(&mut scene.files, &mut scene.placed, cameras, inside);
         let seats = Seats { layers: vec![Some(0); scene.layers.len()], scenes: Vec::new() };
         let plan = scene.plan(&[], &seats, None)?;
         self.composite(&scene, None, &[], &seats, None, &plan)
@@ -4684,7 +4777,8 @@ impl Workspace {
         let stacks = stacks;
         stall::clips(stacks.first().map_or(0, Vec::len));
         let clock = timing::add("prepare: find the clips of each frame", clock);
-        let mut scene = self.scene(conn, state, Some((first, end)))?;
+        let (cameras, inside, leads) = self.cameras(conn, all)?;
+        let mut scene = self.scene(conn, state, &leads, Some((first, end)))?;
         scene.captions = self.lay_captions(conn, tl, scene.canvas, first, end)?;
         let clock = timing::add("prepare: lay out the layers that show", clock);
         let Canvas { width, height } = scene.canvas;
@@ -4719,7 +4813,7 @@ impl Workspace {
         let clock = timing::add("prepare: check the media files", clock);
         stall::stage("reading the effect files");
         scene.files = self.effect_files(conn, state, &stacks, Some((first, end)), these)?;
-        Scene::led_by(&mut scene.files, &mut scene.placed, self.cameras(conn, all)?);
+        Scene::led_by(&mut scene.files, &mut scene.placed, cameras, inside);
         let effect_files = scene.files.clone();
         stall::stage("placing the clips");
         // The matte each masked clip reads, a file like any other.
@@ -7405,7 +7499,7 @@ impl Workspace {
         };
         // Each layer that is not hidden, with the keys of the groups round it, whatever those are called.
         let drawn = |state: &State| {
-            let moved = |l: &Layer| groups::around(state, groups::of(l)).filter(|g| !g.keyframes.is_empty()).map(|g| (g.anchor, g.keyframes.clone())).collect::<Vec<_>>();
+            let moved = |l: &Layer| groups::around(state, groups::of(l)).filter(|g| !g.keyframes.is_empty() || hold::of_group(g).is_some()).map(|g| (g.anchor, g.keyframes.clone(), hold::of_group(g).cloned())).collect::<Vec<_>>();
             order::shown(state).layers.iter().map(|l| (order::pictured(l), moved(l), groups::shutter(state, l))).collect::<Vec<_>>()
         };
         let (whole_a, whole_b) = (whole::changing(&state_a)?, whole::changing(&state_b)?);
@@ -8077,7 +8171,7 @@ impl Workspace {
             Some(k) if k >= 0 => Some(timeline::of(&state).map_err(|_| Error::new(Code::InvalidRequest, "frame picks an output frame of a timeline, and this project has none; leave frame out"))?.frame_rate),
             Some(_) => return Err(Error::new(Code::InvalidRequest, "frame must be 0 or greater")),
         };
-        let drawn = Self::lay(&conn, found, &state, rate)?;
+        let drawn = self.lay(&conn, found, &state, rate)?;
         // The layer alone, opaque: as its motion has it at the frame, or at rest.
         let made = drawn.made(frame)?;
         let (ink_bounds, ink_pixels) = match &made {
@@ -8119,7 +8213,7 @@ impl Workspace {
         let through = drawn.pose(frame)?.filter(|_| asked.is_some()).map(|p| p.map());
         let carried = |r: Rect| through.map_or(r, |m| pose::map_rect(m, r));
         if let Some(poser) = drawn.poser.as_ref().filter(|p| asked.is_some() && (p.keyed() || found.staging().is_some_and(|s| s.timed()))) {
-            seen.pose = Some(poser.at(frame)?.inspect(frame, poser.seconds(frame)?, drawn.span));
+            seen.pose = Some(PoseInspection { held: poser.held_at(frame)?, ..poser.at(frame)?.inspect(frame, poser.seconds(frame)?, drawn.span) });
         }
         match (&drawn.laid, found) {
             (Laid::Title(layout), Layer::Title(t)) => {

@@ -525,8 +525,9 @@ fn shared(op: &Op) -> bool {
         Op::AddText { .. } | Op::UpdateText { .. } | Op::EditText { .. } | Op::SetRange { .. } | Op::RemoveRange { .. } | Op::SetScene { .. } => false,
         Op::AddVector { .. } | Op::UpdateVector { .. } | Op::UpdatePath { .. } | Op::SetFigure { .. } | Op::SetMotion { .. } => false,
         Op::Within { .. } => false,
-        // A new one is known to nobody yet, and no scene knows its own name.
-        Op::SetSequence { .. } => false,
+        // One made of a part of the film takes along what is shared by itself: captions, moments and transitions.
+        // Any other new one is known to nobody yet, and no scene knows its own name.
+        Op::SetSequence { clips, layers, cues, group, patch, .. } => patch.is_some() || group.is_some() || !(clips.is_empty() && layers.is_empty() && cues.is_empty()),
         Op::RemoveSequence { .. } | Op::RestoreSequence { .. } | Op::RestoreState { .. } => true,
         Op::SetBackground { .. } | Op::SetCanvas { .. } | Op::SetTimelineRates { .. } | Op::SetTargetDuration { .. } | Op::SetProjectName { .. } | Op::SetMasterGain { .. } => true,
         Op::AddTransition { .. } | Op::UpdateTransition { .. } | Op::RemoveTransition { .. } | Op::RestoreTransitions { .. } => true,
