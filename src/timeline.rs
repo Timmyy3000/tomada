@@ -807,7 +807,7 @@ mod tests {
     }
 
     fn state(tl: &Timeline) -> State {
-        State { name: None, canvas: CANVAS, background: None, layers: Vec::new(), timeline: Some(tl.clone()), layer_groups: Vec::new(), moments: Vec::new() }
+        State { name: None, canvas: CANVAS, background: None, layers: Vec::new(), timeline: Some(tl.clone()), layer_groups: Vec::new(), sequences: Vec::new(), moments: Vec::new() }
     }
 
     #[test]

@@ -3313,6 +3313,7 @@ mod tests {
             layers: vec![],
             timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new(), placed: Vec::new(), scenes: Vec::new(), lasts: None }),
             layer_groups: Vec::new(),
+            sequences: Vec::new(),
         };
         let clip = |id: &str, stream, track: u32, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track: Some(track), start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None };
         apply(&mut s, &clip("talk", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)), 1, 0, None).unwrap();

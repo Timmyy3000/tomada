@@ -1,0 +1,73 @@
+# Scenes of a film
+
+A long film can be made of scenes. Each is a timeline of its own: its clips, sound, captions, layers, groups and moments, from 0 s on. The film shows a scene with a clip, as it shows a file. (A scene in 3D is something else: see [3D scenes](scenes.md).)
+
+What it is good for:
+
+- **Work side by side.** Two agents, or a person and an agent, each in a scene of its own. Neither waits for the other.
+- **Undo in one place.** What is taken back in one scene leaves all others as they are.
+- **Long films stay quick.** An edit in a scene copies, checks and hashes that scene, not the whole film.
+- **Whole parts move.** A scene is moved, trimmed or shown twice by its clip.
+
+## Making and placing one
+
+```json
+{ "op": "set_sequence", "id": "opening", "name": "The opening" }
+{ "op": "add_clip", "media": "sequence:opening", "stream": "video", "track": 0, "start": 0, "duration": 12, "sound": true }
+{ "op": "remove_sequence", "id": "opening" }
+```
+
+- `set_sequence` makes a scene, or with a new `name` renames the one there is. It is empty at first.
+- Its media is `sequence:` and its id. With `sound: true` a second clip, linked to the first, plays its sound. A scene that has no sound yet goes in as a picture alone, and once it has some, the notes give the clip to add.
+- `source_in` and `duration` choose the part of it that shows. `start`, `source_in` and `duration` of such a clip lie on whole frames.
+- Two clips can show the same scene. An edit in it shows in both.
+- `remove_sequence` is refused while a clip shows it. Take the clip off in the same edit.
+
+## Working in one
+
+Give `sequence`, its id, to `edit_apply`, `edit_undo`, `edit_redo`, `render_png`, `render_sheet`, `render_range`, `render_audio`, `audio_measure`, `layer_inspect` or `timeline_inspect`. The scene is then all there is: times count from its start, and ids are its own, so two scenes can each have a `title`. Without `sequence` the same calls are for the film.
+
+The size, the frame rate, the audio rate, the name, the target length and the level of the whole mix belong to the film. In a scene they are refused.
+
+A scene looks and sounds in the film as it does alone. It lies on the track of its clip: over what is on lower tracks, under what is on higher ones and under the film's own layers.
+
+## Which revision an edit goes on
+
+Every edit still names `expected_revision`. It is accepted on a later one if nothing in between can matter to it:
+
+| Your edit is | It goes through although somebody edited |
+| --- | --- |
+| in a scene | another scene, or the film's own clips and layers |
+| on the film's own clips and layers | a scene |
+| on what scenes share or depend on: size, rates, background, tracks, captions of the film, transitions, moments, a new file for a clip | nothing: `stale_revision`, as ever |
+
+Two edits in the same scene, or two on the film itself, are never put on top of each other unseen. The message names the revision that is in the way, and the notes of an edit that did go through name what came in between. In a film without scenes nothing changes.
+
+`edit_undo` with `sequence` takes back the last edit in that scene, and `edit_redo` makes it again. Without `sequence` they work on the newest edit of all.
+
+## Making room
+
+`shift_from` moves everything that begins at `at` or later by `by` seconds: clips on every track, layers, captions and moments. In the same edit as the clip that needs the room it is one step.
+
+```json
+{ "op": "shift_from", "at": 629, "by": 18 }
+```
+
+With `by` below 0 it closes a hole. Shorten what was there first.
+
+What belongs together goes by its earliest start: linked clips, whole groups, a moment with the clip it follows, and what hangs on a moment. A caption goes with its voice. That is the clip it lies over longest, looked for first on the track the captions were made from, then on tracks for `voiceover` or `dialogue`, then on any that is not for `music` or `effects`. A caption over none of them goes by its own start.
+
+A clip that lies across `at` stays, and `stayed` in the reply names it. The edit is refused, with both named, when something that moves would land on something that stays, when a transition would come apart, or when something that has to move is locked.
+
+## Reading them
+
+`sequences` in `timeline_inspect` lists every scene with its name, length, how many layers, clips, sounds and captions it has, the files it plays and the clips that show it. With `find`, every text that was found names its scene, with the time at which the film shows it. `captions_export` writes the captions of the scenes with those of the film.
+
+## What a scene can't do yet
+
+- Hold another scene.
+- Take a speed, a place or size, keys, an effect, a mask, motion blur or a transition on its clip, nor be in a group that has keys or effects. Make such a change inside the scene.
+- Have a background picture of its own. Put the picture on the lowest track.
+- Go to another editor: `timeline_export` refuses a film with scenes.
+
+A film with scenes needs this version of the engine or a later one. An older one says so and leaves the file alone. Films without scenes stay as they were and open in older versions.

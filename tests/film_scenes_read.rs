@@ -1,0 +1,149 @@
+//! What the reading calls say of a film with scenes: the list, the finder, what lies where, one thing alone or left out,
+//! and the captions file. Needs a graphics adapter.
+
+use std::path::PathBuf;
+
+use serde_json::{json, Value};
+use tomada::{Request, Workspace};
+
+const P: &str = "film.toma";
+
+struct Desk {
+    root: PathBuf,
+    ws: Workspace,
+    head: i64,
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Desk {
+    /// Ten frames a second. The scene `a` runs for 6 s and holds two texts, a block and two captions. The film shows
+    /// its seconds 1 to 5 from 3 s on, over a text of its own. No clip shows the scene `b`.
+    fn new(name: &str) -> Desk {
+        let root = std::env::temp_dir().join(format!("tomada-scenes-read-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let mut d = Desk { ws: Workspace::without_cache(&root).unwrap(), root, head: 0 };
+        d.call("project_create", json!({ "width": 160, "height": 90, "frame_rate": 10 })).unwrap();
+        d.edit(None, json!([{ "op": "set_sequence", "id": "a", "name": "The start" }, { "op": "set_sequence", "id": "b" }]));
+        d.edit(Some("a"), json!([
+            text("first", "Saved a penny", 0, 2, 20),
+            text("title", "Every penny", 2, 4, 40),
+            { "op": "add_vector", "id": "block", "path": "M0 0H50V40H0Z", "fill": "#3366aa", "x": 90, "y": 40, "start": 0, "duration": 6 },
+            { "op": "add_cue", "id": "c1", "start": 2, "end": 3, "text": "What a penny" },
+            { "op": "add_cue", "id": "c2", "start": 5, "end": 6, "text": "buys today" }
+        ]));
+        d.edit(Some("b"), json!([text("spare", "A spare penny", 1, 1, 40)]));
+        d.edit(None, json!([
+            text("own", "Penny film", 0, 9, 70),
+            { "op": "add_clip", "id": "shown", "media": "sequence:a", "stream": "video", "track": 0, "start": 3, "source_in": 1, "duration": 4 },
+            { "op": "add_cue", "id": "last", "start": 8, "end": 9, "text": "The end" }
+        ]));
+        d
+    }
+
+    fn call(&mut self, tool: &str, mut args: Value) -> tomada::Result<Value> {
+        args["project"] = json!(P);
+        self.ws.execute(serde_json::from_value::<Request>(json!({ "tool": tool, "args": args })).expect("a call a client may send"))
+    }
+
+    fn edit(&mut self, sequence: Option<&str>, ops: Value) {
+        self.head = self.call("edit_apply", json!({ "expected_revision": self.head, "sequence": sequence, "ops": ops })).unwrap()["revision"].as_i64().unwrap();
+    }
+
+    fn png(&mut self, more: Value) -> Vec<u8> {
+        let mut args = json!({ "output": "look.png", "overwrite": true });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        self.call("render_png", args).unwrap();
+        std::fs::read(self.root.join("look.png")).unwrap()
+    }
+}
+
+fn text(id: &str, text: &str, start: i64, duration: i64, y: i64) -> Value {
+    json!({ "op": "add_text", "id": id, "text": text, "font": "DM Sans 700", "size_px": 18, "x": 8, "y": y, "color": "#ffffff", "start": start, "duration": duration })
+}
+
+#[test]
+fn the_list_of_scenes_says_what_is_in_each_and_where_it_shows() {
+    let mut d = Desk::new("list");
+    let all = d.call("timeline_inspect", json!({})).unwrap();
+    assert_eq!(
+        all["sequences"],
+        json!([
+            { "id": "a", "name": "The start", "duration": "6", "layers": 3, "clips": 0, "sounds": 0, "cues": 2, "placed": ["shown"] },
+            { "id": "b", "name": "b", "duration": "2", "layers": 1, "clips": 0, "sounds": 0, "cues": 0 }
+        ])
+    );
+    let short = d.call("project_status", json!({})).unwrap();
+    assert_eq!(short["sequences"], json!([{ "id": "a", "name": "The start" }, { "id": "b", "name": "b" }]));
+}
+
+#[test]
+fn words_in_a_scene_are_found_when_the_film_shows_them() {
+    let mut d = Desk::new("find");
+    let found = d.call("timeline_inspect", json!({ "find": "penny" })).unwrap();
+    assert_eq!(
+        found["found"],
+        json!([
+            { "kind": "text", "id": "own", "text": "Penny film", "start": "0", "end": "9", "first_frame": 0 },
+            // No clip shows it: by the clock of its scene.
+            { "kind": "text", "sequence": "b", "id": "spare", "text": "A spare penny", "start": "1", "end": "2", "first_frame": 10, "hidden": true },
+            // Cut off by where the clip begins.
+            { "kind": "text", "sequence": "a", "id": "first", "text": "Saved a penny", "start": "3", "end": "4", "first_frame": 30 },
+            { "kind": "text", "sequence": "a", "id": "title", "text": "Every penny", "start": "4", "end": "7", "first_frame": 40 },
+            { "kind": "caption", "sequence": "a", "id": "c1", "text": "What a penny", "start": "4", "end": "5", "first_frame": 40 }
+        ])
+    );
+    // Its clip hidden with its track, they are too; in a stretch of the film, only what shows in it.
+    d.edit(None, json!([{ "op": "set_track", "stream": "video", "track": 0, "hidden": true }]));
+    let found = d.call("timeline_inspect", json!({ "find": "penny", "start": 5 })).unwrap();
+    let of: Vec<_> = found["found"].as_array().unwrap().iter().map(|f| (f["id"].as_str().unwrap(), f["hidden"] == true)).collect();
+    assert_eq!(of, [("own", false), ("title", true)]);
+}
+
+/// A scene is one thing in the film: its clip. Inside, each of its own things is one.
+#[test]
+fn a_scene_is_one_thing_in_the_frame() {
+    let mut d = Desk::new("boxes");
+    let ids = |v: Value| -> Vec<String> { v["items"].as_array().unwrap().iter().map(|i| i["layer"].as_str().or(i["clip"].as_str()).unwrap().to_string()).collect() };
+    let film = d.call("layer_inspect", json!({ "frame": 45 })).unwrap();
+    let shown = film["items"].as_array().unwrap().iter().find(|i| i["clip"] == "shown").unwrap();
+    assert_eq!(shown["corners"], json!([[0.0, 0.0], [160.0, 0.0], [160.0, 90.0], [0.0, 90.0]]));
+    assert_eq!(ids(film), ["own", "shown"]);
+    let inside = d.call("layer_inspect", json!({ "frame": 25, "sequence": "a" })).unwrap();
+    let mut inside = ids(inside);
+    inside.sort();
+    assert_eq!(inside, ["block", "title"]);
+
+    // Left out, all of it goes, its captions too; before it shows, there is nothing to leave out.
+    let empty = d.png(json!({ "frame": 20 }));
+    let with = d.png(json!({ "frame": 45 }));
+    let without = d.png(json!({ "frame": 45, "without": [{ "clip": "shown" }] }));
+    assert!(with != empty, "the scene shows");
+    assert!(without == empty, "nothing of the scene is left");
+    // Alone, it is there without the text of the film.
+    let alone = d.call("render_png", json!({ "output": "only.png", "frame": 45, "only": [{ "clip": "shown" }] })).unwrap();
+    assert!(alone["region"].is_object(), "{alone}");
+}
+
+#[test]
+fn the_captions_file_has_those_of_the_scenes_as_the_film_shows_them() {
+    let mut d = Desk::new("captions");
+    d.call("captions_export", json!({ "output": "film.srt" })).unwrap();
+    let made = std::fs::read_to_string(d.root.join("film.srt")).unwrap().replace("\r\n", "\n");
+    // The second of the scene begins at 7 s, where its clip has ended.
+    assert_eq!(made.trim(), "1\n00:00:04,000 --> 00:00:05,000\nWhat a penny\n\n2\n00:00:08,000 --> 00:00:09,000\nThe end");
+}
+
+/// A file for another editor can't hold scenes, and says so.
+#[test]
+fn a_timeline_file_with_scenes_is_refused() {
+    let mut d = Desk::new("otio");
+    let e = d.call("timeline_export", json!({ "output": "film.otio" })).unwrap_err();
+    assert!(e.message.contains("can't hold scenes yet"), "{e}");
+}

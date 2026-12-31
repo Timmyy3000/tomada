@@ -25,7 +25,7 @@
         "path": {"type": "string"},
         "project": {"type": "string"} } } },
   { "name": "edit_apply",
-    "description": "Commit ops (or ops_file) as one revision or none. Returns revision, ids, notes, boxes. New wording: update_text. Times in s: 2 or \"1/5\", no decimal.",
+    "description": "Commit ops (or ops_file) as one revision or none. Returns ids, notes, boxes. New wording: update_text. Times in s: 2 or \"1/5\", no decimal.",
     "inputSchema": { "type": "object", "required": ["project", "expected_revision"],
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Seconds: 2 or \"1/5\", no decimals"},
@@ -45,6 +45,7 @@
       "properties": {
         "batch_id": {"type": "string", "description": "Retry key: a repeat returns the first result"},
         "branch": {"type": "string", "description": "Default main"},
+        "sequence": {"type": "string", "description": "Work in this scene of the film alone, by id. Guide topic film scenes"},
         "expected_revision": {"type": "integer", "description": "Head this was planned on; refused if it moved"},
         "label": {"type": "string"},
         "ops_file": {"type": "string", "description": "Instead of ops: a .json file with that list, from a script"},
@@ -95,6 +96,7 @@
           {"description": "Another file, all else stays.", "properties": {"op": {"const": "replace_media"}, "clip": {"type": "string"}, "media": {"type": "string"}}, "required": ["clip", "media"]},
           {"description": "Link clips that belong together, or unlink (linked false).", "properties": {"op": {"const": "link_clips"}, "clips": {"type": "array", "items": {"type": "string"}}, "linked": {"type": "boolean"}}, "required": ["clips"]},
           {"description": "Take stretches out of the film; all after moves up. clips are cut there, others play on.", "properties": {"op": {"const": "take_out"}, "clips": {"type": "array", "items": {"type": "string"}}, "stretches": {"type": "array", "items": {"type": "array", "items": {"$ref": "#/$defs/t"}}, "description": "[start, end]"}}, "required": ["stretches", "clips"]},
+          {"description": "Make room in the film, or close it (by below 0): all that begins at `at` or later moves, on every track, with captions and layers.", "properties": {"op": {"const": "shift_from"}, "at": {"$ref": "#/$defs/t"}, "by": {"$ref": "#/$defs/t"}}, "required": ["at", "by"]},
           {"properties": {"op": {"const": "remove_clip"}, "alone": {"type": "boolean"}, "id": {"type": "string"}}, "required": ["id"]},
           {"description": "Add shaped text (any script).", "properties": {"op": {"const": "add_text"}, "align": {"enum": ["left", "center", "right"], "description": "What sits at x; default left"}, "below_track": {"$ref": "#/$defs/track", "description": "Under this video track; default over all"}, "color": {"type": "string", "description": "#rrggbb, default #ffffff"}, "direction": {"enum": ["auto", "ltr", "rtl"]}, "duration": {"$ref": "#/$defs/t", "description": "Default: to timeline end"}, "end": {"type": "object", "description": "Instead of duration: {moment, offset}"}, "fallback": {"items": {"type": "string"}, "type": "array"}, "font": {"type": "string", "description": "Name, e.g. DM Sans 700 (bundled) or an imported file's, or asset hash"}, "group": {"type": "string", "description": "e.g. page or page/card"}, "id": {"type": "string"}, "index": {"$ref": "#/$defs/index", "description": "Paint order; default top"}, "motion": {"type": ["object", "null"]}, "number": {"type": "object", "properties": {"decimals": {"type": "integer"}, "separator": {"enum": [",", ".", " "], "description": "Thousands"}, "value": {"type": "number"}}, "description": "Counts: {number} in text, keys of property number"}, "word_times": {"type": "array", "items": {"$ref": "#/$defs/t"}, "description": "When each word appears, from the layer's start"}, "opacity": {"$ref": "#/$defs/opacity"}, "ranges": {"$ref": "#/$defs/ranges", "description": "Named characters [start,end)"}, "size_px": {"type": "number"}, "start": {"$ref": "#/$defs/m", "description": "Timeline; keys and motion count from here"}, "text": {"type": "string", "description": "\\n breaks the line"}, "line_height": {"type": "number", "description": "Line to line, x size_px; default 1.2"}, "tracking_px": {"type": "number", "description": "Extra letter spacing"}, "x": {"type": "number", "description": "Canvas px from left"}, "y": {"type": "number", "description": "Baseline y, px from top"}}, "required": ["text", "font", "size_px", "x", "y"]},
           {"description": "Change a text layer. Named ranges follow new text.", "properties": {"op": {"const": "update_text"}, "align": {"enum": ["left", "center", "right"]}, "color": {"type": "string"}, "direction": {"enum": ["auto", "ltr", "rtl"]}, "fallback": {"items": {"type": "string"}, "type": "array"}, "font": {"type": "string"}, "id": {"type": "string"}, "number": {"type": ["object", "null"]}, "word_times": {"type": "array", "items": {"$ref": "#/$defs/t"}}, "opacity": {"$ref": "#/$defs/opacity"}, "ranges": {"$ref": "#/$defs/ranges", "description": "Replaces all"}, "size_px": {"type": "number"}, "text": {"type": "string"}, "line_height": {"type": "number"}, "tracking_px": {"type": "number"}, "x": {"type": "number"}, "y": {"type": "number"}}, "required": ["id"]},
@@ -115,6 +117,8 @@
           {"description": "Change one path only; null restores the SVG's value.", "properties": {"op": {"const": "update_path"}, "d": {"type": ["string", "null"], "description": "Path data in the path's own coordinates"}, "fill": {"type": ["string", "null"], "description": "#rrggbb or none"}, "layer": {"type": "string"}, "opacity": {"maximum": 1, "minimum": 0, "type": ["number", "null"]}, "path": {"type": "string", "description": "Path id"}}, "required": ["layer", "path"]},
           {"description": "Name a time that keys, layer starts and ends hang on and follow. One of: word (+clip, nth, edge), clip+source, clip+edge, at. More: guide moments.", "properties": {"op": {"const": "set_moment"}, "at": {"$ref": "#/$defs/t"}, "clip": {"type": "string"}, "edge": {"enum": ["start", "end"]}, "id": {"type": "string"}, "nth": {"$ref": "#/$defs/index"}, "source": {"$ref": "#/$defs/t"}, "word": {"type": "string"}}, "required": ["id"]},
           {"properties": {"op": {"const": "remove_moment"}, "id": {"type": "string"}}, "required": ["id"]},
+          {"description": "Make a scene, a timeline of its own in the film, or rename one. Fill it with edit_apply + sequence, place it with add_clip, media \"sequence:<id>\".", "properties": {"op": {"const": "set_sequence"}, "id": {"type": "string"}, "name": {"type": "string"}}, "required": ["id"]},
+          {"properties": {"op": {"const": "remove_sequence"}, "id": {"type": "string"}}, "required": ["id"]},
           {"description": "Many keys of a layer from a .csv: first column time (s) or frame (with fps), then x, y, arm.rotation (SVG part), ball.turn.x (3D)", "properties": {"op": {"const": "load_keys"}, "file": {"type": "string"}, "fps": {"type": ["integer", "string"]}, "layer": {"type": "string"}, "start": {"type": ["integer", "string"]}}, "required": ["op", "layer", "file"]},
           {"description": "Formula y in x (sin(2*x)) as a self-drawing graph: layers of group. Again: only what changes. Also x [from, to], range, frame, start, draw, duration, color, ink, index. First: guide maths", "properties": {"op": {"const": "set_plot"}, "group": {"type": "string"}}, "required": ["group"]},
           {"description": "Joints, shapes and poses of an SVG layer's parts (elements with an id); set_keyframes with part moves them. First: guide characters", "properties": {"op": {"const": "set_figure"}, "layer": {"type": "string"}, "parts": {"type": "object", "description": "{arm: {pivot, shapes}}"}, "poses": {"type": "object", "description": "{up: {arm: {rotation}}}"}}, "required": ["layer"]}
@@ -126,6 +130,7 @@
       "properties": {
         "batch_id": {"type": "string", "description": "With to: retry key"},
         "branch": {"type": "string"},
+        "sequence": {"type": "string"},
         "expected_revision": {"type": "integer"},
         "from": {"type": "integer"},
         "project": {"type": "string"},
@@ -135,6 +140,7 @@
     "inputSchema": { "type": "object", "required": ["project", "expected_revision"],
       "properties": {
         "branch": {"type": "string"},
+        "sequence": {"type": "string"},
         "expected_revision": {"type": "integer"},
         "project": {"type": "string"} } } },
   { "name": "history_list",
@@ -150,6 +156,7 @@
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
         "branch": {"type": "string"},
+        "sequence": {"type": "string", "description": "One scene of the film alone, by id"},
         "clean": {"type": "boolean", "description": "Skip the frame cache"},
         "frame": {"type": "integer", "description": "Frame k is at k/frame_rate s"},
         "only": {"items": {"type": "object"}, "type": "array", "description": "Just these, each {layer: id} or {clip: id}, on transparency"},
@@ -166,6 +173,7 @@
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
         "branch": {"type": "string"},
+        "sequence": {"type": "string"},
         "clean": {"type": "boolean"},
         "end": {"type": ["string", "integer"]},
         "every": {"type": ["string", "integer"]},
@@ -184,6 +192,7 @@
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
         "branch": {"type": "string"},
+        "sequence": {"type": "string"},
         "frame": {"type": "integer", "description": "Measure at this timeline frame, not at rest. Not with range or path"},
         "layer": {"type": "string", "description": "Omit for every visible layer's box, topmost first"},
         "measure": {"type": "array", "description": "Texts not placed yet, fields as in add_text. Gives width, next (where a text after it starts), height, ascent (top to baseline), ink (from the baseline's left end)",
@@ -301,6 +310,7 @@
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
         "branch": {"type": "string"},
+        "sequence": {"type": "string", "description": "One scene of the film alone, by id"},
         "end": {"type": ["string", "integer"], "description": "Exclusive"},
         "find": {"type": "string", "description": "Only texts, captions, 3D words with these words: id, when"},
         "project": {"type": "string"},
@@ -311,6 +321,7 @@
     "inputSchema": { "type": "object", "required": ["project", "output"],
       "properties": {
         "branch": {"type": "string"},
+        "sequence": {"type": "string"},
         "clean": {"type": "boolean"},
         "end": {"type": ["string", "integer"], "description": "Exclusive"},
         "fast": {"type": "boolean", "description": "mp4 up to 1080p: encoded by an NVIDIA card, if there is one. Quicker"},
@@ -413,6 +424,7 @@
     "inputSchema": { "type": "object", "required": ["project", "output"],
       "properties": {
         "branch": {"type": "string"},
+        "sequence": {"type": "string"},
         "clean": {"type": "boolean"},
         "end": {"type": ["string", "integer"]},
         "limiter": {"type": "boolean", "description": "With loudness_target: take down only the peaks over the ceiling"},
@@ -430,6 +442,7 @@
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
         "branch": {"type": "string"},
+        "sequence": {"type": "string"},
         "clean": {"type": "boolean"},
         "end": {"type": ["string", "integer"]},
         "master_gain_db": {"type": "number"},
@@ -478,7 +491,7 @@
       "properties": {
  } } },
   { "name": "guide",
-    "description": "How-tos and trouble. Topics: first film, style, cutting, zoom, speed, moments, parts, titles, text, effects, 3d, 3d copies, characters, maths, captions, cutouts, shots, sound, sounds, checking, watching, going back, trouble",
+    "description": "How-tos and trouble. Topics: first film, style, cutting, zoom, speed, moments, parts, film scenes, titles, text, effects, 3d, 3d copies, characters, maths, captions, cutouts, shots, sound, sounds, checking, watching, going back, trouble",
     "inputSchema": { "type": "object", "properties": {
         "topic": {"type": "string"} } } },
   { "name": "feedback",

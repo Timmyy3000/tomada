@@ -56,14 +56,22 @@ fn op_summary(ops: &Value) -> String {
                 fields.insert(0, called.into());
             }
         }
-        format!("{name}({})", fields.join(","))
+        (name, fields.join(","))
     };
+    // Those that take the same are told of together.
+    let mut lines: Vec<(String, String)> = Vec::new();
+    for (name, fields) in variants.iter().map(line) {
+        match lines.iter_mut().find(|(_, of)| *of == fields) {
+            Some((names, _)) => *names = format!("{names}|{name}"),
+            None => lines.push((name, fields)),
+        }
+    }
     let shared = SHARED.map(|(called, all)| format!("{called} = {all}")).join("; ");
-    format!("{shared}. {}", variants.iter().map(line).collect::<Vec<_>>().join(";"))
+    format!("{shared}. {}", lines.iter().map(|(names, fields)| format!("{names}({fields})")).collect::<Vec<_>>().join(";"))
 }
 
 /// Fields that several operations have, by the name they go by in [`op_summary`].
-const SHARED: [(&str, &str); 4] = [("STACK", "bypass?,clip?,follow?,group?,index?,layer?,params?,radius?"), ("SPAN", "below_track?,duration?,end?,group?,start?"), ("KEY", "clip?,effect?,layer?,param?,property"), ("TEXT", "align?,color?,direction?,fallback?,line_height?,number?,opacity?,ranges?,tracking_px?,word_times?")];
+const SHARED: [(&str, &str); 5] = [("PLACE", "opacity?,scale?,x?,y?"), ("STACK", "bypass?,clip?,follow?,group?,index?,layer?,params?,radius?"), ("SPAN", "below_track?,duration?,end?,group?,start?"), ("KEY", "clip?,effect?,layer?,param?,property"), ("TEXT", "align?,color?,direction?,fallback?,line_height?,number?,opacity?,ranges?,tracking_px?,word_times?")];
 
 /// What an agent is told of each tool, in as few words as fresh agents were found to need: it is
 /// read into the context of every one of them. The words are in `tools.json`, one operation a

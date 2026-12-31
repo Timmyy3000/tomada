@@ -64,10 +64,10 @@ impl Desk {
         self.ws.project_create_timeline(p, 1920, 1080, Time::int(30), None).unwrap();
         let talk = self.hash(p, "talk.mp4");
         let sound = !matches!(topic, "cutouts" | "titles" | "text");
-        let length = if matches!(topic, "cutting" | "zoom" | "speed" | "parts" | "sound" | "effects") { 8 } else { 6 };
+        let length = if matches!(topic, "cutting" | "zoom" | "speed" | "parts" | "film scenes" | "sound" | "effects") { 8 } else { 6 };
         let mut ops = vec![json!({ "op": "add_clip", "id": "talk", "media": talk, "stream": "video", "start": 0, "duration": length, "sound": sound })];
         match topic {
-            "cutting" | "speed" | "parts" => ops.push(json!({ "op": "add_clip", "id": "next", "media": talk, "stream": "video", "start": 8, "source_in": 2, "duration": 4, "sound": 0 })),
+            "cutting" | "speed" | "parts" | "film scenes" => ops.push(json!({ "op": "add_clip", "id": "next", "media": talk, "stream": "video", "start": 8, "source_in": 2, "duration": 4, "sound": 0 })),
             "checking" | "going back" => ops.push(json!({ "op": "add_text", "id": "title", "text": "Hello", "font": "DM Sans 700", "size_px": 120, "x": 960, "y": 560, "align": "center" })),
             "sounds" => {
                 let voice = self.hash(p, "music.wav");
@@ -179,6 +179,10 @@ fn try_out(topic: &str) {
         // The end of the first clip went along, and the rest of it stayed.
         assert_eq!((at("talk"), at("next"), at("next-sound"), clips.iter().filter(|c| c.group.is_some()).count()), (Time::ZERO, Time::int(10), Time::int(10), 4));
     }
+    if topic == "film scenes" {
+        let state = desk.ws.project_status("film.toma", None).unwrap().state;
+        assert_eq!((at("pause"), at("pause-sound"), at("next"), state.sequences[0].name.as_str()), (Time::int(8), Time::int(8), Time::int(12), "The break"));
+    }
     if topic == "cutting" {
         // The middle is gone, the rest has moved up, and the next sound begins half a second early.
         assert_eq!((at("rest"), at("rest-sound"), at("next"), at("next-sound")), (Time::int(3), Time::int(3), Time::int(6), Time::new(11, 2).unwrap()));
@@ -211,6 +215,7 @@ each! {
     speed: "speed",
     moments: "moments",
     parts: "parts",
+    film_scenes: "film scenes",
     titles: "titles",
     text: "text",
     effects: "effects",

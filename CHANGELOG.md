@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A long film can be made of scenes.** Each scene is a timeline of its own, with its clips, sound, captions and graphics, and lies in the film as one clip. Two agents can work in one film at the same time, each in a scene, and undo in a scene leaves the rest as it is. See [scenes of a film](docs/film-scenes.md).
+- **Making room in one step:** your agent can move everything that comes after a point, with captions, titles and sound staying together. What lies across that point, such as music, stays.
 - **No extra frame at the end any more** when the last sound is a few samples longer than the picture. That frame was mostly black. A film you have that ends so is one frame shorter when you export it again. Sound that goes on for a frame or more still counts.
 - **The length of a film:** your agent is told when a film ends before or after the length it was to have, also as it exports it. And it no longer hears that video is missing where a graphic or a 3D scene fills the time.
 - **Your agent finds words in a film at once.** Ask it to change a line, and it looks up where that line is, in titles, captions and 3D words, with no need to read the whole film first. In a long film that saves a lot of reading. See [finding words](docs/reference.md#finding-words).

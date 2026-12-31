@@ -13,6 +13,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Speed](#speed): faster, slower, backwards, a held frame
 - [Moments](#moments): keep titles, shakes and level dips on a word, also after a new take
 - [Parts of a film](#parts-of-a-film): move, hide, trim or remove a whole stretch with everything in it
+- [Scenes of a film](#scenes-of-a-film): a long film in parts, each worked on by itself, also by two agents at once
 - [Titles and motion](#titles-and-motion): text, keyframes, counters, shapes, groups
 - [Text](#text): words on the beat, letters one by one, and what else a line can do
 - [Effects and looks](#effects-and-looks): green screens, sparks, light, one look over a film
@@ -241,6 +242,43 @@ timeline_inspect {"project":"film.toma"}
 - Grouping and moving in one batch: then you read the note too late. Group first.
 - `dx`, `dy` on a part with clips: those are for groups with nothing but text and graphics. Keys in `set_group` move clips too.
 - Taking a gap out by moving clip by clip. Group what comes after and move that.
+
+## Scenes of a film
+
+A scene is a timeline of its own inside the film, with its own clips, sound, captions, layers and moments, from 0 s on. The film shows it with a clip. (A scene in 3D is something else: topic `3d`.)
+
+**When to use it:** a film of several minutes with parts that stand alone, or two agents at work in one film. A change in a scene is quicker, its undo takes back nothing elsewhere, and nobody has to wait. For a short film, or to move a stretch once, take groups: topic `parts`.
+
+1. **Make it** with `set_sequence`: `id`, and the `name` people see.
+2. **Fill it** with `edit_apply` and `sequence`. Times count from the start of the scene.
+3. **Place it** in the film, without `sequence`: `add_clip` with media `sequence:<id>` and `sound: true`. Do this once its sound is in it, or the film gets its picture alone.
+4. **Look at it** alone with `sequence` in `render_sheet`, `render_png`, `timeline_inspect` or `render_range`; then in the film, without.
+
+Here `film.toma` is at revision 1, with `talk` from 0 to 8 s and `next` from 8 to 12 s.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"A scene for the break","ops":[
+  {"op":"set_sequence","id":"break","name":"The break"}]}
+edit_apply {"project":"film.toma","expected_revision":2,"sequence":"break","label":"Its title and music","ops":[
+  {"op":"add_text","id":"title","text":"Later that day","font":"DM Sans 700","size_px":120,"x":960,"y":560,"align":"center","start":1,"duration":3},
+  {"op":"add_clip","id":"music","media":"<hash of music.wav>","stream":"audio","track":0,"start":0,"duration":4}]}
+edit_apply {"project":"film.toma","expected_revision":3,"label":"The break goes in at 8 s","ops":[
+  {"op":"shift_from","at":8,"by":4},
+  {"op":"add_clip","id":"pause","media":"sequence:break","stream":"video","start":8,"duration":4,"sound":true}]}
+render_sheet {"project":"film.toma","sequence":"break"}
+```
+
+- **Room:** `shift_from` moves all that begins at `at` or later. Clips that lie across it, such as music, stay: the reply names them in `stayed`. To close a hole, shorten first, then `shift_from` with `by` below 0.
+- **Two agents:** each in a scene of its own. An edit there still goes through when the film moved on elsewhere; the notes say what came between.
+- **Undo** with `sequence` takes back the last edit in that scene alone.
+- **Whose words are where:** `timeline_inspect` with `find` names the `sequence` of each. `sequences` in it lists the scenes.
+
+**Not possible yet:** a scene in a scene; a speed, effect, mask, keys, size or transition on a scene. Make the change inside it.
+
+**Usual mistakes**
+- An edit without `sequence`: it lands in the film, over the scene.
+- Times of the film inside a scene. Take off where its clip starts, and add its `source_in`.
+- A longer scene, and its clip as before: `trim_clip` it, after `shift_from`.
 
 ## Titles and motion
 
