@@ -122,7 +122,7 @@ With the background clip on track 0 and the other clip on track 1, the order is 
 - A gradient gives way to the colour while there are keys. A path without a fill has none to key, and the edit says so.
 - Between two keys the colour goes straight through [OKLab](https://bottosson.github.io/posts/oklab/), where equal steps look equal, so the middle is neither dark nor washed out. Colours of effects and of 3D scenes go through sRGB, as before.
 - Easings, `hold` and moments work as for every other key. One that runs past its key stops at the strongest colour there is.
-- A project with such keys answers `newer_format` in an engine older than contract 0.999.0.
+- A project with such keys answers `newer_format` in an engine older than contract 0.86.0.
 
 ### The anchor
 

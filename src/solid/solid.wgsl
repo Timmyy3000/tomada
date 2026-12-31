@@ -20,7 +20,16 @@ struct Thing {
     make: vec4f, // metal, rough, clear coat, screen
     glow: vec4f, // and whether its picture is laid over its colour
     pics: vec4f, // colour, rough and metal, bumps, glow
+    sheet: vec4f, // columns and rows of cells in its picture, how many it has gone on; how brightly a copy's own colour glows
+    cells: vec4f, // the part of its place a cell fills, across and down, and how small they may be read
 }
+// Where one of its copies is within it.
+struct Copy {
+    @location(3) x: vec4f, @location(4) y: vec4f, @location(5) z: vec4f,
+    @location(6) color: vec4f, // and whether it has one
+    @location(7) cell: f32,
+}
+fn put(c: Copy, p: vec3f) -> vec4f { let at = vec4f(p, 1.0); return vec4f(dot(c.x, at), dot(c.y, at), dot(c.z, at), 1.0); }
 @group(0) @binding(0) var<uniform> look: Look;
 @group(1) @binding(0) var<uniform> thing: Thing;
 @group(2) @binding(0) var smooth_s: sampler;
@@ -38,14 +47,36 @@ struct Out {
     @location(0) at: vec3f,
     @location(1) faces: vec3f,
     @location(2) uv: vec2f,
+    @location(3) @interpolate(flat) color: vec4f,
+    @location(4) @interpolate(flat) cell: vec2f, // its column and row
 }
 
-@vertex fn vs_thing(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f) -> Out {
-    let at = thing.model * vec4f(p, 1.0);
-    return Out(look.view * at, at.xyz, thing.face0.xyz * n.x + thing.face1.xyz * n.y + thing.face2.xyz * n.z, uv);
+@vertex fn vs_thing(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, c: Copy) -> Out {
+    let at = thing.model * put(c, p);
+    let faces = vec3f(dot(c.x.xyz, n), dot(c.y.xyz, n), dot(c.z.xyz, n));
+    let columns = max(thing.sheet.x, 1.0);
+    let k = (c.cell + thing.sheet.z) % (columns * max(thing.sheet.y, 1.0));
+    let row = floor((k + 0.5) / columns);
+    return Out(look.view * at, at.xyz, thing.face0.xyz * faces.x + thing.face1.xyz * faces.y + thing.face2.xyz * faces.z, uv, c.color, vec2f(k - row * columns, row));
 }
-@vertex fn vs_key(@location(0) p: vec3f) -> @builtin(position) vec4f { return look.key_view * thing.model * vec4f(p, 1.0); }
-@vertex fn vs_sky(@location(0) p: vec3f) -> @builtin(position) vec4f { return look.sky_view * thing.model * vec4f(p, 1.0); }
+@vertex fn vs_key(@location(0) p: vec3f, c: Copy) -> @builtin(position) vec4f { return look.key_view * thing.model * put(c, p); }
+@vertex fn vs_sky(@location(0) p: vec3f, c: Copy) -> @builtin(position) vec4f { return look.sky_view * thing.model * put(c, p); }
+
+// A cell of a sheet: nothing of the cells beside it, however small it is seen.
+fn on_sheet(i: Out, dx: vec2f, dy: vec2f) -> vec4f {
+    let places = thing.sheet.xy;
+    let size = vec2f(textureDimensions(pic_base)) / places;
+    let filled = thing.cells.xy;
+    // Where it is seen at a slant the looks, each from another point of the pixel, make up for the longer way.
+    let ways = vec2f(dot(dx * filled * size, dx * filled * size), dot(dy * filled * size, dy * filled * size));
+    let far = max(min(ways.x, ways.y), max(ways.x, ways.y) / 64.0);
+    let level = clamp(0.5 * log2(max(far, 1e-12)), 0.0, thing.cells.z);
+    // Half a pixel of the smaller picture stays within the cell.
+    let edge = min(vec2f(0.5 * exp2(ceil(level))) / size, filled * 0.5);
+    // Round a thing a picture goes on past its left end, which is its right one.
+    let on = vec2f(select(i.uv.x, i.uv.x + 1.0, i.uv.x < 0.0), i.uv.y);
+    return textureSampleLevel(pic_base, smooth_s, (i.cell + clamp(on * filled, edge, filled - edge)) / places, level);
+}
 
 fn seen(map: texture_depth_2d, view: mat4x4f, at: vec3f) -> f32 {
     let c = view * vec4f(at, 1.0);
@@ -146,12 +177,14 @@ fn lit(at: vec3f, n: vec3f) -> vec4f {
         let way = select(-1.0, 1.0, dot(cross(dp1, dp2), n) > 0.0);
         n = normalize((t * bump.x - s * bump.y) * way / sqrt(m) + n * bump.z);
     }
-    let pic = textureSample(pic_base, smooth_s, i.uv);
+    var pic: vec4f;
+    if thing.sheet.x > 0.0 { pic = on_sheet(i, du1, du2); } else { pic = textureSample(pic_base, smooth_s, i.uv); }
     // Far outside of the picture is what has none of it.
     let over = pic.a * thing.glow.w * select(0.0, 1.0, i.uv.x > -5.0);
-    let base = mix(thing.base.rgb * mix(vec3f(1.0), pic.rgb, thing.pics.x), pic.rgb * (1.0 - thing.make.w), over);
+    let own = mix(thing.base.rgb, i.color.rgb, i.color.a);
+    let base = mix(own * mix(vec3f(1.0), pic.rgb, thing.pics.x), pic.rgb * (1.0 - thing.make.w), over);
     let make = mix(vec3f(1.0), textureSample(pic_make, smooth_s, i.uv).rgb, thing.pics.y);
-    let glow = thing.glow.rgb * mix(mix(vec3f(1.0), textureSample(pic_glow, smooth_s, i.uv).rgb, thing.pics.w), pic.rgb * over, thing.glow.w);
+    let glow = mix(thing.glow.rgb, i.color.rgb * thing.sheet.w, i.color.a * select(0.0, 1.0, thing.sheet.w > 0.0)) * mix(mix(vec3f(1.0), textureSample(pic_glow, smooth_s, i.uv).rgb, thing.pics.w), pic.rgb * over, thing.glow.w);
     let metal = thing.make.x * make.b;
     // Where a surface bends within a pixel its light is spread, or it would sparkle.
     let a = pow(clamp(thing.make.y * make.g, 0.045, 1.0), 2.0);

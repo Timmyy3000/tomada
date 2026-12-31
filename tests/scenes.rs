@@ -529,3 +529,81 @@ fn a_stretch_without_a_clip_says_which_layers_are_there() {
     s.edit(json!([{ "op": "set_layer", "layer": "ball", "duration": 4, "hidden": true }]));
     assert!(warned(&mut s)[0].contains("any layers there are drawn over"), "{:?}", warned(&mut s));
 }
+
+/// Copies of one part, each with a colour or a cell of a sheet of its own, and cells that go on with time.
+#[test]
+fn one_part_is_seen_at_many_places_each_with_its_own_picture() {
+    let mut s = Studio::new("copies");
+    // Four cells: red, green, blue, white.
+    ffmpeg(&s.root, &["-f", "lavfi", "-i", "color=red:s=64x64", "-f", "lavfi", "-i", "color=lime:s=64x64", "-f", "lavfi", "-i", "color=blue:s=64x64", "-f", "lavfi", "-i", "color=white:s=64x64", "-filter_complex", "[0][1]hstack[a];[2][3]hstack[b];[a][b]vstack", "-frames:v", "1", "-pix_fmt", "rgb24", "sheet.png"]);
+    let sheet = s.call("asset_import", json!({ "path": "sheet.png", "kind": "image" })).unwrap()["hash"].as_str().unwrap().to_string();
+    // Two by two, right in front: each fills a quarter of the picture's height, and glows as it is.
+    s.edit(json!([
+        { "op": "set_scene", "layer": "wall", "scene": { "camera": { "eye": [0, 1, 10], "at": [0, 1, 0], "fov": 30 },
+            "parts": { "tile": { "shape": "box", "size": [1, 1, 0.01], "round": 0, "glow": 1, "picture": sheet, "sheet": { "columns": 2, "rows": 2 }, "copies": { "grid": { "count": [2, 2, 1] } } } } } },
+        { "op": "set_layer", "layer": "wall", "start": 0, "duration": 2 }
+    ]));
+    let quarters = |px: &[u8]| [(86, 44), (106, 44), (86, 64), (106, 64)].map(|(x, y)| at(px, x, y).map(|v| v > 128));
+    let (red, green, blue, white) = ([true, false, false], [false, true, false], [false, false, true], [true; 3]);
+    let still = s.frame(3);
+    assert_eq!(quarters(&still.1), [red, green, blue, white]);
+    let film = |c: [u8; 3]| c.iter().zip(GREEN).all(|(a, b)| a.abs_diff(b) < 8);
+    assert!(film(at(&still.1, 20, 54)));
+    // Each goes on by one a second.
+    let done = s.edit(json!([{ "op": "set_keyframes", "layer": "wall", "property": "scene", "param": "tile.cell", "keys": [{ "at": 0, "value": 0 }, { "at": 2, "value": 2 }] }]));
+    assert!(done["notes"].to_string().find("never").is_none(), "{done}");
+    assert_eq!(s.frame(3).0, still.0);
+    assert_eq!(quarters(&s.frame(13).1), [green, blue, white, red]);
+    // With two cells to a copy it stays within its own.
+    s.edit(json!([{ "op": "set_scene", "layer": "wall", "scene": { "parts": { "tile": { "sheet": { "frames": 2 } } } } }]));
+    assert_eq!(quarters(&s.frame(3).1), [red, blue, red, blue]);
+    assert_eq!(quarters(&s.frame(13).1), [green, white, green, white]);
+    assert!(s.refused(json!([{ "op": "set_scene", "layer": "wall", "scene": { "parts": { "tile": { "sheet": null } } } }])).contains("has no sheet"));
+    // Colours in turn, that glow too, and a place's own before them.
+    s.edit(json!([
+        { "op": "clear_keyframes", "layer": "wall", "property": "scene", "param": "tile.cell" },
+        { "op": "set_scene", "layer": "wall", "scene": { "parts": { "tile": { "picture": null, "sheet": null, "color": "#ff0000", "copies": { "colors": ["#0000ff", "#00ff00"], "grid": null,
+            "places": [{ "at": [-0.5, 1, 0] }, { "at": [0.5, 1, 0] }, { "at": [-0.5, 0, 0], "color": "#ffffff" }, { "at": [0.5, 0, 0], "turn": [0, 180, 0], "scale": 0.5 }] } } } } }
+    ]));
+    let px = s.frame(3).1;
+    assert_eq!(quarters(&px)[..3], [blue, green, white]);
+    // The last is half as large and stands on the ground: below its middle it is there, above it the film.
+    assert!(at(&px, 106, 70)[1] > 128 && film(at(&px, 106, 58)), "{:?} {:?}", at(&px, 106, 70), at(&px, 106, 58));
+}
+#[test]
+fn a_camera_over_the_top_is_the_same_alone_and_in_a_range() {
+    let mut s = Studio::new("over");
+    s.edit(json!([
+        { "op": "set_scene", "layer": "street", "scene": { "camera": { "at": [0, 0, 0] }, "parts": {
+            "front": { "shape": "box", "size": [0.4, 0.2, 0.4], "at": [0, 0, 1], "color": "#e02020" }, "back": { "shape": "box", "size": [0.4, 0.2, 0.4], "at": [0, 0, -1], "color": "#2020e0" } } } },
+        { "op": "set_keyframes", "layer": "street", "property": "scene", "param": "camera.eye", "keys": [{ "at": 0, "value": [0, 5, 3] }, { "at": 2, "value": [0, 5, -3] }] }
+    ]));
+    // What an edit says of it, once, and not when a roll rights it.
+    let eyes = |s: &mut Studio, more: Value| s.edit(json!([{ "op": "set_keyframes", "layer": "street", "property": "scene", "param": "camera.eye", "keys": [{ "at": 0, "value": [0, 5, 3] }, { "at": 2, "value": more }] }]))["notes"].to_string();
+    assert!(!eyes(&mut s, json!([0, 5, 1])).contains("upside down"));
+    let said = eyes(&mut s, json!([0, 5, -3]));
+    assert!(said.contains("street") && said.contains("upside down from 1.") && said.contains("camera.roll"), "{said}");
+    let moved = s.edit(json!([{ "op": "set_scene", "layer": "street", "scene": { "camera": { "fov": 31 } } }]));
+    assert!(!moved["notes"].to_string().contains("upside down"), "told once");
+    s.edit(json!([{ "op": "set_scene", "layer": "street", "scene": { "camera": { "fov": 30 } } }]));
+    // Red stays below the middle and blue above it, all the way: the picture never turns round.
+    let mut alone = Vec::new();
+    for k in [19, 0, 9, 10, 11, 5, 15] {
+        let (hash, px) = s.frame(k);
+        let rows = |of: usize| (0..W * H).filter(|i| px[i * 3 + of] > 110 && px[i * 3 + 2 - of] < 90).map(|i| i / W).collect::<Vec<_>>();
+        let middle = |rows: Vec<usize>| rows.iter().sum::<usize>() as f64 / rows.len() as f64;
+        let (red, blue) = (middle(rows(0)), middle(rows(2)));
+        assert!(red > blue + 15.0, "frame {k}: red at {red}, blue at {blue}");
+        alone.push((k as usize, hash));
+    }
+    let range = s.call("render_range", json!({ "start": 0, "end": 2, "output": "out.mkv", "frame_hashes": true, "overwrite": true })).unwrap();
+    for (k, hash) in alone {
+        assert_eq!(range["frame_hashes"][k], json!(hash), "frame {k}");
+    }
+    // A roll is one of its values, and nothing is stored of one that is not there.
+    let turned = s.frame(5).0;
+    s.edit(json!([{ "op": "set_scene", "layer": "street", "scene": { "camera": { "roll": 90 } } }]));
+    assert_ne!(s.frame(5).0, turned);
+    s.edit(json!([{ "op": "set_scene", "layer": "street", "scene": { "camera": { "roll": 0 } } }]));
+    assert_eq!(s.frame(5).0, turned);
+}

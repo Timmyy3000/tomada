@@ -1,7 +1,9 @@
 //! What an edit did that its author may not have meant, a short line each:
 //! told once, by the edit that brought it about.
 
-use crate::contract::{Animated, Clip, Cue, KeyValue, Keyframe, Keyframes, Layer, State, Stream, Time, Timeline};
+use std::sync::Arc;
+
+use crate::contract::{Animated, Clip, Cue, KeyValue, Keyframe, Keyframes, Layer, Result, State, Stream, Time, Timeline};
 use crate::{groups, pose, timeline};
 
 /// Most layers named for one reason. The rest are counted.
@@ -40,6 +42,23 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
         out.extend(black_end(after));
     }
     out
+}
+
+/// Scenes that a camera gone over the top shows upside down, which one look at the first frame doesn't tell.
+/// `read` gives the bytes of a file of the project.
+pub fn upside_down(before: &State, after: &State, read: impl Fn(&str) -> Result<Arc<Vec<u8>>>) -> Vec<String> {
+    let since = |l: &Layer| if let Layer::Scene(s) = l { crate::solid::upside_down(&s.scene, &s.staging.keyframes, s.staging.duration, &read) } else { None };
+    let told = after.layers.iter().filter_map(|l| {
+        let old = before.layers.iter().find(|b| b.id() == l.id());
+        if old == Some(l) {
+            return None;
+        }
+        let from = since(l)?.plus(l.staging()?.start).ok()?;
+        old.is_none_or(|b| since(b).is_none()).then(|| {
+            format!("the picture of 3D scene {:?} is upside down from {:.1} s on: its camera went over the top. To right it, give camera.roll keys from 0 to 180 on the way there (set_keyframes, property scene)", l.id(), from.as_f64())
+        })
+    });
+    few(told.collect())
 }
 
 /// Captions go by the timeline, not by a clip: those a hold or a speed took the words from under, or the
