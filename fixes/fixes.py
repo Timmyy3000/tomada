@@ -236,42 +236,68 @@ def blotches(png, crop):
     return float(re.findall(r"YAVG=([\d.]+)", said)[-1])
 
 
+ROAD = {"road": {"shape": "box", "size": [2.2, 0.05, 9], "at": [0, -0.05, 0], "color": "#54585f"}, "house": {"shape": "box", "size": [1.1, 1.5, 1.3], "at": [1.9, 0, -1], "color": "#c8553d"}}
+# name: keys of the camera's place, the frames looked at one after the other
+MOVES = {
+    "from a slant to straight down": ([[0, [0, 5, 7]], [4, [0, 11, 0]]], range(80, 120)),
+    "over the top and down the other side": ([[0, [0.3, 9, 6]], [4, [0.3, 9, -6]]], range(36, 84)),
+    "round the scene, never near upright": ([[0, [0, 6, 7]], [2, [7, 6, 0]], [4, [0, 6, -7]]], range(50, 70)),
+}
+
+
+def house(png):
+    """Where the red house is: from 0, the left edge or the top, to 1."""
+    raw = subprocess.run([NEW + "/ffmpeg.exe", "-v", "error", "-i", png, "-vf", "scale=96:54", "-f", "rawvideo", "-pix_fmt", "rgba", "-"], capture_output=True).stdout
+    at = [(i % 96 / 95, i // 96 / 53) for i in range(96 * 54) if raw[4 * i + 3] > 128 and raw[4 * i] > 1.6 * max(raw[4 * i + 1], raw[4 * i + 2], 1)]
+    return tuple(round(sum(v) / len(v), 2) for v in zip(*at)) if at else None
+
+
 def scenes():
-    """The faults that the film Thirteen Dots met, in small scenes: a camera that comes to look straight down, and soft shadows on a large floor."""
+    """The faults that the film Thirteen Dots met, in small scenes: a camera that comes to look straight down (as its makers describe it), and soft shadows on a large ground."""
+    import shutil
     ball = lambda x, y, z: {"shape": "ball", "size": [0.36, 0.36, 0.36], "at": [x, y, z], "color": "#f8f5ee"}
-    bars = {f"bar{i}": {"shape": "box", "size": [0.9, 0.02, 0.16], "at": [0, 0, i * 0.35 - 1.2], "color": "#f2ecff"} for i in range(6)}
-    people = {f"b{i}": ball((i % 5 - 2) * 0.7, 0.18 + (i // 5) * 0.62, (i % 3 - 1) * 0.3) for i in range(20)}
+    people = {f"b{i}": ball((i % 5 - 2) * 0.7, (i // 5) * 0.62, (i % 3 - 1) * 0.3) for i in range(20)}
+    os.makedirs("C:/out", exist_ok=True)
     for who, programs in (("0.9.7", OLD), ("new", NEW)):
         root = f"{WORK}/scenes-{who}"
         os.makedirs(root)
         e = Engine(programs, root)
-        e.call("project_create", width=960, height=540, frame_rate="24")
-        ground = {"kind": "table", "size": 9, "color": "#6a3fb0"}
-        for ops in ([{"op": "set_scene", "layer": "down", "scene": {"camera": {"eye": [0, 6, 2.4], "at": [0, 0, 0], "fov": 35}, "ground": ground, "parts": dict(bars, one=ball(-0.9, 0.18, 0.8))}}, {"op": "set_layer", "layer": "down", "start": 0, "duration": 1}],
-                    [{"op": "set_keyframes", "layer": "down", "property": "scene", "param": "camera.eye", "keys": [{"at": 0, "value": [0, 6, 2.4]}, {"at": "23/24", "value": [0, 6, 0], "ease": "linear"}]}],
-                    [{"op": "set_scene", "layer": "floor", "scene": {"camera": {"eye": [0, 1.1, 5.6], "at": [0, 0.8, 0], "fov": 28}, "ground": ground, "parts": people}}, {"op": "set_layer", "layer": "floor", "start": 1, "duration": 1}]):
-            got, why = e.edit(*ops)
+        for n, (name, (keys, frames)) in enumerate(MOVES.items()):
+            f = f"move{n}.toma"
+            e.call("project_create", f, width=640, height=360, frame_rate="30")
+            got, why = e.edit({"op": "set_scene", "layer": "s", "scene": {"camera": {"at": [0, 0, 0], "fov": 40}, "parts": ROAD}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 4},
+                              {"op": "set_keyframes", "layer": "s", "property": "scene", "param": "camera.eye", "keys": [{"at": t, "value": v} for t, v in keys]}, film=f)
             if got is None:
-                say(False, f"{who}: the scene is made", why)
-                return
-        frames = range(8, 24)
-        for f in [*frames, 36]:
-            e.call("render_png", frame=f, output=f"{f}.png", overwrite=True)
+                say(False, f"{who}, {name}: made", why)
+                continue
+            shots = [(k, f"{root}/{n}-{k}.png") for k in frames]
+            for k, png in shots:
+                e.call("render_png", f, frame=k, output=os.path.basename(png), overwrite=True)
+            places = [house(png) for _, png in shots]
+            steps = [(max(abs(a[0] - b[0]), abs(a[1] - b[1])) if a and b else 9, shots[i + 1][0]) for i, (a, b) in enumerate(zip(places, places[1:]))]
+            far, k = max(steps)
+            print(f"      {who}, {name}: the house moves {far:.2f} of the picture at most from one frame to the next, at frame {k}; from {places[0]} to {places[-1]}")
+            for x in {shots[0][0], max(k - 1, shots[0][0]), k, shots[-1][0]}:
+                shutil.copy(f"{root}/{n}-{x}.png", f"C:/out/{who}-move{n}-{x}.png")
+            if n < 2 and who == "0.9.7":
+                print("      0.9.7", "SHOWS THE FAULT:" if far > 0.2 else "does not show the fault:", name)
+            if who == "new" and "down" in EXPECT and n < 2:
+                say(far < 0.06, f"the new one goes {name} without a jump", far)
+                if n == 0:
+                    say(places[-1] and places[-1][0] > 0.5, "and the house stays on the right", places[-1])
+            if who == "new" and n == 2:
+                same = all(open(png, "rb").read() == open(png.replace("scenes-new", "scenes-0.9.7"), "rb").read() or "average:inf" in ff("-i", png, "-i", png.replace("scenes-new", "scenes-0.9.7"), "-lavfi", "psnr", "-f", "null", "-")[1] for _, png in shots)
+                say(same, "a camera that never looks straight down: the same pixels as in 0.9.7")
+        f = "floor.toma"
+        e.call("project_create", f, width=1920, height=1080, frame_rate="24")
+        got, why = e.edit({"op": "set_scene", "layer": "s", "scene": {"camera": {"eye": [0, 1.1, 5.6], "at": [0, 0.8, 0], "fov": 28}, "ground": {"kind": "table", "size": 9, "color": "#6a3fb0"}, "parts": people}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 1}, film=f)
+        if got is None:
+            say(False, f"{who}: the scene with the shadows is made", why)
+        else:
+            e.call("render_png", f, frame=12, output="floor.png", overwrite=True)
+            shutil.copy(root + "/floor.png", f"C:/out/{who}-floor.png")
+            print(f"      {who}: unevenness of the ground {blotches(root + '/floor.png', '860:150:150:920'):.2f} of 255")
         e.close()
-        near = {f: float((re.findall(r"average:([\d.]+|inf)", ff("-i", f"{root}/{f - 1}.png", "-i", f"{root}/{f}.png", "-lavfi", "psnr", "-f", "null", "-")[1]) or ["0"])[0]) for f in frames if f > 8}
-        worst = min(near, key=near.get)
-        usual = sorted(near.values())[len(near) // 2]
-        print(f"      {who}: from frame to frame {usual:.1f} dB as a rule, at worst {near[worst]:.1f} dB at frame {worst}")
-        jumps = near[worst] < usual - 6
-        print(f"      {who}: unevenness of the floor {blotches(root + '/36.png', '900:130:30:400'):.2f}")
-        if who == "0.9.7":
-            print("      0.9.7:", "SHOWS THE FAULT, the picture jumps" if jumps else "does not show the jump with this scene")
-        elif "down" in EXPECT:
-            say(not jumps, "the new one looks straight down without a jump", near)
-        if os.path.isdir("C:/out"):
-            for f in (8, worst - 1, worst, 23, 36):
-                import shutil
-                shutil.copy(f"{root}/{f}.png", f"C:/out/{who}-{f}.png")
 
 
 def fast():
