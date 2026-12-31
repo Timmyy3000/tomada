@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.84.0";
+pub const CONTRACT_VERSION: &str = "0.999.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -691,6 +691,14 @@ pub enum Animated {
     Trim,
     Shape,
     Pose,
+    /// The colour of a text layer: what [`Text::color`] is without keys. Between
+    /// two keys it goes through OKLab, as `fill` and `stroke` do: see [`crate::ink`].
+    Color,
+    /// The colour everything filled in a vector layer, or in a part of it, is
+    /// filled with, in place of its own, a gradient included.
+    Fill,
+    /// The same of its strokes.
+    Stroke,
 }
 
 /// How a value changes on its way into a key, over the progress `p` from 0
@@ -798,6 +806,16 @@ pub struct Keyframes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub param: Option<EffectParam>,
     pub keys: Vec<Keyframe>,
+}
+
+impl Keyframes {
+    /// What it has at `at`, in the seconds of its keys.
+    pub fn value_at(&self, at: Time) -> Result<KeyValue> {
+        match crate::ink::colours(self.property) {
+            true => crate::ink::colour_at(&self.keys, at).map(KeyValue::Color),
+            false => crate::timeline::value_at(&self.keys, at),
+        }
+    }
 }
 
 /// Keys one clip may hold in all its lanes.

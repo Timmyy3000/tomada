@@ -204,8 +204,8 @@ function scenePart(id: string, p: RawPart | null, moves: boolean): ScenePart {
   };
 }
 
-/** Whether a drawing is a character: it has poses, joints or shapes to change into. A line that only draws itself, as the curve of a graph, is none. */
-const jointed = ({ poses, parts }: RawFigure): boolean => Object.keys(poses ?? {}).length > 0 || Object.values(parts ?? {}).some((p) => !!p?.pivot || Object.keys(p?.shapes ?? {}).length > 0 || (p?.keyframes ?? []).some((k) => k.property !== "trim"));
+/** Whether a drawing is a character: it has poses, joints or shapes to change into. A line that only draws itself, as the curve of a graph, or changes its colour, is none. */
+const jointed = ({ poses, parts }: RawFigure): boolean => Object.keys(poses ?? {}).length > 0 || Object.values(parts ?? {}).some((p) => !!p?.pivot || Object.keys(p?.shapes ?? {}).length > 0 || (p?.keyframes ?? []).some((k) => !["trim", "fill", "stroke"].includes(k.property)));
 
 /** What a layer is besides text or a drawing, and what is in it. */
 function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; scene?: RawScene; figure?: RawFigure | null; effects?: { id: string; effect: string; bypass?: boolean; params?: unknown }[]; blend?: string; paths?: unknown[]; motion?: unknown }): Partial<Layer> & Pick<Layer, "kind"> {

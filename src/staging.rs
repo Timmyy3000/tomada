@@ -70,6 +70,7 @@ pub struct Staging {
     /// - `scale` 1 is the size the layer is placed at; a number, or `x` and `y`.
     /// - `rotation` is degrees clockwise.
     /// - `opacity` stands for the layer's `opacity`.
+    /// - `color` stands for a text's `color`; `fill` and `stroke` for those of a drawing.
     /// - `effect` is a parameter of one of the layer's effects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyframes: Vec<Keyframes>,
@@ -245,6 +246,8 @@ pub(crate) fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValu
         (Animated::Scene, _) => return Err(invalid("a scene key is a number, three of them as [x, y, z], or a colour")),
         // Its range is the effect's to say: see `stored::valid` and `stored::checked`.
         (Animated::Effect, _) => valid_key_value(property, None, value)?,
+        (Animated::Color | Animated::Fill | Animated::Stroke, KeyValue::Color(c)) => KeyValue::Color(c),
+        (Animated::Color | Animated::Fill | Animated::Stroke, _) => return Err(invalid(format!("a {} key is a colour, #rrggbb", format!("{property:?}").to_lowercase()))),
         (Animated::Trim | Animated::Shape | Animated::Pose, _) => return Err(invalid("trim, shape and pose are of the parts of a vector layer: set them with set_keyframes, which takes part")),
         (_, KeyValue::Point { .. } | KeyValue::Color(_) | KeyValue::Space(_) | KeyValue::Name(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
     })
@@ -332,6 +335,14 @@ pub(crate) fn check(layer: &Layer) -> Result<()> {
         }
     } else if s.keyframes.iter().any(|l| l.property == Animated::Scene) {
         return Err(invalid(format!("layer {id:?} is no 3D scene, and keys of property scene are for one")));
+    }
+    if s.keyframes.iter().any(|l| crate::ink::colours(l.property) && !matches!((layer, l.property), (Layer::Text(_), Animated::Color) | (Layer::Vector(_), Animated::Fill | Animated::Stroke))) {
+        let what = match layer {
+            Layer::Text(_) => "is text: its colour is property color",
+            Layer::Scene(_) => "is a 3D scene: its colours are property scene, with param such as cup.color",
+            _ => "is a drawing: its colours are property fill and property stroke, with part for one part of it",
+        };
+        return Err(invalid(format!("layer {id:?} {what}")));
     }
     if s.below_track.is_some_and(|t| t > crate::state::MAX_TRACK) {
         return Err(invalid(format!("below_track is a video track, 0 to {}", crate::state::MAX_TRACK)));
