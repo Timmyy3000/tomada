@@ -3514,8 +3514,12 @@ impl Workspace {
     /// [`Workspace::project_export`]). Everything past this point takes a
     /// path from the root, or in full, as an import gives it.
     fn place(&self, conn: &Connection, info: &mut MediaInfo) {
-        let folder = conn.path().and_then(|p| Path::new(p).parent());
-        placed(self.root.path(), folder, &mut info.path);
+        self.place_from(conn.path().map(Path::new), info);
+    }
+
+    /// [`Workspace::place`], for a project whose file is `project`.
+    fn place_from(&self, project: Option<&Path>, info: &mut MediaInfo) {
+        placed(self.root.path(), project.and_then(Path::parent), &mut info.path);
     }
 
     /// Refuse media whose file this workspace may not read any more, before
@@ -3553,9 +3557,15 @@ impl Workspace {
 
     /// A project's media, with their stamps ready for [`Workspace::locate`].
     fn library(&mut self, conn: &Connection) -> Result<Library> {
+        self.library_of(conn, conn.path().filter(|p| !p.is_empty()).map(PathBuf::from))
+    }
+
+    /// [`Workspace::library`] of the project whose file is `project`. A copy in memory does not know it, and without it
+    /// no footage beside the project is found.
+    fn library_of(&mut self, conn: &Connection, project: Option<PathBuf>) -> Result<Library> {
         let mut library = store::media_library(conn)?;
-        library.values_mut().filter(|m| m.info.path.starts_with("./")).for_each(|m| self.place(conn, &mut Arc::make_mut(m).info));
-        self.stamps = (conn.path().filter(|p| !p.is_empty()).map(PathBuf::from), store::media_stamps(conn)?);
+        library.values_mut().filter(|m| m.info.path.starts_with("./")).for_each(|m| self.place_from(project.as_deref(), &mut Arc::make_mut(m).info));
+        self.stamps = (project, store::media_stamps(conn)?);
         // And the sounds that are made, which have no file.
         for media in store::effects::all_made(conn)? {
             let made = match crate::sounds::file::known(&media) {
