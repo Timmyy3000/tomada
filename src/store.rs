@@ -1705,7 +1705,10 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
                     nothing.get_or_insert(refused(e));
                     continue;
                 }
-                Err(e) => return Err(refused(step.refused(e))),
+                Err(e) => {
+                    let later = ops.iter().enumerate().skip(k).map(|(k, op)| (measured.map_or(k, |m| m.of[k]), op));
+                    return Err(refused(step.refused(crate::unwritten::with_later(e, &tx, &state, later))));
+                }
             };
             if let (Op::TrimClip { id, .. }, Some(before)) = (op, &before) {
                 notes.extend(state::trim_notes(before, &state, id));

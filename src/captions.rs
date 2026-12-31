@@ -236,6 +236,9 @@ pub fn check_glyphs(c: &Captions, which: impl Fn(&Cue) -> bool, check: &dyn Asse
         }
     }
     for cue in c.cues.iter().filter(|q| which(q)) {
+        if cue.text.chars().all(|c| c.is_whitespace() || crate::shape::hidden(c)) {
+            return Err(invalid(format!("cue {:?} has no text that shows", cue.id)));
+        }
         let imported = fonts_of(&c.style, cue);
         let weight = style_of(&c.style, cue).weight;
         match chains.iter_mut().find(|(f, w, _)| *f == imported && *w == weight) {
@@ -243,9 +246,10 @@ pub fn check_glyphs(c: &Captions, which: impl Fn(&Cue) -> bool, check: &dyn Asse
             None => chains.push((imported, weight, cue.text.clone())),
         }
     }
+    let mut all: Vec<char> = Vec::new();
     for (fonts, weight, text) in chains {
-        // A line break is no glyph.
-        let text: String = text.chars().filter(|ch| *ch != '\n').collect();
+        // A line break is no glyph, and what shows nothing needs none.
+        let text: String = text.chars().filter(|ch| *ch != '\n' && !crate::shape::hidden(*ch)).collect();
         let [first, second] = bundled(weight);
         let mut missing: Vec<char> = crate::text::missing_glyphs(first, &text)?;
         if !missing.is_empty() {
@@ -259,12 +263,18 @@ pub fn check_glyphs(c: &Captions, which: impl Fn(&Cue) -> bool, check: &dyn Asse
             let lacking = check.missing_glyphs(font, &missing.iter().collect::<String>())?;
             missing.retain(|ch| lacking.contains(ch));
         }
-        if let Some(ch) = missing.first() {
-            let script = unicode_script::UnicodeScript::script(ch).full_name();
-            return Err(invalid(format!("no caption font has the character {ch:?} (U+{:04X}, {script} script); the bundled fonts cover Latin, Greek and Cyrillic, so import a font that has it and set it as the caption font", *ch as u32)));
-        }
+        all.extend(missing);
     }
-    Ok(())
+    if all.is_empty() {
+        return Ok(());
+    }
+    let scripts: std::collections::BTreeSet<&str> = all.iter().map(|c| unicode_script::UnicodeScript::script(c).full_name()).collect();
+    Err(invalid(format!(
+        "no caption font has a glyph for {} (script: {}). The bundled fonts cover Latin, Greek and Cyrillic, so import a font that covers them and set it as the caption font; {}",
+        crate::unwritten::named(&all),
+        scripts.iter().take(5).copied().chain((scripts.len() > 5).then_some("and more")).collect::<Vec<_>>().join(", "),
+        crate::unwritten::NEVER
+    )))
 }
 
 /// One cue laid out on the canvas: its lines, the outline behind them, a
