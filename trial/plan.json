@@ -2,7 +2,7 @@
   "old": "v0.9.8",
   "old_sha256": "bd6b7c8440009c519be26a8e99a90e6954617c93a839474351e723ea790422e8",
   "version": "0.9.9",
-  "run": "52970722879",
-  "public": false,
+  "run": "",
+  "public": true,
   "says": "Rain, dust or an endless floor can move with the camera of a 3D scene, and more pictures fit into a scene. On Windows, you can rename a video while its film is open."
 }
