@@ -82,7 +82,7 @@ jobs:
       fail-fast: false
       matrix:
         who: [old, new]
-        what: ${{ fromJSON(contains(github.event.head_commit.message, '[rest]') && '["rest"]' || contains(github.event.head_commit.message, 'the release') && '["replace", "rest"]' || '["replace"]') }}
+        what: ${{ fromJSON(contains(github.event.head_commit.message, '[rest]') && '["rest", "lines"]' || contains(github.event.head_commit.message, 'the release') && '["replace", "rest", "lines"]' || '["replace"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
