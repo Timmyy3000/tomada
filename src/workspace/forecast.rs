@@ -82,6 +82,7 @@ struct Besides {
 
 /// The file an export makes.
 pub(super) struct Made<'a> {
+    /// Where the trial of it is written: not that of the export itself, which finds its place empty.
     pub pending: &'a Pending,
     pub format: Format,
     pub samples: (i64, i64),
