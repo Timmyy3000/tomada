@@ -158,7 +158,7 @@ A frame is the mean of 32 simple looks at the scene. Each is taken from another 
 - **Preview and export are one picture.** While playing at full quality, frames are left out when the card can't keep up, as with other heavy frames; none is drawn with fewer looks.
 - **Each look is a piece of work of its own** for the graphics card, so other programs get their turn in between.
 - A scene that stands still is drawn once.
-- **Pictures and triangles stay on the graphics card** from frame to frame, also when a frame shows several scenes: up to 1.5 GB of what the last frames used, and 256 MB of what was used before. On a card that has once had too little memory it is 256 MB in all, until Tomada is started again.
+- **Pictures and triangles stay on the graphics card** from frame to frame, also when a frame shows several scenes: up to 1.5 GB of what the last frames used, and 256 MB of what was used before. The editor's preview keeps more on a card with memory of its own: up to 1 GB, for what was used before and for the film's other scenes, which it makes ready while it rests. On a card that has once had too little memory it is 256 MB in all, until Tomada is started again; where the scenes made ready were too much, only making them ready ends.
 
 **Speed.** With `TOMADA_TIMING=1` the engine says how long one look takes, as `card: one look at a 3D scene`; a frame takes 32 of them. It hasn't been measured on a graphics card yet. Without one, a look at 1080p takes between a tenth and a third of a second with Mesa's software renderer on Linux. With the one of Windows, on four processor cores, it takes about a quarter of a second, and two thirds with a table: 8 and 21 seconds a frame. Another program that draws at the same time can double that.
 

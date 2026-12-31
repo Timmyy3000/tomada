@@ -391,6 +391,7 @@ impl Workspace {
         next.renderer = self.renderer.take();
         next.gpu_starting = self.gpu_starting.take();
         next.gpu_fault = self.gpu_fault.take();
+        next.scenes_unready = self.scenes_unready;
         if let Some((dir, _)) = self.small.shelf() {
             next.keep_copies(dir);
         }
@@ -535,12 +536,16 @@ impl Workspace {
             self.scenes_counted = counted;
         }
         let comes = Some((film.project.clone(), film.revision, next)).filter(|_| !soon.is_empty());
+        // What the card has already stays there until then, and is not unpacked for it again.
+        let mut next: Vec<_> = next_laid.iter().filter_map(|d| if let Laid::Scene(l, _) = &d.laid { Some((l.drawn(), l.leaves())) } else { None }).collect();
+        if let Some(renderer) = self.renderer.as_mut() {
+            next.retain(|(shapes, _)| !renderer.touch(shapes));
+        }
         if comes.is_some() && self.scene_ahead != comes {
-            let leaves = next_laid.iter().filter_map(|d| match &d.laid {
-                Laid::Scene(laid, _) => Some(laid.leaves()),
-                _ => None,
-            }).flatten().collect();
-            if !crate::solid::shelf::ahead(leaves) {
+            let leaves: Vec<_> = next.iter().flat_map(|(_, leaves)| leaves).cloned().collect();
+            // On the card, or without pictures: looked at again with the next frame, as a card short of memory may let it go.
+            if leaves.is_empty() || !crate::solid::shelf::ahead(leaves) {
+                self.scene_ahead = None;
                 return Ok(());
             }
         }
@@ -882,6 +887,39 @@ impl Workspace {
         Ok(())
     }
 
+    /// Get the 3D scenes that are not on screen ready on the card, the nearest to `frame` first and as many as it keeps, so
+    /// that a jump to one does not wait for its pictures. What a film without any left there goes.
+    pub fn live_scenes(&mut self, film: &Film, frame: i64, stop: impl Fn() -> bool) -> Result<()> {
+        let mut near = Vec::new();
+        if self.scenes_unready {
+            return Ok(());
+        }
+        // Only what shows is laid out for a frame, and which scenes the film has is told by those laid out: all of them, or
+        // the others would be taken for gone and thrown off the card.
+        if !self.live_prepare(film, &stop) {
+            return Ok(());
+        }
+        for layer in film.state.layers.iter().filter(|l| matches!(l, crate::contract::Layer::Scene(_))) {
+            let Some(span) = pose::span(layer, film.frame_rate)? else { continue };
+            let (own, _, of) = Self::laid_in_its_own(&film.state, layer);
+            // One in a scene of the film is there only while a clip shows that.
+            let first = of.map_or(span.first, |p| span.first.max(p.first));
+            let end = of.map(|p| p.end).into_iter().chain(span.end).min();
+            if end.is_some_and(|end| end <= first) {
+                continue;
+            }
+            near.push((if first > frame { first - frame } else { end.map_or(0, |end| (frame + 1 - end).max(0)) }, (of.map(|p| p.sequence.as_str()), own.id())));
+        }
+        near.sort();
+        let mut known = HashSet::new();
+        let shapes = |called: (Option<&str>, &str)| self.laid.values().find(|d| d.called() == called).and_then(|d| if let Laid::Scene(laid, _) = &d.laid { Some(laid.drawn()) } else { None });
+        // A scene of the film that shows twice has its own on the card once.
+        let scenes: Vec<_> = near.into_iter().filter(|(_, called)| known.insert(*called)).filter_map(|(_, called)| shapes(called)).collect();
+        let done = self.renderer.as_mut().map_or(Ok(()), |r| r.prepare(&scenes, &stop));
+        self.scenes_unready = done.is_err();
+        done.map_err(|e| self.let_go(e, &[]))
+    }
+
     /// Compile the effect files of the whole film, so that none is compiled while it plays.
     /// Those that are compiled already take no time. False when `stop` ended it.
     pub fn live_effects(&mut self, film: &Film, stop: impl Fn() -> bool) -> Result<bool> {
@@ -1144,6 +1182,12 @@ impl Workspace {
     #[doc(hidden)]
     pub fn scene_pictures_held(&self) -> usize {
         crate::solid::shelf::kept()
+    }
+
+    /// Bytes of 3D scenes on the card. For tests.
+    #[doc(hidden)]
+    pub fn scenes_on_card(&self) -> u64 {
+        self.renderer.as_ref().map_or(0, |r| r.scenes_held())
     }
 
     #[doc(hidden)]

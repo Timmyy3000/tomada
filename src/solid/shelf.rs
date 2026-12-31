@@ -97,9 +97,11 @@ enum From {
         /// Where it can be had, the newest last: a project may be gone by now, or be another one of that name.
         homes: Mutex<Vec<Home>>,
         how: How,
-        /// Bytes it takes while it is unpacked, before it is made smaller, and once it is as large as it ever is used.
+        /// Bytes it takes while it is unpacked, before it is made smaller, once it is as large as it ever is used,
+        /// and as it lies in the file.
         work: usize,
         laid: usize,
+        whole: usize,
         pic: Mutex<Weak<Pic>>,
     },
 }
@@ -138,7 +140,7 @@ impl Leaf {
         // A picture without transparency is there twice while it gets some, and one of cells while they are parted.
         let pixels = whole.0 as usize * whole.1 as usize;
         let work = (pixels * 7).max((pixels + laid.0 as usize * laid.1 as usize) * 4);
-        let new = Arc::new(Leaf { width, height, from: From::Packed { homes: Mutex::new(vec![home]), how, work, laid: laid.0 as usize * laid.1 as usize * 4, pic: Mutex::default() } });
+        let new = Arc::new(Leaf { width, height, from: From::Packed { homes: Mutex::new(vec![home]), how, work, laid: laid.0 as usize * laid.1 as usize * 4, whole: pixels * 4, pic: Mutex::default() } });
         known.insert(name, Arc::downgrade(&new));
         new
     }
@@ -151,6 +153,11 @@ impl Leaf {
     /// What it counts for where some are unpacked in one go: that takes as long however small it is made after it.
     fn load(&self) -> usize {
         if let From::Packed { laid, .. } = &self.from { *laid } else { self.bytes() }
+    }
+
+    /// Bytes as it lies in its file, unpacked: how long it takes at least, for what may keep nobody waiting.
+    pub fn whole(&self) -> usize {
+        if let From::Packed { whole, .. } = &self.from { *whole } else { self.bytes() }
     }
 
     fn now(&self) -> Option<Arc<Pic>> {
@@ -207,6 +214,13 @@ pub fn clear() {
     shelf.cleared += 1;
 }
 
+static UNPACKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many pictures this process has unpacked. For tests and measurements.
+pub fn count() -> u64 {
+    UNPACKED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Bytes unpacked and kept.
 pub fn kept() -> usize {
     held(&SHELF).pics.iter().map(|p| p.data.len()).sum()
@@ -216,6 +230,12 @@ pub fn kept() -> usize {
 pub fn unpacked(leaves: &[Arc<Leaf>]) -> Result<Vec<Arc<Pic>>> {
     let cleared = held(&SHELF).cleared;
     made(leaves, cleared, &mut None)
+}
+
+/// These, unpacked and not kept: for the card, which then has them.
+pub fn in_passing(leaves: &[Arc<Leaf>]) -> Result<Vec<Arc<Pic>>> {
+    // It is never cleared so often.
+    made(leaves, u64::MAX, &mut None)
 }
 
 /// How many drawings wait for pictures: what is unpacked ahead stands back until there is none.
@@ -300,6 +320,7 @@ fn made(leaves: &[Arc<Leaf>], cleared: u64, open: &mut Option<(Home, Arc<Vec<u8>
             let others: Vec<_> = (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok()).collect();
             work().into_iter().chain(others.into_iter().flat_map(|t| t.join().unwrap_or_default())).collect()
         });
+        UNPACKED.fetch_add(pics.len() as u64, std::sync::atomic::Ordering::Relaxed);
         for (i, pic) in pics {
             let leaf = &leaves[i];
             let pic = pic.filter(|p| (p.width, p.height) == (leaf.width, leaf.height)).ok_or_else(unreadable)?;
