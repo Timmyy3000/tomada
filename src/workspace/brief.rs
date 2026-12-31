@@ -33,11 +33,17 @@ pub(super) fn ops(asked: &[Op], commit: &Commit, seen: Option<&Seen>) -> Option<
             short["holds"] = json!(format!("{} layers, {} clips", scene.layers.len(), scene.clips.len()));
             short
         }
+        // The film as it is then is in the state; the op says which scene.
+        Op::SetSequence { patch: Some(_), .. } | Op::RemoveSequence { patch: Some(_), .. } => {
+            let mut short = json!(op);
+            short.as_object_mut().expect("an op is an object").remove("patch");
+            short
+        }
         _ => json!(op),
     };
     if !asked.iter().any(|op| matches!(op, Op::TakeOut { .. } | Op::SetPlot { .. } | Op::ShiftFrom { .. })) {
         let keys: usize = commit.ops.iter().map(|op| if let Op::SetKeyframes { keys, .. } = op { keys.len() } else { 0 }).sum();
-        if keys > KEYS || commit.ops.iter().any(|op| matches!(op, Op::FollowMoments { .. } | Op::SetSequence { holds: Some(_), .. })) {
+        if keys > KEYS || commit.ops.iter().any(|op| matches!(op, Op::FollowMoments { .. } | Op::SetSequence { holds: Some(_), .. } | Op::SetSequence { patch: Some(_), .. } | Op::RemoveSequence { patch: Some(_), .. })) {
             return Some(commit.ops.iter().map(row).collect());
         }
         return None;

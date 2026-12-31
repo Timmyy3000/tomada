@@ -4,6 +4,7 @@
 
 - **A long film can be made of scenes.** Each scene is a timeline of its own, with its clips, sound, captions and graphics, and lies in the film as one clip. Two agents can work in one film at the same time, each in a scene, and undo in a scene leaves the rest as it is. See [scenes of a film](docs/film-scenes.md).
 - **A film you have becomes a scene of another one:** your agent brings in a whole project of the same size and frame rate, with its clips, sound, captions and graphics. The project itself stays as it is.
+- **A part of a film becomes a scene, and a scene becomes a part of the film again.** Your agent names the clips, texts and captions or a group. Every picture and every sound stays as it was; where that can't be, nothing is changed and you hear what is in the way.
 - **Making room in one step:** your agent can move everything that comes after a point, with captions, titles and sound staying together. What lies across that point, such as music, stays.
 - **A page that lies on a table:** in a 3D scene a picture or video can be on any one side of a box, such as its top.
 - **Long films with many texts and graphics are quicker to work on.** The preview gets ready what a picture shows, no longer every text, graphic and 3D scene of the whole film each time. Every picture looks as it did.

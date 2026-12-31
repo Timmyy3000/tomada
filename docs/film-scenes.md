@@ -21,7 +21,7 @@ What it is good for:
 - Its media is `sequence:` and its id. With `sound: true` a second clip, linked to the first, plays its sound. A scene that has no sound yet goes in as a picture alone, and once it has some, the notes give the clip to add.
 - `source_in` and `duration` choose the part of it that shows. `start`, `source_in` and `duration` of such a clip lie on whole frames.
 - Two clips can show the same scene. An edit in it shows in both.
-- `remove_sequence` is refused while a clip shows it. Take the clip off in the same edit.
+- `remove_sequence` is refused while a clip shows it. Take the clip off in the same edit, or [take the scene apart](#taking-one-apart).
 
 ## Bringing in a film you have
 
@@ -42,6 +42,32 @@ With `file` the new scene is a copy of another project as its `main` is now: lay
 The project may be from anybody, so what it says is checked as if each part of it were a new edit. If anything in it is wrong, nothing is brought in, and the message names it.
 
 An app can ask first: `project_fits` with `project`, the film, and `file` says the project's size, rates and length, how much is in it, the level of its whole mix as `master_gain_db` where it isn't 0, which files are `missing`, and `why` it can't be brought in. Without `why` it can. It changes neither file.
+
+## Making one of a part of the film
+
+```json
+{ "op": "set_sequence", "id": "break", "name": "The break", "clips": ["c4", "c4-sound"], "layers": ["title", "arrow"], "cues": ["q12"] }
+{ "op": "set_sequence", "id": "break", "group": "break" }
+```
+
+What `clips`, `layers`, `cues` or a `group` name moves into a new scene, and a clip that shows it takes their place, with a second one for its sound. `clip` gives that clip an id; without it, it gets the scene's. Every picture and every sound stays as it was.
+
+- The scene begins with the first thing in it, on a whole frame, and ends with the last.
+- What isn't named stays in the film, also when it is linked to something that goes.
+- Settings go along: those of groups, of tracks, and the look of the captions.
+- A moment goes along with the clip it follows, and with all that hangs on it.
+
+It is refused, with the names, when something would look or sound different: something else is drawn between two things of the scene, a transition or a group with settings would be torn, a sound is turned down under one that stays, a layer without an end would end with the scene. The message says what helps, such as `below_track` for a background that lies under all of it.
+
+## Taking one apart
+
+```json
+{ "op": "remove_sequence", "id": "break", "apart": true }
+```
+
+What is in the scene takes the place of the clip that shows it, in a group with the scene's name. An id that the film has already gets a number. If the clip shows only a part of the scene, the rest is cut off.
+
+It is refused when the scene is shown twice or not at all, when what is cut off can't be cut without a change, such as the start of a layer with keys, when a fade on the scene's sound would have to be shared by several clips, and when its captions look different from the film's.
 
 ## Working in one
 

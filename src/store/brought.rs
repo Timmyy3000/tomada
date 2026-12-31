@@ -230,11 +230,14 @@ impl Brought {
 /// `set_sequence` with a project's file, as it is stored: with all that is in the scene. And what to
 /// say of it. `None`: the op is something else.
 pub(super) fn made(tx: &Connection, film: &State, op: &Op) -> Result<Option<(Op, Vec<String>)>> {
-    let Op::SetSequence { id, name, file, made, holds, brought } = op else { return Ok(None) };
-    if *made || holds.is_some() {
-        return Err(refused("made and holds are set by the engine; leave them out"));
+    let Op::SetSequence { id, name, file, clips, layers, cues, group, clip, made, holds, patch, brought } = op else { return Ok(None) };
+    if *made || holds.is_some() || patch.is_some() {
+        return Err(refused("made, holds and patch are set by the engine; leave them out"));
     }
     let Some(file) = file else { return Ok(None) };
+    if !(clips.is_empty() && layers.is_empty() && cues.is_empty() && group.is_none() && clip.is_none()) {
+        return Err(refused("set_sequence takes a file, or clips, layers, cues and group of the film: make two scenes"));
+    }
     let brought = brought.as_ref().ok_or_else(|| refused("set_sequence with file is an edit of edit_apply, which reads the file"))?;
     if film.sequences.iter().any(|s| s.id == *id) {
         return Err(refused(format!("there is a sequence {id:?} already, and a file makes a new one: give another id")));
@@ -245,7 +248,7 @@ pub(super) fn made(tx: &Connection, film: &State, op: &Op) -> Result<Option<(Op,
     let name = name.clone().unwrap_or_else(|| brought.called());
     let tl = state.timeline.expect("it was looked at");
     let holds = Sequence { id: id.clone(), name: name.clone(), layers: state.layers, clips: tl.clips, audio_tracks: tl.audio_tracks, video_tracks: tl.video_tracks, transitions: tl.transitions, captions: tl.captions, layer_groups: state.layer_groups, moments: state.moments };
-    Ok(Some((Op::SetSequence { id: id.clone(), name: Some(name), file: None, made: true, holds: Some(Shared::new(holds)), brought: None }, notes)))
+    Ok(Some((Op::SetSequence { id: id.clone(), name: Some(name), file: None, clips: Vec::new(), layers: Vec::new(), cues: Vec::new(), group: None, clip: None, made: true, holds: Some(Shared::new(holds)), patch: None, brought: None }, notes)))
 }
 
 /// Why `brought` can't be a scene of the film in `conn`, whose state is `film`: what bringing it in

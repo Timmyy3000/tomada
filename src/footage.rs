@@ -248,7 +248,7 @@ pub(crate) fn cues_moved(state: &State, ids: &[String], groups: &[String], by: T
 }
 
 /// A cue moved in time.
-fn later(c: &Cue, by: Time) -> Result<Cue> {
+pub(crate) fn later(c: &Cue, by: Time) -> Result<Cue> {
     let mut now = c.clone();
     now.to(c.start.plus(by)?)?;
     if now.start.is_negative() {
