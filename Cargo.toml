@@ -23,7 +23,7 @@ pollster = "0.4"
 bytemuck = "1.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
-rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+rusqlite = { version = "0.32", features = ["bundled", "serialize"] }
 png = "0.17"
 # Reads the small copies of footage a live preview shows first.
 zune-jpeg = { version = "=0.5.17", default-features = false, features = ["std", "x86", "neon"] }

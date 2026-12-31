@@ -81,37 +81,52 @@ pub(super) struct InMemory {
     conn: Connection,
 }
 
-/// So many pages are copied before a look whether something else is wanted: about a millisecond's.
-const PAGES: i32 = 1024;
+/// So much is read before a look whether something else is wanted: a millisecond's or two.
+const PIECE_READ: usize = 4 << 20;
 
 impl Film {
     /// Go on from memory, so that nothing holds the project's file while the film plays or rests: on Windows an open
     /// file can't be replaced. Elsewhere it can, and one that has no room in the preview's memory stays open until the
     /// request ends. Nothing is changed when `stop` ends it, and the next call begins again.
     pub fn let_go(&mut self, stop: impl Fn() -> bool) {
-        use rusqlite::backup::{Backup, StepResult::*};
         if !self.fits {
             return;
         }
-        let copied = Connection::open_in_memory().and_then(|mut memory| {
-            let copy = Backup::new(&self.conn, &mut memory)?;
-            loop {
-                match copy.step(PAGES)? {
-                    Done => break,
-                    More if !stop() => {}
-                    More => return Ok(None),
-                    // Somebody is saving to it.
-                    _ => return Err(rusqlite::Error::InvalidQuery),
-                }
-            }
-            drop(copy);
-            Ok(Some(memory))
-        });
-        match copied {
+        match self.in_memory(stop) {
             Ok(Some(memory)) => (self.conn, self.held, self.fits) = (memory, false, false),
             Ok(None) => {}
             Err(_) => self.fits = false,
         }
+    }
+
+    /// The file as it is, in one piece: SQLite's own copy is made page by page, and takes a tenth of a second to let go of.
+    /// Not for Unix, where closing the file read here would take SQLite's locks off it.
+    fn in_memory(&self, stop: impl Fn() -> bool) -> std::result::Result<Option<Connection>, Box<dyn std::error::Error>> {
+        // Nobody saves to it meanwhile: a read keeps writers waiting, and what they left half done was put right by it.
+        let reading = self.conn.unchecked_transaction()?;
+        reading.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
+        let mut file = std::fs::File::open(&self.path)?;
+        let size = usize::try_from(file.metadata()?.len())?;
+        // SAFETY: any size may be asked for, and none given.
+        let start = unsafe { rusqlite::ffi::sqlite3_malloc64(size as u64) }.cast::<u8>();
+        let Some(start) = std::ptr::NonNull::new(start) else { return Err("no memory".into()) };
+        // SAFETY: SQLite gave it just now, `size` bytes long, and it is freed with this.
+        let bytes = unsafe { rusqlite::serialize::OwnedData::from_raw_nonnull(start, size) };
+        for at in (0..size).step_by(PIECE_READ) {
+            if stop() {
+                return Ok(None);
+            }
+            let long = PIECE_READ.min(size - at);
+            // SAFETY: within those bytes, which nothing else has yet, and written before they are looked at.
+            let piece = unsafe {
+                start.as_ptr().add(at).write_bytes(0, long);
+                std::slice::from_raw_parts_mut(start.as_ptr().add(at), long)
+            };
+            file.read_exact(piece)?;
+        }
+        let mut memory = Connection::open_in_memory()?;
+        memory.deserialize(rusqlite::DatabaseName::Main, bytes, true)?;
+        Ok(Some(memory))
     }
 
     /// Whether the project's file is still open for it.
