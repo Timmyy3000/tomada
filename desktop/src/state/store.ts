@@ -261,6 +261,8 @@ export interface EditorState {
   versions: FilmVersion[];
   /** Those with something in them that the person hasn't seen, by the engine's names. */
   newsIn: Readonly<Record<string, "new" | "changed">>;
+  /** Counts the films that took the place of the one on screen: a form filled in for the last one isn't this one's. */
+  replaced: number;
   /** Counts revealSelection. */
   reveals: number;
   /** The film before and after the newest change from elsewhere, and its steps, as far as known. Set just before the film shows it. */
@@ -750,11 +752,6 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     const updateChat = (fn: (c: Chat) => Chat) =>
       set((s) => ({ chats: s.chats.map((c) => (c.id === s.activeChatId ? fn(c) : c)) }));
 
-    /**
-     * Show the project as the engine has it now: sequence, media and history.
-     * Selection, playhead and panels stay (applyResult keeps what still exists).
-     * False when another project was opened meanwhile.
-     */
     /** How many films have taken the place of the one that was first in this project's file: the film on screen is of `films`. */
     const filmsAt = (projectId: Id) => client.filmsAt?.(projectId) ?? 0;
     let films = 0;
@@ -764,19 +761,28 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
      */
     const anotherFilm = async (projectId: Id, fresh: Project, lost: boolean): Promise<boolean> => {
       await handsOff();
-      if (get().project?.id !== projectId) return false;
+      // Left for Home, or for another project that is being opened: what is shown next is read anew.
+      if (shownId() !== projectId || get().busy) return false;
       const typed = [...drafts].map((d) => d.left()).filter((t) => t !== null);
-      for (const d of drafts) d.drop?.();
+      const settings = [...forms].some((says) => says());
+      for (const d of [...drafts]) d.drop?.();
       const title = titleOf(versionOf(projectId), get().versions.find((v) => v.name === versionOf(projectId))?.title);
       await enterProject(fresh, null, false, true);
+      if (get().project !== fresh) return false;
       const says = [
         "Another film was put in this one’s place. It’s the one you see now.",
         ...(lost ? [`It has no version “${title}”, so this is its main one.`] : []),
         ...(typed.length ? [`What you were typing (“${typed.join("”, “")}”) wasn’t saved.`] : []),
+        ...(settings ? ["What you typed in Settings wasn’t saved."] : []),
       ];
       set({ toast: { id: ++toastId, text: says.join(" "), undoable: false, keep: true } });
       return true;
     };
+    /**
+     * Show the project as the engine has it now: sequence, media and history.
+     * Selection, playhead and panels stay (applyResult keeps what still exists).
+     * False when another project was opened meanwhile.
+     */
     const reload = async (projectId: Id): Promise<boolean> => {
       // historyState reads what openProject just fetched, so it must come after it.
       let lost = false;
@@ -803,6 +809,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const err = e as { code?: string; message?: string };
       console.warn("Tomada: the edit was refused", err.code ?? "", err.message ?? e);
       if (err.code === "stale_revision") {
+        const mine = session;
         try {
           await reload(projectId);
         } catch {
@@ -810,6 +817,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }
         const why = "This project changed elsewhere. Showing the latest version; your change wasn’t applied.";
         if (tell) tell(why);
+        // Another film is there now, which the status says already.
+        else if (mine !== session && get().toast?.keep) set((s) => ({ toast: { ...s.toast!, text: `${s.toast!.text} Your last change wasn’t made.` } }));
         else set({ toast: { id: ++toastId, text: why, undoable: false } });
         return;
       }
@@ -828,7 +837,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         } else tell?.("Its project was closed first.");
         return false;
       }
-      if (begun !== session) {
+      if (begun !== session || filmsAt(p.id) !== films) {
         const why = "The film was opened anew first, so that change wasn’t made.";
         if (tell) tell(why);
         else if (!get().toast?.keep) set({ toast: { id: ++toastId, text: why, undoable: false } });
@@ -859,7 +868,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         r = await client.applyEdit(p.id, op, undoLabel).catch(async (e: { code?: string; headRevision?: number }) => {
           // What a hand does to text and graphics is worked out from how they are: with an agent's change in, once more.
           // Without a head it is another film that is there now: this was not meant for it.
-          if (op.type !== "layers" || e.code !== "stale_revision" || e.headRevision === undefined || !(await reload(p.id))) throw e;
+          if (op.type !== "layers" || e.code !== "stale_revision" || e.headRevision === undefined || !(await reload(p.id)) || mine !== session) throw e;
           return client.applyEdit(p.id, op, undoLabel);
         });
       } catch (e) {
@@ -1123,7 +1132,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     /** A step for the version on screen as it is asked for: not made in another one opened before its turn. */
     const here = <T,>(instead: T, step: () => Promise<T>): Promise<T> => {
       const [id, mine] = [get().project?.id, session];
-      return serial(async () => (get().project?.id === id && mine === session ? step() : instead));
+      return serial(async () => (get().project?.id === id && mine === session && (id === undefined || filmsAt(id) === films) ? step() : instead));
     };
 
     /**
@@ -1259,7 +1268,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       // Not waited for: its program takes a second to start, and the project shows without it.
       const agents = client.agentConnection(project.id);
       const history = await client.historyState(project.id);
-      if (mine !== session) return;
+      if (mine !== session || (inPlace && get().screen !== "editor")) return;
       const left = get();
       const file = fileOf(project.id);
       /** Another version of the film that is on screen: the person stays where they are in it. */
@@ -1279,6 +1288,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         screen: "editor",
         firstStart: false,
         project,
+        ...(inPlace ? { replaced: left.replaced + 1 } : {}),
         // The last project's status (and its Undo) goes with it; a running export's or copy's stays, and its outcome.
         toast: carried(project.id),
         captionJob: null,
@@ -1362,6 +1372,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       openLayerGroups: [],
       selectedPart: null,
       openedPart: null,
+      replaced: 0,
       reveals: 0,
       versions: [],
       newsIn: {},
@@ -1857,8 +1868,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       dropFilesOnTimeline: async (paths, start, target) => {
         const p = get().project;
         if (!p) return null;
+        const mine = session;
         const result = await get().importDroppedPaths(paths);
-        if (!result || get().project?.id !== p.id) return null;
+        if (!result || !sameSession(mine, p.id)) return null;
         if (result.imported.length === 0) {
           // The Media panel lists every refusal; say the gist where the drop happened.
           const first = result.rejected[0];
@@ -1876,7 +1888,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           if (!p || !client.changedElsewhere) return false;
           const mine = session;
           try {
-            if (!(await client.changedElsewhere(p.id)) || !sameSession(mine, p.id)) return false;
+            if ((!(await client.changedElsewhere(p.id)) && filmsAt(p.id) === films) || !sameSession(mine, p.id)) return false;
             if (!(await reload(p.id))) return false;
           } catch {
             return false; // the next check tries again

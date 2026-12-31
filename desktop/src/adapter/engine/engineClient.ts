@@ -882,6 +882,8 @@ export class EngineClient implements TomadaClient {
     try {
       status = await this.mcp.callTool<EngineStatus>("project_status", { project: fileOf(id), detail: "full", ...onBranch(id) });
     } catch (e) {
+      // It may lack this version: whatever of it is shown instead is another film's.
+      if (replaced) this.films.set(fileOf(id), this.filmsAt(id) + 1);
       // Pushed, nothing else would ask again: keep the change pending and wake the watcher in a second, as a poll would.
       if (watch && this.watches.get(id) === watch) {
         watch.reload = true;

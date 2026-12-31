@@ -240,9 +240,9 @@ export interface TomadaClient {
 
   /** Desktop app, behind a switch: start the engine that draws the live preview of a project (live/engine.ts). Absent: there is none. */
   liveEngine?: ((projectId: Id) => Promise<LiveTransport>) | undefined;
-  /** What that engine is to open and draw: the project's file from its root, and the revision shown. Null when the project isn't open, or its files aren't all allowed. */
   /** How many films have taken the place of the one that was first in this project's file, as far as was read. */
   filmsAt?(projectId: Id): number;
+  /** What that engine is to open and draw: the project's file from its root, and the revision shown. Null when the project isn't open, or its files aren't all allowed. */
   livePicture?(projectId: Id): { project: string; revision: number; /** Goes up when another film takes the file's place. */ copy?: number } | null;
 
   /** Where a text or graphics layer's ink is in a timeline frame, in canvas pixels; null when it draws nothing there. */
