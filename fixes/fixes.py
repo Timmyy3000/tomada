@@ -114,12 +114,17 @@ def sound():
     os.makedirs(root)
     ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=12", "-f", "lavfi", "-i", "anoisesrc=r=48000:a=0.3", "-t", 900, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", root + "/whole.mp4")
     ff("-i", root + "/whole.mp4", "-map", "0", "-c", "copy", "-bsf:a", "noise=amount=40", root + "/damaged.mp4")
+    # Every fourth packet: most of it can still be heard.
+    ff("-i", root + "/whole.mp4", "-map", "0", "-c", "copy", "-bsf:a", "noise=amount=40*not(mod(n\\,4))", root + "/partly.mp4")
     code, said = ff("-v", "error", "-i", root + "/damaged.mp4", "-map", "0:a:0", "-f", "f32le", root + "/x.raw")
     os.path.exists(root + "/x.raw") and os.remove(root + "/x.raw")
     say(len(said) > 70000, "FFmpeg says more about the damaged file than a pipe holds", f"{len(said)} characters, ends with {code}")
+    part = ff("-v", "error", "-i", root + "/partly.mp4", "-map", "0:a:0", "-f", "f32le", root + "/x.raw")
+    print(f"      the partly damaged one: {len(part[1])} characters, ends with {part[0]}")
+    os.path.exists(root + "/x.raw") and os.remove(root + "/x.raw")
     seen = {}
     for who, programs in (("0.9.6", OLD), ("new", NEW)):
-        for name in ("whole", "damaged"):
+        for name in ("whole", "partly", "damaged"):
             e = Engine(programs, f"{root}")
             f = f"{name}-{who}.toma"
             e.call("project_create", f, width=320, height=180, frame_rate="12")
@@ -128,6 +133,10 @@ def sound():
             took = f"{time.time() - t:.0f} s"
             if name == "damaged" and who == "0.9.6":
                 say(why == "NO ANSWER", "0.9.6 hangs on the damaged file", f"{took}: {why or got}")
+            elif name == "partly":
+                print(f"      {who}, partly damaged: {took}: {why or json.dumps(got.get('audio'))}"[:400])
+                if who == "new":
+                    say(got is not None and bool(got.get("audio")), "the new one takes the partly damaged one, with its sound", why[:300])
             elif name == "damaged":
                 say(why != "NO ANSWER", "the new one ends with it", f"{took}: {why or json.dumps(got)}")
             else:
@@ -180,7 +189,7 @@ def groups():
 def captions():
     """Real speech with a pause of four seconds under music. Whether a word ends late there is up to the model."""
     import base64
-    voice = "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; foreach ($x in @('a','Here is what we do now. First we hold on'), @('b','we wait for the light and then we go')) { $s.SetOutputToWaveFile(\"$PWD\\$($x[0]).wav\"); $s.Speak($x[1]) }; $s.Dispose()"
+    voice = "$ProgressPreference = 'SilentlyContinue'; Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; foreach ($x in @('a','Here is what we do now. First we hold on'), @('b','we wait for the light and then we go')) { $s.SetOutputToWaveFile(\"$PWD\\$($x[0]).wav\"); $s.Speak($x[1]) }; $s.Dispose()"
     root = f"{WORK}/captions"
     os.makedirs(root)
     subprocess.run(["powershell", "-NoProfile", "-EncodedCommand", base64.b64encode(voice.encode("utf-16le")).decode()], cwd=root, check=True)
@@ -199,10 +208,11 @@ def captions():
         got, why = e.ask("transcribe", media=m)
         if got is None and (again := re.search(r'download: \\?"([^"\\]+)', why)):
             got, why = e.ask("transcribe", media=m, download=again[1])
-        say(got is not None, f"{who}: the speech is written down", why or json.dumps(got.get("words")))
-        if got is None:
+        said = (got or {}).get("said") or []
+        words = [w for part in ([said] if isinstance(said, dict) else said) for w in part.get("words", [])]
+        say(len(words) > 8, f"{who}: the speech is written down", why or json.dumps(words) if words else json.dumps(got))
+        if len(words) < 2:
             continue
-        words = got["words"]
         gap = max(range(len(words) - 1), key=lambda i: words[i + 1][1] - words[i][1])
         late = words[gap][2] - words[gap][1]
         print(f"      the pause lies between {words[gap]} and {words[gap + 1]}: the word is said to last {late} ms")

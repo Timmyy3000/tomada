@@ -582,17 +582,22 @@ const pick = (to) => execSync(`powershell -NoProfile -ExecutionPolicy Bypass -Fi
   otherexport: async (one, two) => {
     await S.file(one); await p.getByRole("button", { name: "Export", exact: true }).first().click(); await wait(1200);
     await p.getByRole("dialog", { name: "Export" }).getByRole("button", { name: "Export video" }).click(); await wait(2500); await p.keyboard.press("Escape"); await S.file(two);
-    const busy = p.getByRole("button", { name: /^Exporting/ }).first(), was = await busy.innerText(); await busy.click(); await wait(800); await shot("other-while"); const card = p.locator("[data-export]").first(), during = (await text(card).catch(() => "no card")).slice(0, 160);
+    const busy = p.getByRole("button", { name: /^Exporting/ }).first(), was = (await text(busy)); await busy.click(); await wait(800); await shot("other-while"); const card = p.locator("[data-export]").first(), during = (await text(card).catch(() => "no card")).slice(0, 160);
     for (let i = 0; i < 900 && (await busy.count()); i++) await wait(500);
     await wait(1200); await shot("other-end"); const all = await text(), end = (await card.count()) ? (await text(card)).slice(0, 220) : "the card is gone";
-    return `in the other project: ${was}; ${during}; at the end: ${end}; on the bar: ${all.slice(0, 200)}; says failed: ${/couldn.t|failed|didn.t/i.test(end)}`;
+    return `in the other project: ${was}; ${during}; at the end: ${end}; on the bar: ${all.slice(0, 200)}; ${/couldn.t|failed|didn.t/i.test(end) ? "SHOWN AS FAILED" : "good  not shown as failed"}`;
   },
   /** How many engines are there on the start page after one calm look at a project, and after ten that are left at once. */
   quickclose: async (path) => {
     const count = () => +ps("(Get-Process tomada-mcp -ea 0 | Measure-Object).Count"), back = () => p.getByLabel("Back to projects").first().click();
-    await S.file(path); await back(); await wait(12000); const calm = count(), soon = [];
-    for (let i = 0; i < 10; i++) { start(path); await editor(); await wait(60 * i); await back(); await p.locator("[data-clip-id]").first().waitFor({ state: "detached" }); await wait(1500); soon.push(count()); }
-    await wait(12000); const end = count(); return `${calm} engines after a calm look; after each quick one ${soon.join(" ")}; at the end ${end}: ${end <= calm ? "good  none is left over" : "LEFT OVER"}`;
+    await S.file(path); await wait(3000); await back(); await wait(12000); const calm = count(), soon = [];
+    // Pressed in the page itself, so many ms after the project's button to go back is there: the sound's engine is starting then.
+    for (const ms of [0, 5, 10, 20, 35, 50, 75, 100, 150, 250, 400, 0, 10, 50]) {
+      await p.evaluate((ms) => { const look = () => { const b = document.querySelector('[aria-label="Back to projects"]'); if (!b) return void requestAnimationFrame(look); setTimeout(() => b.click(), ms); }; look(); }, ms);
+      start(path); await wait(5000); const h = p.getByLabel("Back to projects"); if (await h.count()) { await h.first().click(); await wait(1500); soon.push(`${ms}:still open`); } else soon.push(`${ms}:${count()}`);
+    }
+    await wait(12000); const end = count(), all = ps("(Get-CimInstance Win32_Process -Filter \\\"name='tomada-mcp.exe'\\\" | ForEach-Object { $_.CommandLine -replace '^.*tomada-mcp.exe.? *', '' }) -join ' ; '");
+    return `${calm} engines after a calm look; ms and engines: ${soon.join(" ")}; at the end ${end}: ${end <= calm ? "good  none is left over" : "LEFT OVER"}; they are: ${all.slice(0, 500)}`;
   },
   close: async () => {
     p.evaluate(() => window.__TAURI_INTERNALS__.invoke("plugin:window|close", { label: "main" })).catch(() => {});
