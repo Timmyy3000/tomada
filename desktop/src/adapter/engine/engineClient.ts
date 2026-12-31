@@ -187,7 +187,7 @@ const PEAKS_TIMEOUT_MS = 60_000;
 const PICTURE_TIMEOUT_MS = 120_000;
 
 /** A project that was left keeps the engines beside its own so long (ms), for whoever comes straight back. */
-const REST_MS = 10_000;
+const REST_MS = 60_000;
 
 type SideEngine = "peaks" | "agent" | "agent-claude" | "agent-codex" | "picture" | "layers";
 
@@ -368,17 +368,23 @@ export class EngineClient implements TomadaClient {
   showing(projectId: Id | null): void {
     this.shown = projectId;
     this.reportShown(this.shownProject());
-    clearTimeout(this.resting);
-    if (projectId === null && !this.closing) this.resting = setTimeout(() => void this.rest(), REST_MS);
+    this.restLater();
   }
 
   private resting: ReturnType<typeof setTimeout> | undefined;
+
+  /** Look after a while whether engines can go, if nothing is shown then. There is one such timer at most. */
+  private restLater(): void {
+    clearTimeout(this.resting);
+    this.resting = this.shown === null && !this.closing ? setTimeout(() => void this.rest(), REST_MS) : undefined;
+  }
 
   /**
    * Nothing of this client is on screen: the engines beside its own go, each some 40 MB, but for those at work, such as
    * a chat's. Whatever needs one again starts it.
    */
   private async rest(): Promise<void> {
+    if (this.closing || this.shown !== null) return;
     this.preview?.close();
     const engines = await Promise.all([...this.sideEngines].map(async ([kind, started]) => ({ kind, started, mcp: await started.catch(() => null) })));
     if (this.closing || this.shown !== null) return;
@@ -392,7 +398,7 @@ export class EngineClient implements TomadaClient {
         mcp.close();
       }
     }
-    if (working) this.resting = setTimeout(() => void this.rest(), REST_MS);
+    if (working) this.restLater();
   }
 
   /** The shown project's absolute path and the revision the app shows (its head as last applied). */
@@ -425,6 +431,8 @@ export class EngineClient implements TomadaClient {
       return mcp;
     })();
     this.sideEngines.set(kind, started);
+    // Of a project that was left too: a chat goes on there, and its engine may have gone while it was thinking.
+    if (this.shown === null) this.restLater();
     started.catch(() => {
       if (this.sideEngines.get(kind) === started) this.sideEngines.delete(kind);
     });

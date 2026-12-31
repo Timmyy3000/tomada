@@ -103,12 +103,13 @@ describe("waveform levels from the engine (media_peaks)", () => {
     try {
       const { t } = engine({});
       const sides: FakeTransport[] = [];
-      let answers = true;
+      let slow = Promise.resolve();
       const spawn = async () => {
+        await slow;
         const side = new FakeTransport();
         side.responder = (msg) => {
           if (msg.method === "initialize") return initResult(msg.id!);
-          return answers && msg.params?.name === "media_peaks" ? toolResult(msg.id!, { has_audio: true, bins_per_second: 1000, peaks: base64([1]) }) : undefined;
+          return msg.params?.name === "media_peaks" ? toolResult(msg.id!, { has_audio: true, bins_per_second: 1000, peaks: base64([1]) }) : undefined;
         };
         sides.push(side);
         return side;
@@ -121,28 +122,42 @@ describe("waveform levels from the engine (media_peaks)", () => {
       // Looked at, it keeps them however long, and so does one that is left and opened again at once.
       await vi.advanceTimersByTimeAsync(60_000);
       client.showing(null);
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(50_000);
       client.showing("p.toma");
       await vi.advanceTimersByTimeAsync(60_000);
       expect(sides.map((s) => s.closed)).toEqual([false]);
 
       client.showing(null);
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(60_000);
       expect(sides.map((s) => s.closed)).toEqual([true]);
       expect(t.closed).toBe(false);
 
-      // One at work ends it first.
-      answers = false;
-      const last = levels();
-      await vi.advanceTimersByTimeAsync(0);
-      client.showing(null);
-      await vi.advanceTimersByTimeAsync(30_000);
+      // One started after that, as a chat does that goes on, ends its work first and goes then, with no other word.
+      const chat = client.agentTools("tools/call", { name: "project_export", arguments: {} }, undefined, "claude");
+      await vi.advanceTimersByTimeAsync(150_000);
       expect(sides.map((s) => s.closed)).toEqual([true, false]);
-      const asked = sides[1]!.sent.find((m) => m.params?.name === "media_peaks")!;
-      sides[1]!.emit(toolResult(asked.id!, { has_audio: true, bins_per_second: 1000, peaks: base64([1]) }));
-      await last;
-      await vi.advanceTimersByTimeAsync(10_000);
+      const asked = sides[1]!.sent.find((m) => m.params?.name === "project_export")!;
+      sides[1]!.emit(toolResult(asked.id!, {}));
+      await chat;
+      await vi.advanceTimersByTimeAsync(60_000);
       expect(sides.map((s) => s.closed)).toEqual([true, true]);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Left twice while an engine is still starting, and then opened: no timer is left that would end its sound.
+      let up = () => {};
+      sides.length = 0;
+      slow = new Promise<void>((resolve) => (up = resolve));
+      void client.agentTools("tools/call", { name: "project_export", arguments: {} }, undefined, "claude").catch(() => {});
+      await vi.advanceTimersByTimeAsync(60_000);
+      client.showing(null);
+      await vi.advanceTimersByTimeAsync(60_000);
+      up();
+      await vi.advanceTimersByTimeAsync(0);
+      client.showing("p.toma");
+      const rested = vi.spyOn(client as unknown as { rest(): Promise<void> }, "rest");
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(rested).not.toHaveBeenCalled();
+      expect(sides.map((s) => s.closed)).toEqual([false]);
       client.close();
     } finally {
       vi.useRealTimers();
