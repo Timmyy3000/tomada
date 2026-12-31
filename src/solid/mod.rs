@@ -904,6 +904,11 @@ impl Laid {
         self.pieces.values().flatten().flat_map(|p| p.shape.pics.iter().flatten()).filter(|s| seen.insert(Arc::as_ptr(s))).cloned().collect()
     }
 
+    /// All that a picture of it can show, but for the frames of its videos.
+    pub fn drawn(&self) -> Vec<Arc<Shape>> {
+        self.pieces.values().flatten().map(|p| &p.shape).chain(&self.slab).cloned().collect()
+    }
+
     /// Bytes of its triangles, but for those `seen` before, as another scene has them too.
     pub fn shapes(&self, seen: &mut std::collections::HashSet<*const Mesh>) -> usize {
         self.pieces.values().flatten().filter(|p| seen.insert(Arc::as_ptr(&p.shape.mesh))).map(|p| p.shape.mesh.bytes()).sum()

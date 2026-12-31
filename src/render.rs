@@ -701,6 +701,7 @@ pub struct Renderer {
     deep: Option<deep::Pipes>,
     /// What draws 3D scenes, once a frame has one.
     solid: Option<crate::solid::draw::Gpu>,
+    readied: bool,
     asked: Asked,
     /// The layers the last frame drew alone, for the next that has one as it
     /// was. See [`Renderer::forget`].
@@ -1049,7 +1050,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { yuv_pipe: Default::default(), card, deep: None, solid: None, asked: Asked::default(), pools: Vec::new(), view: None, shrinking: false, shrink: None, smaller: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, late: Cell::new(false), flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), clock: Default::default(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), blend_pipes: Default::default(), compiled: Default::default(), masks })
+        Ok(Renderer { yuv_pipe: Default::default(), card, deep: None, solid: None, readied: false, asked: Asked::default(), pools: Vec::new(), view: None, shrinking: false, shrink: None, smaller: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, late: Cell::new(false), flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), clock: Default::default(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), blend_pipes: Default::default(), compiled: Default::default(), masks })
     }
 
     /// For tiles painted with gradients, onto the picture or a `float` layer.
@@ -1225,6 +1226,75 @@ impl Renderer {
         if let Some(solid) = &mut self.solid {
             solid.release();
         }
+        self.readied = false;
+    }
+
+    /// How much of the card's memory 3D scenes may keep that are not on screen: a sixth of what a card of its own has, up to
+    /// 1 GB. Pictures take more there, as places for them are powers of two large: a quarter of the card mostly, and a third at
+    /// the worst. Where it shares the computer's, or doesn't say, only as much as for what was on screen last.
+    pub fn scenes_kept(&self) -> u64 {
+        let own = self.card.get_info().device_type == wgpu::DeviceType::DiscreteGpu;
+        (if own { self.memory() / 6 } else { 0 }).clamp(crate::solid::draw::KEEP, 1 << 30)
+    }
+
+    /// Bytes of memory that the card has for itself, or 0 where that is not known.
+    fn memory(&self) -> u64 {
+        #[cfg(any(windows, target_os = "linux"))]
+        // SAFETY: only asked, and nothing of it is kept.
+        let vulkan = unsafe {
+            self.card.as_hal::<wgpu::hal::api::Vulkan, _, _>(|card| card.map(|card| {
+                let told = card.shared_instance().raw_instance().get_physical_device_memory_properties(card.raw_physical_device());
+                // The first bit: it is the card's own.
+                told.memory_heaps[..told.memory_heap_count as usize].iter().filter(|h| h.flags.as_raw() & 1 != 0).map(|h| h.size).max().unwrap_or(0)
+            }))
+        };
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let vulkan = None;
+        #[cfg(windows)]
+        // SAFETY: as above.
+        let direct = || unsafe { self.card.as_hal::<wgpu::hal::api::Dx12, _, _>(|card| card.and_then(|card| card.raw_adapter().GetDesc1().ok()).map(|d| d.DedicatedVideoMemory as u64)) };
+        #[cfg(not(windows))]
+        let direct = || None;
+        vulkan.or_else(direct).unwrap_or(0)
+    }
+
+    /// A 3D scene that is on screen soon stays on the card. Whether all of it is there.
+    pub fn touch(&mut self, shapes: &[Arc<crate::solid::Shape>]) -> bool {
+        self.solid.as_mut().is_some_and(|s| s.touch(shapes))
+    }
+
+    /// Bytes of the shapes and pictures of 3D scenes on the card. For tests.
+    pub fn scenes_held(&self) -> u64 {
+        self.solid.as_ref().map_or(0, |s| s.bytes())
+    }
+
+    /// Get the 3D scenes of a film ready on the card: see [`crate::solid::draw::Gpu::prepare`]. After an error this renderer is
+    /// to be let go, also where the card had no room: work it was given then may be half done.
+    pub fn prepare(&mut self, scenes: &[Vec<Arc<crate::solid::Shape>>], stop: &dyn Fn() -> bool) -> Result<()> {
+        if scenes.is_empty() && self.solid.is_none() {
+            return Ok(());
+        }
+        let (faults, later) = (self.faults.clone(), self.scenes_kept());
+        let injected = self.injected.take();
+        self.readied = !scenes.is_empty();
+        faults.watch(|| {
+            let mut drawer = self.solid.take().unwrap_or_else(|| crate::solid::draw::Gpu::new(&self.device, &self.queue));
+            inject(injected, &self.device, &faults);
+            drawer.prepare(&self.device, &self.queue, scenes, later, &|| stop() || faults.any());
+            if crate::timing::on() {
+                // With the last frames of videos, which are not among all.
+                let later = if crate::solid::draw::is_short() { crate::solid::draw::KEEP } else { later };
+                let mb = |n: u64| n >> 20;
+                eprintln!("[tomada] 3D scenes on the card: {} MB of {} MB for all {} of the film, at most {} MB; the card has {} MB", mb(drawer.bytes()), mb(crate::solid::draw::Gpu::all(scenes)), scenes.len(), mb(later), mb(self.memory()));
+            }
+            self.solid = Some(drawer);
+            Ok(())
+        })
+    }
+
+    /// Whether scenes were made ready that nobody has asked for.
+    pub fn readied(&self) -> bool {
+        self.readied
     }
 
     /// Bytes of the textures held for the next frame: those it draws into, and
@@ -1832,8 +1902,8 @@ impl Renderer {
         // Scenes are drawn before the frame itself, each look of them handed to the card by itself.
         let mut solids: Vec<Option<wgpu::Texture>> = Vec::new();
         if stages.iter().all(|s| s.solid.is_none()) {
-            // No scene in sight: what the last one needed goes back.
-            drawer.iter_mut().for_each(|d| d.release());
+            // No scene in sight: what the last one needed goes back, but for what a preview has made ready.
+            drawer.iter_mut().for_each(|d| if self.readied { d.pause() } else { d.release() });
         }
         for (stage, layer) in stages.iter().zip(&layers) {
             let wanted = stage.solid.filter(|_| matches!(layer, Some((_, None))));
