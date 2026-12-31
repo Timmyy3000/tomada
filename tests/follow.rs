@@ -81,6 +81,11 @@ fn card(t: f64) -> (f64, f64) {
     ((if t < 2.0 { 20.0 + 70.0 * t } else { 160.0 + 300.0 * (t - 2.0) }) * 2.0, (40.0 + 10.0 * t) * 2.0)
 }
 
+/// The clip a follow was measured from, and when.
+fn on_clip(f: &tomada::Follow) -> Option<(&str, Time)> {
+    if let tomada::Follow::Clip(p) = f { Some((&p.clip, p.at)) } else { None }
+}
+
 #[test]
 fn a_layer_keeps_its_place_on_what_moves_under_it() {
     let mut desk = Desk::new("sticks");
@@ -100,7 +105,7 @@ fn a_layer_keeps_its_place_on_what_moves_under_it() {
     check(&mut desk, (0.0, 0.0), 1.0);
     let state = desk.state();
     let staging = state.layers[0].staging().unwrap();
-    assert_eq!(staging.follow.as_ref().map(|f| (f.clip.as_str(), f.at)), Some(("card", Time::int(2))));
+    assert_eq!(staging.follow.as_ref().and_then(on_clip), Some(("card", Time::int(2))));
 
     // The reply says what was asked, and not every key.
     let request = serde_json::from_value(json!({ "tool": "edit_apply", "args": { "project": P, "expected_revision": desk.head, "ops": [{ "op": "set_layer", "layer": "label", "follow": { "clip": "card", "x": then.0 + 40.0, "y": then.1 + 62.0, "at": 2 } }] } })).unwrap();
@@ -193,7 +198,7 @@ fn a_group_follows_as_one() {
     assert!(notes.iter().any(|n| n.starts_with("ops[0]: group \"tag\" follows the point from 1.00 s")), "{notes:?}");
     let state = desk.state();
     let group = &state.layer_groups[0];
-    assert_eq!((group.follow.as_ref().map(|f| f.clip.as_str()), group.keyframes.len()), (Some("card"), 1));
+    assert_eq!((group.follow.as_ref().and_then(on_clip).map(|f| f.0), group.keyframes.len()), (Some("card"), 1));
     // Moved by nothing in the frame it was placed in, and as far as the card has gone in the others.
     let at = |t: f64| match value(&group.keyframes[0].keys, 1.0 + t) {
         KeyValue::Point { x, y } => (x, y),
@@ -262,7 +267,7 @@ fn a_clip_told_to_follow_is_told_how() {
             let done = send(json!([op]), head + k as i64);
             assert_eq!(done["isError"], json!(false), "{done}");
         }
-        assert_eq!(desk.state().layer_groups[0].follow.as_ref().map(|f| f.clip.as_str()), Some("card"));
+        assert_eq!(desk.state().layer_groups[0].follow.as_ref().and_then(on_clip).map(|f| f.0), Some("card"));
     }
 }
 

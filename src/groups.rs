@@ -44,7 +44,7 @@ pub struct LayerGroup {
     /// its own in it and says nothing itself. See [`Op::SetShutter`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shutter: Option<u32>,
-    /// What its position keys were measured from, to do it again.
+    /// What its position keys were measured from, to do it again, or the point of a 3D scene all of it holds on to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<Follow>,
 }
@@ -410,6 +410,7 @@ pub(crate) fn trims(state: &State, group: &str, edge: Edge, to: Option<Time>, de
 /// Apply `op` when it is one of a group's: its stored form and its inverse.
 pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Option<&dyn AssetCheck>) -> Result<Option<(Op, Op)>> {
     let live = check_assets.is_some();
+    let mut worked_out = None;
     let undo = match op {
         Op::SetGroup {
             group,
@@ -437,8 +438,18 @@ pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Op
             if let Some(anchor) = anchor {
                 new.anchor = anchor.map(|a| Anchor { x: a.x + 0.0, y: a.y + 0.0 }).filter(|a| (a.x, a.y) != (0.0, 0.0));
             }
-            if let Some(follow) = follow {
-                new.follow = follow.clone();
+            if let Some(asked) = follow {
+                new.follow = asked.clone();
+                if let (Some(check), Some(point)) = (check_assets, crate::hold::of_group(&new)) {
+                    let first = span(state, group)?.ok_or_else(|| invalid(format!("group {group:?} has nothing in it that could hold on")))?.0;
+                    let outer = group.rsplit_once('/').map(|(outer, _)| outer);
+                    new.follow = Some(crate::staging::Follow::Scene(crate::hold::with_unit(state, point, &format!("group {group:?}"), outer, first, |s, t| check.camera(s, t))?));
+                    let mut whole = op.clone();
+                    if let Op::SetGroup { follow, .. } = &mut whole {
+                        *follow = Some(new.follow.clone());
+                    }
+                    worked_out = Some(whole);
+                }
             }
             for lane in keyframes {
                 let of_effect = lane.property == Animated::Effect;
@@ -461,6 +472,9 @@ pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Op
                 if !keys.is_empty() {
                     new.keyframes.push(Keyframes { keys, ..lane.clone() });
                 }
+            }
+            if live && follow.is_some() {
+                crate::hold::unmeasured(&format!("group {group:?}"), &old.follow, &new.follow, &new.keyframes)?;
             }
             stored::sort_lanes(&new.effects, &mut new.keyframes);
             if let Some(check) = check_assets {
@@ -552,6 +566,10 @@ pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Op
             }
             if (dx, dy) != (0.0, 0.0) && footage::any(state, group) {
                 return Err(invalid(format!("group {group:?} has clips or captions in it, which dx and dy do not move: it moves in time, by by or delta_frames. Move a clip on the canvas with set_transform, and layers by a group of their own")));
+            }
+            let holds = state.layer_groups.iter().any(|g| g.group == *group && crate::hold::of_group(g).is_some());
+            if live && holds && (dx, dy) != (0.0, 0.0) {
+                return Err(invalid(format!("group {group:?} holds on to a point of a 3D scene, and dx and dy do not move it from there: give follow another at with set_group, or the group position keys")));
             }
             let tl = by.map_or(Ok(None), |by| footage::moved(state, group, along.as_deref(), by, live))?;
             let all: Vec<&str> = std::iter::once(group.as_str()).chain(along.iter().flat_map(|a| a.groups.iter().map(String::as_str))).collect();
@@ -645,10 +663,13 @@ pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Op
             } else if let Some(g) = state
                 .layer_groups
                 .iter()
-                .find(|g| g.group == *group && (g.hidden || g.locked || live && g.shutter.is_some() || !g.keyframes.is_empty() || !g.effects.is_empty()))
+                .find(|g| g.group == *group && (g.hidden || g.locked || live && (g.shutter.is_some() || crate::hold::of_group(g).is_some()) || !g.keyframes.is_empty() || !g.effects.is_empty()))
             {
                 // An anchor alone does nothing, and goes with the name. A shutter once went with it too:
                 // only a new edit is refused, so that films with an old one still open.
+                if crate::hold::of_group(g).is_some() {
+                    return Err(invalid(format!("group {group:?} holds on to a point of a 3D scene as one, and without it its layers would lie elsewhere; let go first with set_group and follow null")));
+                }
                 let set = if !g.effects.is_empty() {
                     "drawn with effects"
                 } else if !g.keyframes.is_empty() {
@@ -760,7 +781,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Op
         }
         _ => return Ok(None),
     };
-    Ok(Some((op.clone(), undo)))
+    Ok(Some((worked_out.unwrap_or_else(|| op.clone()), undo)))
 }
 
 /// Every group with what is in it and set on it.

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use serde_json::{json, Value};
-use tomada::{audio, store, MixOptions, Op, Time, Workspace};
+use tomada::{audio, store, Code, MixOptions, Op, Time, Workspace};
 
 const P: &str = "film.toma";
 const FPS: i64 = 5;
@@ -330,6 +330,107 @@ fn a_sound_that_is_left_behind_is_told() {
     assert!(made.notes.is_empty(), "{:?}", made.notes);
 }
 
+/// What holds on to a 3D scene and the scene go together, there and back, also under another name.
+#[test]
+fn what_holds_on_to_a_scene_goes_with_it() {
+    let mut s = Studio::new("holds");
+    let text = |id: &str, x: i64| json!({ "op": "add_text", "id": id, "text": id, "font": "DM Sans 700", "size_px": 16, "x": x, "y": 40, "start": 1, "duration": 3 });
+    let room = |color: &str| json!({ "op": "set_scene", "layer": "room", "scene": { "parts": { "box": { "shape": "box", "color": color } } } });
+    s.edit(None, vec![
+        room("#c08020"),
+        json!({ "op": "set_layer", "layer": "room", "start": 1, "duration": 3 }),
+        json!({ "op": "set_keyframes", "layer": "room", "property": "scene", "param": "camera.eye", "keys": [{ "at": 0, "value": [0, 0, 9] }, { "at": 3, "value": [3, 1, 5] }] }),
+        text("label", 5), text("sign", 60), text("free", 100),
+        json!({ "op": "set_layer", "layer": "label", "follow": { "scene": "room", "at": [1, 0, 0] } }),
+        json!({ "op": "group_range", "group": "board", "layers": ["sign"], "clips": [] }),
+        json!({ "op": "set_group", "group": "board", "follow": { "scene": "room", "at": [-1, 0, 0] } }),
+    ]);
+    let into = |layers: &[&str]| json!({ "op": "set_sequence", "id": "a", "name": "Part", "layers": layers });
+    for (layers, says) in [
+        (&["label"][..], &["layer \"label\" goes into the scene and follows layer \"room\""][..]),
+        (&["sign"], &["group \"board\" goes into the scene and follows layer \"room\""]),
+        (&["room"], &["stays in the film and follows layer \"room\""]),
+        (&["room", "label"], &["group \"board\" stays in the film and follows layer \"room\""]),
+        (&["room", "sign"], &["layer \"label\" stays in the film and follows layer \"room\""]),
+    ] {
+        let said = s.refused(None, json!([into(layers)]));
+        assert!(says.iter().all(|says| said.contains(says)), "{layers:?}: {said}");
+    }
+    let was = s.all(4);
+    s.keeps("into a scene", &was, vec![into(&["room", "label", "sign"])]);
+    // Another `room` and `label` in the film by then: those that come out get other names, and hold on to their own.
+    s.edit(None, vec![room("#20c080"), json!({ "op": "set_layer", "layer": "room", "start": 0, "duration": 1 }), json!({ "op": "add_text", "id": "label", "text": "other", "font": "DM Sans 700", "size_px": 16, "x": 5, "y": 80, "start": 0, "duration": 1 })]);
+    let was = s.all(4);
+    let now = s.keeps("and out again", &was, vec![json!({ "op": "remove_sequence", "id": "a", "apart": true })]);
+    let layers = now["layers"].as_array().unwrap();
+    let label = layers.iter().find(|l| l["id"] == "label-2").unwrap();
+    assert!(label["follow"]["scene"] == "room-2" && layers.iter().any(|l| l["id"] == "room-2"), "{label}");
+    let board = now["layer_groups"].as_array().unwrap().iter().find(|g| g["group"] == "Part/board").unwrap();
+    assert_eq!(board["follow"]["scene"], "room-2", "{board}");
+}
+
+/// A locked caption track is held, whichever way its captions would go.
+#[test]
+fn locked_captions_stay_where_they_are() {
+    let mut s = Studio::new("locked");
+    let cue = |id: &str, start: i64| json!({ "op": "add_cue", "id": id, "text": id, "start": start, "end": start + 1 });
+    let lock = |locked: bool| vec![json!({ "op": "set_caption_track", "locked": locked })];
+    let video = s.video.clone();
+    s.edit(None, vec![json!({ "op": "add_clip", "id": "main", "media": video, "stream": "video", "track": 0, "start": 0, "source_in": 0, "duration": 4 }), cue("one", 0), cue("two", 2)]);
+    let into = json!({ "op": "set_sequence", "id": "a", "clips": ["main"], "cues": ["one"] });
+    let apart = json!({ "op": "remove_sequence", "id": "a", "apart": true });
+
+    s.edit(None, lock(true));
+    let said = s.refused(None, json!([into]));
+    assert!(said.contains("caption \"one\"") && said.contains("track is locked"), "{said}");
+    // What names none of them is not held by it.
+    s.edit(None, vec![json!({ "op": "set_sequence", "id": "b", "clips": ["main"] })]);
+    s.edit(None, vec![json!({ "op": "remove_sequence", "id": "b", "apart": true })]);
+    s.edit(None, lock(false));
+    let was = s.all(4);
+    let id = s.state()["timeline"]["clips"][0]["id"].clone();
+    s.edit(None, vec![json!({ "op": "set_sequence", "id": "a", "clips": [id], "cues": ["one"] })]);
+
+    s.edit(None, lock(true));
+    let said = s.refused(None, json!([apart]));
+    assert!(said.contains("into the film, whose caption track is locked"), "{said}");
+    s.edit(None, lock(false));
+    s.edit(Some("a"), lock(true));
+    let said = s.refused(None, json!([apart]));
+    assert!(said.contains("caption track of sequence \"a\" is locked"), "{said}");
+    s.edit(Some("a"), lock(false));
+    s.keeps("unlocked", &was, vec![apart]);
+}
+
+/// Making a scene of a part moves captions, moments and transitions of the film, as their own ops do: an edit in another
+/// scene that was planned before it is told, and the other way round. A new empty scene is in nobody's way.
+#[test]
+fn a_scene_made_of_a_part_meets_other_edits() {
+    let mut s = Studio::new("meets");
+    let text = |id: &str| json!({ "op": "add_text", "id": id, "text": id, "font": "DM Sans 700", "size_px": 16, "x": 5, "y": 40, "start": 0, "duration": 2 });
+    s.edit(None, vec![text("mine"), text("other"), json!({ "op": "set_sequence", "id": "b" })]);
+    let late = |s: &mut Studio, on: i64, sequence: Option<&str>, op: Value| {
+        let ops: Vec<Op> = serde_json::from_value(json!([op])).unwrap();
+        s.ws.set_sequence(sequence);
+        let made = s.ws.edit_apply(P, on, &ops, None, None);
+        s.ws.set_sequence(None);
+        made.map(|made| s.head = made.revision).map_err(|e| e.code)
+    };
+    let planned = s.head;
+    s.edit(None, vec![json!({ "op": "set_sequence", "id": "c" })]);
+    assert_eq!(late(&mut s, planned, Some("b"), text("in-b")), Ok(()), "a new scene that is empty");
+    let planned = s.head;
+    s.edit(None, vec![json!({ "op": "set_sequence", "id": "a", "layers": ["mine"] })]);
+    assert_eq!(late(&mut s, planned, Some("b"), text("later")), Err(Code::StaleRevision), "in a scene, after one was made of a part");
+    let planned = s.head;
+    s.edit(Some("b"), vec![text("again")]);
+    assert_eq!(late(&mut s, planned, None, json!({ "op": "set_sequence", "id": "d", "layers": ["other"] })), Err(Code::StaleRevision), "a part, after an edit in a scene");
+    s.head = s.ws.edit_undo(P, s.head).unwrap().revision;
+    let planned = s.head;
+    s.edit(None, vec![json!({ "op": "remove_sequence", "id": "a", "apart": true })]);
+    assert_eq!(late(&mut s, planned, Some("b"), text("last")), Err(Code::StaleRevision), "in a scene, after another was taken apart");
+}
+
 /// Under a track with nothing on it, a text is over what comes before it in the list. A scene there would change that.
 #[test]
 fn texts_with_no_clip_between_them_keep_their_order() {
@@ -412,6 +513,19 @@ fn any_part_of_any_film_stays_as_it_was_or_is_refused() {
             ops.push(json!({ "op": "set_group", "group": "g", "keyframes": [{ "property": "position", "keys": [{ "at": 1, "value": { "x": 0, "y": 0 } }, { "at": 6, "value": { "x": 30, "y": -10 } }] }] }));
         }
         ops.push(json!({ "op": "add_cue", "id": "q", "text": "Said", "start": dice.below(4), "end": 5 }));
+        // In half of them a 3D scene whose camera goes, with texts and a group that hold on to it. Dice of its own: the
+        // rest of each film is as it was before there were such.
+        let mut also = Dice(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
+        if also.below(2) == 0 {
+            let start = also.below(4);
+            ops.push(json!({ "op": "set_scene", "layer": "room", "scene": { "parts": { "box": { "shape": "box", "color": "#c08020" } } } }));
+            ops.push(json!({ "op": "set_layer", "layer": "room", "start": start, "duration": 3 + also.below(3), "index": also.below(6), "below_track": (if also.below(2) == 0 { json!(also.below(4)) } else { Value::Null }) }));
+            ops.push(json!({ "op": "set_keyframes", "layer": "room", "property": "scene", "param": "camera.eye", "keys": [{ "at": 0, "value": [0, 0, 9] }, { "at": 3, "value": [3, 1, 5] }] }));
+            let mut point = |unit: i64| json!({ "scene": "room", "at": [also.below(3) - 1, also.below(3) - 1, 0], "unit": unit });
+            ops.push(json!({ "op": "set_layer", "layer": "t0", "follow": point(20) }));
+            ops.push(json!({ "op": "group_range", "group": "sign", "layers": ["t4", "t5"], "clips": [] }));
+            ops.push(json!({ "op": "set_group", "group": "sign", "follow": point(25) }));
+        }
         s.edit(None, ops);
         let state = s.state();
         let was = s.pictures();
