@@ -1854,8 +1854,8 @@ fn plotted(tx: &Connection, state: &State, op: &Op) -> Result<Option<Vec<crate::
         let steps = crate::keysheet::steps(state, op, &Check(tx))?;
         return Ok(Some(steps.into_iter().map(|op| crate::links::Step { op, partner: None }).collect()));
     }
-    let Op::SetPlot { group, y, x, range, frame, start, draw, duration, color, ink, index } = op else { return Ok(None) };
-    let asked = crate::plot::Asked { y: y.clone(), x: x.clone(), range: range.clone(), frame: *frame, start: *start, draw: *draw, duration: *duration, color: color.clone(), ink: ink.clone() };
+    let Op::SetPlot { group, y, x, range, frame, start, draw, duration, color, ink, formula, point, value, index } = op else { return Ok(None) };
+    let asked = crate::plot::Asked { y: y.clone(), x: x.clone(), range: range.clone(), frame: *frame, start: *start, draw: *draw, duration: *duration, color: color.clone(), ink: ink.clone(), formula: *formula, point: *point, value: *value };
     let embed = |file: &str| Ok(embed(tx, "graph.svg", AssetKind::Svg, file.as_bytes())?.hash);
     let ops = crate::plot::steps(state, group, &asked, *index, |hash| asset_bytes(tx, hash), embed)?;
     let steps = ops.into_iter().map(|op| {

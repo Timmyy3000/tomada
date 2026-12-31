@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A graph with only what you want:** the formula in words, the running point and its value can each be left out.
+
 ## 0.9.10 (31 December 2026)
 
 Long films with many texts and graphics are quicker to work on. Your agent finds words in a film at once. And in a 3D scene, a picture or video can lie on top of a box, like a page on a table.

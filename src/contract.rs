@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.99.0";
+pub const CONTRACT_VERSION: &str = "0.999.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -2872,6 +2872,12 @@ pub enum Op {
         color: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ink: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        formula: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        point: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<bool>,
         /// Position in paint order of the lowest of its layers; the others come
         /// right over it. Of a new graph the top when omitted.
         #[serde(default, skip_serializing_if = "Option::is_none")]
