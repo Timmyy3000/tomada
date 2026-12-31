@@ -186,6 +186,9 @@ const PEAKS_TIMEOUT_MS = 60_000;
 /** A frame waits for the engine to start and for the stretch before it to stop; a stretch can be heavy. */
 const PICTURE_TIMEOUT_MS = 120_000;
 
+/** A project that was left keeps the engines beside its own so long (ms), for whoever comes straight back. */
+const REST_MS = 60_000;
+
 type SideEngine = "peaks" | "agent" | "agent-claude" | "agent-codex" | "picture" | "layers";
 
 /** The engine's own picture of a project at the revision shown (render_png, render_range). */
@@ -367,6 +370,37 @@ export class EngineClient implements TomadaClient {
   showing(projectId: Id | null): void {
     this.shown = projectId;
     this.reportShown(this.shownProject());
+    this.restLater();
+  }
+
+  private resting: ReturnType<typeof setTimeout> | undefined;
+
+  /** Look after a while whether engines can go, if nothing is shown then. There is one such timer at most. */
+  private restLater(ms = REST_MS): void {
+    clearTimeout(this.resting);
+    this.resting = this.shown === null && !this.closing ? setTimeout(() => void this.rest(), ms) : undefined;
+  }
+
+  /**
+   * Nothing of this client is on screen: the engines beside its own go, each some 40 MB, but for those that are or were
+   * just at work, such as a chat's, which may want what they have loaded. Whatever needs one again starts it.
+   */
+  private async rest(): Promise<void> {
+    if (this.closing || this.shown !== null) return;
+    this.preview?.close();
+    const engines = await Promise.all([...this.sideEngines].map(async ([kind, started]) => ({ kind, started, mcp: await started.catch(() => null) })));
+    if (this.closing || this.shown !== null) return;
+    let wait = Infinity;
+    for (const { kind, started, mcp } of engines) {
+      if (!mcp || this.sideEngines.get(kind) !== started) continue;
+      if (mcp.idle < REST_MS) wait = Math.min(wait, REST_MS - mcp.idle);
+      else {
+        // Forgotten first: a call that comes now starts another.
+        this.sideEngines.delete(kind);
+        mcp.close();
+      }
+    }
+    if (wait < Infinity) this.restLater(wait);
   }
 
   /** The shown project's absolute path and the revision the app shows (its head as last applied). */
@@ -399,6 +433,8 @@ export class EngineClient implements TomadaClient {
       return mcp;
     })();
     this.sideEngines.set(kind, started);
+    // Of a project that was left too: a chat goes on there, and its engine may have gone while it was thinking.
+    if (this.shown === null) this.restLater();
     started.catch(() => {
       if (this.sideEngines.get(kind) === started) this.sideEngines.delete(kind);
     });
@@ -430,6 +466,7 @@ export class EngineClient implements TomadaClient {
 
   close(): void {
     this.closing = true;
+    clearTimeout(this.resting);
     this.preview?.close();
     for (const e of this.sideEngines.values()) void e.then((m) => m.close(), () => {});
     this.mcp.close();
