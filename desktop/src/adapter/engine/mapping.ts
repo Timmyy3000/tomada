@@ -191,7 +191,7 @@ export function layerGroupsOf(groups: readonly EngineLayerGroup[] | undefined, f
   const percent = (property: string, v: EngineKeyValue): KeyValue => (property === "scale" && typeof v !== "number" ? { x: v.x * 100, y: v.y * 100 } : fromEngineValue(property, v));
   return (groups ?? []).map((g): LayerGroup => {
     const keyframes = (g.keyframes ?? []).filter((l) => l.keys.length).map(({ property, keys }) => ({ property, keys: keys.map((k) => ({ at: exact(k.at), value: percent(property, k.value), ease: k.ease ?? "linear" })) }) as KeyTrack);
-    return { path: g.group, ...(g.hidden ? { hidden: true } : {}), ...(g.locked ? { locked: true } : {}), ...(g.anchor ? { anchor: g.anchor } : {}), ...(typeof g.follow?.clip === "string" ? { follows: g.follow.clip } : {}), ...(keyframes.length ? { keyframes } : {}), ...tiedKeys(g.keyframes, (t) => frameAt(parseTime(t), fps)) };
+    return { path: g.group, ...(g.hidden ? { hidden: true } : {}), ...(g.locked ? { locked: true } : {}), ...(g.anchor ? { anchor: g.anchor } : {}), ...(typeof g.follow?.clip === "string" ? { follows: g.follow.clip } : {}), ...(typeof g.follow?.scene === "string" ? { holds: { scene: g.follow.scene } } : {}), ...(keyframes.length ? { keyframes } : {}), ...tiedKeys(g.keyframes, (t) => frameAt(parseTime(t), fps)) };
   });
 }
 
@@ -310,7 +310,7 @@ function graphParts(graphs: readonly EngineGraph[] | undefined): Map<string, { p
 export function layersOf(layers: unknown, fps: Rational, end: number, groups: readonly LayerGroup[] = [], graphs?: readonly EngineGraph[]): Layer[] {
   const parts = graphParts(graphs);
   if (!Array.isArray(layers)) return [];
-  type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[]; number?: EngineNumber | null; word_times?: Time[]; start_on?: EngineTie; end_on?: EngineTie | null; follow?: { clip?: string } | null } & Parameters<typeof madeOf>[0];
+  type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[]; number?: EngineNumber | null; word_times?: Time[]; start_on?: EngineTie; end_on?: EngineTie | null; follow?: { clip?: string; scene?: string } | null } & Parameters<typeof madeOf>[0];
   const read = (layers as Raw[]).map((whole): Layer => {
     // From a newer engine: what isn't of a shape known here is left out.
     const l: Raw = { ...whole, ...(whole.effects ? { effects: whole.effects.filter((e) => e && typeof e === "object") } : {}), ...(whole.keyframes || whole.figure ? { keyframes: lanesOf(whole).filter((k) => typeof k?.property === "string" && Array.isArray(k.keys)) } : {}) };
@@ -367,6 +367,7 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
       ...(part ? { graph: part.part } : {}),
       ...(part?.at ? { graphFrom: { x: part.at.x - (l.x ?? 0), y: part.at.y - (l.y ?? 0) } } : {}),
       ...(typeof l.follow?.clip === "string" ? { follows: l.follow.clip } : {}),
+      ...(typeof l.follow?.scene === "string" ? { holds: { scene: l.follow.scene } } : {}),
       ...(l.start_on ? { startsOn: hangsOn(l.start_on, fps) } : {}),
       ...(l.end_on ? { endsOn: hangsOn(l.end_on, fps) } : {}),
       ...tiedKeys(l.keyframes as RawKeys, (t) => frameAt(add(start, parseTime(t)), fps)),
@@ -1457,6 +1458,7 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
 
     case "layers": {
       const whole = layersOnly(ctx.seq, op.group);
+      if (whole !== undefined && op.act.do === "letGo") return [{ op: "set_group", group: whole, follow: null }];
       const change = whole === undefined ? null : groupChange(ctx.seq, whole, op.act);
       if (change === "nothing") return [];
       if (change) {

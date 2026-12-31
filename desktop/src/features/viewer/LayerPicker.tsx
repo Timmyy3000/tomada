@@ -2,7 +2,7 @@ import { assetOf } from "../../domain/clips";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { clipEnd, withLinked } from "../../domain/edits";
 import { groupsMap, throughGroups, turnOf } from "../../domain/groupMotion";
-import { barNow, filledReason, layersAfter, placeOf, wordsOf, type LayerAct } from "../../domain/layerEdits";
+import { barNow, filledReason, heldReason, layersAfter, placeOf, wordsOf, type LayerAct } from "../../domain/layerEdits";
 import { barsFor, groupsOf, pathTo, type Layer, type LayerBar } from "../../domain/layers";
 import { placedAt } from "../../domain/properties";
 import type { Clip, Frames, Id, Project } from "../../domain/types";
@@ -223,7 +223,8 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
       return (e as Error).message;
     }
   };
-  const editable = !!bar && !picking && !bar.layers.some((l) => l.locked) && !filledReason(bar) && !byHand(bar, { do: "move", dx: 0, dy: 0 }) && !api.getState().unsupported("layers");
+  const holds = bar ? heldReason(bar) : null;
+  const editable = !!bar && !holds && !picking && !bar.layers.some((l) => l.locked) && !filledReason(bar) && !byHand(bar, { do: "move", dx: 0, dy: 0 }) && !api.getState().unsupported("layers");
   useEffect(() => {
     let live = true;
     setMids(null);
@@ -315,6 +316,19 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
     const now = held ?? box;
     const corner = (e.target as HTMLElement).dataset.corner as (typeof CORNERS)[number] | undefined;
     const turn = (e.target as HTMLElement).dataset.turn !== undefined;
+    if (holds && now && x >= now.x0 && x <= now.x1 && y >= now.y0 && y <= now.y1 && !bar!.layers.some((l) => l.locked)) {
+      e.preventDefault();
+      let told = false;
+      return track(
+        (ev) => {
+          if (told || Math.hypot(ev.clientX - fromX, ev.clientY - fromY) < 3) return;
+          told = true;
+          api.getState().notify(holds);
+        },
+        () => (told ? undefined : click(x, y)),
+        () => {},
+      );
+    }
     if (!editable || !now || (!corner && !turn && (x < now.x0 || x > now.x1 || y < now.y0 || y > now.y1))) return click(x, y);
     e.preventDefault();
     if (corner && !whole) return;

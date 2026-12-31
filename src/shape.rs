@@ -97,9 +97,65 @@ fn invalid(msg: impl Into<String>) -> Error {
     Error::new(Code::InvalidOp, msg)
 }
 
+/// A character that no font needs to have, as it is taken out of what is drawn. Blanks and fillers are not.
+pub(crate) fn hidden(c: char) -> bool {
+    draws_nothing(c) && !c.is_whitespace() && !matches!(c as u32, 0x115F | 0x1160 | 0x2800 | 0x3164 | 0xFFA0)
+}
+
+/// A blank that is drawn from the font's plain space, as wide as it has to be, where the font has none of its own: the
+/// narrow one before a French exclamation mark, or the wide one of Japanese.
+fn like_a_space(c: char) -> bool {
+    c.is_whitespace() && !matches!(c, ' ' | '\u{1680}' | '\u{2028}' | '\u{2029}') && !c.is_control()
+}
+
+/// Whether a font that `has` some characters draws all of a grapheme. A blank with a variation selector is not taken from
+/// the plain space.
+fn drawn(grapheme: impl Iterator<Item = char> + Clone, has: impl Fn(char) -> bool) -> bool {
+    let varied = grapheme.clone().any(|c| matches!(c as u32, 0xFE00..=0xFE0F | 0xE0100..=0xE01EF));
+    shown(grapheme).all(|c| has(c) || !varied && like_a_space(c) && has(' '))
+}
+
+/// What of it is to be drawn.
+fn shown(grapheme: impl Iterator<Item = char>) -> impl Iterator<Item = char> {
+    grapheme.filter(|c| *c != '\n' && !hidden(*c))
+}
+
+/// Says of a text what a font lacks of it.
+pub(crate) type Lacks<'a> = Box<dyn Fn(&str) -> Result<Vec<char>> + 'a>;
+
+/// What of a text no font can draw, by the rule that [`set_row`] takes its fonts by: each grapheme, a letter with its marks,
+/// comes from one font. Of one that none draws, the characters none has, or all of it when each has some. A font is asked
+/// only while something is left.
+pub(crate) fn lacking<'a>(text: &str, fonts: impl Iterator<Item = Lacks<'a>>) -> Result<Vec<char>> {
+    Ok(undrawn(text, fonts)?.1)
+}
+
+/// The same, after the graphemes that no font draws.
+pub(crate) fn undrawn<'a, 't>(text: &'t str, fonts: impl Iterator<Item = Lacks<'a>>) -> Result<(Vec<&'t str>, Vec<char>)> {
+    use std::collections::{BTreeSet, HashSet};
+    // Each once: a film's captions have millions of a few hundred.
+    let mut left: BTreeSet<&str> = text.graphemes(true).filter(|g| shown(g.chars()).next().is_some()).collect();
+    let mut some_has: HashSet<char> = HashSet::new();
+    for font in fonts {
+        if left.is_empty() {
+            break;
+        }
+        let asked: BTreeSet<char> = left.iter().flat_map(|g| shown(g.chars())).chain([' ']).collect();
+        let lacks: HashSet<char> = font(&asked.iter().collect::<String>())?.into_iter().collect();
+        some_has.extend(asked.iter().filter(|c| !lacks.contains(c) || like_a_space(**c) && !lacks.contains(&' ')));
+        left.retain(|g| !drawn(g.chars(), |c| !lacks.contains(&c)));
+    }
+    let of = |g: &str| {
+        let none_has: Vec<char> = shown(g.chars()).filter(|c| !some_has.contains(c)).collect();
+        if none_has.is_empty() { shown(g.chars()).collect() } else { none_has }
+    };
+    let chars = left.iter().flat_map(|g| of(g)).collect();
+    Ok((left.into_iter().collect(), chars))
+}
+
 /// Characters that are meant to draw nothing: joiners, direction marks,
 /// variation selectors and blank fillers.
-fn draws_nothing(c: char) -> bool {
+pub(crate) fn draws_nothing(c: char) -> bool {
     c.is_whitespace()
         || matches!(c as u32,
             0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F
@@ -128,6 +184,20 @@ pub fn boundaries(text: &str) -> Vec<u32> {
         out.push(at);
     }
     out
+}
+
+/// What no font of the chain can write.
+pub(crate) fn absent(fonts: &[&[u8]], text: &str) -> Result<Vec<char>> {
+    let faces = fonts.iter().map(|f| face(f)).collect::<Result<Vec<_>>>()?;
+    Ok(lacked(&faces, text))
+}
+
+fn lacked(faces: &[ttf_parser::Face], text: &str) -> Vec<char> {
+    let last = text.matches('\n').count();
+    // As lines are set: what is left before a break is not drawn.
+    let lines: Vec<&str> = text.split('\n').enumerate().map(|(i, line)| if i < last { line.trim_end_matches(' ') } else { line }).collect();
+    let fonts = faces.iter().map(|f| Box::new(move |text: &str| Ok(text.chars().filter(|c| f.glyph_index(*c).is_none()).collect())) as Lacks);
+    lacking(&lines.join("\n"), fonts).unwrap_or_default()
 }
 
 /// Characters `start .. end` of `text`.
@@ -256,7 +326,11 @@ fn set(fonts: &[Font], t: &Text, letters: &mut Letters, draws: bool) -> Result<L
         if text.is_empty() {
             continue;
         }
-        let mut row = set_row(fonts, &Text { text: text.to_string(), y: t.y + i as f64 * step, ..t.clone() }, letters, draws)?;
+        let mut row = set_row(fonts, &Text { text: text.to_string(), y: t.y + i as f64 * step, ..t.clone() }, letters, draws).map_err(|e| {
+            // Said of all lines, not of the first that has one.
+            let faces = fonts.iter().map(|f| face(&f.bytes)).collect::<Result<Vec<_>>>().ok().filter(|_| e.message.contains(crate::unwritten::NEVER));
+            faces.map_or(e, |faces| unwritten(&faces, &t.text))
+        })?;
         let (clusters, glyphs) = all.as_ref().map_or((0, 0), |a| (a.clusters.len(), a.glyphs.len()));
         if glyphs + row.glyphs.len() > MAX_GLYPHS {
             return Err(Error::new(Code::InvalidRequest, "this font takes far too many steps to set these lines, more than any ordinary font: use another one"));
@@ -292,6 +366,10 @@ fn both(a: Rect, b: Rect) -> Rect {
     Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) }
 }
 
+fn unwritten(faces: &[ttf_parser::Face], text: &str) -> Error {
+    crate::unwritten::refused(if faces.len() > 1 { "no font in the chain has a" } else { "the font has no" }, "Import a font that covers them and add it as a fallback", &lacked(faces, text))
+}
+
 /// One line, without a break in it.
 fn set_row(fonts: &[Font], t: &Text, letters: &mut Letters, draws: bool) -> Result<Line> {
     if letters.spent() {
@@ -321,29 +399,22 @@ fn set_row(fonts: &[Font], t: &Text, letters: &mut Letters, draws: bool) -> Resu
     // A font for every grapheme: the first in the chain that has all of it.
     let bounds = boundaries(&t.text);
     let mut font_of = vec![0usize; n];
-    let mut missing: Vec<char> = Vec::new();
     let mut previous = 0usize;
     for w in bounds.windows(2) {
         let (g0, g1) = (w[0] as usize, w[1] as usize);
         let needed: Vec<char> = chars[g0..g1].iter().map(|c| c.1).filter(|c| !draws_nothing(*c) || *c == ' ').collect();
-        let chosen = if needed.is_empty() { Some(previous) } else { faces.iter().position(|f| needed.iter().all(|c| f.glyph_index(*c).is_some())) };
+        // A blank goes with what is before it.
+        let first = if needed.is_empty() { Some(previous) } else { faces.iter().position(|f| needed.iter().all(|c| f.glyph_index(*c).is_some())) };
+        // Another one only where that can't draw it: what could be drawn at any time looks as it did.
+        let draws = |f: &ttf_parser::Face| drawn(chars[g0..g1].iter().map(|c| c.1), |c| f.glyph_index(c).is_some());
+        let chosen = first.filter(|f| draws(&faces[*f])).or_else(|| faces.iter().position(draws));
         match chosen {
             Some(f) => {
                 font_of[g0..g1].fill(f);
                 previous = f;
             }
-            None => {
-                let none_has: Vec<char> = needed.iter().copied().filter(|c| faces.iter().all(|f| f.glyph_index(*c).is_none())).collect();
-                missing.extend(if none_has.is_empty() { needed } else { none_has });
-            }
+            None => return Err(unwritten(&faces, &t.text)),
         }
-    }
-    if !missing.is_empty() {
-        missing.sort_unstable();
-        missing.dedup();
-        let list: Vec<String> = missing.iter().map(|c| format!("{c:?} (U+{:04X})", *c as u32)).collect();
-        let fix = if fonts.len() > 1 { "no font in the chain has" } else { "the font has no" };
-        return Err(invalid(format!("{fix} glyph for {}. Import a font that covers them and add it as a fallback; nothing is drawn as a missing-glyph box", list.join(", "))));
     }
 
     // Level runs in visual order, each cut where the script or the font changes.
@@ -438,7 +509,7 @@ fn set_row(fonts: &[Font], t: &Text, letters: &mut Letters, draws: bool) -> Resu
             let x0 = pen;
             while i < infos.len() && infos[i].cluster == value {
                 if infos[i].glyph_id == 0 || infos[i].glyph_id > u16::MAX as u32 {
-                    return Err(invalid(format!("the font has no glyph for part of {:?}; nothing is drawn as a missing-glyph box", slice(&t.text, value, value + 1))));
+                    return Err(invalid(format!("the font has no glyph for part of {:?}, and no box is drawn instead", slice(&t.text, value, value + 1))));
                 }
                 placed.push(Placed { id: infos[i].glyph_id, font: piece.font, x: pen + positions[i].x_offset as f64 * scale, up: positions[i].y_offset as f64 * scale, dx: pen + positions[i].x_offset as f64 * scale - x0 });
                 pen += positions[i].x_advance as f64 * scale;
