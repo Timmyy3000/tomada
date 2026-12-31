@@ -156,6 +156,18 @@ describe("a scene that is longer or shorter than its place", () => {
   });
 });
 
+describe("a scene that is locked in the film", () => {
+  it("says so inside, and nothing in it changes until it is unlocked there", async () => {
+    const { now } = await setup();
+    await act(async () => void (await now().edit({ type: "track", trackId: "t-V1", patch: { locked: true } }, "Locked V1")));
+    await act(async () => void (await now().openScene(sceneIdOf(4))));
+    expect(screen.getByRole("button", { name: "Scene 4, The market opens, locked" })).toBeInTheDocument();
+    await act(async () => void (await now().edit({ type: "delete", clipIds: ["p1"] }, "Deleted it")));
+    expect(now().toast?.text).toBe("Scene 4 can’t change: V1 is locked in the film. Unlock it there first.");
+    expect(now().project!.sequence.clips).toHaveLength(4);
+  });
+});
+
 describe("a new scene", () => {
   it("goes behind the one under the playhead, opens with its name to be typed, and gets its length on the way back", async () => {
     const { now, user } = await setup();

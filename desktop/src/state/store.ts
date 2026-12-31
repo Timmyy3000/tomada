@@ -16,7 +16,7 @@ import type { Capability, EditResult, ExportProgress, ExportQuality, ExportResul
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
 import { assetOf } from "../domain/clips";
 import { clipName } from "../domain/clips";
-import { beyond, EMPTY_SECONDS, filmProject, soundRowFor, unheard, type PlacedScene, newSceneAt, planScene, roomSays, sceneName, scenesIn, wholeFilm, type SceneOp } from "../domain/scenes";
+import { beyond, EMPTY_SECONDS, filmProject, soundRowFor, unheard, type PlacedScene, newSceneAt, planScene, roomSays, sceneLock, sceneName, scenesIn, wholeFilm, type SceneOp } from "../domain/scenes";
 import { fileOf, filmOf, MAIN, sceneId, sceneOf, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
 import { whoName, whoOf } from "../domain/history";
 import { handsOff } from "./handsOff";
@@ -2317,6 +2317,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       unsupported: (cap) => client.unsupported(cap),
       unsupportedEdit: (op) => {
         const p = get().project;
+        const lock = p && sceneOf(p.id) !== null ? sceneLock(wholeFilm(p), sceneOf(p.id)!) : null;
+        if (lock) return lock;
         // One level for the whole mix: it is the film's.
         if (p && op.type === "master" && sceneOf(p.id) !== null) return "The level of the whole mix belongs to the film. Go back to the film to change it.";
         return (p && client.unsupportedEdit?.(op, p.sequence)) ?? null;

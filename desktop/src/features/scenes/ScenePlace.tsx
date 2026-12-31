@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ChevronDown, Film } from "lucide-react";
+import { ArrowLeft, ChevronDown, Film, Lock } from "lucide-react";
 import { Menu } from "../../components/Menu";
 import { Popover } from "../../components/Popover";
-import { scenesIn, wholeFilm } from "../../domain/scenes";
+import { sceneLock, scenesIn, wholeFilm } from "../../domain/scenes";
 import { sequenceDuration } from "../../domain/edits";
 import { formatCompact } from "../../domain/time";
 import { sceneOf } from "../../domain/versions";
@@ -33,6 +33,7 @@ export function ScenePlace() {
   if (!scenes.length && here === null) return null;
   const at = scenes.find((s) => s.scene.id === here && s.clip.id === entered) ?? scenes.find((s) => s.scene.id === here);
   const name = at?.scene.name ?? film.scenes?.find((s) => s.id === here)?.name ?? "Scene";
+  const lock = here === null ? null : sceneLock(film, here);
   const go = (scene: string | null, clip?: string) => () => {
     setOpen(false);
     void api.getState().openScene(scene, clip);
@@ -53,8 +54,8 @@ export function ScenePlace() {
           onClose={() => setOpen(false)}
           label="Scenes"
           trigger={
-            <button type="button" className={css.here} data-popover-trigger aria-haspopup="menu" aria-expanded={open} aria-label={here === null ? undefined : `Scene ${at?.n ?? ""}, ${name}`} title={here === null ? "Go to a scene" : name} onClick={() => setOpen((o) => !o)}>
-              {here === null ? <span>{scenes.length === 1 ? "1 scene" : `${scenes.length} scenes`}</span> : <><b>{at?.n}</b><span>{name}</span></>}
+            <button type="button" className={css.here} data-popover-trigger aria-haspopup="menu" aria-expanded={open} aria-label={here === null ? undefined : `Scene ${at?.n ?? ""}, ${name}${lock ? ", locked" : ""}`} title={here === null ? "Go to a scene" : (lock ?? name)} onClick={() => setOpen((o) => !o)}>
+              {here === null ? <span>{scenes.length === 1 ? "1 scene" : `${scenes.length} scenes`}</span> : <><b>{at?.n}</b><span>{name}</span>{lock && <Lock size={13} aria-label="Locked" />}</>}
               <ChevronDown size={14} aria-hidden />
             </button>
           }

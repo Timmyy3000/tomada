@@ -304,6 +304,18 @@ export function filmProject(project: Project): Project {
   return film ? { ...rest, id: filmOf(project.id), sequence: film } : project;
 }
 
+/** Why nothing in a scene can change, in words for a person: every clip that shows it is locked in the film. */
+export function sceneLock(film: Sequence, id: Id): string | null {
+  const shows = scenesIn(film).filter((s) => s.scene.id === id);
+  const locks = shows.map(({ clip }) => {
+    const track = film.tracks.find((t) => t.id === clip.trackId && t.locked);
+    if (track) return `${track.ref} is locked`;
+    return heldBy(film.layerGroups, clip.group, "locked") ? `the group “${outermost(clip.group!)}” is locked` : null;
+  });
+  const first = locks[0];
+  return first && locks.every((l) => l !== null) ? `Scene ${shows[0]!.n} can’t change: ${first} in the film. Unlock it there first.` : null;
+}
+
 /** What an agent is told of a scene: the one that is open, or with `clipId` the one that clip shows. */
 export function sceneName(project: Project, clipId?: Id): SceneName | undefined {
   const id = clipId === undefined ? sceneOf(project.id) : project.sequence.clips.find((c) => c.id === clipId)?.scene?.id;
