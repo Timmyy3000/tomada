@@ -5,6 +5,7 @@
 - **Fast export**, if you have an NVIDIA graphics card: switch it on in the Export dialog, or ask your agent for it, and the card makes the video file. On one laptop two films in 1080p took 9 to 17 % less time that way, at about the same quality, and their files were 22 and 37 % smaller. It is for films up to 1080p, off unless you choose it, and offered only where it works on your computer. If the card gives up on the way, Tomada makes the file as usual and tells you. See [a fast export](docs/reference.md#a-fast-export).
 - **Thousands of pictures in a 3D scene.** Your agent can put one part of a scene at up to 20,000 places at once, in rows, round a wheel or wherever it likes, each with a colour or a picture of its own. The pictures can change while the wheel turns.
 - A film with large 3D models exports faster where two 3D scenes are seen at the same time. Until now their pictures went to the graphics card again for every frame.
+- **3D scenes:** a camera that goes to look straight down, or over the top of a scene, no longer whirls round or jumps on the way. And `roll` turns its picture, with keys too, for a street seen from above. If you have a film where the camera goes over the top and down on the far side, look at it again: the picture is upside down there now, until you turn it with `roll`. See [straight down, and over the top](docs/scenes.md#straight-down-and-over-the-top).
 
 ## 0.9.7 (31 December 2026)
 

@@ -12,6 +12,7 @@ pub mod draw;
 pub mod glb;
 pub mod math;
 pub mod mesh;
+mod path;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -61,11 +62,18 @@ pub struct Camera {
     pub fov: f64,
     /// How wide the lens is open: what is nearer or farther than `at` blurs with it. 0 keeps all sharp.
     pub blur: f64,
+    /// Degrees the picture is turned to the right, as a layer's rotation is.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub roll: f64,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 impl Default for Camera {
     fn default() -> Camera {
-        Camera { eye: None, at: None, fov: 30.0, blur: 0.0 }
+        Camera { eye: None, at: None, fov: 30.0, blur: 0.0, roll: 0.0 }
     }
 }
 
@@ -386,6 +394,7 @@ impl Space {
         }
         within("camera.fov", camera.fov, 1.0, 120.0)?;
         within("camera.blur", camera.blur, 0.0, 10.0)?;
+        within("camera.roll", camera.roll, -36_000.0, 36_000.0)?;
         within("light.strength", self.light.strength, 0.0, 10.0)?;
         within("light.turn", self.light.turn, -36_000.0, 36_000.0)?;
         within("ground.size", self.ground.size, 0.01, FAR)?;
@@ -455,11 +464,12 @@ impl Space {
             ("camera", "at") => self.camera.at = Some(three()?),
             ("camera", "fov") => self.camera.fov = number()?,
             ("camera", "blur") => self.camera.blur = number()?,
+            ("camera", "roll") => self.camera.roll = number()?,
             ("light", "strength") => self.light.strength = number()?,
             ("light", "turn") => self.light.turn = number()?,
             ("light", "color") => self.light.color = color()?,
             ("ground", "color") => self.ground.color = color()?,
-            ("camera" | "light" | "ground", _) => return Err(invalid(format!("{param:?} takes no keys; these do: camera.eye, at, fov and blur, light.strength, turn and color, ground.color"))),
+            ("camera" | "light" | "ground", _) => return Err(invalid(format!("{param:?} takes no keys; these do: camera.eye, at, fov, blur and roll, light.strength, turn and color, ground.color"))),
             _ => {
                 let names: Vec<String> = self.parts.keys().cloned().collect();
                 let Some(p) = self.parts.get_mut(thing) else {
@@ -622,6 +632,7 @@ pub struct Laid {
     scene: Space,
     made: String,
     lanes: Vec<Keyframes>,
+    path: path::Path,
     pieces: BTreeMap<String, Vec<Piece>>,
     /// Of the parts that have copies.
     crowds: BTreeMap<String, Arc<Crowd>>,
@@ -629,6 +640,24 @@ pub struct Laid {
     /// Round everything, wherever keys take it: the light and its shadows are laid out for this.
     middle: V3,
     radius: f64,
+}
+
+/// From when on, in seconds of its layer, the camera of a scene shows it upside down, as it went over the top and
+/// no roll sets that right. `lasts`: how long the layer is there, if not to the end. `read` as for [`Laid::new`].
+pub fn upside_down(scene: &Space, keyframes: &[Keyframes], lasts: Option<Time>, read: impl FnMut(&str) -> Result<Arc<Vec<u8>>>) -> Option<Time> {
+    let lane = |name: &str| keyframes.iter().find(|l| l.property == Animated::Scene && l.param.as_ref().is_some_and(|p| p.as_str() == name) && !l.keys.is_empty());
+    let (eye, at, roll) = (lane("camera.eye"), lane("camera.at"), lane("camera.roll"));
+    if eye.is_none() && at.is_none() {
+        return None;
+    }
+    // Only a camera that nobody pointed looks at the middle of what is there.
+    let middle = if scene.camera.at.is_some() || at.is_some() { [0.0; 3] } else { Laid::new(scene, keyframes, read).ok()?.middle };
+    let last = [eye, at, roll].into_iter().flatten().flat_map(|l| &l.keys).map(|k| k.at).max()?;
+    let turned = |t: Time| match roll.map(|l| crate::timeline::value_at(&l.keys, t)) {
+        Some(Ok(KeyValue::Number(v))) => v,
+        _ => scene.camera.roll,
+    };
+    path::Path::new(scene, keyframes, middle).upside_down(turned, lasts.unwrap_or(last.plus(Time::int(1)).ok()?))
 }
 
 /// A shape so large that its longest side is 1, or as it is, standing on the ground in the middle.
@@ -683,7 +712,8 @@ impl Laid {
         }
         let (middle, radius) = ball_round(scene, &lanes, &pieces, &crowds);
         let made = crate::state::sha256_hex(&serde_json::to_vec(scene).expect("a scene serialises"));
-        Ok(Laid { scene: scene.light(), made, lanes, pieces, crowds, slab, middle, radius })
+        let path = path::Path::new(scene, &lanes, middle);
+        Ok(Laid { scene: scene.light(), made, lanes, path, pieces, crowds, slab, middle, radius })
     }
 
     /// Whether anything in it changes with time.
@@ -732,12 +762,34 @@ impl Laid {
         for (part, s) in shown {
             key.extend(format!("{part} {} {}", s.media, s.frame).into_bytes());
         }
+        // The camera's way decides how it holds its picture: only near upright is that not in what it is now.
+        let ups: Vec<V3> = moments.iter().zip(&scenes).map(|(t, s)| self.up(s, *t)).collect();
+        ups.iter().filter(|up| **up != [0.0, 1.0, 0.0]).for_each(|up| up.iter().for_each(|v| key.extend(v.to_le_bytes())));
         // The surface of a part with this frame on it, made once for all moments.
         let screens: BTreeMap<&String, Arc<Shape>> = shown.iter().filter_map(|(part, s)| Some((part, Arc::new(on_front(&self.pieces.get(part)?.first()?.shape, s, self.scene.parts.get(part)?))))).collect();
-        Ok(draw::Frame { moments: scenes.iter().map(|s| self.moment(s, &screens)).collect(), middle: self.middle, size: self.radius / 0.9, lay, key, coarse: None })
+        Ok(draw::Frame { moments: scenes.iter().zip(ups).map(|(s, up)| self.moment(s, up, &screens)).collect(), middle: self.middle, size: self.radius / 0.9, lay, key, coarse: None })
     }
 
-    fn moment(&self, scene: &Space, screens: &BTreeMap<&String, Arc<Shape>>) -> draw::Moment {
+    /// Where the camera is, and what it looks at.
+    fn camera(&self, camera: &Camera) -> (V3, V3) {
+        let at = camera.at.unwrap_or(self.middle);
+        let far = self.radius * 1.15 / math::sine(camera.fov / 2.0).max(0.01);
+        (camera.eye.unwrap_or_else(|| add(at, times(unit([0.25, 0.3, 1.0]), far))), at)
+    }
+
+    /// The direction that is up in the camera's picture at `t`.
+    fn up(&self, scene: &Space, t: Time) -> V3 {
+        let (eye, at) = self.camera(&scene.camera);
+        let back = unit(sub(eye, at));
+        let up = self.path.up(t, back);
+        if scene.camera.roll == 0.0 {
+            return up;
+        }
+        let (u, v) = math::beside(back, up);
+        sub(times(v, math::cosine(scene.camera.roll)), times(u, math::sine(scene.camera.roll)))
+    }
+
+    fn moment(&self, scene: &Space, up: V3, screens: &BTreeMap<&String, Arc<Shape>>) -> draw::Moment {
         let mut things = Vec::new();
         for (name, pieces) in &self.pieces {
             let p = &scene.parts[name];
@@ -802,11 +854,11 @@ impl Laid {
             });
         }
         let camera = &scene.camera;
-        let at = camera.at.unwrap_or(self.middle);
-        let far = self.radius * 1.15 / math::sine(camera.fov / 2.0).max(0.01);
+        let (eye, at) = self.camera(camera);
         draw::Moment {
-            eye: camera.eye.unwrap_or_else(|| add(at, times(unit([0.25, 0.3, 1.0]), far))),
+            eye,
             at,
+            up,
             fov: camera.fov,
             blur: camera.blur,
             tint: times(light(scene.light.color), scene.light.strength),
