@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.11 (1 January 2027)
+
+Labels stay in place in a 3D scene while the camera moves. Thin lines in your agent's effects can be smooth. And captions with accents, French spaces or long Chinese lines no longer stop a picture from being drawn.
 
 - **A caption with more than 512 characters in a row without a space,** as in Chinese, is broken into lines and drawn. Before, it was taken and then stopped every picture it was in.
 - **Captions take the narrow space French has before "!" and "?",** and other special spaces, also when the font has none of its own. A letter whose accent no single font has with it is refused as you write it; before, such a caption was taken and then no picture with it could be drawn.
