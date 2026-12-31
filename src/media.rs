@@ -1691,6 +1691,14 @@ impl FrameReader {
         FrameReader::start(run, (width, height), seek)
     }
 
+    /// [`FrameReader::open`] with so many threads, for one of many that are read at once. With `to` its
+    /// pictures are made that size.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_small(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>, clear: Option<&str>, threads: u32, to: Option<(u32, u32)>) -> Result<FrameReader> {
+        let run = Run { file: file.to_path_buf(), part: None, first, last, among: None, matrix: read_as(height, matrix), threads: Some(threads), to, clear: clear.map(String::from), planes: None };
+        FrameReader::start(run, to.unwrap_or((width, height)), seek)
+    }
+
     /// [`FrameReader::open`] for the frames `wanted` alone, in rising order,
     /// the first and the last of them included. The ones between are decoded
     /// and go no further, which is most of what a frame costs.

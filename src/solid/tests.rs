@@ -517,8 +517,11 @@ fn a_video_shows_the_second_its_start_speed_and_end_say() {
     let v = json!({ "media": "m" });
     assert!(scene(json!({ "a": { "shape": "box", "video": v, "picture": "p" } })).unwrap_err().message.contains("not both"));
     assert!(scene(json!({ "a": { "model": "x", "video": v } })).unwrap_err().message.contains("a thin box"));
-    let many: serde_json::Map<String, Value> = (0..5).map(|i| (format!("p{i}"), json!({ "shape": "box", "video": v }))).collect();
-    assert!(scene(Value::Object(many)).unwrap_err().message.contains("at most 4 videos"));
+    let many: serde_json::Map<String, Value> = (0..17).map(|i| (format!("p{i}"), json!({ "shape": "box", "video": v }))).collect();
+    assert!(scene(Value::Object(many)).unwrap_err().message.contains("at most 16 videos"));
+    // Four of any size, and more of them with as many pixels as four in 4K.
+    assert!(videos_fit(4, 4 * 7680 * 4320).is_ok() && videos_fit(16, 16 * 1920 * 1080).is_ok());
+    assert!(videos_fit(5, 5 * 3840 * 2160).unwrap_err().message.contains("41.5 million pixels a frame together"));
 }
 
 #[test]
