@@ -67,6 +67,11 @@ jobs:
   follow:
     runs-on: windows-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # What the live preview takes in memory is measured for minutes with the machine to itself: beside the others, not after them.
+        part: [tests, memory]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -89,8 +94,12 @@ jobs:
       - uses: ./.github/actions/nextest
       # The second: the card's encoder is asked, and where there is none, as here, the file is the usual one.
       # And the watch of a project's file, which must let others rename over it here.
-      - run: cargo test --locked --test follow --test fast_export --test live_refresh --test left_journal
-      - run: cargo nextest run --locked --no-fail-fast --test live
+      - if: matrix.part == 'tests'
+        run: cargo test --locked --test follow --test fast_export --test live_refresh --test left_journal
+      - if: matrix.part == 'tests'
+        run: cargo nextest run --locked --no-fail-fast --test live
+      - if: matrix.part == 'memory'
+        run: cargo nextest run --locked --no-fail-fast --test live_memory
 
   # GitHub calls a job that took too long cancelled, and the run then as well. This makes it a no.
   passed:

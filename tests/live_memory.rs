@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tomada::live::budget;
@@ -14,6 +14,9 @@ use tomada::media::{self, FrameReader};
 use tomada::{Framing, Op, Stream, Time, Workspace};
 
 const P: &str = "film.toma";
+
+/// They count what this program has started: beside another, each would count the other's too.
+static ALONE: Mutex<()> = Mutex::new(());
 
 struct Root(PathBuf);
 
@@ -79,6 +82,7 @@ fn mb(bytes: u64) -> u64 {
 /// What one decoder takes is what it is reckoned to take, or less.
 #[test]
 fn a_decoder_takes_no_more_than_is_reckoned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let root = Root::new("one");
     let mut wrong = Vec::new();
     for (size, width, height) in [("640x360", 640, 360), ("1920x1080", 1920, 1080), ("3840x2160", 3840, 2160)] {
@@ -103,6 +107,7 @@ fn a_decoder_takes_no_more_than_is_reckoned() {
 /// The same with transparency, of which there is more to hold.
 #[test]
 fn a_decoder_with_transparency_takes_no_more_than_is_reckoned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let root = Root::new("clear");
     let (width, height) = (1920, 1080);
     let file = root.0.join("clear.mov");
@@ -188,6 +193,7 @@ fn plays(root: &Root, file: &Path, clips: u32, limit: u64) -> u64 {
 
 #[test]
 fn a_live_preview_stays_within_its_memory() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let root = Root::new("all");
     let hd = root.footage("1920x1080", 5);
     let mut over: Vec<u64> = [1, 4, 8].map(|clips| plays(&root, &hd, clips, budget::MOST)).into();
