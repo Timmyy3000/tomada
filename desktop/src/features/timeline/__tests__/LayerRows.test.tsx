@@ -419,6 +419,27 @@ describe("text and graphics on the timeline", () => {
     expect(store.getState().selectedLayerIds).toEqual(["line-are-3"]);
   });
 
+  it("shows a colour with keys as animated, and leaves it so when the words are changed", async () => {
+    const lane = (...values: string[]) => ({ property: "color", keys: values.map((value, at) => ({ at: String(at), value })) });
+    const text = (id: string, keyframes: object[]) => ({ id, kind: "text", text: id, color: "#ffffff", size_px: 80, x: 10, y: 20, start: "0", duration: "8", keyframes });
+    const { store } = await setup(null, [text("Sale", [lane("#ff0000", "#0000ff")]), text("Many", [lane("#ff0000", "#ffff00", "#00a050", "#0000ff")]), text("Plain", [])]);
+    const colour = () => screen.getByText("Colour").parentElement!;
+    const select = (id: string) => act(() => store.getState().selectLayers([id]));
+    select("Sale");
+    expect(colour()).toHaveTextContent("Red, then blue");
+    expect(screen.queryByLabelText("Pick a colour")).toBeNull();
+    expect(screen.getByRole("img", { name: /^Colour has (a keyframe here|keyframes)$/ })).toBeInTheDocument();
+    expect(screen.getByText("Its colour is animated. Ask the chat to change it.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Words"), { target: { value: "Sold" } });
+    await act(async () => void fireEvent.blur(screen.getByLabelText("Words")));
+    expect(store.getState().project!.sequence.layers![0]).toMatchObject({ words: "Sold", colors: ["#ff0000", "#0000ff"], keys: { color: [0, 30] } });
+    expect(colour()).toHaveTextContent("Red, then blue");
+    select("Many");
+    expect(colour()).toHaveTextContent("4 keyframes, red to blue");
+    select("Plain");
+    expect(screen.getByLabelText("Pick a colour")).toBeEnabled();
+  });
+
   it("changes a word by hand in Properties, each change one undo", async () => {
     const { store } = await setup();
     const now = (key: string) => store.getState().project!.sequence.layers!.slice(1, 4).map((l) => (l as unknown as Record<string, unknown>)[key]);

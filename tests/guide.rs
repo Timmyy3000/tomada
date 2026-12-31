@@ -44,6 +44,7 @@ impl Desk {
         ffmpeg(&["-f", "lavfi", "-i", "testsrc2=s=192x108:r=30:d=12", "-f", "lavfi", "-i", "sine=f=330:r=48000:d=12", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "talk.mp4"]);
         ffmpeg(&["-f", "lavfi", "-i", "sine=f=220:r=48000:d=12", "music.wav"]);
         ffmpeg(&["-f", "lavfi", "-i", "color=white:s=192x108:r=30:d=12", "-c:v", "ffv1", "matte.mkv"]);
+        ffmpeg(&["-f", "lavfi", "-i", "testsrc2=s=960x585", "-frames:v", "1", "sheet.png"]);
         std::fs::write(root.join("pip.svg"), r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 300"><g id="body"><path id="leg-l" d="M80 200V280" stroke="#333333" stroke-width="16" stroke-linecap="round"/><path id="leg-r" d="M120 200V280" stroke="#333333" stroke-width="16" stroke-linecap="round"/><ellipse cx="100" cy="120" rx="60" ry="90" fill="#ffb020"/><path id="arm-r" d="M140 130V200" stroke="#333333" stroke-width="14" stroke-linecap="round"/><g id="eyes"><circle cx="80" cy="70" r="7"/><circle cx="120" cy="70" r="7"/></g><path id="mouth" d="M85 92Q100 104 115 92Q100 108 85 92Z"/></g></svg>"##).unwrap();
         Desk { ws: Workspace::without_cache(&root).unwrap(), root }
     }
@@ -62,7 +63,7 @@ impl Desk {
         let p = "film.toma";
         self.ws.project_create_timeline(p, 1920, 1080, Time::int(30), None).unwrap();
         let talk = self.hash(p, "talk.mp4");
-        let sound = !matches!(topic, "cutouts" | "titles");
+        let sound = !matches!(topic, "cutouts" | "titles" | "text");
         let length = if matches!(topic, "cutting" | "zoom" | "speed" | "parts" | "sound" | "effects") { 8 } else { 6 };
         let mut ops = vec![json!({ "op": "add_clip", "id": "talk", "media": talk, "stream": "video", "start": 0, "duration": length, "sound": sound })];
         match topic {
@@ -130,10 +131,10 @@ fn try_out(topic: &str) {
     for (tool, args) in calls {
         let project = if topic == "first film" { "first.toma" } else { "film.toma" };
         let mut args = args;
-        for (stands, file) in [("<hash of talk.mp4>", "talk.mp4"), ("<hash of music.wav>", "music.wav"), ("<matte>", "matte.mkv"), ("<hash of pip.svg>", "pip.svg")] {
+        for (stands, file) in [("<hash of talk.mp4>", "talk.mp4"), ("<hash of music.wav>", "music.wav"), ("<matte>", "matte.mkv"), ("<hash of pip.svg>", "pip.svg"), ("<hash of sheet.png>", "sheet.png")] {
             if args.contains(stands) {
-                let hash = match file.ends_with(".svg") {
-                    true => desk.call("asset_import", json!({ "project": project, "path": file, "kind": "svg" })).unwrap()["hash"].as_str().unwrap().to_string(),
+                let hash = match !file.ends_with(".mp4") && !file.ends_with(".wav") && !file.ends_with(".mkv") {
+                    true => desk.call("asset_import", json!({ "project": project, "path": file, "kind": if file.ends_with(".svg") { "svg" } else { "image" } })).unwrap()["hash"].as_str().unwrap().to_string(),
                     false => desk.hash(project, file),
                 };
                 args = args.replace(stands, &hash);
@@ -211,8 +212,10 @@ each! {
     moments: "moments",
     parts: "parts",
     titles: "titles",
+    text: "text",
     effects: "effects",
     solid: "3d",
+    copies: "3d copies",
     characters: "characters",
     maths: "maths",
     captions: "captions",

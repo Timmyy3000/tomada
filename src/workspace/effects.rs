@@ -472,7 +472,7 @@ impl Workspace {
     /// the hash of its text, given as `source` or as the `path` of a `.wgsl`
     /// file. What is made here is allowed here.
     pub fn effect_create(&mut self, project: &str, source: Option<&str>, path: Option<&str>) -> Result<EffectCreated> {
-        let mut conn = self.open(project)?;
+        let mut conn = self.open_same(project)?;
         let source = match (source, path) {
             (Some(source), None) => source.to_string(),
             (None, Some(path)) => read_effect(&self.root.readable(path, "wgsl")?)?,

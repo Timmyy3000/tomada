@@ -262,6 +262,23 @@ describe("Captions: the transcript (18C, 18D)", () => {
     expect(screen.getByRole("button", { name: "0:12, This is our first poor." }).closest("li")).toHaveAttribute("data-selected");
   });
 
+  it("saves nothing that was typed for the film before into the one that took its place", async () => {
+    const { store, client, user } = await withCaptions();
+    let films = 0;
+    // The new one has a caption of the same name.
+    const kept = structuredClone(store.getState().project!);
+    Object.assign(client, { filmsAt: () => films, changedElsewhere: async () => films > 0, openProject: async () => structuredClone(kept) });
+    await user.dblClick(screen.getByRole("button", { name: "0:12, This is our first poor." }));
+    const field = screen.getByRole("textbox", { name: "Caption at 0:12" });
+    await user.type(field, " Half");
+    films = 1;
+    await act(() => store.getState().syncExternal());
+    expect(screen.queryByRole("textbox", { name: "Caption at 0:12" })).toBeNull();
+    await user.click(document.body);
+    expect(cues(store)[1]!.text).toBe("This is our first poor.");
+    expect(store.getState().toast).toMatchObject({ text: "What you were typing wasn’t saved: this is another film now.", detail: expect.stringContaining("You were typing: This is our first poor. Half") });
+  });
+
   it("corrects text with Enter, Escape cancels, and the times stay", async () => {
     const { store, user } = await withCaptions();
     const line = screen.getByRole("button", { name: "0:12, This is our first poor." });

@@ -152,6 +152,11 @@ impl Drop for Live {
     }
 }
 
+/// The pieces of footage whose small copies a live engine has left on disk.
+fn copied(root: &Root) -> usize {
+    std::fs::read_dir(root.0.with_extension("home").join("copies")).map_or(0, |all| all.flatten().filter(|e| e.path().extension().is_some_and(|e| e == "copies")).count())
+}
+
 fn rgb(rgba: &[u8]) -> Vec<u8> {
     assert!(rgba.chunks_exact(4).all(|p| p[3] == 255), "the picture is opaque");
     rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect()
@@ -672,6 +677,38 @@ fn copies_are_kept_for_the_next_time() {
     assert!(copied(1) == first);
 }
 
+/// A film that is opened again has a first look at the next place without having rested, from the copies on disk.
+#[test]
+fn a_film_opened_again_shows_the_next_place_at_once() {
+    let root = Root::new("opened-again");
+    let (_, head) = build(&root);
+    let show = |live: &mut Live, id: i32, frame: i32| live.say(json!({ "do": "show", "id": id, "frame": frame, "revision": head, "width": W, "height": H }));
+    let mut live = Live::start(&root);
+    live.open(1);
+    show(&mut live, 2, 0);
+    live.frame();
+    let began = std::time::Instant::now();
+    while copied(&root) < 2 {
+        assert!(began.elapsed().as_secs() < 60, "no copies were made");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(live);
+    let mut live = Live::start(&root);
+    live.open(1);
+    show(&mut live, 2, 0);
+    live.frame();
+    // One place after the other, far from the last: the film never rests.
+    let soft = (0..25).any(|i| {
+        show(&mut live, 3 + i, if i % 2 == 0 { 30 + i } else { i });
+        let (_, soft) = live.any_frame();
+        if soft {
+            live.any_frame();
+        }
+        soft
+    });
+    assert!(soft, "every place was waited for");
+}
+
 /// More pictures than decoders are kept for, and no copies: the others are read once, and stand still from there.
 #[test]
 fn a_frame_of_very_many_pictures_is_still_drawn() {
@@ -866,4 +903,63 @@ fn effects_and_transitions_play_as_they_are_drawn() {
     let most = most.iter().max().unwrap() >> 20;
     eprintln!("memory of the card, 1080p with a glow, two shadows and a transition: {most} MB");
     assert!(most < 400, "{most} MB");
+}
+
+/// Nothing holds the film's file while its picture stands or plays: another file can take its place, on Windows too.
+#[test]
+fn a_film_can_be_replaced_while_its_picture_is_shown() {
+    let root = Root::new("replaced");
+    let (plain, words) = build(&root);
+    let (film, new) = (root.0.join(P), root.0.join("new.toma"));
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.watch_live();
+    let right = ws.render_frame_pixels_clean(P, Some(words), 20).unwrap().1;
+    let mut of = ws.live_film(P, Some(words)).unwrap();
+    assert!(of.holds_file());
+    of.let_go(|| true);
+    assert!(of.holds_file(), "told to stop");
+    of.let_go(|| false);
+    // Elsewhere an open file can be replaced, and there is no copy.
+    let holds = !cfg!(windows);
+    assert_eq!(of.holds_file(), holds);
+    std::fs::write(&new, std::fs::read(&film).unwrap()).unwrap();
+    std::fs::rename(&new, &film).expect("nothing holds it");
+    // It goes on from what it has, its words and pictures too.
+    assert!(rgb(&ws.live_frame(&of, 20, (W, H)).unwrap()) == right);
+    // Of a file that has changed nothing is kept.
+    ws.live_keep(of);
+    let mut of = ws.live_film(P, Some(words)).unwrap();
+    assert!(of.holds_file());
+    of.let_go(|| false);
+    ws.live_keep(of);
+    let of = ws.live_film(P, Some(plain)).unwrap();
+    assert_eq!(of.holds_file(), holds, "the next request has it in memory");
+    ws.live_keep(of);
+    let more: Op = serde_json::from_value(json!({ "op": "update_cue", "id": "c", "text": "Bye" })).unwrap();
+    let next = ws.edit_apply(P, words, &[more], None, None).unwrap().revision;
+    let of = ws.live_film(P, Some(next)).unwrap();
+    assert!(of.holds_file() && rgb(&ws.live_frame(&of, 20, (W, H)).unwrap()) != right);
+    ws.live_keep(of);
+
+    // And in the engine the app starts, while it plays.
+    let replace = || {
+        std::fs::write(&new, std::fs::read(&film).unwrap()).unwrap();
+        let began = std::time::Instant::now();
+        while let Err(e) = std::fs::rename(&new, &film) {
+            assert!(began.elapsed().as_secs() < 5, "{e}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let mut live = Live::start(&root);
+    live.open(1);
+    live.say(json!({ "do": "show", "id": 2, "frame": 20, "revision": words, "width": W, "height": H }));
+    assert!(rgb(&live.frame().pixels) == right);
+    replace();
+    live.say(json!({ "do": "play", "id": 3, "frame": 0, "revision": plain, "width": W, "height": H }));
+    assert_eq!(live.frame().frame, 0);
+    replace();
+    for frame in 1..60 {
+        assert_eq!(live.frame().frame, frame);
+    }
+    assert_eq!(live.hear(), json!({ "id": 3, "ended": {} }));
 }

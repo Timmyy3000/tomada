@@ -62,7 +62,7 @@ export function useDraft<T, V>(shown: V, read: (text: string, shown: V) => Read<
   useEffect(() => {
     const now = live.current;
     now.here = true;
-    const release = api.getState().holdDraft(commit, () => now.draft?.text ?? null);
+    const release = api.getState().holdDraft(commit, () => now.draft?.text ?? null, () => put(null));
     return () => {
       now.here = false;
       // Strict mode (tests, development) takes a new field away and puts it back at once, maybe with a first letter in it:
@@ -72,7 +72,7 @@ export function useDraft<T, V>(shown: V, read: (text: string, shown: V) => Read<
         release();
       });
     };
-  }, [api, commit]);
+  }, [api, commit, put]);
 
   return {
     text: draft?.text,
