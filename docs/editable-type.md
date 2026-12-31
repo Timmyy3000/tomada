@@ -70,6 +70,14 @@ With a left-aligned, left-to-right line, nothing before the edit moves. The one 
 - `shaping.clusters`, left to right: the characters each cluster covers, its glyph names, font and advance box. A ligature is one cluster over several characters; a letter with combining marks is one cluster with several glyphs
 - for every named range: its text, its advance boxes on screen (`rects`, more than one where a direction change splits it), its outline bounds, and `ink_bounds` measured from pixels with that range drawn alone. `whole_clusters` is false when the range covers only part of a ligature; the bounds then include the whole ligature
 
+Before there is a layer, `measure` answers the same for texts you are still placing. Up to 64 at once, and nothing in the project changes:
+
+```json
+{ "project": "film.toma", "measure": [{ "text": "Tomada", "font": "DM Sans 700", "size_px": 120 }, { "text": "edits", "font": "DM Sans 400", "size_px": 120, "tracking_px": 2 }] }
+```
+
+Each answer has `width` (how far the line runs, so where the next word would start), `height` and `ascent` (from the top of the line to its foot, and to the baseline, which is the `y` of a text layer) and `ink`, the box round the letters counted from the start of the baseline. The numbers are those the layer will have. `font`, `fallback`, `tracking_px` and `direction` are given as in `add_text`; a bundled font that is measured doesn't come into the project. A space at the end of a text counts, so `"Tomada "` says where a word after it begins.
+
 ## Vector layers
 
 Import an SVG with `asset_import` (`kind: "svg"`), then place it:

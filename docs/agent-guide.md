@@ -13,7 +13,8 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Speed](#speed): faster, slower, backwards, a held frame
 - [Moments](#moments): keep titles, shakes and level dips on a word, also after a new take
 - [Parts of a film](#parts-of-a-film): move, hide, trim or remove a whole stretch with everything in it
-- [Titles and motion](#titles-and-motion): text, keyframes, words on the beat, counters, shapes, groups
+- [Titles and motion](#titles-and-motion): text, keyframes, counters, shapes, groups
+- [Text](#text): words on the beat, letters one by one, and what else a line can do
 - [Effects and looks](#effects-and-looks): green screens, sparks, light, one look over a film
 - [3D](#3d): a product, a model, a logo, a word with depth or a cup, over footage
 - [Characters](#characters): a figure with joints, poses, walking, waving, blinking, a mouth that speaks
@@ -246,9 +247,7 @@ timeline_inspect {"project":"film.toma"}
 - **New wording:** `update_text` with `text`. `edit_text` only replaces characters `start` to `end`.
 - **Movement:** `set_keyframes`. `at` counts from the moment the layer appears. A `position` key is the layer's own `x` and `y`, not a step from there, so the last key usually repeats them. `ease` belongs to the key it leads to; `spring` and `back` overshoot, `hold` jumps there at its time.
 - **Motion blur:** `set_shutter` with `shutter` 180, for a clip, a layer or a whole `group`. What its keys of position, scale and rotation move fast then looks filmed: a car driving past, a title flying in. Not `blur` in `set_motion`, which is softness, and not for letters that `set_motion` moves.
-- **Words one by one:** `word_times`, one time for each word, in one layer. Not a layer for each word.
 - **A counter:** `number`, `{number}` in the text and keys of property `number`. `separator` `","` writes 12,500.
-- **Letters one by one, strokes that draw themselves, a zoom on a letter:** `set_motion`. `ease` there is `"linear"`, `{"in":3}`, `{"out":3}`, `{"in_out":3}` or `{"wobble":{"cycles":2}}`; `stagger` is the delay from letter to letter.
 - **Shapes:** `add_vector` with `path` and `fill`. **A logo or photo** is a clip: `media_import`, then `add_clip` on a higher track and `set_transform`. An SVG logo goes through `asset_import` and `add_vector`, sharp at any size: paths, shapes, gradients, clip paths. With text, soft masks or filters in it it is refused; ask for one with outlines, or use a PNG.
 - **Several layers as one:** give them the same `group`, then `set_group`. Its keys count in timeline seconds, not from a layer's start.
 
@@ -268,6 +267,24 @@ render_sheet {"project":"film.toma","of":"card"}
 **Usual mistakes**
 - A group faded to 0 stays at 0: a later layer in it is never seen. The reply notes it.
 - Too short to read: allow about a second and a third of a second for each word.
+
+## Text
+
+How to place text and give it new wording is in topic titles. This is what a line can do besides.
+
+- **How wide a word will be,** before you place it: `layer_inspect` with `measure` `[{"text":"Tomada ","font":"DM Sans 700","size_px":96}]`. The next word starts `width` further on; a space at the end counts.
+- **Words one by one:** `word_times`, one time for each word, in one layer. Not a layer for each word.
+- **Letters one by one, strokes that draw themselves, a zoom on a letter:** `set_motion`. `ease` there is `"linear"`, `{"in":3}`, `{"out":3}`, `{"in_out":3}` or `{"wobble":{"cycles":2}}`; `stagger` is the delay from letter to letter.
+
+Here `film.toma` is at revision 1 and lasts at least 6 s.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"A line as it is spoken","ops":[
+  {"op":"add_text","id":"line","text":"Cut the film","font":"DM Sans 700","size_px":120,"x":960,"y":560,"align":"center","start":1,"duration":4,"word_times":[0,"1/2",1]}]}
+render_sheet {"project":"film.toma","of":"line"}
+```
+
+**Check:** a sheet with `of` shows the moments of that layer. Every word has to stand long enough to be read.
 
 ## Effects and looks
 

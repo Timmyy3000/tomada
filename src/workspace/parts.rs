@@ -9,7 +9,7 @@ use super::{union, Assets, Drawn, Laid, Workspace};
 use crate::contract::*;
 use crate::image::{self, Rgba};
 use crate::picture::Look;
-use crate::{audio, order, pose, store, svg, timeline};
+use crate::{audio, order, pose, shape, store, svg, timeline};
 
 /// Stands for a white still in a state made here. No asset has this hash.
 const WHITE: &str = "tomada:white";
@@ -304,6 +304,64 @@ impl Workspace {
             above,
             clipped: region.is_some_and(|r| r.x0 == 0 || r.y0 == 0 || r.x1 == canvas.width || r.y1 == canvas.height),
         })
+    }
+
+    /// How large texts are, before any is placed: laid out as a layer with them would be,
+    /// from the start of the baseline. The project is only read.
+    pub fn text_sizes(&mut self, project: &str, asked: &[TextAsked]) -> Result<TextSizes> {
+        let bad = |i: usize, m: &str| Error::new(Code::InvalidRequest, format!("measure[{i}]: {m}"));
+        if asked.is_empty() || asked.len() > MAX_ASKED {
+            return Err(Error::new(Code::InvalidRequest, format!("measure takes 1 to {MAX_ASKED} texts, and this has {}", asked.len())));
+        }
+        for (i, t) in asked.iter().enumerate() {
+            if !(1.0..=4096.0).contains(&t.size_px) {
+                return Err(bad(i, "size_px must be between 1 and 4096"));
+            }
+            if t.tracking_px.is_nan() || t.tracking_px.abs() > 1e6 {
+                return Err(bad(i, "tracking_px must be within ±1e6"));
+            }
+            if t.fallback.len() > shape::MAX_FALLBACK {
+                return Err(bad(i, &format!("at most {} fallback fonts", shape::MAX_FALLBACK)));
+            }
+        }
+        let conn = self.open(project)?;
+        let mut kept = std::mem::take(&mut self.fonts);
+        let sizes = Self::sized(&conn, &mut Assets::new(&conn, &mut kept), asked);
+        self.fonts = kept;
+        Ok(TextSizes { texts: sizes? })
+    }
+
+    fn sized(conn: &rusqlite::Connection, assets: &mut Assets, asked: &[TextAsked]) -> Result<Vec<TextSize>> {
+        // By what each was called: many texts are mostly in one font.
+        let mut known: HashMap<&str, (String, shape::Font)> = HashMap::new();
+        let mut letters = crate::letters::Letters::new();
+        let mut sizes = Vec::with_capacity(asked.len());
+        for (i, t) in asked.iter().enumerate() {
+            let within = |e: Error| Error::new(e.code, format!("measure[{i}]: {}", e.message));
+            let mut fonts = Vec::new();
+            for name in std::iter::once(&t.font).chain(&t.fallback) {
+                if !known.contains_key(name.as_str()) {
+                    let font = match store::font_asked(conn, name).map_err(within)? {
+                        store::FontMeant::Kept { hash, name } => (name, assets.font(&hash)?),
+                        store::FontMeant::Bundled { name, bytes } => (name, shape::Font::new(Arc::new(bytes.to_vec()))?),
+                    };
+                    known.insert(name, font);
+                }
+                fonts.push(known[name.as_str()].1.clone());
+            }
+            let mut text = crate::captions::text_at(&t.text, t.size_px, 0.0, 0.0);
+            (text.align, text.tracking_px, text.direction) = (Align::Left, t.tracking_px, t.direction);
+            let line = shape::layout_in(&fonts, &text, &mut letters).map_err(within)?;
+            sizes.push(TextSize {
+                text: t.text.clone(),
+                font: known[t.font.as_str()].0.clone(),
+                width: line.width,
+                height: line.line_box.y1 - line.line_box.y0,
+                ascent: -line.line_box.y0,
+                ink: line.outline_bounds,
+            });
+        }
+        Ok(sizes)
     }
 
     /// Where every layer and clip that shows at `frame` lies, topmost first;

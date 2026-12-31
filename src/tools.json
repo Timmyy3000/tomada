@@ -178,12 +178,16 @@
         "moments": {"enum": ["cuts", "keys", "all"], "description": "cuts: both sides of each cut, middle of each transition; keys: where keys and motions begin and end"},
         "of": {"type": "string", "description": "Only the moments of this layer, clip or group"} } } },
   { "name": "layer_inspect",
-    "description": "Measure layers as drawn: ink_bounds (tight box), outline and line boxes, canvas cut, text ranges, paths with id, a model's materials. With frame: as posed then, with draw order.",
+    "description": "Measure layers as drawn: ink_bounds (tight box), outline and line boxes, canvas cut, text ranges, paths with id, a model's materials. With frame: as posed then, with draw order. With measure: how large a text will be, before placing it; edits nothing.",
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
         "branch": {"type": "string"},
         "frame": {"type": "integer", "description": "Measure at this timeline frame, not at rest. Not with range or path"},
         "layer": {"type": "string", "description": "Omit for every visible layer's box, topmost first"},
+        "measure": {"type": "array", "description": "Texts not placed yet, fields as in add_text. Gives width, height, ascent (top to baseline), ink (from the baseline's start)",
+          "items": { "type": "object", "required": ["text", "font", "size_px"],
+            "properties": { "text": {"type": "string"}, "font": {"type": "string"}, "size_px": {"type": "number"}, "tracking_px": {"type": "number"},
+              "fallback": {"type": "array", "items": {"type": "string"}}, "direction": {"enum": ["auto", "ltr", "rtl"]} } } },
         "path": {"type": "string", "description": "Vector: one path, with full data"},
         "project": {"type": "string"},
         "range": {"type": "string", "description": "Text: one named range"},
@@ -471,7 +475,7 @@
       "properties": {
  } } },
   { "name": "guide",
-    "description": "How-tos and trouble. Topics: first film, style, cutting, zoom, speed, moments, parts, titles, effects, 3d, characters, maths, captions, cutouts, shots, sound, sounds, checking, watching, going back, trouble",
+    "description": "How-tos and trouble. Topics: first film, style, cutting, zoom, speed, moments, parts, titles, text, effects, 3d, characters, maths, captions, cutouts, shots, sound, sounds, checking, watching, going back, trouble",
     "inputSchema": { "type": "object", "properties": {
         "topic": {"type": "string"} } } },
   { "name": "feedback",
