@@ -822,9 +822,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const mine = session;
       let r: EditResult;
       try {
-        r = await client.applyEdit(p.id, op, undoLabel).catch(async (e: { code?: string }) => {
+        r = await client.applyEdit(p.id, op, undoLabel).catch(async (e: { code?: string; headRevision?: number }) => {
           // What a hand does to text and graphics is worked out from how they are: with an agent's change in, once more.
-          if (op.type !== "layers" || e.code !== "stale_revision" || !(await reload(p.id))) throw e;
+          // Without a head it is another film that is there now: this was not meant for it.
+          if (op.type !== "layers" || e.code !== "stale_revision" || e.headRevision === undefined || !(await reload(p.id))) throw e;
           return client.applyEdit(p.id, op, undoLabel);
         });
       } catch (e) {

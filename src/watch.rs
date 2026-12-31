@@ -465,16 +465,13 @@ fn look(w: &mut Watch, own: &mut Vec<(PathBuf, i64)>, made: &mut Vec<(PathBuf, S
         Err(e) => return wait(w, Error::new(Code::Io, format!("project database: {e}"))),
     };
     // Another file can have the same count: one that was not made from this one also has another time or size.
-    if version == w.version && w.gone.is_none() && !(cfg!(windows) && moved && w.unsettled.is_none()) {
+    if version == w.version && w.gone.is_none() && !(cfg!(windows) && moved) {
         // The file moved with no commit yet: a writer is part-way, so keep
         // asking. One that never commits stops being asked about after `SURE`.
         if moved && w.unsettled.get_or_insert_with(Instant::now).elapsed() >= SURE {
             (w.stamp, w.unsettled) = (Some(stamp), None);
         }
         return Ok(());
-    }
-    if version == w.version && moved {
-        w.unsettled = Some(Instant::now());
     }
     // Read everything in one read transaction before taking any of it: the
     // media and the tip agree with each other, a commit cannot land between
@@ -505,10 +502,7 @@ fn look(w: &mut Watch, own: &mut Vec<(PathBuf, i64)>, made: &mut Vec<(PathBuf, S
         }
         Err(e) => return wait(w, e),
     };
-    (w.version, w.stamp, w.gone) = (version, Some(stamp), None);
-    if !moved || version != w.version {
-        w.unsettled = None;
-    }
+    (w.version, w.stamp, w.gone, w.unsettled) = (version, Some(stamp), None, None);
     if replaced {
         own.retain(|(p, _)| *p != w.path);
         made.retain(|(p, _)| *p != w.path);

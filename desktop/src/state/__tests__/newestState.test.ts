@@ -15,12 +15,28 @@ it("does a change to a text again on top of an agent's that came first", async (
     if (tries.mock.calls.length > 1) return real(...a);
     // The agent has moved it, which this app hasn't heard of.
     kept(client).sequence.layers![0]!.x = 500;
-    throw Object.assign(new Error("the head is another"), { code: "stale_revision" });
+    throw Object.assign(new Error("the head is another"), { code: "stale_revision", headRevision: 2 });
   });
   client.applyEdit = tries;
   expect(await store.getState().tryEdit({ type: "layers", ids: ["title-1"], act: { do: "move", dx: 5, dy: 0 } }, "Moved")).toBeNull();
   expect(tries).toHaveBeenCalledTimes(2);
   expect(store.getState().project!.sequence.layers![0]!.x).toBe(505);
+});
+
+it("never does it in another film that took the file's place", async () => {
+  const client = new FixtureClient();
+  kept(client).sequence.layers = [{ id: "title-1", kind: "text", words: "Hi", start: 0, end: 90, x: 10, y: 20, opacity: 100 }];
+  const store = createEditorStore(client);
+  await store.getState().openProject("p-walkthrough");
+  const tries = vi.fn(async () => {
+    kept(client).sequence.layers![0]!.x = 500;
+    // The engine knows no head to plan the next one against: see watch.rs, same_film.
+    throw Object.assign(new Error("another film"), { code: "stale_revision" });
+  });
+  client.applyEdit = tries;
+  expect(await store.getState().tryEdit({ type: "layers", ids: ["title-1"], act: { do: "move", dx: 5, dy: 0 } }, "Moved")).toMatch(/wasn’t applied/);
+  expect(tries).toHaveBeenCalledTimes(1);
+  expect(store.getState().project!.sequence.layers![0]!.x).toBe(500);
 });
 
 it("keeps what was found of the media though some of it changed meanwhile", async () => {
