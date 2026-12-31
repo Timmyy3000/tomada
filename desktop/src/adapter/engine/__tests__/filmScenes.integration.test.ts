@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { sceneLock, scenesIn, unheard } from "../../../domain/scenes";
 import type { EditOp } from "../../../domain/edits";
+import { heardByEngine } from "../../../domain/mix";
 import { sceneId, sceneOf } from "../../../domain/versions";
 import type { Project } from "../../../domain/types";
 import { EngineClient } from "../engineClient";
@@ -63,7 +64,7 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
       return p;
     };
     const edit = (of: string, op: EditOp, label = "By hand") => client.applyEdit(of, op, label);
-    return { client, id, mcp, media, font, agent, text, open, edit, one: sceneId(id, "one") };
+    return { client, id, mcp, root, media, font, agent, text, open, edit, one: sceneId(id, "one") };
   }
   const start = (p: Pick<Project, "sequence">, clip: string) => p.sequence.clips.find((c) => c.id === clip)?.start;
 
@@ -75,6 +76,9 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
     expect(s).toMatchObject({ n: 1, scene: { id: "one", name: "The first", runs: 90, layers: 1, clips: 1, sounds: 1 }, clip: { id: "shown", scene: { id: "one", asset: { name: "The first", duration: 90 } } } });
     expect(unheard(film.sequence, s!)).toBe(false);
     expect(film.media.map((m) => m.id)).toEqual([media]);
+    // Its sound is heard while the film plays: only the engine has it, whatever else is in the film.
+    const sound = film.sequence.clips.find((c) => c.scene && c.trackId.startsWith("A"))!;
+    expect([heardByEngine(film.sequence), heardByEngine(film.sequence, sound.start), heardByEngine({ ...film.sequence, clips: film.sequence.clips.filter((c) => c !== sound) })]).toEqual([true, true, false]);
     const inside = await open(one);
     expect([inside.id, sceneOf(inside.id), inside.name]).toEqual([one, "one", film.name]);
     expect(inside.sequence.layers!.map((l) => [l.id, l.start, l.end])).toEqual([["hello", 0, 60]]);
@@ -83,6 +87,32 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
     // What is asked of the preview names it.
     expect(client.livePicture(one)).toMatchObject({ sequence: "one" });
     expect(client.livePicture(id)).not.toHaveProperty("sequence");
+  });
+
+  /** How loud a tone of `hz` is in half a second of what the film plays from `at` on. */
+  const tone = (hz: number, { left, first, rate }: { left: Float32Array; first: number; rate: number }) => {
+    let [re, im] = [0, 0];
+    left.forEach((v, i) => ((re += v * Math.cos((2 * Math.PI * hz * (first + i)) / rate)), (im += v * Math.sin((2 * Math.PI * hz * (first + i)) / rate))));
+    return (2 * Math.hypot(re, im)) / left.length;
+  };
+
+  it("plays the sound of a scene in a film of nothing but plain files, alone and beside one of the film's own", async () => {
+    const { client, id, mcp, root, agent, open } = await setup();
+    const cp = await nodeModule<{ spawnSync: Spawn }>("node:child_process");
+    expect(cp.spawnSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=f=1000:d=5", "-c:a", "pcm_s16le", `${root}/own.wav`], { encoding: "utf8" }).status).toBe(0);
+    const { hash } = await mcp.callTool<{ hash: string }>("media_import", { project: id, path: "own.wav" });
+    // The scene's tone is of 440 from 0 to 3 s, the film's own of 1000 from 1 s on. The voice, of 440 too, goes.
+    await agent(null, { op: "remove_clip", id: "voice" }, { op: "add_clip", id: "own", media: hash, stream: "audio", track: 1, start: "1", source_in: "0", duration: "4" });
+    const { sequence: seq } = await open();
+    expect(seq.clips.filter((c) => c.made || c.speed || c.effects?.length)).toEqual([]);
+    expect(heardByEngine(seq)).toBe(true);
+    // Players of files would be given the film's own alone.
+    const { engine, pin } = client.previewAudio(id)!;
+    const at = async (seconds: number) => {
+      const w = await engine.window(pin, seconds * pin.rate, pin.rate / 2);
+      return [440, 1000].map((hz) => tone(hz, { left: w.left, first: w.first, rate: pin.rate }) > 0.02);
+    };
+    expect([await at(0.25), await at(1.5), await at(3.5)]).toEqual([[true, false], [true, true], [false, true]]);
   });
 
   it("keeps an edit in the scene it was made in, with an Undo of its own, and the film knows of it", async () => {
