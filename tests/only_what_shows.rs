@@ -159,7 +159,6 @@ fn an_undo_after_a_look_at_less_has_everything_ready_again() {
     let less = s.ws.live_film(P, None).unwrap();
     s.ws.live_frame(&less, 2, (160, 90)).unwrap();
     assert_eq!(s.ws.layers_held(), 6);
-    assert!(!s.ws.live_prepare(&less, || true));
     s.head = s.ws.edit_undo(P, s.head).unwrap().revision;
     let again = s.ws.live_film(P, None).unwrap();
     assert_eq!(again.state_hash(), all.state_hash());

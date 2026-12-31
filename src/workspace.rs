@@ -4103,8 +4103,12 @@ impl Workspace {
         self.laid_for(conn);
         let mut assets = Assets::new(conn, &mut self.fonts);
         let mut layers = Vec::with_capacity(state.layers.len());
-        let (mut now, mut away) = (HashMap::new(), HashSet::new());
+        let (mut now, mut away, mut failed) = (HashMap::new(), HashSet::new(), None);
         for layer in &state.layers {
+            if failed.is_some() {
+                away.insert(layer.id());
+                continue;
+            }
             let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
             if let Some((span, (first, end))) = span.zip(range).filter(|(s, (first, end))| s.first >= *end || s.end.is_some_and(|e| e <= *first)) {
                 debug_assert!(!(first..end).any(|k| span.covers(k)));
@@ -4116,7 +4120,14 @@ impl Workspace {
             // One whose camera an effect follows may be known from that.
             let drawn = match self.laid.get(&key).or_else(|| self.led.get(&key)) {
                 Some(drawn) => drawn.clone(),
-                None => Arc::new(Self::lay_with(&mut assets, layer, state, rate)?),
+                None => match Self::lay_with(&mut assets, layer, state, rate) {
+                    Ok(drawn) => Arc::new(drawn),
+                    // What was laid out for this before is let go of all the same.
+                    Err(e) => {
+                        failed = Some(e);
+                        continue;
+                    }
+                },
             };
             layers.push(drawn.clone());
             if self.laid.insert(key.clone(), drawn).is_none() {
@@ -4129,7 +4140,7 @@ impl Workspace {
         if self.laid.len() < held {
             self.laid_all = None;
         }
-        Ok(layers)
+        failed.map_or(Ok(layers), Err)
     }
 
     /// Lay out every layer of `state` that is not yet, one after the other, until `stop` says so: then false.
