@@ -966,6 +966,14 @@ impl Row {
     }
 }
 
+/// The file of a project, also of one that a live preview has read into memory (see `Film::let_go`): what is remembered of
+/// a project goes by it, and holds for the copy as well.
+pub(crate) fn file_of(conn: &Connection) -> Option<String> {
+    let named = conn.path().filter(|p| !p.is_empty()).map(str::to_string);
+    let copied = || conn.prepare_cached("SELECT path FROM temp.came_from").ok()?.query_row([], |r| r.get::<_, String>(0)).ok();
+    named.or_else(copied).filter(|p| !p.is_empty())
+}
+
 /// The rows of the histories read last, by project file, newest first. Every
 /// read still reads every row of the file; only a row that is not the one
 /// held here is parsed and hashed.
@@ -979,7 +987,7 @@ const MOST_ROWS: usize = 64 << 20;
 /// Every revision, and beside each a hash of what decides its state as it
 /// is stored: its number, its parent, its operations and its state hash.
 fn stored(conn: &Connection) -> Result<(Vec<Arc<Revision>>, Vec<[u8; 32]>)> {
-    let file = conn.path().filter(|p| !p.is_empty()).map(str::to_string);
+    let file = file_of(conn);
     let held = |rows: &std::sync::Mutex<Vec<(String, Vec<Arc<Row>>)>>| rows.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(of, _)| Some(of) == file.as_ref()).map(|(_, rows)| rows.clone());
     let before = held(&ROWS).unwrap_or_default();
     let mut q = conn.prepare("SELECT id, parent, kind, undoes, batch_id, label, ops, state_hash FROM revisions ORDER BY id").map_err(db)?;
@@ -992,7 +1000,10 @@ fn stored(conn: &Connection) -> Result<(Vec<Arc<Revision>>, Vec<[u8; 32]>)> {
         };
         now.push(match same {
             Some(was) => was,
-            None => Arc::new(Row::read(r, conn)?),
+            None => {
+                ROWS_READ.with(|n| n.set(n.get() + 1));
+                Arc::new(Row::read(r, conn)?)
+            }
         });
     }
     let out = now.iter().map(|row| (row.revision.clone(), row.mark)).unzip();
@@ -1016,6 +1027,12 @@ const KEPT: usize = 16;
 
 thread_local! {
     static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static ROWS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many revisions this thread has parsed, as they were not as it remembered them. For tests and measurements.
+pub fn rows_read() -> u64 {
+    ROWS_READ.with(|r| r.get())
 }
 
 /// How many revisions this thread has applied and checked while rebuilding
@@ -1235,7 +1252,7 @@ fn rebuild_from(conn: &Connection, revision: Option<i64>, shortcuts: bool, all: 
     let chain = ancestry(all, target);
     let mut state = initial(conn)?;
     let sums = sums(&state, &chain, marks);
-    let file = conn.path().filter(|p| !p.is_empty()).map(str::to_string);
+    let file = file_of(conn);
     let mut from = 0;
     if let (true, Some(file)) = (shortcuts, &file) {
         let checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
@@ -2268,7 +2285,7 @@ pub fn data_version(conn: &Connection) -> Result<i64> {
 
 /// Every linked media file with its index, by hash.
 pub fn media_library(conn: &Connection) -> Result<Library> {
-    let file = conn.path().filter(|p| !p.is_empty()).map(str::to_string);
+    let file = file_of(conn);
     let before = MEDIA.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(of, _)| Some(of) == file.as_ref()).map(|(_, rows)| rows.clone()).unwrap_or_default();
     let mut q = conn.prepare("SELECT hash, info, video_index FROM media ORDER BY hash").map_err(db)?;
     let mut rows = q.query([]).map_err(db)?;
@@ -2402,7 +2419,7 @@ type Size = (Option<u32>, Option<u32>);
 /// this process for a project.
 fn sizes(conn: &Connection, hashes: &[&str]) -> Result<Vec<Size>> {
     static READ: std::sync::Mutex<Option<std::collections::HashMap<(String, String), Size>>> = std::sync::Mutex::new(None);
-    let whose = conn.path().unwrap_or_default().to_string();
+    let whose = file_of(conn).unwrap_or_default();
     // Not held while anything is read.
     let read = || READ.lock().unwrap_or_else(|e| e.into_inner());
     let noted = |hash: &str| conn.prepare_cached("SELECT width, height FROM asset_sizes WHERE hash = ?1")?.query_row([hash], |r| Ok((r.get(0)?, r.get(1)?)));

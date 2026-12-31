@@ -1696,15 +1696,9 @@ const MAX_CUE_BYTES: usize = 32 << 20;
 /// Most bytes of fonts kept.
 const MAX_FONT_BYTES: usize = 64 << 20;
 
-/// The file of a project, also of one that a live preview has in memory: see `Film::let_go`.
-fn path_of(conn: &Connection) -> String {
-    let named = conn.path().filter(|p| !p.is_empty()).map(str::to_string);
-    named.or_else(|| conn.prepare_cached("SELECT path FROM temp.came_from").ok()?.query_row([], |r| r.get(0)).ok()).unwrap_or_default()
-}
-
 /// Where the pictures of 3D scenes are read from again, whenever one is drawn.
 fn files_of(conn: &Connection) -> Arc<crate::solid::shelf::Files> {
-    let project = path_of(conn);
+    let project = store::file_of(conn).unwrap_or_default();
     let at = PathBuf::from(&project);
     Arc::new(crate::solid::shelf::Files { whose: project, read: Box::new(move |hash| Ok(Arc::new(store::asset_bytes(&store::open(&at)?, hash)?))) })
 }
@@ -3994,7 +3988,7 @@ impl Workspace {
     /// frame rate. The assets it names are named by their content.
     /// And of a 3D scene the project: its pictures are read from there again.
     fn laid_key(conn: &Connection, layer: &Layer, state: &State, rate: Option<Time>) -> Vec<u8> {
-        let whose = matches!(layer, Layer::Scene(_)).then(|| path_of(conn));
+        let whose = matches!(layer, Layer::Scene(_)).then(|| store::file_of(conn).unwrap_or_default());
         let moved: Vec<_> = groups::around(state, groups::of(layer)).filter(|g| !g.keyframes.is_empty()).map(|g| (&g.group, g.anchor, &g.keyframes)).collect();
         let shutter = groups::shutter(state, layer);
         // Of a count to the end of the timeline, where that is.
