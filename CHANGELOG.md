@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **An effect can follow the camera of a 3D scene.** Rain, dust or an endless floor that your agent writes as an effect then moves with the scene: one camera move moves both. See [the camera of a 3D scene](docs/effect-files.md#the-camera-of-a-3d-scene).
+- On Windows you can rename, move or delete a video while a film that uses it is open. Until now Windows refused that until you closed the film. For a moment it may still say the file is in use, while Tomada makes a preview of it: try again then. Programs that swap a file for a new one in a single step may still be refused, and so may changes to MP3, WAV, FLAC, AAC and OGG files that are being read.
 
 ## 0.9.8 (31 December 2026)
 
