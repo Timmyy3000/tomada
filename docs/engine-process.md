@@ -118,6 +118,7 @@ The engine therefore looks before SQLite does, whenever a journal lies beside a 
 | Nothing makes the film whole | The same |
 
 - One case is taken for the film's own and isn't: a copy of the film that crashed, changed by one save within ten seconds of the crash and put back in its place. It loses that save, as it did before.
+- A mend can be cut off too. When the film was written to long after the save that the journal is of, the engine can't tell that from a film that was copied over, and answers `corrupt`. Somebody who knows that it is the film that crashed gives the journal today's date (`touch film.toma-journal`) and opens the film again.
 - The check needs room for one more copy of the film in the temporary folder. Without it nothing is changed, and the answer is `no_space`.
 - Meanwhile others wait for the film, and are told that it is locked after a while. It is done once: afterwards no journal lies there any more.
 - An engine that only reads (`--read-only`) changes nothing here either. It answers `unsupported` until the project was opened by one that may write.

@@ -114,6 +114,23 @@ impl Save {
         out
     }
 
+    /// The film with any of its pages written, as after a power cut.
+    fn any_pages(&self, random: &mut u64) -> Vec<u8> {
+        let mut film = self.after.clone();
+        for (k, page) in film.chunks_mut(self.page).enumerate() {
+            *random ^= *random << 13;
+            *random ^= *random >> 7;
+            *random ^= *random << 17;
+            if *random % 2 == 0 {
+                match self.before.get(k * self.page..(k + 1) * self.page) {
+                    Some(was) => page.copy_from_slice(was),
+                    None => page.fill(0),
+                }
+            }
+        }
+        film
+    }
+
     /// Whether every page the journal holds is in `film` as it is, and the film as long as it says.
     fn takes_back_nothing(&self, film: &[u8]) -> bool {
         let number = |at: usize| u32::from_be_bytes(self.journal[at..at + 4].try_into().unwrap()) as usize;
@@ -187,7 +204,7 @@ fn integrity(path: &Path) -> String {
 }
 
 /// Films whose save was cut off: a small one, whose journal holds nearly all of it, a long one, one that took a file in, and
-/// one whose step brought a font along.
+/// one whose step brought a font along, and one that took back several steps in one save.
 fn saves(root: &Root) -> Vec<(&'static str, Save)> {
     let mut ws = root.ws();
     std::fs::write(root.at("a.svg"), format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\"><path d=\"M0 0h9v9z\"/><!-- {} --></svg>", "left ".repeat(9000))).unwrap();
@@ -198,6 +215,7 @@ fn saves(root: &Root) -> Vec<(&'static str, Save)> {
         out.push((what, Save::of(root, FILM, |ws, p| go_on(ws, p, "old", steps, 1))));
         if steps == 300 {
             out.push(("a long film that takes in a file", Save::of(root, FILM, |ws, p| drop(ws.asset_import(p, "a.svg", AssetKind::Svg).unwrap()))));
+            out.push(("a long film whose last steps are undone in one save", Save::of(root, FILM, |ws, p| drop(ws.edit_undo_from(p, "main", steps, Some(steps - 6)).unwrap()))));
             out.push(("a long film with a font in its step", Save::of(root, FILM, |ws, p| drop(ws.edit_apply(p, steps, &[words()], None, None).unwrap()))));
         }
         std::fs::remove_file(root.at(FILM)).unwrap();
@@ -215,21 +233,7 @@ fn a_film_whose_own_save_was_cut_off_is_as_before_it() {
         // Every page of the small one; of the long ones the first and last, and some between.
         let some = |k: &usize| save.pages() < 20 || *k < 8 || k + 8 > save.pages() || k % 9 == 0;
         let mut cuts: Vec<(String, Vec<u8>)> = (0..=save.pages()).filter(some).map(|k| (format!("after {k} pages"), save.cut_off(k))).collect();
-        for n in 0..12 {
-            let mut film = save.after.clone();
-            for (k, page) in film.chunks_mut(save.page).enumerate() {
-                random ^= random << 13;
-                random ^= random >> 7;
-                random ^= random << 17;
-                if random % 2 == 0 {
-                    match save.before.get(k * save.page..(k + 1) * save.page) {
-                        Some(was) => page.copy_from_slice(was),
-                        None => page.fill(0),
-                    }
-                }
-            }
-            cuts.push((format!("with the pages of draw {n}"), film));
-        }
+        cuts.extend((0..12).map(|n| (format!("with the pages of draw {n}"), save.any_pages(&mut random))));
         let before = state_of(&root, &save.before);
         for (when, film) in cuts {
             cut_off(&root, &film, &save);
@@ -238,6 +242,55 @@ fn a_film_whose_own_save_was_cut_off_is_as_before_it() {
             assert!(!root.at(JOURNAL).exists() && !root.at(LEFT).exists(), "{what}, cut off {when}");
         }
         std::fs::remove_file(root.at(FILM)).unwrap();
+    }
+}
+
+/// A mend can be cut off as well, on another day than the save.
+#[test]
+fn a_mend_that_was_cut_off_goes_on() {
+    let root = Root::new("mend");
+    let (_, save) = saves(&root).remove(1);
+    let (state, mut random, mut mended) = (state_of(&root, &save.before), 11u64, 0);
+    for _ in 0..12 {
+        // The mend gave the journal its own date, an hour after the save.
+        let film = save.any_pages(&mut random);
+        put(&root, &film, &save, save.at + Duration::from_secs(3600));
+        date(root.at(FILM), save.at + Duration::from_secs(3601));
+        match said(&root) {
+            Ok(now) => {
+                assert_eq!(now, state);
+                assert!(std::fs::read(root.at(FILM)).unwrap() == save.before);
+                mended += 1;
+            }
+            // One that looks whole by chance.
+            Err(why) => assert!(why.contains("can't be told") && untouched(&root, &film, &save.journal), "{why}"),
+        }
+    }
+    assert!(mended > 6, "{mended} of 12");
+
+    // By one that didn't, it looks like a film that was copied over another. Who knows better says so by the journal's date.
+    let film = save.cut_off(save.pages() / 2);
+    put(&root, &film, &save, save.at - Duration::from_secs(3600));
+    let why = said(&root).unwrap_err();
+    assert!(why.contains("today's date") && untouched(&root, &film, &save.journal), "{why}");
+    date(root.at(JOURNAL), SystemTime::now());
+    assert_eq!(said(&root), Ok(state));
+}
+
+/// What was damaged before is no reason to refuse a film that crashed.
+#[test]
+fn a_film_with_an_old_flaw_is_mended_too() {
+    let root = Root::new("flaw");
+    let mut ws = root.ws();
+    film(&mut ws, FILM, "old", 60);
+    std::fs::write(root.at("c.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\"><path d=\"M0 0h9v9z\"/></svg>").unwrap();
+    ws.asset_import(FILM, "c.svg", AssetKind::Svg).unwrap();
+    rusqlite::Connection::open(root.at(FILM)).unwrap().execute("UPDATE assets SET bytes = x'00'", []).unwrap();
+    let save = Save::of(&root, FILM, |ws, p| go_on(ws, p, "old", 60, 1));
+    for written in [0, 2, 5, save.pages() / 2, save.pages()] {
+        cut_off(&root, &save.cut_off(written), &save);
+        assert_eq!(said(&root).unwrap().0, 60);
+        assert!(std::fs::read(root.at(FILM)).unwrap() == save.before);
     }
 }
 

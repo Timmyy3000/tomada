@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A film you put in the place of another is safe when that one crashed in the middle of a save. The crash leaves a file beside the film (`.toma-journal`). Until now that file could turn the new film into the old one, or damage it, without a word. Now Tomada checks whose it is. It mends the film that crashed, as before, and leaves any other as it is. Where it can't tell, it changes nothing and says what to do.
+- A film you put in the place of another is safe when that one crashed in the middle of a save. The crash leaves a file beside the film (`.toma-journal`). Until now that file could turn the new film into the old one, or damage it, without a word. Now Tomada checks whose it is. It mends the film that crashed, as before, and leaves another as it is. Where it can't tell, it changes nothing and says what to do.
 
 ## 0.9.8 (31 December 2026)
 

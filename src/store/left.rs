@@ -71,10 +71,14 @@ enum Whose {
 fn judge(film: &Held, path: &Path, journal: &Path) -> Result<Whose> {
     let look = Look::new(film.size()? + copied(std::fs::metadata(journal))?.len())?;
     film.copy(&look.film)?;
-    let (alone, saved) = (whole(&look.film), saves(&look.film)?);
+    let (mut alone, saved) = (whole(&look.film)?, saves(&look.film)?);
     copied(std::fs::copy(journal, &look.journal))?;
     // Reading it plays the journal back, as it would there.
-    let with = whole(&look.film);
+    let with = whole(&look.film)?;
+    // What was damaged before that save is no matter of it.
+    if alone.as_ref().is_ok_and(|now| with.as_ref().is_ok_and(|then| now.flaws > then.flaws)) {
+        alone = Err(corrupt("something embedded in it is damaged"));
+    }
     let changes_nothing = film.holds_the_same_as(&look.film)?;
     let before = saves(&look.film)?;
 
@@ -101,8 +105,19 @@ fn judge(film: &Held, path: &Path, journal: &Path) -> Result<Whose> {
         },
         (Ok(_), _) => Ok(Whose::Anothers),
         (Err(e), _) | (_, Err(e)) if e.code == Code::NewerFormat => Err(e),
-        // Nothing is written to a film after the save that its own journal is of.
-        (Err(_), Ok(_)) if one_save && !film_at.zip(cut).is_some_and(|(film, cut)| film > cut + 6 * MOMENT) => Ok(Whose::Its),
+        (Err(why), Ok(_)) if one_save => {
+            // Nothing is written to a film after the save that its own journal is of, but by a mend that was cut off too.
+            if film_at.zip(cut).is_some_and(|(film, cut)| film > cut + 6 * MOMENT) {
+                return Err(Error::new(Code::Corrupt, format!(
+                    "{named} is not whole ({}). {left}, which a save that was cut off left beside it, would make a whole film of it, but the film was written to long after that save, so it may be another one. Nothing was opened or changed. \
+                     Keep a copy of both files first. If this film was copied over another, move the journal away and put the film there again, whole. \
+                     If it is the film that crashed, give the journal today's date and open the film again: that mends it",
+                    why.message)));
+            }
+            // Should this mend be cut off as well, the next one finds both of one date.
+            let _ = std::fs::File::options().write(true).open(journal).and_then(|j| j.set_modified(SystemTime::now()));
+            Ok(Whose::Its)
+        }
         (Err(why), _) => Err(Error::new(Code::Corrupt, format!(
             "{named} is not whole ({}), and {left}, which a save that was cut off left beside it, doesn't make it whole or is of another film. Nothing was opened or changed. \
              Keep a copy of both files first. If this film was put in the place of another, move the journal away and put the film there again, whole. \
@@ -146,16 +161,32 @@ struct Film {
     history: Vec<[u8; 32]>,
     /// When the newest was made, where the film says.
     newest: Option<SystemTime>,
+    /// How much of what it holds beside its history is damaged. It opens all the same.
+    flaws: usize,
 }
 
-/// A film that is all there: its pages, its history to the tip of each branch, and the bytes of what is embedded.
-fn whole(film: &Path) -> Result<Film> {
-    let conn = Connection::open_with_flags(film, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(db)?;
+/// Whether a film is all there, or what is wrong with it. An error where it couldn't be looked at: that says nothing of it.
+fn whole(film: &Path) -> Result<Result<Film>> {
+    let unseen = |why: &dyn std::fmt::Display| Error::new(Code::Io, format!("a save that was cut off left a journal beside this film, and a copy to see whose it is couldn't be read: {why}. Nothing was changed. Try again"));
+    let conn = Connection::open_with_flags(film, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| unseen(&e))?;
+    let found = look_at(&conn);
+    // SAFETY: the connection is open.
+    let code = unsafe { ffi::sqlite3_extended_errcode(conn.handle()) };
+    let trouble = [ffi::SQLITE_PERM, ffi::SQLITE_BUSY, ffi::SQLITE_LOCKED, ffi::SQLITE_NOMEM, ffi::SQLITE_READONLY, ffi::SQLITE_INTERRUPT, ffi::SQLITE_IOERR, ffi::SQLITE_FULL, ffi::SQLITE_CANTOPEN];
+    match found {
+        Err(e) if e.code == Code::Io && trouble.contains(&(code & 0xff)) && code != ffi::SQLITE_IOERR_SHORT_READ => Err(unseen(&e)),
+        found => Ok(found),
+    }
+}
+
+/// Its pages, its history to the tip of each branch, and the bytes of what is embedded.
+fn look_at(conn: &Connection) -> Result<Film> {
+    // Before anything else is asked of it: the film may be a stranger's.
+    only_tables(conn)?;
     let said: String = conn.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0)).map_err(db)?;
     if said != "ok" {
         return Err(corrupt(said));
     }
-    only_tables(&conn)?;
     let number = |name: &str| conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0)).map_err(db);
     if number("application_id")? != super::APPLICATION_ID {
         return Err(corrupt("not a .toma project file"));
@@ -164,15 +195,15 @@ fn whole(film: &Path) -> Result<Film> {
     if format > super::FORMAT {
         return Err(Error::new(Code::NewerFormat, format!("this project was saved by a newer Tomada (project format {format}; this engine reads up to {}). {}", super::FORMAT, super::UPDATE)));
     }
-    let (all, history) = stored(&conn)?;
+    let (all, history) = stored(conn)?;
     well_formed(&all)?;
     // The first format is one line of history, without a name.
-    let tips = if format == super::FORMAT { super::branch_tips(&conn)?.into_iter().map(|b| b.1).collect() } else { vec![all.len() as i64 - 1] };
+    let tips = if format == super::FORMAT { super::branch_tips(conn)?.into_iter().map(|b| b.1).collect() } else { vec![all.len() as i64 - 1] };
     // A step that no branch leads to is half a save: the step is there, and the branch hasn't moved to it.
     let mut led_to = vec![false; all.len()];
     for tip in tips {
         // From the last step whose state is stored with the hash of all before it, as when it is opened.
-        super::replay(&conn, Some(tip))?;
+        super::replay(conn, Some(tip))?;
         let mut at = Some(tip);
         while let Some(id) = at.filter(|id| !std::mem::replace(&mut led_to[*id as usize], true)) {
             at = all[id as usize].parent;
@@ -181,22 +212,19 @@ fn whole(film: &Path) -> Result<Film> {
     if let Some(id) = led_to.iter().position(|there| !there) {
         return Err(corrupt(format!("no branch leads to revision {id}")));
     }
+    let mut flaws = 0;
     let mut assets = conn.prepare("SELECT hash, bytes FROM assets").map_err(db)?;
     let mut rows = assets.query([]).map_err(db)?;
     while let Some(r) = rows.next().map_err(db)? {
         let (hash, bytes) = (r.get_ref(0).map_err(db)?, r.get_ref(1).map_err(db)?);
         let sound = matches!((hash.as_str(), bytes.as_blob()), (Ok(hash), Ok(bytes)) if super::sha256_hex(bytes) == hash);
-        if !sound {
-            return Err(corrupt("an embedded file is damaged"));
-        }
+        flaws += usize::from(!sound);
     }
-    let unread: i64 = if !has_table(&conn, "media")? { 0 } else { conn.query_row("SELECT count(*) FROM media WHERE NOT (json_valid(info) AND json_valid(video_index))", [], |r| r.get(0)).map_err(db)? };
-    if unread > 0 {
-        return Err(corrupt("what is known of a linked file is damaged"));
-    }
-    let newest = super::noted(&conn, all.len() as i64 - 1, all.len() as i64 - 1).into_values().find_map(|n| n.0);
+    let unread: i64 = if !has_table(conn, "media")? { 0 } else { conn.query_row("SELECT count(*) FROM media WHERE NOT (json_valid(info) AND json_valid(video_index))", [], |r| r.get(0)).map_err(db)? };
+    flaws += unread as usize;
+    let newest = super::noted(conn, all.len() as i64 - 1, all.len() as i64 - 1).into_values().find_map(|n| n.0);
     let newest = newest.and_then(|ms| SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(ms.try_into().ok()?)));
-    Ok(Film { history, newest })
+    Ok(Film { history, newest, flaws })
 }
 
 fn copied<T>(done: std::io::Result<T>) -> Result<T> {
@@ -209,7 +237,7 @@ struct Look {
     film: PathBuf,
     journal: PathBuf,
     /// An engine that is stopped meanwhile leaves the copy, and the next one removes it.
-    _noted: Option<leftovers::Noted>,
+    noted: Option<leftovers::Noted>,
 }
 
 impl Look {
@@ -227,13 +255,18 @@ impl Look {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
         copied(make.create(&folder))?;
-        let _noted = leftovers::note(&[&film]);
-        Ok(Look { folder, film, journal, _noted })
+        let noted = leftovers::note(&[&film, &journal]);
+        Ok(Look { folder, film, journal, noted })
     }
 }
 
 impl Drop for Look {
     fn drop(&mut self) {
+        for file in [&self.film, &self.journal] {
+            let _ = std::fs::remove_file(file);
+        }
+        // It sees that they are gone from the folder, which has to be there for that.
+        self.noted = None;
         let _ = std::fs::remove_dir_all(&self.folder);
     }
 }
@@ -386,11 +419,32 @@ fn failed(code: c_int) -> Error {
     db(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    /// What can't be read is no sign that a film is damaged.
+    #[test]
+    fn a_film_that_can_not_be_looked_at_is_not_judged() {
+        let dir = std::env::temp_dir().join(format!("tomada-looked-at-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(whole(&dir.join("none.toma")).is_err_and(|e| e.message.contains("Nothing was changed")));
+        let other = dir.join("other.toma");
+        std::fs::write(&other, vec![7u8; 9000]).unwrap();
+        assert!(whole(&other).unwrap().is_err());
+        Connection::open(dir.join("empty.toma")).unwrap().execute_batch("CREATE TABLE t (v)").unwrap();
+        assert!(whole(&dir.join("empty.toma")).unwrap().is_err());
+        // Somebody has it for a moment.
+        let holds = Connection::open(dir.join("empty.toma")).unwrap();
+        holds.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert!(whole(&dir.join("empty.toma")).is_err());
+        drop(holds);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Renamed over the film that crashed after its journal was judged, another film gets none of it.
+    #[cfg(unix)]
     #[test]
     fn a_film_that_comes_between_is_not_touched() {
         let dir = std::env::temp_dir().join(format!("tomada-between-{}", std::process::id()));
