@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **No extra frame at the end any more** when the last sound is a few samples longer than the picture. That frame was mostly black. A film you have that ends so is one frame shorter when you export it again. Sound that goes on for a frame or more still counts.
+- **The length of a film:** your agent is told when a film ends before or after the length it was to have, also as it exports it. And it no longer hears that video is missing where a graphic or a 3D scene fills the time.
 - **Your agent finds words in a film at once.** Ask it to change a line, and it looks up where that line is, in titles, captions and 3D words, with no need to read the whole film first. In a long film that saves a lot of reading. See [finding words](docs/reference.md#finding-words).
 
 ## 0.9.9 (31 December 2026)

@@ -289,6 +289,8 @@ export interface Sequence {
   clips: Clip[];
   /** Engine only: where the last text or graphics layer with a duration of its own ends. Layers aren't clips here. */
   graphicsEnd?: Frames;
+  /** Engine only: where the film ends though a sound goes on for a part of the next frame: that makes no frame. */
+  pictureEnd?: Frames;
   /** Engine only: text and graphics, in drawing order, lowest first (domain/layers.ts). Absent when there are none. */
   layers?: Layer[];
   /** Engine only: what is set on groups of them as a whole. A group with nothing set is only its layers' `group`. */

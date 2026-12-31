@@ -1461,10 +1461,26 @@ fn field(h: &mut Sha256, name: &str, bytes: &[u8]) {
 /// its transition, and where it is while the shutter is open.
 type Picture = (Pixels, Placed, Vec<Step>, Option<mask::Image>, Option<(Step, Side)>, Vec<Move>);
 
-/// The layers that show in all of the frames `first .. end`, from the lowest up.
-fn through(state: &State, rate: Time, first: i64, end: i64) -> Vec<String> {
-    let all = |l: &&Layer| !order::hidden(state, l) && pose::span(l, rate).is_ok_and(|s| s.is_none_or(|s| s.covers(first) && s.covers(end - 1)));
-    state.layers.iter().filter(all).map(|l| l.id().to_string()).collect()
+/// The parts of the frames `first .. end`, which no clip covers, in which nothing shows: no layer either, and no still
+/// background. A layer may be small or see-through; that it is there is as somebody wanted it.
+fn bare(state: &State, rate: Time, first: i64, end: i64) -> Vec<(i64, i64)> {
+    if state.background.is_some() {
+        return Vec::new();
+    }
+    let there = |l: &Layer| pose::span(l, rate).map_or(Some((first, end)), |s| s.map_or(Some((first, end)), |s| Some((s.first.max(first), s.end.unwrap_or(end).min(end))))).filter(|(a, b)| a < b);
+    let mut shows: Vec<(i64, i64)> = state.layers.iter().filter(|l| !order::hidden(state, l)).filter_map(there).collect();
+    shows.sort_unstable();
+    let (mut out, mut at) = (Vec::new(), first);
+    for (a, b) in shows {
+        if a > at {
+            out.push((at, a));
+        }
+        at = at.max(b);
+    }
+    if at < end {
+        out.push((at, end));
+    }
+    out
 }
 
 /// How a video that a 3D scene shows is read: with its transparency, if it has any.
@@ -6425,6 +6441,7 @@ impl Workspace {
         self.job.progress(1.0, "done");
         self.job.stage(0.0, 1.0);
         Ok(AudioRender {
+            warnings: if options.start.is_none() && options.end.is_none() && options.tracks.is_none() { timeline::sound_cut(&state).into_iter().collect() } else { Vec::new() },
             path: path.to_string_lossy().into_owned(),
             revision,
             state_hash,
@@ -6618,7 +6635,9 @@ impl Workspace {
         audio.retain(|s| there(&s.clip));
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
         let duration = timeline::duration(&state)?;
-        let mut warnings = timeline::warnings(tl, &library, &clips, &video, |a, b| through(&state, tl.frame_rate, a, b));
+        let mut warnings = timeline::warnings(tl, &library, &clips, &video, |a, b| bare(&seen, tl.frame_rate, a, b));
+        warnings.extend(crate::notes::off_target(&state));
+        warnings.extend(timeline::sound_cut(&state));
         let mut cues = Vec::new();
         for cue in seen_tl.captions.iter().flat_map(|c| &c.cues) {
             let (a, b) = (timeline::frame_at_or_after(tl, cue.start)?, timeline::frame_at_or_after(tl, cue.end)?);
@@ -6879,7 +6898,7 @@ impl Workspace {
             file_sha256,
             normalization,
             silent_tracks,
-            warnings: timeline::warnings(tl, &library, &clips, &video, |a, b| through(&state, tl.frame_rate, a, b)).into_iter().chain(self.turns_spent()).chain(unlike).chain(encoded).chain(long).chain(over).collect(),
+            warnings: timeline::warnings(tl, &library, &clips, &video, |a, b| bare(&state, tl.frame_rate, a, b)).into_iter().chain((start.is_none() && end.is_none()).then(|| [crate::notes::off_target(&state), timeline::sound_cut(&state)]).into_iter().flatten().flatten()).chain(self.turns_spent()).chain(unlike).chain(encoded).chain(long).chain(over).collect(),
             video,
             audio,
             adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },

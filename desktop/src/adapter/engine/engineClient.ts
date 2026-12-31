@@ -14,7 +14,7 @@ import { markParts } from "../../domain/parts";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportQuality, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient, FramePart, FrameParts } from "../client";
-import { CAPTION_FONT, CAPTION_LOOK, CLIP_GROUPS, CLIP_SPEED, exportOutsideRoot, graphicsEnd, HELD_KEYS, LAYER_STATE, LINKS, layerGroupsOf, layersOf, mediaInLayers, mergeLocal, momentsOf, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { CAPTION_FONT, CAPTION_LOOK, CLIP_GROUPS, CLIP_SPEED, exportOutsideRoot, graphicsEnd, pictureEnd, HELD_KEYS, LAYER_STATE, LINKS, layerGroupsOf, layersOf, mediaInLayers, mergeLocal, momentsOf, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, toNumber, type Rational, framesToTime } from "./time";
@@ -482,7 +482,7 @@ export class EngineClient implements TomadaClient {
     this.preview ??= new PreviewAudio(spawn, ENGINE_CONTRACT);
     const numbers = tracks?.map(parseTrackId).filter((r): r is TrackRef => r?.stream === "audio").map((r) => r.track);
     const hidden = ((o.state.layer_groups as EngineLayerGroup[] | undefined) ?? []).filter((g) => g.hidden).map((g) => g.group);
-    return { engine: this.preview, pin: pinOf(o.rel, o.head, o.timeline, numbers, hidden) };
+    return { engine: this.preview, pin: pinOf(o.rel, o.head, o.timeline, numbers, hidden, o.state.layers) };
   }
 
   /** The film's length in frames, its rate, and the name it was given. */
@@ -1689,7 +1689,8 @@ export class EngineClient implements TomadaClient {
     p.clips = new Map(p.timeline.clips.map((c) => [c.id, c]));
     p.storedSolo = storedSolos(p.timeline);
     const end = graphicsEnd(p.state.layers, p.fps);
-    p.seq = { ...withLocalTracks(toSequence(p.timeline, p.canvas, p.fps, p.name), this.localTracks.get(p.id), p.storedSolo, this.keepsState), ...(end ? { graphicsEnd: end } : {}) };
+    const ends = pictureEnd(p.timeline.clips, p.state.layers, p.fps);
+    p.seq = { ...withLocalTracks(toSequence(p.timeline, p.canvas, p.fps, p.name), this.localTracks.get(p.id), p.storedSolo, this.keepsState), ...(end ? { graphicsEnd: end } : {}), ...(ends !== undefined ? { pictureEnd: ends } : {}) };
     const groups = layerGroupsOf(p.state.layer_groups as EngineLayerGroup[] | undefined, p.fps);
     const layers = layersOf(p.state.layers, p.fps, sequenceDuration(p.seq), groups, p.graphs);
     if (layers.length) p.seq.layers = layers;

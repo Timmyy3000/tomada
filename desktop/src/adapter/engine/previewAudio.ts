@@ -1,6 +1,7 @@
 import { EngineError, McpClient } from "./mcp";
 import type { LineTransport } from "./transport";
-import { add, mul, parseTime, type Rational } from "./time";
+import { filmEnd } from "./filmEnd";
+import { mul, parseTime, type Rational } from "./time";
 import type { EngineTimeline } from "./wire";
 
 /*
@@ -53,14 +54,10 @@ export function soundOf(timeline: EngineTimeline, hidden: readonly string[] = []
   ]);
 }
 
-/** The pin of a project as the engine timeline has it at `revision`; `hidden`: the groups whose sound isn't heard. */
-export function pinOf(project: string, revision: number, timeline: EngineTimeline, tracks?: number[], hidden?: readonly string[]): PreviewPin {
+/** The pin of a project as the engine timeline has it at `revision`; `hidden`: the groups whose sound isn't heard, and `layers`, which can end after it. */
+export function pinOf(project: string, revision: number, timeline: EngineTimeline, tracks?: number[], hidden?: readonly string[], layers?: unknown): PreviewPin {
   const rate = timeline.audio_rate;
-  let end: Rational = { n: 0n, d: 1n };
-  for (const c of timeline.clips) {
-    const e = add(parseTime(c.start), parseTime(c.duration));
-    if (e.n * end.d > end.n * e.d) end = e;
-  }
+  const { end } = filmEnd(timeline.clips, layers, parseTime(timeline.frame_rate));
   const x = mul(end, { n: BigInt(rate), d: 1n });
   const total = Number((x.n + x.d - 1n) / x.d); // durations are never negative
   return { project, revision, fps: parseTime(timeline.frame_rate), rate, total, sound: () => soundOf(timeline, hidden), ...(tracks ? { tracks } : {}) };

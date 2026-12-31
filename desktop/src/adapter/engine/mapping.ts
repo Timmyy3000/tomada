@@ -15,6 +15,7 @@ import { basePosition, baseValue, DEFAULT_TRANSFORM, easeOfNew, editValue, effec
 import { around, atRest, type Count, type Separator } from "../../domain/count";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
+import { filmEnd } from "./filmEnd";
 import { add, eq, formatTime, frameAt, framesIn, framesToTime, frameTime, mul, parseTime, rational, spanFrames, sub, toNumber, type Rational } from "./time";
 import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineGraph, EngineLayerGroup, EngineMoment, EngineTie, EngineMedia, EngineNumber, EngineOp, EngineTimeline, Time } from "./wire";
 
@@ -105,6 +106,15 @@ export function graphicsEnd(layers: unknown, fps: Rational): number {
     const { start, duration } = spanFrames(parseTime(l.start ?? 0), parseTime(l.duration), fps);
     return Math.max(end, start + duration);
   }, 0);
+}
+
+/**
+ * The frame a film ends at whose last sound goes on for less than a frame after the last picture, where that would make
+ * one frame more: the engine lets the picture decide then (`timeline::end`). Nothing for every other film.
+ */
+export function pictureEnd(clips: readonly { stream: string; start: Time; duration: Time }[], layers: unknown, fps: Rational): number | undefined {
+  const { end, cut } = filmEnd(clips, layers, fps);
+  return cut ? framesIn(end, fps) : undefined;
 }
 
 /** The keys of these lanes that hang on a moment, `frame` saying which frame each is on. */

@@ -41,7 +41,7 @@ A counter that ticks from 001 to 003 is three text layers in one place, one afte
 - It is on screen for output frames `ceil(start × rate) .. ceil((start + duration) × rate)`, the rule clips follow.
 - Key times, and the clock of its motion, count from the moment the layer appears. Changing `start` moves everything the layer does.
 - A layer has one time on screen. A motion can still carry `start` and `duration`, and the layer then follows those. `set_layer` with `start` or `duration` makes that time the layer's own; from then on the motion's clock is the layer's. A motion given with a `start` all the same begins that long after the layer appears, a `start` that is the layer's own changes nothing, and a `duration` of its own is left out; `notes` in the reply say which it was.
-- The timeline ends with its last clip or its last layer that has a duration of its own, whichever is later. A film can be graphics alone. A layer without a duration, or with one only in its motion, does not make the timeline longer.
+- The timeline ends with its last clip or its last layer that has a duration of its own, whichever is later. Only a sound that goes on for less than a frame after them makes it no longer. A film can be graphics alone. A layer without a duration, or with one only in its motion, does not make the timeline longer.
 
 ## Following a point
 
