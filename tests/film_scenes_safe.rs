@@ -81,11 +81,12 @@ fn a_lock_on_the_clip_of_a_scene_holds_what_is_in_it() {
     let track = |locked: bool| json!([{ "op": "set_track", "stream": "video", "track": 1, "locked": locked }]);
     let group = |locked: bool| json!([{ "op": "set_group", "group": "kept", "locked": locked }]);
 
-    // By its track, set after the revision that the other one knows.
+    // By its track. One who has not seen that yet is told that the film has moved on, as with all that is set on tracks.
     d.edit(None, json!([shown("one", "a", 1, 0, 3)]));
     let known = d.head;
     d.edit(None, track(true));
-    d.is_locked(known, &["sequence \"a\" is locked with clip \"one\"", "video track 1", "set_track", "without sequence"]);
+    assert_eq!(d.try_edit(Some("a"), known, json!([text("more", 0)])).unwrap_err().code, Code::StaleRevision);
+    d.is_locked(d.head, &["sequence \"a\" is locked with clip \"one\"", "video track 1", "set_track", "without sequence"]);
     // What is in another scene, or in one that no clip shows, is free.
     d.edit(Some("b"), json!([text("other", 0)]));
     // A clip that is free shows it too.
@@ -93,10 +94,12 @@ fn a_lock_on_the_clip_of_a_scene_holds_what_is_in_it() {
     d.edit(Some("a"), json!([{ "op": "update_text", "layer": "first", "text": "New" }]));
     d.head = d.call("edit_undo", json!({ "expected_revision": d.head, "sequence": "a" })).unwrap()["revision"].as_i64().unwrap();
 
-    // By its group, and by the one around that.
+    // By the group around its group, set after the revision that the other one knows: that is no reason to refuse an
+    // edit in a scene, and the lock counts all the same.
     d.edit(None, json!([{ "op": "group_range", "group": "kept/in", "clips": ["two"] }]));
+    let known = d.head;
     d.edit(None, group(true));
-    d.is_locked(d.head, &["sequence \"a\" is locked with clip"]);
+    d.is_locked(known, &["sequence \"a\" is locked with clip"]);
     d.edit(None, track(false));
     d.edit(Some("a"), json!([text("fourth", 0)]));
     d.edit(None, json!([{ "op": "remove_clip", "id": "one" }]));
