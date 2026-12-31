@@ -962,6 +962,37 @@ fn what_lies_behind_shows_through_what_is_clear() {
         assert!((is - there).abs() < 0.02 && done.contains("take two parts") == said, "{shape} {turn:?} {more}: {is}, {done}");
     }
 
+    // Without any picture `opacity` does it, on every side; with one it multiplies what is there, and where the picture
+    // isn't clear for the part, the part's colour is as clear as all of it.
+    let white_box = |turn: Value, more: Value| {
+        let mut part = json!({ "shape": "box", "size": [1, 1, 1], "at": [0, if turn[0] == json!(0) { 0.0 } else { 0.5 }, 0], "turn": turn, "color": "#ffffff", "glow": 10, "opacity": 0.3 });
+        part.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({ "a": part })
+    };
+    for (turn, more, there) in [
+        ([0, 0, 0], json!({}), 0.3),
+        ([0, 90, 0], json!({}), 0.3),
+        ([90, 0, 0], json!({}), 0.3),
+        ([0, 180, 0], json!({ "shape": "ball" }), 0.3),
+        ([0, 0, 0], json!({ "opacity": 0.5, "picture": faint, "clear": true, "glow": 1 }), 0.15),
+        ([0, 0, 0], json!({ "opacity": 0.5, "picture": faint, "clear": true, "glow": 1, "sheet": { "columns": 2, "rows": 2 } }), 0.15),
+    ] {
+        let is = white(&show(&mut s, white_box(json!(turn), more.clone())), W, W / 2, H / 2);
+        assert!((is - there).abs() < 0.025, "{turn:?} {more}: {is} for {there}");
+    }
+    // Copies let through what the ones before them do, and a draft has eight steps of it.
+    let copies = json!({ "size": [1, 1, 0.01], "copies": { "grid": { "count": [1, 1, 2], "step": [1, 1, 0.2] } } });
+    let there = white(&show(&mut s, white_box(json!([0, 0, 0]), copies)), W, W / 2, H / 2);
+    assert!((there - 0.51).abs() < 0.08, "{there} of two");
+    show(&mut s, white_box(json!([0, 0, 0]), json!({})));
+    s.call("render_range", json!({ "start": 0, "end": "1/10", "output": "glass.mkv", "scale": 0.5 })).unwrap();
+    let px = ffmpeg(&s.root, &["-i", "glass.mkv", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+    let there = white(&px, W / 2, W / 4, H / 4);
+    assert!((there - 0.25).abs() < 0.025, "{there} in a draft");
+    let mut painted = |opacity: f64| white(&show(&mut s, white_box(json!([0, 0, 0]), json!({ "opacity": opacity, "picture": faint, "glow": 1 }))), W, W / 2, H / 2);
+    let (whole, half) = (painted(1.0), painted(0.5));
+    assert!(whole > 0.6 && (half / whole - 0.5).abs() < 0.03, "{half} of {whole}");
+
     // A draft has fewer steps, and no grain that would show with them.
     show(&mut s, json!({ "a": pane(&faint, 0.0) }));
     s.call("render_range", json!({ "start": 0, "end": "1/10", "output": "draft.mkv", "scale": 0.5 })).unwrap();
@@ -1011,20 +1042,22 @@ fn a_clear_thing_that_moves_is_blurred_all_along_its_way() {
 fn a_model_is_as_clear_as_its_file_says_where_that_is_asked_for() {
     let mut s = Studio::new("clear-model");
     let dot = ffmpeg(&s.root, &["-f", "lavfi", "-i", "color=c=white:s=4x4", "-frames:v", "1", "-pix_fmt", "rgb24", "-c:v", "png", "-f", "image2pipe", "-"]);
-    let mut shown = |mode: &str, alpha: f64, clear: bool| {
+    let mut shown = |mode: &str, alpha: f64, clear: bool, opacity: f64| {
         let look = json!({ "name": "Pane", "alphaMode": mode, "pbrMetallicRoughness": { "baseColorFactor": [1, 1, 1, alpha], "baseColorTexture": { "index": 0 } }, "emissiveFactor": [1, 1, 1] });
         std::fs::write(s.root.join("pane.glb"), level_sheet(&dot, look)).unwrap();
         let file = s.call("asset_import", json!({ "path": "pane.glb", "kind": "model" })).unwrap();
-        let mut part = json!({ "model": file["hash"], "at": [0, 0.3, 0] });
+        let mut part = json!({ "model": file["hash"], "at": [0, 0.3, 0], "opacity": opacity });
         if clear {
             part["clear"] = json!(true);
         }
-        let done = s.edit(json!([{ "op": "set_scene", "layer": "m", "scene": { "camera": { "eye": [0, 2, 1.5], "at": [0, 0.3, 0], "fov": 36 }, "parts": { "m": null } } }, { "op": "set_scene", "layer": "m", "scene": { "parts": { "m": part } } }])).to_string();
+        // Taken away first: of a part that stays as it is nothing is said again.
+        s.edit(json!([{ "op": "set_scene", "layer": "m", "scene": { "camera": { "eye": [0, 2, 1.5], "at": [0, 0.3, 0], "fov": 36 }, "parts": { "m": null } } }]));
+        let done = s.edit(json!([{ "op": "set_scene", "layer": "m", "scene": { "parts": { "m": part } } }])).to_string();
         let said = if done.contains("as solid as the rest") { "solid" } else if done.contains("clear changes nothing") { "nothing" } else { "" };
         (file["clear_materials"] == json!(["Pane"]), said, white(&s.frame(0).1, W, W / 2, H / 2))
     };
     // What glows as white as this is not quite 255 in the picture.
-    let full = shown("OPAQUE", 1.0, false).2;
+    let full = shown("OPAQUE", 1.0, false, 1.0).2;
     assert!(full > 0.9, "{full}");
     for ((mode, alpha, clear), (named, said, there)) in [
         (("BLEND", 0.3, false), (true, "solid", 1.0)),
@@ -1036,7 +1069,10 @@ fn a_model_is_as_clear_as_its_file_says_where_that_is_asked_for() {
         (("BLEND", 1.0, false), (false, "", 1.0)),
         (("OPAQUE", 0.3, true), (false, "nothing", 1.0)),
     ] {
-        let is = shown(mode, alpha, clear);
-        assert!((is.0, is.1) == (named, said) && (is.2 - there * full).abs() < 0.03, "{mode} {alpha} {clear}: {is:?}");
+        // `opacity` multiplies all of that.
+        for opacity in [1.0, 0.5] {
+            let is = shown(mode, alpha, clear, opacity);
+            assert!((is.0, is.1) == (named, said) && (is.2 - there * full * opacity).abs() < 0.03, "{mode} {alpha} {clear} {opacity}: {is:?}");
+        }
     }
 }

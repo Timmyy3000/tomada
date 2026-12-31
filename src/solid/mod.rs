@@ -386,6 +386,9 @@ pub struct Part {
     /// The picture goes all the way round a profile, ball or cylinder.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub wrap: bool,
+    /// How much of it there is, all over: under 1 what lies behind shows through it. It multiplies what is clear.
+    #[serde(skip_serializing_if = "solid")]
+    pub opacity: f64,
     /// The one side of a box the picture or video is on. Left out, it is on the front and the back.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub side: Option<Side>,
@@ -405,6 +408,10 @@ pub struct Part {
     /// Its picture or video is many small ones, of which it shows one, and each copy its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sheet: Option<Sheet>,
+}
+
+fn solid(opacity: &f64) -> bool {
+    *opacity == 1.0
 }
 
 impl Default for Part {
@@ -432,6 +439,7 @@ impl Default for Part {
             wrap: false,
             side: None,
             clear: false,
+            opacity: 1.0,
             video: None,
             materials: BTreeMap::new(),
             copies: None,
@@ -599,6 +607,7 @@ impl Space {
                         Some(sheet) => sheet.cell = number()?,
                         None => return Err(invalid(format!("part {thing:?} has no sheet for the keys of {param:?}: they go through the cells of one"))),
                     },
+                    "opacity" => return Err(invalid(format!("{param:?} takes no keys: a part has one opacity all the time. Keys of the layer's own opacity fade the whole scene; of a part at, turn, scale, color, metal, rough, coat, glow and cell take keys"))),
                     _ => return Err(invalid(format!("{param:?} takes no keys; of a part these do: at, turn, scale, color, metal, rough, coat, glow, cell"))),
                 }
             }
@@ -683,7 +692,10 @@ impl Part {
             }
         }
         if self.clear && self.model.is_none() && self.picture.is_none() && self.video.is_none() {
-            return Err(invalid("clear lets show what lies behind where a picture, a video or the materials of a model are clear, and it has none of these. To see through all of a part, give it a picture of one half-clear colour; null takes clear away"));
+            return Err(invalid("clear lets show what lies behind where a picture, a video or the materials of a model are clear, and it has none of these. To see through all of a part give it an \"opacity\" under 1 instead, such as 0.3; null takes clear away"));
+        }
+        if !(self.opacity > 0.0 && self.opacity <= 1.0) {
+            return Err(invalid(format!("opacity must be above 0 and at most 1, not {}; a part that isn't to be seen has scale 0", self.opacity)));
         }
         if let Some(copies) = &self.copies {
             copies.valid()?;
@@ -816,6 +828,13 @@ struct Piece {
     high: V3,
 }
 
+impl Piece {
+    /// How it is clear in this part, if it is: see [`draw::Clear`].
+    fn clear(&self, part: &Part) -> Option<f64> {
+        self.clear.filter(|_| part.clear).or((part.opacity < 1.0).then_some(draw::Clear::ALL_OVER))
+    }
+}
+
 /// A scene with its files read and its shapes made.
 pub struct Laid {
     /// Without what its shapes were made from, and the hash of it with that.
@@ -912,7 +931,7 @@ impl Laid {
         let named = |names: &[&str]| names.iter().take(8).map(|n| format!("{n:?}")).collect::<Vec<_>>().join(", ") + if names.len() > 8 { " and more" } else { "" };
         let solid = (!solid.is_empty()).then(|| format!("a model has materials that its file calls clear, and they are as solid as the rest of it: {}. With \"clear\": true on the part what lies behind them shows", named(&solid)));
         let nothing = (!nothing.is_empty()).then(|| format!("clear changes nothing here, as every material of the model is solid in its file: {}", named(&nothing)));
-        let bare = (!bare.is_empty()).then(|| format!("a clear part is drawn only where its picture or video lies, and its other sides aren't: {}. For glass with a label take two parts: the glass with \"clear\": true and a picture of one half-clear colour, without \"side\", and the label as a flat clear box just in front of it", named(&bare)));
+        let bare = (!bare.is_empty()).then(|| format!("a clear part is drawn only where its picture or video lies, and its other sides aren't: {}. For glass with a label take two parts: the glass as a box with a color and \"opacity\": 0.3, without a picture, and the label as a flat clear box just in front of it", named(&bare)));
         let said: Vec<String> = [solid, nothing, bare].into_iter().flatten().collect();
         (!said.is_empty()).then(|| format!("3D scene {id:?}: {}", said.join(". And ")))
     }
@@ -962,7 +981,7 @@ impl Laid {
         let crowds: BTreeMap<String, Arc<Crowd>> = scene.parts.iter().filter_map(|(name, p)| {
             let (copies, made) = (p.copies.as_ref()?, pieces.get(name)?);
             // Those of a model lie in it alike.
-            Some((name.clone(), Arc::new(copies.laid(p.sheet.as_ref(), made.first()?.place, boxed(made).1[1], made.iter().filter(|q| p.clear && q.clear.is_some()).count()))))
+            Some((name.clone(), Arc::new(copies.laid(p.sheet.as_ref(), made.first()?.place, boxed(made).1[1], made.iter().filter(|q| q.clear(p).is_some()).count()))))
         }).collect();
         let (middle, radius) = ball_round(scene, &lanes, &pieces, &crowds);
         let seen = Seen::new(scene, &lanes, canvas, middle, radius);
@@ -1100,7 +1119,7 @@ impl Laid {
         for (name, pieces) in &self.pieces {
             let p = &scene.parts[name];
             let mut next = nth;
-            nth += pieces.iter().filter(|q| p.clear && q.clear.is_some()).count();
+            nth += pieces.iter().filter(|q| q.clear(p).is_some()).count();
             if p.scale <= 0.0 {
                 continue;
             }
@@ -1137,9 +1156,9 @@ impl Laid {
                     pics: [!shown, true, true, !shown],
                     tints: if glows > 0.0 && !screen { glows } else { 0.0 },
                     sheet: p.sheet.as_ref().filter(|_| shown).map(Sheet::numbers),
-                    clear: piece.clear.filter(|_| p.clear).map(|least| {
+                    clear: piece.clear(p).map(|least| {
                         next += 1;
-                        draw::Clear { least, nth: next - 1 }
+                        draw::Clear { least, opacity: p.opacity, nth: next - 1 }
                     }),
                     copies: self.crowds.get(name).cloned(),
                 });

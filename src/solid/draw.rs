@@ -24,14 +24,19 @@ use crate::svg::Affine;
 /// How a thing is clear: it is there in as many looks as there is of it, or cut out.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clear {
-    /// How much of it there has to be for it to be there at all, or [`Clear::EVEN`].
+    /// How much of it there has to be for it to be there at all, or [`Clear::EVEN`] or [`Clear::ALL_OVER`].
     pub least: f64,
+    /// How much there is of all that is there.
+    pub opacity: f64,
     /// Which of those it is, all through the film: it goes by one of the [`ORDERS`].
     pub nth: usize,
 }
 
 impl Clear {
+    /// As clear as its picture and its material are.
     pub const EVEN: f64 = -1.0;
+    /// Whatever these are.
+    pub const ALL_OVER: f64 = -2.0;
 }
 
 /// So many ways for a clear thing to be there in its share of the looks.
@@ -924,7 +929,7 @@ fn numbers(frame: &Frame, moment: &Moment, held: &[&Held]) -> Vec<f32> {
         let [a, b, c, d] = [0, 1, 2, 3].map(|i| yes(shape.has[i] && t.pics[i]));
         let [columns, rows, on] = t.sheet.filter(|_| shape.has[0]).unwrap_or_default();
         let [across, down, levels] = t.shape.cells;
-        put(t.place, [t.base[0], t.base[1], t.base[2], t.base[3], t.metal, t.rough, t.coat, yes(t.screen), t.glow[0], t.glow[1], t.glow[2], yes(t.print && shape.has[0]), a, b, c, d, columns, rows, on, t.tints, across, down, levels, 0.0, t.clear.map_or(0.0, |c| c.least), t.clear.map_or(0.0, |c| c.nth as f64), grain, 0.0]);
+        put(t.place, [t.base[0], t.base[1], t.base[2], t.base[3], t.metal, t.rough, t.coat, yes(t.screen), t.glow[0], t.glow[1], t.glow[2], yes(t.print && shape.has[0]), a, b, c, d, columns, rows, on, t.tints, across, down, levels, 0.0, t.clear.map_or(0.0, |c| c.least), t.clear.map_or(0.0, |c| c.nth as f64), grain, t.clear.map_or(1.0, |c| c.opacity)]);
     }
     let place = match moment.ground {
         GroundKind::Shadow => mul(moved(frame.middle[0], 0.0, frame.middle[2]), scaled(6.0 * frame.size, 1.0, 6.0 * frame.size)),

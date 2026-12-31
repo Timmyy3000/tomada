@@ -324,7 +324,7 @@ render_png {"project":"film.toma","frame":112}
 
 - **`set_scene`** with `layer` and `scene` makes the layer; later ones change what they name, `null` takes a part away. A blue cup: `{"parts":{"cup":{"color":"#1d4ed8"}}}`.
 - **A part** is one of: `model` (hash of a .glb from `asset_import`, `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; holes go round the other way), `profile` (points `[radius, height]` turned round), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
-- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, the last three 0 to 1, `glow`. `round`, `corner`: a box's edges; `depth`: of a word or outline.
+- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, the last three 0 to 1, `glow`; `opacity` 0.3 for glass. `round`, `corner`: a box's edges; `depth`: of a word or outline.
 - **A picture on it:** `picture`, the hash of a PNG; where it is clear `color` shows, or with `clear` true what lies behind; also in a model. It fills the front: leave room round a logo. `wrap` true: all round a cup, can or ball. `side` `top`: a box's top alone. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
 - **`camera`:** `eye`, `at`, `fov`, `blur` for a soft background (0.02). Without `eye` and `at` all is in view. Past the top the picture is upside down: key `camera.roll` 0 to 180.
 - **`ground`:** `kind` `none`, `shadow` or `table` (a white slab, `size`, `color`). **`light`:** `strength`, `color`, `turn`.
@@ -345,13 +345,13 @@ render_sheet {"project":"film.toma","of":"product"}
 
 **Check:** a large `render_png`; `layer_inspect` for places.
 
-**Time:** without a graphics card 1080p takes 3 to 25 s a frame. Draft: `render_range` with `scale` 0.33; `clear` has only 8 steps there: judge it in a `render_png`.
+**Time:** without a graphics card 1080p takes 3 to 25 s a frame. Draft: `render_range` with `scale` 0.33; glass has 8 steps there: judge it in a `render_png`.
 
 **Usual mistakes**
 - `color` colours all of a model. For one: `materials` `{"<name>":{"color":"#1d4ed8"}}`; `layer_inspect` has the names.
 - Parts turn round their own middle: turn the camera.
 - Many alike: topic 3d copies.
-- People, liquid, real glass: topic shots.
+- People, liquid: topic shots.
 
 ## Many in 3D
 

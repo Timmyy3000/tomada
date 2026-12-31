@@ -1416,8 +1416,17 @@ fn clear_is_asked_for_and_keeps_its_looks() {
     assert_eq!(nths(&of(json!({ "shape": "box", "picture": "p", "clear": true }))), [Some(0), Some(1), Some(2)]);
     // One that is too small to be seen for a while changes nothing for the others.
     assert_eq!(nths(&of(json!({ "shape": "box", "picture": "p", "clear": true, "scale": 0 }))), [Some(0), Some(2)]);
+    assert_eq!(nths(&of(json!({ "shape": "ball", "opacity": 0.3 }))), [Some(0), Some(1), Some(2)]);
     let said = of(json!({ "shape": "ball", "clear": true })).valid().unwrap_err().message;
-    assert!(said.contains("it has none of these"), "{said}");
+    assert!(said.contains("it has none of these") && said.contains("opacity"), "{said}");
+    for wrong in [0.0, -0.5, 1.5] {
+        assert!(of(json!({ "shape": "ball", "opacity": wrong })).valid().unwrap_err().message.contains("above 0 and at most 1"));
+    }
+    let said = of(json!({ "shape": "ball", "opacity": 0.5 })).set("b.opacity", KeyValue::Number(1.0)).unwrap_err().message;
+    assert!(said.contains("takes no keys") && said.contains("layer's own opacity"), "{said}");
+    // All of it is what a part has that says nothing of it.
+    let whole = |o: Value| serde_json::to_string(&of(json!({ "shape": "ball", "opacity": o })).parts["b"]).unwrap();
+    assert!(!whole(json!(1)).contains("opacity") && !whole(Value::Null).contains("opacity") && whole(json!(0.5)).contains("opacity"));
     let plain = patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "picture": "p", "clear": true } } })).and_then(|s| patched(&s, &json!({ "parts": { "a": { "clear": null } } }))).unwrap();
     assert!(!serde_json::to_string(&plain).unwrap().contains("clear"));
 }

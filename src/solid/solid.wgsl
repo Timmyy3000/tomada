@@ -27,8 +27,8 @@ struct Thing {
     pics: vec4f, // colour, rough and metal, bumps, glow
     sheet: vec4f, // columns and rows of cells in its picture, how many it has gone on; how brightly a copy's own colour glows
     cells: vec4f, // the part of its place a cell fills, across and down, and how small they may be read
-    clear: vec4f, // 0 solid, -1 clear, else how much of it there has to be where it isn't cut out; which of those it is,
-    // and how much of a grain it has
+    clear: vec4f, // 0 solid, -1 as clear as its picture, -2 the same all over, else how much of it there has to be where it
+    // isn't cut out; which of those it is, how much of a grain it has, and how much there is of all of it
 }
 // Where one of its copies is within it.
 struct Copy {
@@ -219,8 +219,10 @@ fn is_there(i: Out) -> bool {
     let du1 = dpdx(i.uv); let du2 = dpdy(i.uv);
     if thing.sheet.x > 0.0 { pic = on_sheet(i, du1, du2); } else { pic = textureSample(pic_base, smooth_s, i.uv); }
     // Of a part with a picture laid on it only that is there.
-    let much = pic.a * thing.base.a * select(1.0, 0.0, thing.glow.w > 0.0 && i.uv.x < -5.0);
-    if thing.clear.x > 0.0 { return much >= thing.clear.x; }
+    var much = 1.0;
+    if thing.clear.x > -1.5 { much = pic.a * thing.base.a * select(1.0, 0.0, thing.glow.w > 0.0 && i.uv.x < -5.0); }
+    if thing.clear.x > 0.0 { much = select(0.0, 1.0, much >= thing.clear.x); }
+    much *= thing.clear.w;
     let n = look.key_faces.w;
     let which = u32(i.cell.z + 0.5);
     let nth = f32((u32(look.turns[which / 4u]) >> (6u * (which % 4u))) & 63u);
@@ -271,7 +273,7 @@ fn shaded(i: Out) -> vec4f {
     if thing.sheet.x > 0.0 { pic = on_sheet(i, du1, du2); } else { pic = textureSample(pic_base, smooth_s, i.uv); }
     // Far outside of the picture is what has none of it.
     // What is clear isn't there at all, instead of showing the part's colour.
-    let over = select(pic.a, 1.0, thing.clear.x != 0.0) * thing.glow.w * select(0.0, 1.0, i.uv.x > -5.0);
+    let over = select(pic.a, 1.0, thing.clear.x > 0.0 || thing.clear.x == -1.0) * thing.glow.w * select(0.0, 1.0, i.uv.x > -5.0);
     let own = mix(thing.base.rgb, i.color.rgb, i.color.a);
     let base = mix(own * mix(vec3f(1.0), pic.rgb, thing.pics.x), pic.rgb * (1.0 - thing.make.w), over);
     let make = mix(vec3f(1.0), textureSample(pic_make, smooth_s, i.uv).rgb, thing.pics.y);

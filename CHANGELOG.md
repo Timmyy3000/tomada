@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Letters on a window:** 3D parts can be clear, so that what stands behind them shows: a sign with a soft edge, a half-clear pane, or a model with clear materials. Tomada 0.9.10 and older can't open a film that uses this.
+- **Letters on a window:** 3D parts can be clear, so that what stands behind them shows: a sign with a soft edge, a glass box, or a model with clear materials. Tomada 0.9.10 and older can't open a film that uses this.
 
 ## 0.9.10 (31 December 2026)
 
