@@ -14,7 +14,7 @@ use wgpu::util::DeviceExt;
 use wgpu::TextureFormat as F;
 
 use super::glb::Pic;
-use super::math::{across, add, cosine, dot, facing, flat, looking, mirror, moved, mul, perspective, point, scaled, sine, sub, times, turned, unit, M4, V3};
+use super::math::{across, add, beside, cosine, dot, facing, flat, looking, mirror, moved, mul, perspective, point, scaled, seen_by, sine, sub, times, turned, unit, M4, V3};
 use super::{GroundKind, Shape};
 use crate::svg::Affine;
 
@@ -46,6 +46,8 @@ pub struct Thing {
 pub struct Moment {
     pub eye: V3,
     pub at: V3,
+    /// Up in its picture.
+    pub up: V3,
     pub fov: f64,
     pub blur: f64,
     pub tint: V3,
@@ -535,11 +537,11 @@ impl Frame {
     fn seen(&self, moment: &Moment, (w, h): (u32, u32), (lx, ly): (f64, f64), (px, py): (f64, f64)) -> (M4, V3) {
         let (w, h) = (w as f64, h as f64);
         let toward = unit(sub(moment.at, moment.eye));
-        let (u, v) = across(times(toward, -1.0));
+        let (u, v) = beside(times(toward, -1.0), moment.up);
         let eye = add(moment.eye, add(times(u, lx), times(v, ly)));
         // The lens moves and the plane in focus stays: a sheared view, not a turned one.
         let far = dot(sub(moment.at, moment.eye), toward).max(1e-6);
-        let look = mul(moved(-lx, -ly, 0.0), looking(moment.eye, moment.at));
+        let look = mul(moved(-lx, -ly, 0.0), seen_by(moment.eye, moment.at, (u, v)));
         let away = sub(self.middle, moment.eye);
         let mut lens = perspective(moment.fov, w / h, 0.01 * far.min(self.size), dot(away, away).sqrt() + 30.0 * self.size);
         lens[2][0] -= lens[0][0] * lx / far;
