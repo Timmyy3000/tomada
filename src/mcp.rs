@@ -561,10 +561,11 @@ mod tests {
                 assert!(description.chars().count() <= 3_200, "edit_apply's description is {} characters", description.chars().count());
                 for op in t["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap() {
                     let name = op["properties"]["op"]["const"].as_str().unwrap();
-                    assert!(description.contains(&format!("{name}(")), "{name} is named in edit_apply's description");
+                    // Beside others that take the same, or by itself.
+                    let mut lines = description.split([';', ' ']).filter_map(|l| l.split_once('('));
+                    let (_, fields) = lines.find(|(names, _)| names.split('|').any(|n| n == name)).unwrap_or_else(|| panic!("{name} is named in edit_apply's description"));
                     // With all its fields, those written out once put back.
-                    let (_, rest) = description.split_once(&format!("{name}(")).unwrap();
-                    let mut told = rest.split_once(')').unwrap().0.to_string();
+                    let mut told = fields.split_once(')').unwrap().0.to_string();
                     SHARED.iter().for_each(|(called, all)| told = told.replace(called, all));
                     let told: std::collections::BTreeSet<&str> = told.split(',').map(|f| f.trim_end_matches('?')).filter(|f| !f.is_empty()).collect();
                     let fields: std::collections::BTreeSet<&str> = op["properties"].as_object().unwrap().keys().map(String::as_str).filter(|k| *k != "op").collect();
