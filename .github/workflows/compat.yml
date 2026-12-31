@@ -18,8 +18,8 @@ jobs:
           persist-credentials: false
       - shell: pwsh
         run: |
-          gh run download (Get-Content compat/run.txt -TotalCount 1) -R $env:R -n tomada-windows-installer -D new; gh run download 52171033301 -R $env:R -n tomada-windows-installer -D old
-          if ((Get-FileHash old\*setup.exe).Hash.ToLower() -ne "76eef64caffb7769104b74cc77c972164d1ed5d2315bee7bc16b245d85578517") { throw "not 0.9.5" }
+          gh run download (Get-Content compat/run.txt -TotalCount 1) -R $env:R -n tomada-windows-installer -D new; gh run download 52592243030 -R $env:R -n tomada-windows-installer -D old
+          if ((Get-FileHash old\*setup.exe).Hash.ToLower() -ne "1668c4f14220d1a7d323a00a07698f7cf87a8080ecc12d339397bb77471b7256") { throw "not 0.9.6" }
           7z x -y -bso0 -bsp0 -oC:\new (Get-Item new\*setup.exe).FullName; 7z x -y -bso0 -bsp0 -oC:\old (Get-Item old\*setup.exe).FullName
           python compat/compat.py C:\new C:\old C:\work
       - name: The films in the installed app
