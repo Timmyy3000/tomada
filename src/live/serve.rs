@@ -649,8 +649,12 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, to: &mut Answered
         let _ = ws.live_copies(&to.film, i64::from(frame));
     }
     // Nobody steps from picture to picture any more: the next is to play.
-    if desk.rests(id, STEPPED) && ws.live_swap(&to.film, i64::from(frame)) {
-        ws.live_ahead(&to.film, i64::from(frame), || desk.past(id))?;
+    if desk.rests(id, STEPPED) {
+        if ws.live_swap(&to.film, i64::from(frame)) {
+            ws.live_ahead(&to.film, i64::from(frame), || desk.past(id))?;
+        }
+        // Last of all, as it takes longest.
+        let _ = ws.live_scenes(&to.film, i64::from(frame), || desk.past(id));
     }
     Ok(())
 }
