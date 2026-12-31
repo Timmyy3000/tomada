@@ -25,7 +25,7 @@
         "path": {"type": "string"},
         "project": {"type": "string"} } } },
   { "name": "edit_apply",
-    "description": "Commit ops (or ops_file) as one revision, all or none. Returns revision, ids, notes, boxes. New wording: update_text. Times: seconds, 2 or \"1/5\", no decimal.",
+    "description": "Commit ops (or ops_file) as one revision or none. Returns revision, ids, notes, boxes. New wording: update_text. Times in s: 2 or \"1/5\", no decimal.",
     "inputSchema": { "type": "object", "required": ["project", "expected_revision"],
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Seconds: 2 or \"1/5\", no decimals"},
