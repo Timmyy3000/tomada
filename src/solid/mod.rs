@@ -606,6 +606,24 @@ pub struct Laid {
     radius: f64,
 }
 
+/// From when on, in seconds of its layer, the camera of a scene shows it upside down, as it went over the top and
+/// no roll sets that right. `lasts`: how long the layer is there, if not to the end. `read` as for [`Laid::new`].
+pub fn upside_down(scene: &Space, keyframes: &[Keyframes], lasts: Option<Time>, read: impl FnMut(&str) -> Result<Arc<Vec<u8>>>) -> Option<Time> {
+    let lane = |name: &str| keyframes.iter().find(|l| l.property == Animated::Scene && l.param.as_ref().is_some_and(|p| p.as_str() == name) && !l.keys.is_empty());
+    let (eye, at, roll) = (lane("camera.eye"), lane("camera.at"), lane("camera.roll"));
+    if eye.is_none() && at.is_none() {
+        return None;
+    }
+    // Only a camera that nobody pointed looks at the middle of what is there.
+    let middle = if scene.camera.at.is_some() || at.is_some() { [0.0; 3] } else { Laid::new(scene, keyframes, read).ok()?.middle };
+    let last = [eye, at, roll].into_iter().flatten().flat_map(|l| &l.keys).map(|k| k.at).max()?;
+    let turned = |t: Time| match roll.map(|l| crate::timeline::value_at(&l.keys, t)) {
+        Some(Ok(KeyValue::Number(v))) => v,
+        _ => scene.camera.roll,
+    };
+    path::Path::new(scene, keyframes, middle).upside_down(turned, lasts.unwrap_or(last.plus(Time::int(1)).ok()?))
+}
+
 /// A shape so large that its longest side is 1, or as it is, standing on the ground in the middle.
 fn stood(mesh: &Mesh, longest: bool) -> (M4, V3, V3) {
     let (lo, hi) = mesh.bounds();

@@ -62,15 +62,15 @@ The layer's own keys of position, scale, rotation and opacity move the finished 
 
 ## Straight down, and over the top
 
-The world's up is up in the picture, and a camera that looks straight down has none. So from about 8 degrees from there on the picture is carried along the camera's way, and doesn't turn or jump.
+The world's up is up in the picture, and a camera that looks straight down has none. So within about 8 degrees of there the picture is carried along the camera's way, and doesn't jump. While the camera stands still, so does the picture.
 
-- **From a slant to straight above,** the picture stays as it was on the way: what was far is at the top. Down again on the same side, it is level.
-- **Over the top** and down on the far side the picture is upside down, as from a crane that goes over backwards. To come down the right way up, turn it on the way: keys of `camera.roll` from 0 to 180, over as long as you like.
+- **From a slant to straight above,** the picture stays as it was on the way: what was far is at the top. Down again on the same side, it is level all the way. Down on another side, it turns level on the way there, by about 40 degrees from straight above at the latest, or where the camera stops before.
+- **Over the top** and down on the far side the picture is upside down, as from a crane that goes over backwards. To come down the right way up, turn it on the way: keys of `camera.roll` from 0 to 180, over as long as you like. An edit that leaves a camera upside down says so in its notes, and from when on.
 - **Round above** the scene the picture turns with the camera, and less the nearer the camera is to the middle.
 - **A camera that looks straight down all the time** has the scene's front, z, at the top. With `roll` 180 it is at the bottom, as after a move from the front. For a street seen from above, turn it with `roll` until the street lies as you want it.
-- After a cut to another place, by a key with `hold`, the picture is level again.
+- After a cut to quite another view, by a key with `hold`, the picture is level again.
 
-Any other camera is held level, as ever. How it is held comes from the keys of `camera.eye` and `camera.at` and the time alone, so a frame is the same alone and in a range.
+A camera that never comes that near is held level, as ever. How it is held comes from the keys of `camera.eye` and `camera.at` and the time alone, so a frame is the same alone and in a range.
 
 ## A video on a surface
 

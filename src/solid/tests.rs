@@ -650,6 +650,7 @@ fn a_camera_that_comes_to_look_straight_down_does_not_whirl() {
         ("over the top, well beside the middle", vec![(0.0, [0.4, 5.0, 6.0]), (4.0, [0.4, 5.0, -6.0])]),
         ("over the top and back again", vec![(0.0, [0.0, 5.0, 6.0]), (2.0, [0.3, 5.0, -4.0]), (4.0, [-0.1, 5.0, 6.0])]),
         ("under it, looking up", vec![(0.0, [0.0, -5.0, 6.0]), (4.0, [0.0, -5.0, -6.0])]),
+        ("up, and down to the side", vec![(0.0, [0.0, 3.0, 6.0]), (2.0, [0.0, 8.0, 0.0]), (4.0, [6.0, 3.0, 0.0])]),
         ("in a spiral to the middle", round(64, |p| 3.0 * (1.0 - p))),
         ("round above, in and out of the region", round(64, |p| 0.85 + 0.3 * math::sine(p * 1080.0))),
     ];
@@ -680,15 +681,45 @@ fn a_camera_away_from_upright_is_held_as_ever() {
             assert_eq!((u, v), math::across(back));
         }
     }
-    // Before and after it comes near, level to the last bit. What went over the top is so upside down.
-    let laid = filmed(&[(0.0, [0.0, 5.0, 6.0]), (4.0, [0.2, 5.0, -6.0])], [0.0; 3]);
+    // Before it comes near and well after, level to the last bit. What went over the top is so upside down.
+    let laid = filmed(&[(0.0, [0.0, 5.0, 6.0]), (4.0, [0.1, 5.0, -6.0])], [0.0; 3]);
     for k in 0..=120 {
         let [u, v, back] = held(&laid, k);
-        if back[1].abs() <= path::STEEP {
+        if back[1].abs() <= if back[2] > 0.0 { path::STEEP } else { 0.766 } {
             let (eu, ev) = math::across(back);
             assert_eq!((u, v), if back[2] > 0.0 { (eu, ev) } else { (times(eu, -1.0), times(ev, -1.0)) }, "frame {k}");
         }
     }
+}
+
+#[test]
+fn a_picture_stands_still_while_the_camera_does() {
+    // Up from the front, a wait straight above, and down on some side: level there, whichever it is.
+    for (down, up) in [([6.0, 3.0, 0.0], 1.0), ([-6.0, 3.0, 0.0], 1.0), ([6.0, 3.0, -0.01], 1.0), ([5.0, 3.0, 3.0], 1.0), ([0.0, 3.0, 6.0], 1.0), ([0.0, 3.0, -6.0], -1.0)] {
+        let laid = filmed(&[(0.0, [0.0, 3.0, 6.0]), (1.0, [0.0, 8.0, 0.0]), (3.0, [0.0, 8.0, 0.0]), (4.0, down)], [0.0; 3]);
+        // What was far is at the top, and what comes later changes nothing of that.
+        let above = held(&laid, 30);
+        assert!(apart(above, [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]]) < 1e-6, "{down:?}: {above:?}");
+        for k in 30..=90 {
+            assert_eq!(held(&laid, k), above, "{down:?}, frame {k}");
+        }
+        let (eu, ev) = math::across(unit(down));
+        assert_eq!(held(&laid, 120)[..2], [times(eu, up), times(ev, up)], "{down:?}");
+        assert!(whirl(&laid, 120).0 < 7.0, "{down:?}");
+    }
+}
+
+#[test]
+fn a_key_far_away_changes_nothing_of_a_quick_move() {
+    let over = [(0.0, [0.0, 5.0, 6.0]), (1.0, [0.0, 5.0, -6.0])];
+    for last in [1800.0, 100_000.0] {
+        let laid = filmed(&[over[0], over[1], (last, [0.0, 5.0, -6.1])], [0.0; 3]);
+        assert!(whirl(&laid, 30).0 < 0.01, "a last key at {last} s");
+    }
+    // Slow for hours, but for the moment it is above.
+    let laid = filmed(&[(0.0, [0.0, 5.0, 60_000.0]), (7200.0, [0.0, 5.0, -60_000.0])], [0.0; 3]);
+    let near: Vec<_> = (107_940..=108_060).map(|k| held(&laid, k)).collect();
+    assert!(near.iter().all(|h| h[0][0] > 0.999), "what is to the right stays there");
 }
 
 #[test]
@@ -709,6 +740,35 @@ fn a_camera_put_elsewhere_begins_level() {
     let [u, ..] = { let mut s = scene.clone(); s.camera.eye = Some([0.0, 0.0, 6.0]); s.camera.roll = 90.0; held(&Laid::new(&s, &[], none).unwrap(), 0) };
     // What was up is to the right now.
     assert!((u[1] - 1.0).abs() < 1e-9, "{u:?}");
+}
+
+#[test]
+fn a_camera_left_upside_down_is_found() {
+    let scene = |camera: Value| patched(&Space::default(), &json!({ "camera": camera, "parts": { "a": { "shape": "box" } } })).unwrap();
+    let lane = |what: &str, keys: Value| -> Keyframes { serde_json::from_value(json!({ "property": "scene", "param": format!("camera.{what}"), "keys": keys })).unwrap() };
+    let over = || lane("eye", json!([{ "at": 0, "value": [0, 5, 6] }, { "at": 4, "value": [0, 5, -6] }]));
+    let still = scene(json!({ "at": [0, 0, 0] }));
+    let from = |scene: &Space, lanes: &[Keyframes], lasts| upside_down(scene, lanes, lasts, none).map(Time::as_f64);
+    // Past the middle, at 2 s, by 8 degrees.
+    let first = from(&still, &[over()], None).unwrap();
+    assert!((2.2..2.3).contains(&first), "{first}");
+    assert_eq!(from(&still, &[over()], Some(Time::int(10))), Some(first));
+    // Also when it looks at the middle of what is there, which nobody gave.
+    assert!((2.0..2.6).contains(&from(&scene(json!({})), &[over()], None).unwrap()));
+    // The layer is gone by then; a roll rights it, still or with keys, also late; a cut ends it, but it was there.
+    assert_eq!(from(&still, &[over()], Some(Time::int(2))), None);
+    assert_eq!(from(&scene(json!({ "at": [0, 0, 0], "roll": 180 })), &[over()], None), None);
+    for (a, b) in [(0, 4), (3, 6)] {
+        assert_eq!(from(&still, &[over(), lane("roll", json!([{ "at": a, "value": 0 }, { "at": b, "value": 180 }]))], None), None);
+    }
+    assert_eq!(from(&still, &[over(), lane("roll", json!([{ "at": 0, "value": 0 }, { "at": 4, "value": 20 }]))], None), Some(first));
+    let back = lane("eye", json!([{ "at": 0, "value": [0, 5, 6] }, { "at": 4, "value": [0, 5, -6] }, { "at": 8, "value": [0, 5, 6] }]));
+    assert_eq!(from(&still, &[back], None), Some(first));
+    // To straight above and no farther, and never near.
+    for to in [[0, 8, 0], [5, 2, 0]] {
+        assert_eq!(from(&still, &[lane("eye", json!([{ "at": 0, "value": [0, 5, 6] }, { "at": 4, "value": to }]))], None), None);
+    }
+    assert_eq!(from(&still, &[], None), None);
 }
 
 #[test]

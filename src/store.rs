@@ -1690,6 +1690,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
     notes.splice(0..0, first);
     let mut said = crate::notes::few(along);
     said.extend(crate::notes::of(&base.state, &state));
+    said.extend(crate::notes::upside_down(&base.state, &state, |hash| Ok(std::sync::Arc::new(asset_bytes(&tx, hash)?))));
     said.extend(crate::bare::notes(&base.state, &state, &Check(&tx)));
     if let Some(m) = measured {
         said.extend(m.notes.iter().cloned());

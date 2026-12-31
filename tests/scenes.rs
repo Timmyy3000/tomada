@@ -538,6 +538,14 @@ fn a_camera_over_the_top_is_the_same_alone_and_in_a_range() {
             "front": { "shape": "box", "size": [0.4, 0.2, 0.4], "at": [0, 0, 1], "color": "#e02020" }, "back": { "shape": "box", "size": [0.4, 0.2, 0.4], "at": [0, 0, -1], "color": "#2020e0" } } } },
         { "op": "set_keyframes", "layer": "street", "property": "scene", "param": "camera.eye", "keys": [{ "at": 0, "value": [0, 5, 3] }, { "at": 2, "value": [0, 5, -3] }] }
     ]));
+    // What an edit says of it, once, and not when a roll rights it.
+    let eyes = |s: &mut Studio, more: Value| s.edit(json!([{ "op": "set_keyframes", "layer": "street", "property": "scene", "param": "camera.eye", "keys": [{ "at": 0, "value": [0, 5, 3] }, { "at": 2, "value": more }] }]))["notes"].to_string();
+    assert!(!eyes(&mut s, json!([0, 5, 1])).contains("upside down"));
+    let said = eyes(&mut s, json!([0, 5, -3]));
+    assert!(said.contains("street") && said.contains("upside down from 1.") && said.contains("camera.roll"), "{said}");
+    let moved = s.edit(json!([{ "op": "set_scene", "layer": "street", "scene": { "camera": { "fov": 31 } } }]));
+    assert!(!moved["notes"].to_string().contains("upside down"), "told once");
+    s.edit(json!([{ "op": "set_scene", "layer": "street", "scene": { "camera": { "fov": 30 } } }]));
     // Red stays below the middle and blue above it, all the way: the picture never turns round.
     let mut alone = Vec::new();
     for k in [19, 0, 9, 10, 11, 5, 15] {
