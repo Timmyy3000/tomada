@@ -275,6 +275,10 @@ pub(crate) fn taken_in(film: &State, id: &str, name: &str, chosen: &Chosen) -> R
         return Err(invalid(format!("clip {:?} shows a scene, and a scene can't hold another scene. Leave it out", c.id)));
     }
 
+    if let Some(q) = cues(tl).iter().find(|q| cue(q)).filter(|_| tl.captions.as_ref().is_some_and(|c| c.locked)) {
+        return Err(invalid(format!("caption {:?} would go into the scene, and the caption track is locked; unlock it with set_caption_track first", q.id)));
+    }
+
     // From when to when, on whole frames of the film.
     let last = frames(tl, timeline::duration(film)?)?.1;
     let until = Time::int(last).over(tl.frame_rate)?;
@@ -577,6 +581,12 @@ pub(crate) fn taken_apart(film: &State, id: &str, check: &dyn AssetCheck) -> Res
     into.transitions.extend(own.transitions);
     crate::state::sort_transitions(into);
     if let Some(captions) = own.captions.filter(|c| !c.cues.is_empty()) {
+        if captions.locked {
+            return Err(invalid(format!("the caption track of sequence {id:?} is locked, and its captions would come into the film; unlock it with set_caption_track first, in the scene")));
+        }
+        if into.captions.as_ref().is_some_and(|c| c.locked) {
+            return Err(invalid(format!("the captions of sequence {id:?} would come into the film, whose caption track is locked; unlock it with set_caption_track first")));
+        }
         match &mut into.captions {
             Some(there) if !there.cues.is_empty() => {
                 if (&there.style, there.hidden) != (&captions.style, captions.hidden) {

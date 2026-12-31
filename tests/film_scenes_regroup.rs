@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use serde_json::{json, Value};
-use tomada::{audio, store, MixOptions, Op, Time, Workspace};
+use tomada::{audio, store, Code, MixOptions, Op, Time, Workspace};
 
 const P: &str = "film.toma";
 const FPS: i64 = 5;
@@ -328,6 +328,68 @@ fn a_sound_that_is_left_behind_is_told() {
     s.head = s.ws.edit_undo(P, s.head).unwrap().revision;
     let made = s.edit(None, vec![json!({ "op": "set_sequence", "id": "a", "clips": ["face", "voice"] })]);
     assert!(made.notes.is_empty(), "{:?}", made.notes);
+}
+
+/// A locked caption track is held, whichever way its captions would go.
+#[test]
+fn locked_captions_stay_where_they_are() {
+    let mut s = Studio::new("locked");
+    let cue = |id: &str, start: i64| json!({ "op": "add_cue", "id": id, "text": id, "start": start, "end": start + 1 });
+    let lock = |locked: bool| vec![json!({ "op": "set_caption_track", "locked": locked })];
+    let video = s.video.clone();
+    s.edit(None, vec![json!({ "op": "add_clip", "id": "main", "media": video, "stream": "video", "track": 0, "start": 0, "source_in": 0, "duration": 4 }), cue("one", 0), cue("two", 2)]);
+    let into = json!({ "op": "set_sequence", "id": "a", "clips": ["main"], "cues": ["one"] });
+    let apart = json!({ "op": "remove_sequence", "id": "a", "apart": true });
+
+    s.edit(None, lock(true));
+    let said = s.refused(None, json!([into]));
+    assert!(said.contains("caption \"one\"") && said.contains("track is locked"), "{said}");
+    // What names none of them is not held by it.
+    s.edit(None, vec![json!({ "op": "set_sequence", "id": "b", "clips": ["main"] })]);
+    s.edit(None, vec![json!({ "op": "remove_sequence", "id": "b", "apart": true })]);
+    s.edit(None, lock(false));
+    let was = s.all(4);
+    let id = s.state()["timeline"]["clips"][0]["id"].clone();
+    s.edit(None, vec![json!({ "op": "set_sequence", "id": "a", "clips": [id], "cues": ["one"] })]);
+
+    s.edit(None, lock(true));
+    let said = s.refused(None, json!([apart]));
+    assert!(said.contains("into the film, whose caption track is locked"), "{said}");
+    s.edit(None, lock(false));
+    s.edit(Some("a"), lock(true));
+    let said = s.refused(None, json!([apart]));
+    assert!(said.contains("caption track of sequence \"a\" is locked"), "{said}");
+    s.edit(Some("a"), lock(false));
+    s.keeps("unlocked", &was, vec![apart]);
+}
+
+/// Making a scene of a part moves captions, moments and transitions of the film, as their own ops do: an edit in another
+/// scene that was planned before it is told, and the other way round. A new empty scene is in nobody's way.
+#[test]
+fn a_scene_made_of_a_part_meets_other_edits() {
+    let mut s = Studio::new("meets");
+    let text = |id: &str| json!({ "op": "add_text", "id": id, "text": id, "font": "DM Sans 700", "size_px": 16, "x": 5, "y": 40, "start": 0, "duration": 2 });
+    s.edit(None, vec![text("mine"), text("other"), json!({ "op": "set_sequence", "id": "b" })]);
+    let late = |s: &mut Studio, on: i64, sequence: Option<&str>, op: Value| {
+        let ops: Vec<Op> = serde_json::from_value(json!([op])).unwrap();
+        s.ws.set_sequence(sequence);
+        let made = s.ws.edit_apply(P, on, &ops, None, None);
+        s.ws.set_sequence(None);
+        made.map(|made| s.head = made.revision).map_err(|e| e.code)
+    };
+    let planned = s.head;
+    s.edit(None, vec![json!({ "op": "set_sequence", "id": "c" })]);
+    assert_eq!(late(&mut s, planned, Some("b"), text("in-b")), Ok(()), "a new scene that is empty");
+    let planned = s.head;
+    s.edit(None, vec![json!({ "op": "set_sequence", "id": "a", "layers": ["mine"] })]);
+    assert_eq!(late(&mut s, planned, Some("b"), text("later")), Err(Code::StaleRevision), "in a scene, after one was made of a part");
+    let planned = s.head;
+    s.edit(Some("b"), vec![text("again")]);
+    assert_eq!(late(&mut s, planned, None, json!({ "op": "set_sequence", "id": "d", "layers": ["other"] })), Err(Code::StaleRevision), "a part, after an edit in a scene");
+    s.head = s.ws.edit_undo(P, s.head).unwrap().revision;
+    let planned = s.head;
+    s.edit(None, vec![json!({ "op": "remove_sequence", "id": "a", "apart": true })]);
+    assert_eq!(late(&mut s, planned, Some("b"), text("last")), Err(Code::StaleRevision), "in a scene, after another was taken apart");
 }
 
 /// Under a track with nothing on it, a text is over what comes before it in the list. A scene there would change that.
