@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.7 (31 December 2026)
+
+Your agent can export long films at a set loudness again. The start page shows a picture of every project. And importing a file with damaged sound no longer makes Tomada hang.
 
 - A film longer than about a minute and a half can be exported at a set loudness again. Asked by your agent, that export stopped with "The file exists".
 - Importing a file with damaged sound no longer makes Tomada hang.
