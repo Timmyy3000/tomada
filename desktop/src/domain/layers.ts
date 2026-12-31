@@ -360,10 +360,12 @@ function workOut(layers: readonly Layer[], fps: number): LayerBar[] {
       .flatMap((same) => runs(same, (end, next) => next.start <= end))
       .map((states) => {
         // One with colour keys begins with the first of them, and ends with its `color`.
-        const colors = states.flatMap((l, i) => {
+        const colors: NonNullable<LayerBar["colors"]> = [];
+        for (const [i, l] of states.entries()) {
           const color = l.colors?.[0] ?? l.color;
-          return color && color !== states[i - 1]?.color ? [{ at: l.start, color, ...(l.colors ? { until: l.color! } : {}) }] : [];
-        });
+          if (color && color !== states[i - 1]?.color) colors.push({ at: l.start, color, ...(l.colors ? { until: l.color! } : {}) });
+          else if (l.colors) colors.at(-1)!.until = l.color!;
+        }
         return barOf("item", states[0]!.words!.trim(), inOrder(states), colors.length > 1 ? { colors } : {});
       });
     const drawings = of.filter((l) => !l.words?.trim()).map((l) => barOf("item", say(rest(l)) || say(nameOf(l.id)) || whatIs(l), [l]));

@@ -85,9 +85,13 @@ it("keeps the colour keys of a text whatever a hand changes in it", () => {
   // Of a word in two states, the first with keys: it begins red, and is blue when the white one follows.
   const later = { ...text, id: "hi-2", start: "5", duration: "2", keyframes: [] };
   expect(groupsOf([one({ ...text, id: "hi-1" }), one(later)], 30)[0]!.colors).toEqual([{ at: 30, color: "#ff0000", until: "#0000FF" }, { at: 150, color: "#ffffff" }]);
-  // New colours in the keys are a change of those, not of all of it.
+  const plain = (id: string, start: string, color: string) => ({ ...text, id, start, duration: "1", color, keyframes: [] });
+  const reddens = { ...text, id: "hi-2", start: "1", duration: "4", keyframes: [{ property: "color", keys: [{ at: "0", value: "#ffffff" }, { at: "1", value: "#ff0000" }] }] };
+  expect(groupsOf([plain("hi-1", "0", "#ffffff"), reddens, plain("hi-3", "5", "#0000ff")].map(one), 30)[0]!.colors).toEqual([{ at: 0, color: "#ffffff", until: "#ff0000" }, { at: 150, color: "#0000ff" }]);
+  // New colours in the keys, or the first of them, are a change of those, not of all of it.
   const other = { ...text, keyframes: [{ property: "color", keys: [keys[0]!, { ...keys[1]!, value: "#00ff00" }] }] };
   expect(workOf(film([text]), film([other]), [])?.marks.get("t")).toEqual({ keys: [0, 60] });
+  expect(workOf(film([{ ...text, keyframes: [] }]), film([text]), [])?.marks.get("t")).toEqual({ keys: [0, 60] });
   // One key is a colour like any other: it is what a new one is put in.
   const fixed = { ...text, keyframes: [{ property: "color", keys: keys.slice(0, 1) }] };
   expect(one(fixed)).toMatchObject({ color: "#ff0000" });
