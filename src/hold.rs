@@ -104,6 +104,10 @@ impl Hold {
         Ok(Hold { point: point.clone(), lead: lead.clone(), canvas, shared })
     }
 
+    pub fn outdated(&self, leads: &Leads) -> bool {
+        leads.get(&self.point.scene).is_none_or(|now| now.name != self.lead.name)
+    }
+
     /// What it does at `t`, for the frame at `own`, both in seconds of the film, to something that rests with
     /// its middle at `pivot`: the map, and how much larger it makes it. `None`: the point is behind the camera.
     pub fn map(&self, t: Time, own: Time, pivot: (f64, f64)) -> Result<Option<(Affine, f64)>> {
@@ -196,7 +200,7 @@ pub fn settled(state: &State) -> Result<()> {
     let all = state.layers.iter().filter_map(|l| Some((format!("layer {:?}", l.id()), of_layer(l)?))).chain(groups().filter(|(g, _)| filled(g)).map(|(g, p)| (format!("group {:?}", g.group), p)));
     let mut gone: Vec<(&str, &str, Vec<String>)> = Vec::new();
     for (who, p) in all {
-        valid(p)?;
+        valid(p).map_err(|e| invalid(format!("{who}: {}", e.message)))?;
         let why = match state.layers.iter().find(|l| *l.id() == p.scene) {
             Some(Layer::Scene(_)) => continue,
             Some(_) => "which is no 3D scene",

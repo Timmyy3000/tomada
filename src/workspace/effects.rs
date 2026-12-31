@@ -994,7 +994,7 @@ impl Workspace {
         let span = crate::pose::span(&layer, rate)?;
         let first = span.map_or(0, |s| s.first);
         let count = span.and_then(|s| s.end).unwrap_or(timeline::frames(state)?).max(first + 1) - first;
-        let (_, leads) = self.cameras(conn, state)?;
+        let leads = self.leads(conn, state)?;
         let scene = self.scene(
             conn,
             &State {

@@ -225,3 +225,22 @@ fn what_holds_on_to_a_scene_that_does_not_show_lies_right() {
     let new = Workspace::without_cache(&s.root).unwrap().live_frame(&turned, 22, (160, 90)).unwrap();
     assert!(after == new);
 }
+
+/// A layer that holds on to a scene keeps that with it. Off screen it is let go of when the scene is edited, so that no
+/// old scene stays in memory, and is kept while the scene is as it was.
+#[test]
+fn a_hold_off_screen_keeps_no_old_scene() {
+    let mut s = film("old");
+    s.edit(json!([block("late", 60, "#ffffff", 4, 2), { "op": "set_layer", "layer": "late", "follow": { "scene": "blue", "at": [0.5, 0.5, 0] } }]));
+    s.look(22);
+    s.look(2);
+    assert_eq!(s.ws.layers_held(), 8);
+    s.edit(json!([{ "op": "update_text", "id": "first", "text": "Other" }]));
+    s.look(2);
+    assert_eq!(s.ws.layers_held(), 8);
+    s.edit(json!([{ "op": "set_scene", "layer": "blue", "scene": { "parts": { "ball": { "color": "#20e020" } } } }]));
+    s.look(2);
+    assert_eq!(s.ws.layers_held(), 7);
+    let (now, new) = (s.look(22), s.anew(22));
+    assert!(now == new);
+}

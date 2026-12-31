@@ -147,6 +147,11 @@ impl Poser {
         self.hold.is_some() || self.groups.iter().any(|a| a.hold.is_some())
     }
 
+    /// Whether a scene it holds on to is not as `leads` have it: then it is of no more use, and keeps the scene as it was.
+    pub fn outdated(&self, leads: &Leads) -> bool {
+        self.hold.iter().chain(self.groups.iter().filter_map(|a| a.hold.as_ref())).any(|h| h.outdated(leads))
+    }
+
     /// Where that point is in output frame `frame`.
     pub fn held_at(&self, frame: i64) -> Result<Option<crate::contract::HeldInspection>> {
         let hold = self.hold.as_ref().or_else(|| self.groups.iter().find_map(|a| a.hold.as_ref()));

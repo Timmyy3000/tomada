@@ -4171,6 +4171,14 @@ impl Workspace {
         Ok((cameras, leads))
     }
 
+    /// Only what layers hold on to, of the same: nothing is laid out for a film without that.
+    fn leads(&mut self, conn: &Connection, state: &State) -> Result<Leads> {
+        if hold::leaders(state).next().is_none() {
+            return Ok(Leads::new());
+        }
+        Ok(self.cameras(conn, state)?.1)
+    }
+
     /// The layers of `state` laid out: with a range, only those on screen in some of its frames, and of the others when
     /// they are. One laid out before, for a frame or for the boxes asked for since, is as it was. What is known of
     /// a layer that is not on screen now is kept for when it is: at most one way for each layer the project has.
@@ -4211,8 +4219,10 @@ impl Workspace {
             }
             now.insert(layer.id(), key);
         }
+        // One that holds on to a scene has that with it, which is large: as it was before an edit it is not kept.
+        let outdated = |drawn: &Drawn| drawn.poser.as_ref().is_some_and(|p| p.outdated(leads));
         let held = self.laid.len();
-        self.laid.retain(|key, drawn| now.get(drawn.id.as_str()).map_or_else(|| away.contains(drawn.id.as_str()), |k| k == key));
+        self.laid.retain(|key, drawn| now.get(drawn.id.as_str()).map_or_else(|| away.contains(drawn.id.as_str()) && !outdated(drawn), |k| k == key));
         if self.laid.len() < held {
             self.laid_all = None;
         }
@@ -4224,7 +4234,7 @@ impl Workspace {
     fn lay_ahead(&mut self, conn: &Connection, state: &State, stop: impl Fn() -> bool) -> bool {
         self.laid_for(conn);
         // Without its scene, what holds on is not laid out here.
-        let leads = &if hold::leaders(state).next().is_some() { self.cameras(conn, state).map_or_else(|_| Leads::new(), |(_, leads)| leads) } else { Leads::new() };
+        let leads = &self.leads(conn, state).unwrap_or_default();
         let state = &*order::shown(state);
         let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
         let mut assets = Assets::new(conn, &mut self.fonts);
@@ -4243,8 +4253,9 @@ impl Workspace {
             }
             now.insert(layer.id(), key);
         }
+        let outdated = |drawn: &Drawn| drawn.poser.as_ref().is_some_and(|p| p.outdated(leads));
         // Of those it came to, only the way they are now is kept, also when it was ended.
-        self.laid.retain(|key, drawn| now.get(drawn.id.as_str()).map_or_else(|| left.contains(drawn.id.as_str()), |k| k == key));
+        self.laid.retain(|key, drawn| now.get(drawn.id.as_str()).map_or_else(|| left.contains(drawn.id.as_str()) && !outdated(drawn), |k| k == key));
         left.is_empty()
     }
 
