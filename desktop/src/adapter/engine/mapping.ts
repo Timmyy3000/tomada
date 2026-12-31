@@ -107,6 +107,23 @@ export function graphicsEnd(layers: unknown, fps: Rational): number {
   }, 0);
 }
 
+/**
+ * The frame a film ends at whose last sound goes on for less than a frame after the last picture, where that would make
+ * one frame more: the engine lets the picture decide then (`timeline::end`). Nothing for every other film.
+ */
+export function pictureEnd(clips: readonly { stream: string; start: Time; duration: Time }[], layers: unknown, fps: Rational): number | undefined {
+  const frames = (start: Time, duration: Time) => mul(add(parseTime(start), parseTime(duration)), fps);
+  const later = (a: Rational | undefined, b: Rational) => (a && toNumber(sub(a, b)) >= 0 ? a : b);
+  const last = (stream: string) => clips.filter((c) => c.stream === stream).reduce<Rational | undefined>((end, c) => later(end, frames(c.start, c.duration)), undefined);
+  const timed = (Array.isArray(layers) ? (layers as { start?: Time; duration?: Time | null }[]) : []).filter((l) => l.duration !== undefined && l.duration !== null);
+  const picture = timed.reduce<Rational | undefined>((end, l) => later(end, frames(l.start ?? "0", l.duration!)), last("video"));
+  const sound = last("audio");
+  if (!picture || !sound) return undefined;
+  const over = toNumber(sub(sound, picture));
+  const ceil = (t: Rational) => Math.ceil(toNumber(t));
+  return over > 0 && over < 1 && ceil(sound) > ceil(picture) ? ceil(picture) : undefined;
+}
+
 /** The keys of these lanes that hang on a moment, `frame` saying which frame each is on. */
 function tiedKeys(lanes: readonly { keys?: readonly { at: Time; on?: EngineTie }[] }[] | undefined, frame: (at: Time) => number): { tied?: Hangs[] } {
   const tied = (lanes ?? []).flatMap((l) => (l.keys ?? []).flatMap((k) => (k.on ? [{ at: frame(k.at), moment: k.on.moment }] : [])));

@@ -5603,7 +5603,8 @@ pub struct TimelineInspection {
     pub frame_rate: Time,
     pub audio_rate: u32,
     /// End of the last clip, or of the last layer with a duration of its own
-    /// when that is later, in seconds.
+    /// when that is later, in seconds. A sound that goes on for less than a
+    /// frame after the last picture doesn't count; `warnings` says so.
     pub duration: Time,
     pub frames: i64,
     pub samples: i64,

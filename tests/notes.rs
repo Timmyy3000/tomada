@@ -131,8 +131,15 @@ fn sound_that_outlasts_the_picture_is_told() {
     let clip = |id: &str, media: &str, stream: &str, start: i64, duration: &str| json!({ "op": "add_clip", "id": id, "media": media, "stream": stream, "start": start, "duration": duration });
     // Sound alone is no film with a black end.
     assert_eq!(s.edit(json!([clip("m", &tone, "audio", 0, "401/200")])), [""; 0]);
-    let said = s.edit(json!([clip("v", &film, "video", 0, "2")]));
-    assert_eq!(said, ["the sound of clip \"m\" ends at 401/200 s and the last picture at 2 s: the last frame is black (1)"]);
+    // Less than a frame of it makes none, and the film ends with the picture.
+    assert_eq!(s.edit(json!([clip("v", &film, "video", 0, "2")])), [""; 0]);
+    let seen = s.call("timeline_inspect", json!({})).unwrap();
+    assert_eq!((&seen["frames"], &seen["duration"], &seen["samples"]), (&json!(60), &json!("2"), &json!(96_000)));
+    assert_eq!(seen["warnings"], json!(["the last sound goes on for 240 samples after the picture, less than a frame: the film ends with the picture, at 2.000 s, and not with one more empty frame"]));
+    let made = s.call("render_range", json!({ "output": "all.mkv" })).unwrap();
+    assert_eq!((&made["end_frame"], &made["end_sample"], &made["warnings"]), (&json!(60), &json!(96_000), &seen["warnings"]));
+    let said = s.edit(json!([{ "op": "trim_clip", "id": "m", "edge": "end", "to": "61/30" }]));
+    assert_eq!(said, ["the sound of clip \"m\" ends at 61/30 s and the last picture at 2 s: the last frame is black (1)"]);
     assert_eq!(s.edit(json!([{ "op": "trim_clip", "id": "m", "edge": "end", "to": 3 }])), [""; 0], "said once");
     assert_eq!(s.edit(json!([{ "op": "trim_clip", "id": "m", "edge": "end", "to": 2 }])), [""; 0]);
     let said = s.call("edit_apply", json!({ "expected_revision": s.head, "batch_id": "k", "ops": [{ "op": "trim_clip", "id": "m", "edge": "end", "to": 3 }] })).unwrap();

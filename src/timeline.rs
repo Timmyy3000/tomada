@@ -31,18 +31,47 @@ pub fn of(state: &State) -> Result<&Timeline> {
 }
 
 /// Where the timeline ends: with its last clip, or with the last text or
-/// vector layer that has a duration of its own when that ends later.
+/// vector layer that has a duration of its own when that ends later. See [`end`].
 pub fn duration(state: &State) -> Result<Time> {
-    let mut end = Time::ZERO;
+    let (picture, sound) = ends(state)?;
+    end(picture, sound, of(state)?.frame_rate)
+}
+
+/// Where a film ends whose last picture and last sound end then. The later of the two, but for a sound that would only
+/// make one more frame, with nothing in it: when it goes on for less than a frame the picture decides, and that rest of
+/// the sound is left out. A sound's samples seldom end where a frame does.
+pub fn end(picture: Time, sound: Time, frame_rate: Time) -> Result<Time> {
+    if !picture.is_positive() || sound <= picture {
+        return Ok(picture.max(sound));
+    }
+    let (shown, heard) = (picture.times(frame_rate)?, sound.times(frame_rate)?);
+    Ok(if heard.minus(shown)? < Time::int(1) && heard.ceil() > shown.ceil() { picture } else { sound })
+}
+
+/// The ends of the last video clip or timed layer, hidden ones too, and of the last sound.
+fn ends(state: &State) -> Result<(Time, Time)> {
+    let (mut picture, mut sound) = (Time::ZERO, Time::ZERO);
     for c in &of(state)?.clips {
-        end = end.max(c.start.plus(c.duration)?);
+        let last = if c.stream == Stream::Video { &mut picture } else { &mut sound };
+        *last = (*last).max(c.start.plus(c.duration)?);
     }
     for s in state.layers.iter().filter_map(|l| l.staging()) {
         if let Some(d) = s.duration {
-            end = end.max(s.start.plus(d)?);
+            picture = picture.max(s.start.plus(d)?);
         }
     }
-    Ok(end)
+    Ok((picture, sound))
+}
+
+/// What is said of a film whose last sound goes on for less than a frame after the picture: see [`end`].
+pub fn sound_cut(state: &State) -> Option<String> {
+    let (picture, sound) = ends(state).ok()?;
+    let tl = of(state).ok()?;
+    if end(picture, sound, tl.frame_rate).ok()? >= sound {
+        return None;
+    }
+    let samples = grid(sound.minus(picture).ok()?, Time::int(tl.audio_rate as i64)).ok()?;
+    Some(format!("the last sound goes on for {samples} samples after the picture, less than a frame: the film ends with the picture, at {:.3} s, and not with one more empty frame", picture.as_f64()))
 }
 
 /// First output index at or after `t` on a grid of `rate` per second.
@@ -627,6 +656,29 @@ pub fn warnings(tl: &Timeline, library: &Library, timings: &[ClipTiming], spans:
 
 #[cfg(test)]
 mod tests {
+    /// Less than a frame of sound makes no frame of its own. More of it, or sound without any picture, is part of the film.
+    #[test]
+    fn the_picture_decides_where_a_film_ends_when_its_sound_is_a_little_longer() {
+        use super::end;
+        let (rate, samples) = (Time::int(30), |n: i64| Time::new(n, 48_000).unwrap());
+        let two = Time::int(2);
+        // Twelve samples too many, one, and one short of a frame's 1600.
+        for more in [12, 1, 1599] {
+            assert_eq!(end(two, samples(96_000 + more), rate).unwrap(), two, "{more}");
+        }
+        for more in [1600, 1612, 48_000] {
+            assert_eq!(end(two, samples(96_000 + more), rate).unwrap(), samples(96_000 + more), "{more}");
+        }
+        assert_eq!(end(two, samples(95_990), rate).unwrap(), two);
+        assert_eq!(end(Time::ZERO, samples(12), rate).unwrap(), samples(12));
+        // A picture that ends within a frame has that frame: a sound that ends in the same one changes nothing.
+        let within = Time::new(201, 100).unwrap();
+        assert_eq!(end(within, Time::new(202, 100).unwrap(), rate).unwrap(), Time::new(202, 100).unwrap());
+        // And past the frame's end by less than a frame in all, it would be one more.
+        assert_eq!(end(within, Time::new(204, 100).unwrap(), rate).unwrap(), within);
+        assert_eq!(end(two, Time::new(2_033, 1000).unwrap(), Time::new(30_000, 1001).unwrap()).unwrap(), two);
+    }
+
     #[test]
     fn values_between_far_or_close_keys_are_finite() {
         use crate::contract::{KeyEase, KeyValue, Keyframe};

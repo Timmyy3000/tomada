@@ -344,7 +344,8 @@ fn black_end(state: &State) -> Option<String> {
     let picture = ends(Stream::Video).filter(|(_, c)| !dark(c.track)).map(|e| e.0).chain(layers).max()?;
     let (sound, clip) = ends(Stream::Audio).max_by_key(|e| e.0)?;
     let frame = |t: Time| timeline::frame_at_or_after(tl, t).ok();
-    let black = frame(sound)? - frame(picture)?;
+    // A sound that goes on for less than a frame makes none.
+    let black = frame(sound)?.min(timeline::frames(state).ok()?) - frame(picture)?;
     let frames = if black == 1 { "the last frame is" } else { "the last frames are" };
     (black > 0).then(|| format!("the sound of clip {:?} ends at {sound} s and the last picture at {picture} s: {frames} black ({black})", clip.id))
 }

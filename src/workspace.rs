@@ -6628,6 +6628,7 @@ impl Workspace {
         let duration = timeline::duration(&state)?;
         let mut warnings = timeline::warnings(tl, &library, &clips, &video, |a, b| bare(&seen, tl.frame_rate, a, b));
         warnings.extend(crate::notes::off_target(&state));
+        warnings.extend(timeline::sound_cut(&state));
         let mut cues = Vec::new();
         for cue in seen_tl.captions.iter().flat_map(|c| &c.cues) {
             let (a, b) = (timeline::frame_at_or_after(tl, cue.start)?, timeline::frame_at_or_after(tl, cue.end)?);
@@ -6888,7 +6889,7 @@ impl Workspace {
             file_sha256,
             normalization,
             silent_tracks,
-            warnings: timeline::warnings(tl, &library, &clips, &video, |a, b| bare(&state, tl.frame_rate, a, b)).into_iter().chain((start.is_none() && end.is_none()).then(|| crate::notes::off_target(&state)).flatten()).chain(self.turns_spent()).chain(unlike).chain(encoded).chain(long).chain(over).collect(),
+            warnings: timeline::warnings(tl, &library, &clips, &video, |a, b| bare(&state, tl.frame_rate, a, b)).into_iter().chain((start.is_none() && end.is_none()).then(|| [crate::notes::off_target(&state), timeline::sound_cut(&state)]).into_iter().flatten().flatten()).chain(self.turns_spent()).chain(unlike).chain(encoded).chain(long).chain(over).collect(),
             video,
             audio,
             adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },
