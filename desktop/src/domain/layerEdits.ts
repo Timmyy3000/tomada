@@ -259,8 +259,8 @@ export function changesTo(bar: LayerBar, act: LayerAct): LayerChange[] {
       return all(bar, (l) => ({ size: ((l.size ?? now) * act.size) / now }));
     }
     case "color":
-      // The colour it settles in; one it has only on the way there stays.
-      return bar.layers.filter((l) => l.color === last.color).map((l) => ({ id: l.id, patch: { color: act.color } }));
+      // The colour it settles in; one it has only on the way there stays, and so do colour keys.
+      return bar.layers.filter((l) => l.color === last.color && !l.keys?.color).map((l) => ({ id: l.id, patch: { color: act.color } }));
     case "place": {
       const at = placeOf(bar);
       return moved(bar, (act.x ?? at.x) - at.x, (act.y ?? at.y) - at.y);
@@ -384,10 +384,10 @@ export function groupsAfter(groups: readonly LayerGroup[], group: string, change
 }
 
 /** Why a value can't be set by hand: it has keyframes, which are the agent's for now. Moving takes them along. */
-export function keyedReason(bar: LayerBar, property: "scale" | "opacity" | "rotation"): string | null {
-  const why = property !== "opacity" && carriedReason(bar, "turn");
+export function keyedReason(bar: LayerBar, property: "scale" | "opacity" | "rotation" | "color"): string | null {
+  const why = property !== "opacity" && property !== "color" && carriedReason(bar, "turn");
   if (why) return why;
-  return bar.layers.some((l) => (l.keys?.[property]?.length ?? 0) > 0) ? `Its ${property} is animated. Ask the chat to change it.` : null;
+  return bar.layers.some((l) => (l.keys?.[property]?.length ?? 0) > 0) ? `Its ${property === "color" ? "colour" : property} is animated. Ask the chat to change it.` : null;
 }
 
 /* ------------------------------------------------- back to how it was */

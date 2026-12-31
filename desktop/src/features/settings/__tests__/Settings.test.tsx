@@ -288,6 +288,20 @@ describe("Settings > Project", () => {
     return user;
   };
 
+  it("starts anew when another film took the project's place", async () => {
+    const user = await openProject();
+    const client = store.getState().client;
+    let films = 0;
+    Object.assign(client, { filmsAt: () => films, changedElsewhere: async () => films > 0 });
+    const name = () => within(dialog()).getByLabelText<HTMLInputElement>(/^(Project )?[Nn]ame/);
+    const was = name().value;
+    await user.type(name(), " typed for the last one");
+    films = 1;
+    await act(() => store.getState().syncExternal());
+    expect(name()).toHaveValue(was);
+    expect(store.getState().toast?.text).toBe("What you typed in Settings wasn’t saved: this is another film now.");
+  });
+
   it("is there only with a project open", () => {
     mount();
     openWithKeys();

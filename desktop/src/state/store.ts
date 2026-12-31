@@ -271,6 +271,8 @@ export interface EditorState {
   versions: FilmVersion[];
   /** Those with something in them that the person hasn't seen, by the engine's names. */
   newsIn: Readonly<Record<string, "new" | "changed">>;
+  /** Counts the films that took the place of the one on screen: a form filled in for the last one isn't this one's. */
+  replaced: number;
   /** Counts revealSelection. */
   reveals: number;
   /** The film before and after the newest change from elsewhere, and its steps, as far as known. Set just before the film shows it. */
@@ -439,8 +441,8 @@ export interface EditorActions {
   edit(op: EditOp, label: string, undoLabel?: string, project?: Id): Promise<boolean>;
   /** The same for a field that says itself why it wasn't taken, and keeps what was typed: null once it is saved. `project`: the one it was typed in; it is saved into no other. */
   tryEdit(op: EditOp, label: string, undoLabel?: string, project?: Id): Promise<string | null>;
-  /** Keeps a field's typed text in mind until `release`: settle() saves it by `commit`. `left`: the text that is still there, or null. */
-  holdDraft(commit: () => Promise<void>, left: () => string | null): () => void;
+  /** Keeps a field's typed text in mind until `release`: settle() saves it by `commit`. `left`: the text that is still there, or null. `drop` lets go of it. */
+  holdDraft(commit: () => Promise<void>, left: () => string | null, drop?: () => void): () => void;
   /** Keeps a form in mind that saves nothing by itself: `says` what a restart would lose of it, or null. */
   holdForm(says: () => string | null): () => void;
   /** Saves what is typed and waits for every edit under way: the app is closing. Says what can't be saved as it is, or null. */
@@ -672,7 +674,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     const solid = new Map<Id, number>();
     let waiting = 0;
     let choosing = false;
-    const drafts = new Set<{ commit: () => Promise<void>; left: () => string | null }>();
+    const drafts = new Set<{ commit: () => Promise<void>; left: () => string | null; drop?: (() => void) | undefined }>();
     const forms = new Set<() => string | null>();
     /** Files being copied in, or being chosen. */
     let adding = 0;
@@ -760,6 +762,53 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     const updateChat = (fn: (c: Chat) => Chat) =>
       set((s) => ({ chats: s.chats.map((c) => (c.id === s.activeChatId ? fn(c) : c)) }));
 
+    /** How many films have taken the place of the one that was first in this project's file: the film on screen is of `films`. */
+    const filmsAt = (projectId: Id) => client.filmsAt?.(projectId) ?? 0;
+    let films = 0;
+    /**
+     * Another film is in the file of the one on screen: it is entered like one that is opened, at the same place in time.
+     * So nothing that was begun in the last one ends in it: an edit on its way, a drag, a typed value.
+     */
+    let filmSaid: { toast: number; unsaved: string[]; typed: string[]; /** The version that was open, which the film lacks. */ lost?: string } | null = null;
+    /**
+     * Says that another film is there now. A narrow window has room for about ninety characters: what was lost comes first,
+     * and Details have the rest. `more`: something else that wasn't saved. False where that is no longer what the status says.
+     */
+    const sayFilm = (more?: string): boolean => {
+      const f = filmSaid;
+      if (!f || (more && get().toast?.id !== f.toast)) return false;
+      if (more && !f.unsaved.includes(more)) f.unsaved.push(more);
+      const what = f.unsaved.length > 1 ? `${f.unsaved.slice(0, -1).join(", ")} and ${f.unsaved.at(-1)}` : f.unsaved[0];
+      const text = what
+        ? `${what[0]!.toUpperCase()}${what.slice(1)} ${f.unsaved.length > 1 ? "weren’t" : "wasn’t"} saved: this is another film now${f.lost === undefined ? "" : ", on its main version"}.`
+        : f.lost === undefined
+          ? "This is another film now: it was put in the last one’s place."
+          : `This is another film now, on its main version. It has no “${f.lost}”.`;
+      const detail = [
+        "Another film was put in the last one’s place.",
+        ...(f.lost === undefined ? [] : [`It has no version “${f.lost}”, so you see its main one.`]),
+        ...(f.typed.length ? [`You were typing: ${f.typed.join("\n")}`] : []),
+      ].join("\n");
+      set({ toast: { id: f.toast, text, undoable: false, keep: true, ...(what || f.lost !== undefined ? { detail, detailLabel: "What happened:" } : {}) } });
+      return true;
+    };
+    const anotherFilm = async (projectId: Id, fresh: Project, lost: boolean): Promise<boolean> => {
+      await handsOff();
+      // Left for Home, or for another project that is being opened: what is shown next is read anew.
+      if (shownId() !== projectId || get().busy) return false;
+      // One right after the other: what the last one cost is still being said.
+      const before = filmSaid && get().toast?.id === filmSaid.toast ? filmSaid : null;
+      const typed = [...drafts].map((d) => d.left()).filter((t) => t !== null);
+      const settings = [...forms].some((says) => says());
+      for (const d of [...drafts]) d.drop?.();
+      const title = titleOf(versionOf(projectId), get().versions.find((v) => v.name === versionOf(projectId))?.title);
+      await enterProject(fresh, null, false, true);
+      if (get().project !== fresh) return false;
+      const unsaved = [...(before?.unsaved ?? []), ...(typed.length ? ["what you were typing"] : []), ...(settings ? ["what you typed in Settings"] : [])];
+      filmSaid = { toast: ++toastId, unsaved: [...new Set(unsaved)], typed: [...(before?.typed ?? []), ...typed], ...(lost ? { lost: title } : {}) };
+      sayFilm();
+      return true;
+    };
     /**
      * Show the project as the engine has it now: sequence, media and history.
      * Selection, playhead and panels stay (applyResult keeps what still exists).
@@ -767,7 +816,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
      */
     const reload = async (projectId: Id): Promise<boolean> => {
       // historyState reads what openProject just fetched, so it must come after it.
-      const fresh = await client.openProject(projectId);
+      let lost = false;
+      const fresh = await client.openProject(projectId).catch((e: { code?: string }) => {
+        if (versionOf(projectId) === MAIN || e.code !== "not_found") throw e;
+        lost = true;
+        return client.openProject(fileOf(projectId));
+      });
+      if (lost || filmsAt(fresh.id) !== films) return anotherFilm(projectId, fresh, lost);
       const history = await client.historyState(projectId);
       if (get().project?.id !== projectId) return false;
       set((s) => (s.project ? { project: { ...s.project, media: fresh.media }, landed: { from: s.project.sequence, to: fresh.sequence, steps: client.broughtBy?.(projectId) } } : {}));
@@ -785,6 +840,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const err = e as { code?: string; message?: string };
       console.warn("Tomada: the edit was refused", err.code ?? "", err.message ?? e);
       if (err.code === "stale_revision") {
+        const mine = session;
         try {
           await reload(projectId);
         } catch {
@@ -792,7 +848,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }
         const why = "This project changed elsewhere. Showing the latest version; your change wasn’t applied.";
         if (tell) tell(why);
-        else set({ toast: { id: ++toastId, text: why, undoable: false } });
+        // Another film is there now, which the status says already.
+        else if (mine === session || (!sayFilm("your last change") && !get().toast?.keep)) set({ toast: { id: ++toastId, text: why, undoable: false } });
         return;
       }
       const plain = plainError(e);
@@ -800,7 +857,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       set({ toast: { id: ++toastId, text: plain.text, undoable: false, ...(plain.detail ? { detail: plain.detail } : {}) } });
     };
 
-    const runEdit = async (asked: EditOp, label: string, undoLabel?: string, tell?: (why: string) => void, of?: Id): Promise<boolean> => {
+    const runEdit = async (asked: EditOp, label: string, undoLabel?: string, tell?: (why: string) => void, of?: Id, begun = session): Promise<boolean> => {
       const p = get().project;
       if (!p || (of !== undefined && of !== p.id)) {
         if (p && of !== undefined && fileOf(of) === fileOf(p.id)) {
@@ -808,6 +865,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           if (tell) tell(why);
           else set({ toast: { id: ++toastId, text: why, undoable: false } });
         } else tell?.("Its project was closed first.");
+        return false;
+      }
+      if (begun !== session || filmsAt(p.id) !== films) {
+        const why = "The film was opened anew first, so that change wasn’t made.";
+        if (tell) tell(why);
+        else if (!sayFilm("your last change") && !get().toast?.keep) set({ toast: { id: ++toastId, text: why, undoable: false } });
         return false;
       }
       // Picking is never an edit; ignore stray edit requests until it ends.
@@ -832,9 +895,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const mine = session;
       let r: EditResult;
       try {
-        r = await client.applyEdit(p.id, op, undoLabel).catch(async (e: { code?: string }) => {
+        r = await client.applyEdit(p.id, op, undoLabel).catch(async (e: { code?: string; headRevision?: number }) => {
           // What a hand does to text and graphics is worked out from how they are: with an agent's change in, once more.
-          if (op.type !== "layers" || e.code !== "stale_revision" || !(await reload(p.id))) throw e;
+          // Without a head it is another film that is there now: this was not meant for it.
+          if (op.type !== "layers" || e.code !== "stale_revision" || e.headRevision === undefined || !(await reload(p.id)) || mine !== session) throw e;
           return client.applyEdit(p.id, op, undoLabel);
         });
       } catch (e) {
@@ -1097,8 +1161,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     };
     /** A step for the version on screen as it is asked for: not made in another one opened before its turn. */
     const here = <T,>(instead: T, step: () => Promise<T>): Promise<T> => {
-      const id = get().project?.id;
-      return serial(async () => (get().project?.id === id ? step() : instead));
+      const [id, mine] = [get().project?.id, session];
+      return serial(async () => (get().project?.id === id && mine === session && (id === undefined || filmsAt(id) === films) ? step() : instead));
     };
 
     /**
@@ -1223,9 +1287,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       set((s) => (s.toast?.startedAt !== undefined || s.toast?.outcome ? {} : { toast: { id: ++toastId, text, undoable: false, keep: true, version: version.name, projectId: p.id } }));
     };
 
-    /** `created`: a new project, which starts with no chats even where an earlier one at its path had some. */
-    const enterProject = async (project: Project, lastImport: ImportResult | null = null, created = false) => {
+    /** `created`: a new project, which starts with no chats even where an earlier one at its path had some. `inPlace`: another film in the file of the one on screen. */
+    const enterProject = async (project: Project, lastImport: ImportResult | null = null, created = false, inPlace = false) => {
       const mine = ++session;
+      films = filmsAt(project.id);
       wanted = null;
       // A transcription belongs to the project it was started in.
       captionAbort?.abort();
@@ -1233,11 +1298,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       // Not waited for: its program takes a second to start, and the project shows without it.
       const agents = client.agentConnection(project.id);
       const history = await client.historyState(project.id);
-      if (mine !== session) return;
+      if (mine !== session || (inPlace && get().screen !== "editor")) return;
       const left = get();
       const file = fileOf(project.id);
       /** Another version of the film that is on screen: the person stays where they are in it. */
-      const beside = left.screen === "editor" && !!left.project && left.project.id !== project.id && fileOf(left.project.id) === file;
+      const beside = left.screen === "editor" && !!left.project && (inPlace || left.project.id !== project.id) && fileOf(left.project.id) === file;
       if (left.project) rooms.set(fileOf(left.project.id), { chats: left.chats, activeChatId: left.activeChatId, modelId: left.modelId, effort: left.effort });
       if (created) {
         for (const c of rooms.get(file)?.chats ?? []) if (agentWorking(c.messages)) client.stopAgent?.(c.id);
@@ -1253,6 +1318,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         screen: "editor",
         firstStart: false,
         project,
+        ...(inPlace ? { replaced: left.replaced + 1 } : {}),
         // The last project's status (and its Undo) goes with it; a running export's or copy's stays, and its outcome.
         toast: carried(project.id),
         captionJob: null,
@@ -1337,6 +1403,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       openLayerGroups: [],
       selectedPart: null,
       openedPart: null,
+      replaced: 0,
       reveals: 0,
       versions: [],
       newsIn: {},
@@ -1750,16 +1817,21 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
 
       // For the version on screen as it is asked for: by the time its turn comes, another may be.
-      edit: (op, label, undoLabel, project = get().project?.id) => ((waiting++), serial(() => runEdit(op, label, undoLabel, undefined, project)).finally(() => waiting--)),
+      edit: (op, label, undoLabel, project = get().project?.id) => {
+        waiting++;
+        const mine = session;
+        return serial(() => runEdit(op, label, undoLabel, undefined, project, mine)).finally(() => waiting--);
+      },
       tryEdit: async (op, label, undoLabel, project = get().project?.id) => {
         waiting++;
         let why: string | null = null;
-        await serial(() => runEdit(op, label, undoLabel, (said) => (why = said), project)).finally(() => waiting--);
+        const mine = session;
+        await serial(() => runEdit(op, label, undoLabel, (said) => (why = said), project, mine)).finally(() => waiting--);
         return why;
       },
       editsWaiting: () => waiting,
-      holdDraft: (commit, left) => {
-        const draft = { commit, left };
+      holdDraft: (commit, left, drop) => {
+        const draft = { commit, left, drop };
         drafts.add(draft);
         return () => void drafts.delete(draft);
       },
@@ -1797,11 +1869,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       layersBack: (layers) => hand.back(layers),
       saveSettings: (patch) => {
         // Typed for the project on screen now: by the time its turn comes, another may have been opened.
-        const meant = get().project?.id;
+        const [meant, begun] = [get().project?.id, session];
         return serial(async () => {
           const p = get().project;
           if (!p) throw new Error("No project is open.");
-          if (p.id !== meant) throw new Error("Another project is open now. Nothing was saved.");
+          if (p.id !== meant || begun !== session) throw new Error("Another project is open now. Nothing was saved.");
           const mine = session;
           let r: EditResult;
           try {
@@ -1827,8 +1899,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       dropFilesOnTimeline: async (paths, start, target) => {
         const p = get().project;
         if (!p) return null;
+        const mine = session;
         const result = await get().importDroppedPaths(paths);
-        if (!result || get().project?.id !== p.id) return null;
+        if (!result || !sameSession(mine, p.id)) return null;
         if (result.imported.length === 0) {
           // The Media panel lists every refusal; say the gist where the drop happened.
           const first = result.rejected[0];
@@ -1846,7 +1919,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           if (!p || !client.changedElsewhere) return false;
           const mine = session;
           try {
-            if (!(await client.changedElsewhere(p.id)) || !sameSession(mine, p.id)) return false;
+            if ((!(await client.changedElsewhere(p.id)) && filmsAt(p.id) === films) || !sameSession(mine, p.id)) return false;
             if (!(await reload(p.id))) return false;
           } catch {
             return false; // the next check tries again
