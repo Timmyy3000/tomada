@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Words and drawings at a place in a 3D scene.** Your agent can fix a label to a point of a scene. It then moves and grows with the camera and always faces you, and stays there when the camera move is changed. It is drawn over the scene: a part in front of it does not hide it yet. See [texts and drawings at a place in the scene](docs/scenes.md#texts-and-drawings-at-a-place-in-the-scene).
+
 ## 0.9.10 (31 December 2026)
 
 Long films with many texts and graphics are quicker to work on. Your agent finds words in a film at once. And in a 3D scene, a picture or video can lie on top of a box, like a page on a table.
@@ -9,7 +13,6 @@ Long films with many texts and graphics are quicker to work on. Your agent finds
 - **No extra frame at the end any more** when the last sound is a few samples longer than the picture. That frame was mostly black. A film you have that ends so is one frame shorter when you export it again. Sound that goes on for a frame or more still counts.
 - **The length of a film:** your agent is told when a film ends before or after the length it was to have, also as it exports it. And it no longer hears that video is missing where a graphic or a 3D scene fills the time.
 - **Your agent finds words in a film at once.** Ask it to change a line, and it looks up where that line is, in titles, captions and 3D words, with no need to read the whole film first. In a long film that saves a lot of reading. See [finding words](docs/reference.md#finding-words).
-- **Words and drawings at a place in a 3D scene.** Your agent can fix a label to a point of a scene. It then moves and grows with the camera and always faces you, and stays there when the camera move is changed. It is drawn over the scene: a part in front of it does not hide it yet. See [texts and drawings at a place in the scene](docs/scenes.md#texts-and-drawings-at-a-place-in-the-scene).
 - **A jump to a 3D scene you have not looked at yet shows it sooner.** Once the preview has stood still for a moment, the film's other scenes are made ready too, the nearest first and as many as fit: up to 1 GB, depending on the graphics card.
 - **Each change to a long film is taken in more quickly.** In a film of 1,300 texts and graphics the engine has about half as much to do for one.
 
