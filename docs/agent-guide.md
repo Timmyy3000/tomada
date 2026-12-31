@@ -327,7 +327,7 @@ render_png {"project":"film.toma","frame":112}
 - **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front, as wide and high as the part: leave room round a logo. `wrap` true: all round a cup, can or ball. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
 - **`camera`:** `eye`, `at`, `fov`, `blur` for a soft background (0.02). Without `eye` and `at` all is in view. `camera.roll` turns the picture: over the top it ends upside down; key 0 to 180 to right it.
 - **`ground`:** `kind` `none`, `shadow` (on the footage) or `table` (a white slab, `size`, `color`). **`light`:** `strength`, `color`, `turn`.
-- **Rain or a room round it:** an effect file with `camera` in `inputs`, added with `follow`: the scene's layer.
+- **Rain round it:** an effect file with `camera` in `inputs`, added with `follow`: the scene's layer.
 - **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `light.turn`, `cup.turn`. `set_shutter` 180 blurs what is fast.
 
 `film.toma` is at revision 1 and lasts at least 6 s.
