@@ -42,6 +42,8 @@ export type LayerAct =
   | { do: "blend"; to: Blend }
   /** Of a thing in a 3D scene, by its id. */
   | { do: "part"; part: string; set: PartSet }
+  /** Not held at a point of a 3D scene any more: it is where its own numbers say again. */
+  | { do: "letGo" }
   | { do: "shift"; by: Frames }
   | { do: "trim"; edge: "start" | "end"; by: Frames }
   | { do: "restore"; to: Record<Id, LayerPatch> };
@@ -77,6 +79,7 @@ export interface LayerPatch {
   part?: { id: string; set: PartSet };
   /** Degrees. */
   turn?: number;
+  letGo?: true;
   /** Its position keys' values. */
   path?: Point[];
   /** Bigger or smaller by this factor with its place in x and y, as a picture is resized: a text's size, a drawing's scale. */
@@ -117,6 +120,7 @@ export function patched(l: Layer, p: LayerPatch): Layer {
     start: p.start ?? Math.max(0, l.start + shift),
     end: p.end ?? (l.open ? l.end : l.end + shift),
     ...(p.end !== undefined && l.open ? { open: undefined } : {}),
+    ...(p.letGo ? { holds: undefined } : {}),
   } as Layer;
 }
 
@@ -282,6 +286,8 @@ export function changesTo(bar: LayerBar, act: LayerAct): LayerChange[] {
       return faded(bar, act.to, act.balance);
     case "blend":
       return all(bar, () => ({ blend: act.to }));
+    case "letGo":
+      return bar.layers.filter((l) => l.holds && l.holds.group === undefined).map((l) => ({ id: l.id, patch: { letGo: true } }));
     case "part":
       return bar.layers.filter((l) => l.parts?.some((x) => x.id === act.part)).map((l) => ({ id: l.id, patch: { part: { id: act.part, set: act.set } } }));
     case "shift": {
@@ -301,6 +307,9 @@ const PLACING: LayerAct["do"][] = ["size", "place", "move", "grow", "turn", "sca
 const WHOLE: LayerAct["do"][] = ["place", "move", "shift", "trim"];
 // ponytail: numbers typed in Properties are refused; what a hand does in the picture says at which frame, and is turned back through the groups (groupMotion.ts).
 export function carriedReason(bar: Pick<LayerBar, "layers" | "group">, does: LayerAct["do"]): string | null {
+  // In a group that is held they still lie where their numbers say to each other.
+  const held = (l: Layer) => l.holds && (l.holds.group === undefined || (bar.group !== undefined && within(l.holds.group, bar.group)));
+  if ((does === "place" || does === "move") && bar.layers.some(held)) return bar.layers.every(held) ? HELD : "Something in it is held at a point in a 3D scene. Let go of that first, or ask the chat.";
   if (does !== "shift" && !PLACING.includes(does)) return null;
   // A group moved as a whole takes its own keys along.
   const whole = bar.group !== undefined && WHOLE.includes(does);
@@ -311,6 +320,11 @@ export function carriedReason(bar: Pick<LayerBar, "layers" | "group">, does: Lay
   // A group's keys stay at their time of the film: moved to another, it would miss its fade.
   return does === "shift" && by.length ? "It fades with its group. Ask the chat to move it in time." : null;
 }
+
+const HELD = "It’s held at a point in a 3D scene. Let go of it to move it, or ask the chat.";
+/** Why a hand can't take hold of this in the picture: where it is seen, and how large, is the camera's to say. Null when it can. */
+export const heldReason = (bar: Pick<LayerBar, "layers">): string | null =>
+  bar.layers.some((l) => l.holds) ? "It’s held at a point in a 3D scene, so it can’t be dragged. Its size is in Properties, and there you can let go of it." : null;
 
 /** Why something that fills the picture has no place or size to change by hand, or null. */
 export function filledReason(bar: Pick<LayerBar, "layers">): string | null {
