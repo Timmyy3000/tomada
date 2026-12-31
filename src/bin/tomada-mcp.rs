@@ -1,4 +1,4 @@
-//! `tomada-mcp [--live] [--root <dir>]... [--file <file>]... [--file-list <file>] [--no-app] [--no-cache | --cache-dir <dir>] [--cache-max-bytes <n>]`:
+//! `tomada-mcp [--live] [--root <dir>]... [--file <file>]... [--file-list <file>] [--no-app] [--read-only] [--no-cache | --cache-dir <dir>] [--cache-max-bytes <n>]`:
 //! MCP server on stdio. Logs go to stderr.
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -82,7 +82,7 @@ unsafe impl GlobalAlloc for Counted {
 static ALLOCATOR: Counted = Counted;
 
 const USAGE: &str = "usage: tomada-mcp watch <film.toma> [--at <seconds>]
-       tomada-mcp [--root <workspace directory>]... [--file <file>]... [--file-list <file>] [--no-app] [--no-cache | --cache-dir <directory>] [--cache-max-bytes <bytes>]
+       tomada-mcp [--root <workspace directory>]... [--file <file>]... [--file-list <file>] [--no-app] [--read-only] [--no-cache | --cache-dir <directory>] [--cache-max-bytes <bytes>]
 
   watch               Show the film in the Tomada app's small window, without the editor.
   --root              Everything the server reads and writes stays inside it. May be given more than once;
@@ -95,6 +95,8 @@ const USAGE: &str = "usage: tomada-mcp watch <film.toma> [--at <seconds>]
   --live              Serve a live preview to the Tomada app instead of MCP: see docs/live-preview.md.
   --no-app            Do not look at the Tomada app's records. Without it, the folder of each project open
                       in a running app also counts as a root, and app_session lists those projects.
+  --read-only         Write to no project that is there. Edits are refused; pictures and other outputs are
+                      still written where a call asks for them.
   --no-cache          Draw every frame of every render from the project alone.
   --cache-dir         Keep composited frames here. Default: .tomada-cache inside the root.
   --cache-max-bytes   Keep the cache directory at or under this size. Default: 2147483648.
@@ -155,6 +157,7 @@ fn main() {
         match arg.as_str() {
             "--no-cache" => cache = false,
             "--no-app" => app = false,
+            "--read-only" => tomada::store::only_read(),
             "--live" => (live, cache) = (true, false),
             "--root" => roots.push(whole(args.next().unwrap_or_else(|| usage()))),
             "--file" => files.push(whole(args.next().unwrap_or_else(|| usage()))),

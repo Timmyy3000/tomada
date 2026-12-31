@@ -1,7 +1,8 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
+import type { RecentProject } from "../../../domain/types";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Home } from "../Home";
 import { classifyFiles, relativeDay } from "../homeLogic";
@@ -235,5 +236,66 @@ describe("homeLogic", () => {
     expect(relativeDay(now - 3600_000, now)).toBe("Today");
     expect(relativeDay(now - 86_400_000, now)).toBe("Yesterday");
     expect(relativeDay(now - 3 * 86_400_000, now)).toBe("3 days ago");
+  });
+});
+
+describe("cards of projects nobody opened", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const project = (n: number, more: Partial<RecentProject> = {}): RecentProject => ({ id: `cut ${n}.toma`, name: `cut ${n}`, folder: "D:\\Tomada", path: `D:\\Tomada\\cut ${n}.toma`, modifiedAt: Date.now() - n * 86_400_000, openedAt: 0, duration: 0, fps: 0, missing: false, card: "wanted", ...more });
+  const home = (recents: RecentProject[], look = vi.fn(async (r: RecentProject, _signal: AbortSignal): Promise<RecentProject | null> => {
+    const { card: _, ...rest } = r;
+    return { ...rest, name: `Film ${r.id}`, thumbnailUrl: `blob:${r.id}` };
+  })) => {
+    const client = Object.assign(new FixtureClient(), { listRecents: async () => recents, lookAtRecent: look });
+    return { ...renderHome(client), look };
+  };
+
+  it("get their picture and name, the one changed last first, and say the day instead of In workspace", async () => {
+    const { container } = home([project(3), project(1), project(2)]);
+    expect(await screen.findByRole("heading", { name: "Film cut 1.toma" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Last project" })).toHaveTextContent("Changed yesterday");
+    const cards = within(screen.getByRole("list", { name: "Recent projects" })).getAllByRole("listitem");
+    expect(cards.map((c) => c.querySelector(".cardMeta")?.textContent)).toEqual(["2 days ago", "3 days ago"]);
+    expect([...container.querySelectorAll("img[src^='blob:']")].map((i) => i.getAttribute("src"))).toEqual(["blob:cut 1.toma", "blob:cut 2.toma", "blob:cut 3.toma"]);
+    expect(screen.queryByText("In workspace")).toBeNull();
+  });
+
+  it("say why there is no picture, and nothing is asked about those", async () => {
+    const { look } = home([project(1, { card: "empty", fps: 30 }), project(2, { card: "unreadable", thumbnailUrl: "blob:old" }), project(3, { card: "newer" }), project(4, { card: "none" })]);
+    for (const words of ["Empty project", "Can’t be opened", "Needs a newer Tomada", "No picture yet"]) expect(await screen.findByText(words)).toBeInTheDocument();
+    expect(document.querySelector("img[src='blob:old']")).toBeNull();
+    expect(screen.getByRole("region", { name: "Last project" })).not.toHaveTextContent("0 s");
+    expect(look).not.toHaveBeenCalled();
+  });
+
+  it("are looked into only while they can be seen, and not while a project opens", async () => {
+    const watched = new Map<Element, (seen: boolean) => void>();
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(private readonly cb: (e: { isIntersecting: boolean }[]) => void) {}
+      observe = (el: Element) => void watched.set(el, (isIntersecting) => this.cb([{ isIntersecting }]));
+      disconnect = () => {};
+    });
+    const { look } = home([project(1), project(2), project(3)], vi.fn(async () => null));
+    await screen.findByText("cut 2");
+    expect(look).not.toHaveBeenCalled();
+    const see = (name: string, seen: boolean) => watched.get(screen.getByText(name).closest("button")!.querySelector(".still")!)!(seen);
+    see("cut 2", true);
+    expect(look.mock.calls.map(([r]) => r.id)).toEqual(["cut 2.toma"]);
+    expect(look.mock.calls[0]![1].aborted).toBe(false);
+    see("cut 2", false);
+    expect(look.mock.calls[0]![1].aborted).toBe(true);
+    see("cut 3", true);
+    store.setState({ busy: "Opening project…" });
+    await waitFor(() => expect(look.mock.calls[1]![1].aborted).toBe(true));
+    expect(look).toHaveBeenCalledTimes(2);
+  });
+
+  it("are told apart by their files where copies have one name, and are found by them", async () => {
+    const user = userEvent.setup();
+    home([project(1, { name: "Low tide", card: "empty" }), project(2, { name: "Low tide", card: "empty" }), project(3, { card: "empty" })]);
+    expect(await screen.findByText("2 days ago · cut 2.toma")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Last project" })).toHaveTextContent("cut 1.toma");
+    await user.type(screen.getByRole("searchbox", { name: "Search projects" }), "cut 2");
+    expect(screen.getByRole("status")).toHaveTextContent("1 project matches");
   });
 });

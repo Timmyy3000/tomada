@@ -151,6 +151,11 @@ impl Projects {
     /// Where the project at `path` really is, when the user chose it: now or in an earlier run, by dropping it, or by
     /// having new projects go to its folder, or picking that for this one. Any other is refused by its name alone, before anything looks at it.
     fn admit(&self, path: &Path) -> Result<PathBuf, String> {
+        self.choose(&self.chosen(path)?)
+    }
+
+    /// The same, and nothing is remembered by it.
+    fn chosen(&self, path: &Path) -> Result<PathBuf, String> {
         let known = self.remembered(path);
         let dropped = self.dropped.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|d| same(d, path));
         // One made in the folder for new projects is the user's own choice too.
@@ -165,7 +170,7 @@ impl Projects {
         if !dropped && !known.is_some_and(|k| same(&k, &real)) && !folder.is_some_and(own) {
             return Err("That project was replaced by a link to another file. Choose it again with Open project.".into());
         }
-        self.choose(&real)
+        Ok(real)
     }
 
     /// The user chose this project: remember it. Its real path.
@@ -282,6 +287,29 @@ pub fn open_chosen_project<R: Runtime>(app: AppHandle<R>, state: State<'_, Proje
     let real = state.admit(Path::new(&path))?;
     open_up(&app, real.parent().ok_or("not in a folder")?)?;
     Ok(real.to_str().ok_or("the file's name isn't valid text")?.to_owned())
+}
+
+/// The same access for Home, which shows a picture of a project chosen before. It isn't opened by that, and keeps its
+/// place in Recent.
+#[tauri::command(async)]
+pub fn look_at_chosen_project<R: Runtime>(app: AppHandle<R>, state: State<'_, Projects>, path: String) -> Result<String, String> {
+    let real = state.chosen(Path::new(&path))?;
+    open_up(&app, real.parent().ok_or("not in a folder")?)?;
+    Ok(real.to_str().ok_or("the file's name isn't valid text")?.to_owned())
+}
+
+/// When each of `paths` was last changed, in milliseconds since 1970: projects in the workspace or chosen before. None for
+/// any other, and for one that doesn't say in time.
+#[tauri::command(async)]
+pub fn project_files<R: Runtime>(app: AppHandle<R>, state: State<'_, Projects>, paths: Vec<PathBuf>) -> Vec<Option<u64>> {
+    let scope = app.fs_scope();
+    let asked = paths.into_iter().map(|p| (scope.is_allowed(&p) || state.remembered(&p).is_some()).then_some(p)).collect();
+    answers_in_time(asked, |p: Option<PathBuf>| p.and_then(|p| changed(&p))).into_iter().map(Option::flatten).collect()
+}
+
+fn changed(path: &Path) -> Option<u64> {
+    let meta = path.metadata().ok().filter(|m| m.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("toma")))?;
+    Some(meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64)
 }
 
 #[derive(Serialize)]
@@ -723,6 +751,30 @@ mod tests {
         };
         assert_eq!(there(Some(dir.clone()), dead), None);
         assert!(t.elapsed() < LOOK * 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_look_at_a_chosen_project_gives_its_folder_and_changes_nothing_in_recent() {
+        let dir = temp("looked").canonicalize().map(plain).unwrap();
+        let path = dir.join("film").join("a.toma");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"x").unwrap();
+        let name = path.to_str().unwrap().to_owned();
+        let a = tauri::test::mock_builder().plugin(tauri_plugin_fs::init()).manage(Projects::load(None)).build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let look = || look_at_chosen_project(a.handle().clone(), a.state(), name.clone());
+        assert!(look().is_err());
+        assert_eq!(project_files(a.handle().clone(), a.state(), vec![path.clone()]), [None]);
+        a.state::<Projects>().choose(&path).unwrap();
+        let before = a.state::<Projects>().list();
+        let asked = [&path, &dir.join("gone.toma"), &dir].map(|p| p.clone()).to_vec();
+        let said = project_files(a.handle().clone(), a.state(), asked);
+        assert!(said[0].unwrap().abs_diff(now()) < 60_000 && said[1..] == [None, None], "{said:?}");
+        assert!(!a.fs_scope().is_allowed(&path));
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(look(), Ok(name.clone()));
+        assert!(a.fs_scope().is_allowed(&path));
+        assert_eq!(a.state::<Projects>().list(), before);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

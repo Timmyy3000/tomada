@@ -101,6 +101,8 @@ describe.skipIf(!BIN)("a project in a folder inside the workspace (TOMADA_MCP)",
     };
     const host = {
       openChosenProject: async (p: string) => p,
+      lookAtChosenProject: async (p: string) => p,
+      projectFiles: async (paths: string[]) => paths.map(() => null),
       recentProjects: async () => [],
       forgetProject: async () => {},
       restoreProject: async () => {},

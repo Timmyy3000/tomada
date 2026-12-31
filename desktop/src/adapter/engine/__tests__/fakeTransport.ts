@@ -16,10 +16,10 @@ export class FakeTransport implements LineTransport {
     const msg = JSON.parse(line) as Msg;
     this.sent.push(msg);
     if (msg.id !== undefined && this.responder) {
-      // Since 0.28 a project_status without detail "full" is a summary, with no state, media or branches: a fake that
+      // Since 0.28 a project_status without detail "full" is a summary ("start" says more, and is asked for by name), with no state, media or branches: a fake that
       // answered it in full would hide a read that forgot to ask.
       const args = msg.params?.arguments as { detail?: string } | undefined;
-      if (msg.method === "tools/call" && msg.params?.name === "project_status" && args?.detail !== "full") {
+      if (msg.method === "tools/call" && msg.params?.name === "project_status" && args?.detail !== "full" && args?.detail !== "start") {
         queueMicrotask(() => this.emit(toolResult(msg.id!, { error: { code: "invalid_request", message: "project_status without detail \"full\" is a summary (0.28)" } }, true)));
         return;
       }

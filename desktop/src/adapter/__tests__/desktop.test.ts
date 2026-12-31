@@ -21,6 +21,8 @@ function fakeHost(over: Partial<Host> = {}): Host {
     pickMedia: async () => [],
     pickProject: async () => null,
     openChosenProject: async (path) => path,
+    lookAtChosenProject: async (path) => path,
+    projectFiles: async (paths) => paths.map(() => null),
     recentProjects: async () => [],
     forgetProject: async () => {},
     restoreProject: async () => {},

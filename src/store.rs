@@ -143,15 +143,27 @@ fn only_tables(conn: &Connection) -> Result<()> {
     }
 }
 
+static ONLY_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From here on this process writes to no project (`--read-only`). SQLite holds
+/// to that: an edit fails, and what is only kept to be quicker next time isn't
+/// kept.
+pub fn only_read() {
+    ONLY_READ.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn open(path: &Path) -> Result<Connection> {
     beside(path)?;
-    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
+    let reads = ONLY_READ.load(std::sync::atomic::Ordering::Relaxed);
+    let access = if reads { rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY } else { rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE };
+    let conn = Connection::open_with_flags(path, access | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(|e| Error::new(Code::NotFound, format!("cannot open project: {e}")))?;
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db)?;
     let plain = only_tables(&conn);
     let pragma = |name: &str| conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0));
     match (pragma("application_id"), pragma("user_version")) {
         (Ok(APPLICATION_ID), Ok(FORMAT)) => plain.map(|()| conn),
+        (Ok(APPLICATION_ID), Ok(1)) if reads => plain.and(Err(Error::new(Code::Unsupported, "this project has the first project format, which is made over when it is opened, and this engine only reads (--read-only)"))),
         (Ok(APPLICATION_ID), Ok(1)) => {
             plain?;
             // An M0 project: one line of history becomes the branch `main`.

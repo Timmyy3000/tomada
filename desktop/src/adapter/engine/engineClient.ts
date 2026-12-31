@@ -446,10 +446,10 @@ export class EngineClient implements TomadaClient {
     return { engine: this.preview, pin: pinOf(o.rel, o.head, o.timeline, numbers, hidden) };
   }
 
-  /** The film's length in frames, and its rate. */
-  lengthOf(projectId: Id): { fps: number; total: number } | null {
-    const seq = this.open.get(projectId)?.seq;
-    return seq ? { fps: seq.fps, total: sequenceDuration(seq) } : null;
+  /** The film's length in frames, its rate, and the name it was given. */
+  lengthOf(projectId: Id): { fps: number; total: number; name?: string } | null {
+    const { seq, name } = this.open.get(projectId) ?? {};
+    return seq ? { fps: seq.fps, total: sequenceDuration(seq), ...(name ? { name } : {}) } : null;
   }
 
   livePicture(projectId: Id): { project: string; revision: number } | null {

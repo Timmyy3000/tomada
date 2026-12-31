@@ -33,6 +33,11 @@ export function spawnEngine(root: string): Promise<LineTransport> {
   return spawnNative("engine", stripVerbatimPrefix(root), "the Tomada engine", "Build it and run scripts/link-engine.ps1 or scripts/link-engine.sh, then restart the app.");
 }
 
+/** An engine for Home, which looks at projects nobody opened: `--read-only`, so no project file changes by it. */
+export function spawnLookEngine(root: string): Promise<LineTransport> {
+  return spawnNative("look", stripVerbatimPrefix(root), "a look at the projects", "It needs an engine that knows --read-only.");
+}
+
 /** WebView2's own channel, by which the native side hands this page shared memory. */
 interface WebView2 {
   addEventListener(type: "sharedbufferreceived", cb: (e: SharedBufferEvent) => void): void;

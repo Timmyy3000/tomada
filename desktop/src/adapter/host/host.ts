@@ -92,6 +92,11 @@ export const pickProject = (): Promise<string | null> => ask("pick_project");
 
 /** Give the app access to a project the user chose, now or earlier, and its real path. Any other is refused. */
 export const openChosenProject = (path: string): Promise<string> => ask("open_chosen_project", { path });
+/** The same access to one chosen before, for a look at it: it isn't opened, and keeps its place in Recent. */
+export const lookAtChosenProject = (path: string): Promise<string> => ask("look_at_chosen_project", { path });
+
+/** When each project file was last changed (ms); null for one that isn't there, or doesn't say in time. */
+export const projectFiles = (paths: string[]): Promise<(number | null)[]> => ask("project_files", { paths });
 
 /** The projects chosen outside the workspace, newest first; `present` when the file is there now. */
 export const recentProjects = (): Promise<{ path: string; opened: number; present: boolean }[]> => ask("recent_projects");
@@ -429,6 +434,8 @@ export interface Host {
   pickMedia(): Promise<string[]>;
   pickProject(): Promise<string | null>;
   openChosenProject(path: string): Promise<string>;
+  lookAtChosenProject(path: string): Promise<string>;
+  projectFiles(paths: string[]): Promise<(number | null)[]>;
   recentProjects(): Promise<{ path: string; opened: number; present: boolean }[]>;
   forgetProject(path: string): Promise<void>;
   restoreProject(path: string): Promise<void>;
@@ -468,6 +475,8 @@ export const host: Host = {
   pickMedia,
   pickProject,
   openChosenProject,
+  lookAtChosenProject,
+  projectFiles,
   recentProjects,
   forgetProject,
   restoreProject,
