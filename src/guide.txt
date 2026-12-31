@@ -181,7 +181,7 @@ A group can hold clips, their sound, captions and layers. Then one operation mov
 4. **`move_group`** `by` seconds. `push: true` makes room: later clips, and whole parts with their captions and titles, move along.
 
 - **Hide:** `set_group` with `hidden: true`. Its sound is silent too, and its captions are out of the `.srt`. The film keeps its length.
-- **Fade, blur or colour it as one picture:** keys of `opacity` in `set_group`, `add_effect` with `group`, `set_shutter` with `group`. Not on each clip and layer in it: they would show through each other.
+- **Fade, blur or colour it as one picture:** keys of `opacity` in `set_group`, `add_effect` with `group`, `set_shutter` with `group`. Not on each clip and layer in it: they would show through each other. In a group that holds on to a point of a 3D scene they work on the finished picture too, so a blur there does not grow with the camera.
 - **Shorten or lengthen:** `trim_group` with `edge` and `to`. What reaches past the new end is cut there.
 - **Take the group apart, all left in place:** `rename_group` with `to: null`. **Remove it with all that's in it:** `remove_group`.
 

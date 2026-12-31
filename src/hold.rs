@@ -97,7 +97,9 @@ fn project(camera: &Camera, at: [f64; 3], canvas: Canvas) -> Option<((f64, f64),
 impl Hold {
     /// `around`: the groups round what holds on, without itself.
     pub fn new<'a>(point: &ScenePoint, around: impl Iterator<Item = &'a LayerGroup>, canvas: Canvas, leads: &Leads) -> Result<Hold> {
-        let lead = leads.get(&point.scene).ok_or_else(|| Error::new(Code::Corrupt, format!("something holds on to {:?}, which is no 3D scene of the film", point.scene)))?;
+        let lead = leads.get(&point.scene).ok_or_else(|| Error::new(Code::Corrupt, format!("something holds on to {:?}, which is no 3D scene of the film, or holds on itself", point.scene)))?;
+        // A project that somebody changed by hand has been through no edit.
+        valid(point).map_err(|e| Error::new(Code::Corrupt, format!("what holds on to {:?} is not as an edit makes it: {}", point.scene, e.message)))?;
         let shared = around.filter(|g| lead.within(&g.group)).map(|g| g.group.clone()).collect();
         Ok(Hold { point: point.clone(), lead: lead.clone(), canvas, shared })
     }
@@ -194,6 +196,7 @@ pub fn settled(state: &State) -> Result<()> {
     let all = state.layers.iter().filter_map(|l| Some((format!("layer {:?}", l.id()), of_layer(l)?))).chain(groups().filter(|(g, _)| filled(g)).map(|(g, p)| (format!("group {:?}", g.group), p)));
     let mut gone: Vec<(&str, &str, Vec<String>)> = Vec::new();
     for (who, p) in all {
+        valid(p)?;
         let why = match state.layers.iter().find(|l| *l.id() == p.scene) {
             Some(Layer::Scene(_)) => continue,
             Some(_) => "which is no 3D scene",

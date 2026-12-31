@@ -4031,10 +4031,10 @@ impl Workspace {
         let points = hold::of_layer(layer).into_iter().chain(groups::around(state, groups::of(layer)).filter_map(hold::of_group));
         for point in points {
             let Some(scene) = state.layers.iter().find(|l| *l.id() == point.scene).filter(|l| matches!(l, Layer::Scene(_))) else { continue };
-            let key = Self::laid_key(assets.conn, scene, state, rate, &out);
+            let key = Self::laid_key(assets.conn, scene, state, rate, &Leads::new());
             let drawn = match self.laid.get(&key).or_else(|| self.led.get(&key)) {
                 Some(drawn) => drawn.clone(),
-                None => Arc::new(Self::lay_with(assets, scene, state, rate, &out)?),
+                None => Arc::new(Self::lay_with(assets, scene, state, rate, &Leads::new())?),
             };
             out.insert(point.scene.clone(), Self::lead(&key, &drawn, scene)?);
             // Large, as they are elsewhere: only the way it is now is kept.

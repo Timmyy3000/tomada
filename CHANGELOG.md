@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.10 (31 December 2026)
+
+Long films with many texts and graphics are quicker to work on. Your agent finds words in a film at once. And in a 3D scene, a picture or video can lie on top of a box, like a page on a table.
 
 - **A page that lies on a table:** in a 3D scene a picture or video can be on any one side of a box, such as its top.
 - **Long films with many texts and graphics are quicker to work on.** The preview gets ready what a picture shows, no longer every text, graphic and 3D scene of the whole film each time. Every picture looks as it did.

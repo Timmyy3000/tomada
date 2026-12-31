@@ -362,3 +362,49 @@ fn a_clip_and_a_scene_do_not_both_move_it() {
     let done = s.edit(json!([hold("a", [0.0, 0.0, 0.0])]));
     assert!(done["notes"].to_string().contains("still has position keys"), "{done}");
 }
+
+/// Give the newest edit of the film other ops, stored as if an edit had made them.
+fn forge(s: &Studio, ops: &Value) {
+    let conn = tomada::store::open(&s.root.join("film.toma")).unwrap();
+    let (_, mut state, _) = tomada::store::replay(&conn, Some(s.head - 1)).unwrap();
+    for (i, op) in serde_json::from_value::<Vec<tomada::Op>>(ops.clone()).unwrap().iter().enumerate() {
+        tomada::state::apply(&mut state, op, s.head, i, None).unwrap();
+    }
+    conn.execute("UPDATE revisions SET ops = ?1, state_hash = ?2 WHERE id = ?3", rusqlite::params![ops.to_string(), tomada::state::state_hash(&state), s.head]).unwrap();
+}
+
+/// What somebody writes into the file by hand has been through no edit: it is told, and draws nothing.
+#[test]
+fn a_forged_hold_is_a_plain_error() {
+    let mut s = Studio::new("forged");
+    s.edit(json!([square("a"), square("b"), { "op": "set_layer", "layer": "b", "group": "sign" }]));
+    s.edit(json!([{ "op": "set_project_name", "name": "to be forged" }]));
+    let layer = |follow: Value| json!([{ "op": "set_layer", "layer": "a", "follow": follow }]);
+    let group = |follow: Value| json!([{ "op": "set_group", "group": "sign", "follow": follow }]);
+    let mut cases = Vec::new();
+    for (at, unit) in [(0.0, 0.0), (0.0, -5.0), (0.0, 1e-300), (0.0, 1e300), (1e300, 10.0), (-1e300, 10.0)] {
+        let follow = json!({ "scene": "room", "at": [at, 0.0, 0.0], "unit": unit });
+        cases.extend([(layer(follow.clone()), "is not as an edit makes it"), (group(follow), "is not as an edit makes it")]);
+    }
+    let room = json!({ "scene": "room", "at": [0, 0, 0], "unit": 10 });
+    cases.push((json!([{ "op": "set_layer", "layer": "room", "follow": room }]), "or holds on itself"));
+    // And what holds on to such a one, by itself or with the scene in its own group.
+    cases.push((json!([{ "op": "set_layer", "layer": "room", "follow": room }, { "op": "set_layer", "layer": "a", "follow": room }]), "or holds on itself"));
+    cases.push((json!([{ "op": "set_layer", "layer": "room", "group": "sign" }, { "op": "set_group", "group": "sign", "follow": room }]), "or holds on itself"));
+    cases.push((layer(json!({ "scene": "hall", "at": [0, 0, 0], "unit": 10 })), "no 3D scene of the film"));
+    for (ops, why) in cases {
+        forge(&s, &ops);
+        let plain = |e: tomada::Error| assert!(e.code == Code::Corrupt && e.message.contains(why), "{ops}: {e}");
+        plain(s.call("render_png", json!({ "frame": 5, "output": "bad.png" })).unwrap_err());
+        let film = s.ws.live_film("film.toma", None).unwrap();
+        s.ws.live_prepare(&film, || false);
+        plain(s.ws.live_frame(&film, 5, (W as u32, H as u32)).unwrap_err());
+        // No edit is built on it either.
+        let e = s.refused(json!([square("c")]));
+        assert!(e.contains("follow:") || e.contains("holds on to") || e.contains("can't hold on to"), "{ops}: {e}");
+    }
+    // Let go of, or given a point as it should be, the film is whole again.
+    forge(&s, &layer(json!({ "scene": "room", "at": [0, 0, 0], "unit": 0 })));
+    s.edit(json!([hold("a", [0.0, 0.0, 0.0])]));
+    assert!(s.red(5).is_some());
+}
