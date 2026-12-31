@@ -114,8 +114,10 @@ impl Look {
                 .map(|v| *v as f32),
         );
         out.extend(self.camera.iter().flat_map(Camera::slots));
+        // The shader has room for one value, also where the file has none.
+        let least = out.len() + 4;
         out.extend(self.values.iter().flatten());
-        out.resize(out.len().max(28), 0.0);
+        out.resize(out.len().max(least), 0.0);
         out
     }
 }
