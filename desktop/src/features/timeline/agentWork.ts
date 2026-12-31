@@ -290,7 +290,8 @@ export function useWatchAgentWork(): void {
     const events = ["wheel", "pointerdown", "pointerup", "touchmove"] as const;
     for (const e of events) window.addEventListener(e, inTimeline, { capture: true, passive: true });
     const stop = api.subscribe((s, was) => {
-      if (s.project?.id !== was.project?.id) {
+      // Another project, or another film in its file: what was done in the last one isn't there.
+      if (s.project?.id !== was.project?.id || s.replaced !== was.replaced) {
         landings = [];
         forgetEdits();
         ended++;

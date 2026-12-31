@@ -30,7 +30,7 @@ async function watching() {
       window.dispatchEvent(new Event("focus"));
       await new Promise((r) => setTimeout(r, 20));
     });
-  return { page, small, slider, agent, marks: () => page.document.querySelectorAll(".mark"), to: (f: number) => fireEvent.change(slider, { target: { value: String(f) } }) };
+  return { page, small, slider, agent, client, marks: () => page.document.querySelectorAll(".mark"), to: (f: number) => fireEvent.change(slider, { target: { value: String(f) } }) };
 }
 
 describe("what an agent changed, in the floating preview", () => {
@@ -59,6 +59,19 @@ describe("what an agent changed, in the floating preview", () => {
     // Its mark stays, no longer as the new one.
     expect(marks()).toHaveLength(1);
     expect(marks()[0]).not.toHaveAttribute("data-new");
+  });
+
+  it("forgets them when another film takes the place of this one", async () => {
+    const { small, agent, marks, client } = await watching();
+    await agent();
+    await small.findByText(/^New edit at/);
+    Object.assign(client, { filmsAt: () => 1 });
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(marks()).toHaveLength(0);
+    expect(small.queryByText(/^New edit at/)).toBeNull();
   });
 
   it("is no longer said once the film has come to it, nor when it was there already", async () => {
