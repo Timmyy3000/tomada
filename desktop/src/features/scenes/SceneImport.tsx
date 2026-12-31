@@ -90,7 +90,7 @@ function SceneImport() {
   const against = (f: Fits | undefined): string | null => {
     if (!f || f === "asking") return null;
     if ("failed" in f) return f.failed;
-    return empty && f.format ? (f.whyElse ?? (leads ? formatProblem(f.format, leads, "the first one") : null)) : f.why;
+    return empty && f.format ? (f.whyElse ?? (leads ? formatProblem(f.format, leads, lead!.name) : null)) : f.why;
   };
   /** Those that stay out, by the reason. */
   const out = new Map<string, string[]>();
@@ -161,7 +161,7 @@ function SceneImport() {
         <div className={css.lacks} role="status">
           {[...out].map(([no, names]) => (
             <p key={no}>
-              {listOf(names)} {names.length === 1 ? "stays" : "stay"} out. {no}
+              {listOf(names)} {names.length === 1 ? "stays out:" : "stay out. For each:"} {no.replace(/^It/, "it")}
             </p>
           ))}
         </div>
@@ -171,18 +171,16 @@ function SceneImport() {
           {why}
         </p>
       )}
-      {over.length > 0 && <p className={css.note}>{over.length === 1 ? `${over[0]!.name} runs ${past(over[0]!.fit.over!)} past its target length.` : `${over.length} of them run past their target length, as the list says.`} Nothing is cut.</p>}
-      {effects.length > 0 && <p className={css.note}>{listOf(effects)} {effects.length === 1 ? "is an effect" : "are effects"} made on another computer. {effects.length === 1 ? "It stays" : "They stay"} off until you allow {effects.length === 1 ? "it" : "them"}, and Tomada asks you when {several ? "they are" : "it is"} in.</p>}
+      {over.length > 0 && <p className={css.note}>{over.length === 1 ? `${over[0]!.name} runs ${past(over[0]!.fit.over!)} past its target length.` : `${over.length} run past their target length.`} Nothing is cut.</p>}
+      {effects.length > 0 && <p className={css.note}>{listOf(effects)} {effects.length === 1 ? "is an effect" : "are effects"} from another computer. You’ll be asked about {effects.length === 1 ? "it" : "them"} afterwards.</p>}
       {leads && formatProblem(leads, formatOf(film), "") && (
         <p className={css.note}>
-          The film is empty, so it gets the size of {lead!.name}: {leads.width} × {leads.height}, {Math.round(rateValue(leads.rate) * 1000) / 1000} frames a second.
+          The film gets the size of {lead!.name}: {leads.width} × {leads.height}, {Math.round(rateValue(leads.rate) * 1000) / 1000} frames a second.
         </p>
       )}
       {coming.length > 0 && (
         <p className={css.note}>
-          {several
-            ? `They go in ${place}, one after the other by their names, with their media, fonts and effects. The projects themselves stay as they are, and their history stays there.`
-            : `It goes in ${place}, with its media, fonts and effects. The project itself stays as it is, and its history stays there.`}
+          {several ? `They go in ${place}, in order of name. The projects themselves don’t change.` : `It goes in ${place}. The project itself doesn’t change.`}
         </p>
       )}
     </DialogFrame>

@@ -26,12 +26,12 @@ export interface FilmFormat {
   rate: string;
   audioRate: number;
 }
-/** What of `mine` isn't as `other` has it, in words that end with whose it is ("this film", "the others"); null when all is. */
+/** What of `mine` isn't as `other` has it, in words that name whose that is ("this film", "Part 1"); null when all is. */
 export function formatProblem(mine: FilmFormat, other: FilmFormat, whose: string): string | null {
   const rate = (r: string) => String(Math.round(rateValue(r) * 1000) / 1000);
-  if (mine.width !== other.width || mine.height !== other.height) return `It is ${mine.width} × ${mine.height}, ${whose} ${other.width} × ${other.height}.`;
-  if (rate(mine.rate) !== rate(other.rate)) return `It has ${rate(mine.rate)} frames a second, ${whose} ${rate(other.rate)}.`;
-  return mine.audioRate === other.audioRate ? null : `Its sound has ${mine.audioRate} Hz, ${whose} ${other.audioRate}.`;
+  if (mine.width !== other.width || mine.height !== other.height) return `It is ${mine.width} × ${mine.height}, ${whose} is ${other.width} × ${other.height}.`;
+  if (rate(mine.rate) !== rate(other.rate)) return `It has ${rate(mine.rate)} frames a second, ${whose} has ${rate(other.rate)}.`;
+  return mine.audioRate === other.audioRate ? null : `Its sound has ${mine.audioRate} Hz, ${whose} has ${other.audioRate}.`;
 }
 export const formatOf = (film: Sequence): FilmFormat => ({ width: film.frame.width, height: film.frame.height, rate: film.rate ?? String(film.fps), audioRate: film.audioRate ?? 48000 });
 /** Nothing is in it yet, so nothing would look different in another size. */

@@ -228,8 +228,8 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
     const fits = await Promise.all(files.map((f) => client.projectFits(id, f)));
     const format = formatOf(film.sequence);
     expect(fits).toEqual([{ seconds: 2, layers: 1, clips: 1, sounds: 1, gainDb: -6, format, why: null, whyElse: null }, { seconds: 4, layers: 1, clips: 1, sounds: 1, format, why: null, whyElse: null }]);
-    expect((await client.projectFits(id, await part("slow", { width, height, frame_rate: "25" }, "2"))).why).toBe("It has 25 frames a second, this film 30.");
-    expect((await client.projectFits(id, await part("small", { width: 640, height: 360 }, "2"))).why).toBe(`It is 640 × 360, this film ${width} × ${height}.`);
+    expect((await client.projectFits(id, await part("slow", { width, height, frame_rate: "25" }, "2"))).why).toBe("It has 25 frames a second, this film has 30.");
+    expect((await client.projectFits(id, await part("small", { width: 640, height: 360 }, "2"))).why).toBe(`It is 640 × 360, this film is ${width} × ${height}.`);
     await expect(client.projectFits(id, "/tmp/elsewhere.toma")).rejects.toThrow(/^It lies outside the folder this film works in/);
     const fs = await nodeModule<{ writeFile(p: string, text: string): Promise<void> }>("node:fs/promises");
     await fs.writeFile(`${root}/no.toma`, "Not a project.");
@@ -303,7 +303,7 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
     client.showing(id);
     const fit = await client.projectFits(id, `${root}/${project}`);
     expect(fit).toMatchObject({ seconds: 2, over: 1, format: { width: 640, height: 360, rate: "24", audioRate: 48000 }, whyElse: null });
-    expect(fit.why).toMatch(/^It is 640 × 360, this film /);
+    expect(fit.why).toMatch(/^It is 640 × 360, this film is /);
     const r = await client.applyEdit(id, { type: "importScenes", at: 0, format: fit.format!, scenes: [{ id: "own", clipId: "c-own", name: "Own", file: project, duration: 48, sound: false }] }, "Bring in Own");
     expect([r.sequence.fps, r.sequence.frame.width, r.sequence.frame.height]).toEqual([24, 640, 360]);
     expect(scenesIn(r.sequence).map(({ scene, clip }) => [scene.runs, clip.start, clip.duration])).toEqual([[48, 0, 48]]);
