@@ -994,6 +994,7 @@ impl Workspace {
         let span = crate::pose::span(&layer, rate)?;
         let first = span.map_or(0, |s| s.first);
         let count = span.and_then(|s| s.end).unwrap_or(timeline::frames(state)?).max(first + 1) - first;
+        let leads = self.leads(conn, state)?;
         let scene = self.scene(
             conn,
             &State {
@@ -1001,6 +1002,7 @@ impl Workspace {
                 layers: vec![layer.clone()],
                 ..state.clone()
             },
+            &leads,
             None,
         )?;
         let Canvas { width, height } = state.canvas;

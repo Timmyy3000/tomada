@@ -24,6 +24,12 @@ pub(crate) fn anew(state: &State, check: &dyn AssetCheck) -> Result<State> {
         Some(t) if !known.contains(t.moment.as_str()) => Err(invalid(format!("{what} hangs on the moment {:?}, and there is none", t.moment))),
         _ => Ok(()),
     };
+    // An edit stores how large it is there, so that it stays so.
+    let holds = |what: &str, point: Option<&staging::ScenePoint>| match point {
+        Some(p) if p.unit.is_none() => Err(invalid(format!("{what} holds on to a point of {:?} without the unit that says how large it is there", p.scene))),
+        Some(p) => crate::hold::valid(p).map_err(|e| of(what, e)),
+        None => Ok(()),
+    };
     let keys = |what: &str, lanes: &[Keyframes]| {
         lanes.iter().flat_map(|l| &l.keys).try_for_each(|k| valid_key_time(k.at).and_then(|()| tied(what, k.on.as_ref())))
     };
@@ -35,6 +41,7 @@ pub(crate) fn anew(state: &State, check: &dyn AssetCheck) -> Result<State> {
             tied(&what, s.start_on.as_ref())?;
             tied(&what, s.end_on.as_ref())?;
             keys(&what, &s.keyframes)?;
+            holds(&what, crate::hold::of_layer(&layer))?;
             stored::checked(&s.effects, &s.keyframes, check).map_err(|e| of(&what, e))?;
         }
         if let Layer::Vector(Vector { figure: Some(f), .. }) = &layer {
@@ -44,7 +51,9 @@ pub(crate) fn anew(state: &State, check: &dyn AssetCheck) -> Result<State> {
     }
     groups::anew(&mut out, &state.layer_groups, check)?;
     for g in &out.layer_groups {
-        keys(&format!("group {:?}", g.group), &g.keyframes)?;
+        let what = format!("group {:?}", g.group);
+        keys(&what, &g.keyframes)?;
+        holds(&what, crate::hold::of_group(g))?;
     }
 
     let tl = timeline(&mut out)?;
@@ -100,6 +109,7 @@ pub(crate) fn anew(state: &State, check: &dyn AssetCheck) -> Result<State> {
     crate::footage::settled(&out)?;
     crate::whole::judge(&empty, &out)?;
     stored::followed(&out)?;
+    crate::hold::settled(&out)?;
     Ok(out)
 }
 

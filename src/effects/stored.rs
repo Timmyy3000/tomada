@@ -76,12 +76,14 @@ pub fn leaders<'a>(effects: impl Iterator<Item = &'a Effect>) -> std::collection
     effects.filter(|e| !e.bypass).filter_map(|e| e.follow.clone()).collect()
 }
 
-/// The same of all effects there are.
+/// The same of all effects there are, and of what holds on to a point of a scene.
 pub fn all_leaders(state: &State) -> std::collections::BTreeSet<String> {
     let of_layers = state.layers.iter().filter_map(Layer::staging).flat_map(|s| &s.effects);
     let of_groups = state.layer_groups.iter().flat_map(|g| &g.effects);
     let of_clips = state.timeline.iter().flat_map(|tl| &tl.clips).flat_map(|c| &c.effects);
-    leaders(of_layers.chain(of_groups).chain(of_clips))
+    let mut out = leaders(of_layers.chain(of_groups).chain(of_clips));
+    out.extend(crate::hold::leaders(state).cloned());
+    out
 }
 
 /// Whether what effects follow is there, asked at the end of an edit: a scene and what follows it may come

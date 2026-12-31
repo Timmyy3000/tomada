@@ -61,7 +61,7 @@ impl Desk {
     }
 
     /// Everything a part can hold: footage with a transition, a mask and an effect of its own, sound with a duck and a
-    /// made sound on a moment, words, a drawing, a 3D scene, groups with keys and captions.
+    /// made sound on a moment, words, a drawing, a 3D scene with a layer and a group that hold on to it, groups with keys and captions.
     fn part(&mut self) {
         let video = self.call(PART, "media_import", json!({ "path": "parts/media/v.mp4" })).unwrap()["hash"].clone();
         let tone = self.call(PART, "media_import", json!({ "path": "parts/media/t.wav" })).unwrap()["hash"].clone();
@@ -82,6 +82,13 @@ impl Desk {
             { "op": "add_vector", "id": "block", "path": "M0 0H50V40H0Z", "fill": "#3366aa", "x": 90, "y": 40, "start": 1, "duration": 3 },
             { "op": "set_scene", "layer": "ball", "scene": { "parts": { "ball": { "shape": "ball", "color": "#e02020" } } } },
             { "op": "set_layer", "layer": "ball", "start": 3, "duration": 3 },
+            { "op": "set_keyframes", "layer": "ball", "property": "scene", "param": "camera.eye", "keys": [{ "at": 0, "value": [0, 0, 8] }, { "at": 2, "value": [2, 1, 4], "ease": "linear" }] },
+            { "op": "add_vector", "id": "label", "path": "M0 0H12V8H0Z", "fill": "#f0d020", "x": 20, "y": 20, "start": 3, "duration": 3 },
+            { "op": "set_layer", "layer": "label", "follow": { "scene": "ball", "at": [1, 0, 0] } },
+            { "op": "add_vector", "id": "arrow", "path": "M0 0H20V6H0Z", "fill": "#20d0f0", "x": 70, "y": 42, "start": 3, "duration": 3 },
+            { "op": "group_range", "group": "sign", "layers": ["arrow"] },
+            { "op": "set_group", "group": "sign", "follow": { "scene": "ball", "at": [0, 1, 0] } },
+            { "op": "set_shutter", "group": "sign", "shutter": 180 },
             { "op": "group_range", "group": "both", "layers": ["title", "block"] },
             { "op": "set_group", "group": "both", "keyframes": [{ "property": "position", "keys": [{ "at": 0, "value": { "x": 0, "y": 0 } }, { "at": 3, "value": { "x": 20, "y": 5 } }] }] },
             { "op": "add_cue", "id": "said", "text": "What is said", "start": 1, "end": 5 },
@@ -150,12 +157,12 @@ fn a_project_looks_and_sounds_as_a_scene_as_it_does_alone() {
     let before = std::fs::read(d.root.join(PART)).unwrap();
     let fits = d.call(FILM, "project_fits", json!({ "file": PART })).unwrap();
     assert_eq!((&fits["why"], &fits["missing"], &fits["name"]), (&Value::Null, &json!([]), &json!("The talk")), "{fits}");
-    assert_eq!((&fits["layers"], &fits["clips"], &fits["sounds"], &fits["files"]), (&json!(3), &json!(3), &json!(2), &json!(2)), "{fits}");
+    assert_eq!((&fits["layers"], &fits["clips"], &fits["sounds"], &fits["files"]), (&json!(5), &json!(3), &json!(2), &json!(2)), "{fits}");
     assert_eq!(d.tip(FILM), 0, "asking makes no edit");
 
     let made = d.bring("talk").unwrap();
     // The reply says how much it is, and not all of it.
-    assert!(made["ops"][0]["holds"] == json!("3 layers, 5 clips") && made.to_string().len() < 3_000, "{made}");
+    assert!(made["ops"][0]["holds"] == json!("5 layers, 5 clips") && made.to_string().len() < 3_000, "{made}");
     let (part, film) = (d.state(PART), d.state(FILM));
     let scene = &film["sequences"][0];
     assert_eq!((&scene["id"], &scene["name"]), (&json!("talk"), &json!("The talk")));
@@ -354,6 +361,17 @@ fn a_project_that_no_edit_could_have_made_is_refused_whole() {
             clip(s, "small", "still", json!(true));
             clip(s, "small", "source_in", json!(-1));
         }), "small"),
+        ("a hold far out of the world", Box::new(|s| one(&mut s["layers"], "label")["follow"]["at"] = json!([1e300, 0, 0])), "layer \"label\""),
+        ("a hold of no size", Box::new(|s| one(&mut s["layers"], "label")["follow"]["unit"] = json!(0)), "layer \"label\": follow: unit"),
+        ("a hold that doesn't say its size", Box::new(|s| drop(one(&mut s["layers"], "label")["follow"].as_object_mut().unwrap().remove("unit"))), "without the unit"),
+        ("a hold on a scene that is not there", Box::new(|s| one(&mut s["layers"], "label")["follow"]["scene"] = json!("hall")), "\"hall\", and there is no such layer"),
+        ("a hold on what is no 3D scene", Box::new(|s| one(&mut s["layers"], "label")["follow"]["scene"] = json!("title")), "which is no 3D scene"),
+        ("a scene that holds on to itself", Box::new(|s| {
+            let held = one(&mut s["layers"], "label")["follow"].clone();
+            layer(s, "ball", "follow", held);
+        }), "can't hold on to another"),
+        ("a group's hold of no size", Box::new(|s| s["layer_groups"].as_array_mut().unwrap().iter_mut().find(|g| g["group"] == "sign").unwrap()["follow"]["unit"] = json!(-5)), "group \"sign\": follow: unit"),
+        ("a group that holds on with its scene in it", Box::new(|s| layer(s, "ball", "group", json!("sign"))), "only texts and drawings"),
         // More than is ever put in place at once.
         ("more than a scene can be", Box::new(|s| layer(s, "title", "text", json!("x".repeat(65 << 20)))), "65.0 MB"),
     ];
