@@ -599,6 +599,170 @@ fn a_smaller_picture_has_the_mean_of_every_four_pixels() {
     }
 }
 
+/// A sheet of four cells, two by two: red, green, blue, white.
+fn four() -> Arc<Vec<u8>> {
+    let data: Vec<u8> = (0..64u32).flat_map(|i| [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255; 4]][((i / 4) % 2 + i / 32 * 2) as usize]).collect();
+    Arc::new(crate::image::encode_rgba_png(8, 8, &data).unwrap())
+}
+
+#[test]
+fn copies_stand_where_a_part_there_would() {
+    let laid = |parts: Value| Laid::new(&patched(&Space::default(), &json!({ "parts": parts })).unwrap(), &[], |_| Ok(four())).unwrap();
+    let corners = |l: &Laid| -> Vec<V3> {
+        let things = l.frame(Time::ZERO, None, crate::svg::IDENTITY, &Default::default()).unwrap().moments.remove(0).things;
+        things.iter().flat_map(|t| {
+            let rows = t.copies.as_ref().map_or(vec![copies::ALONE], |c| c.rows.clone());
+            rows.into_iter().map(|r| math::mul(t.place, copies::moved_by(&r))).flat_map(|m| [t.shape.mesh.verts[0], t.shape.mesh.verts[77]].map(|v| point(m, [v[0] as f64, v[1] as f64, v[2] as f64])))
+        }).collect()
+    };
+    let near = |a: &Laid, b: &Laid| {
+        let (a, b) = (corners(a), corners(b));
+        assert_eq!(a.len(), b.len());
+        a.iter().zip(&b).for_each(|(a, b)| assert!((0..3).all(|i| (a[i] - b[i]).abs() < 1e-5), "{a:?} {b:?}"));
+    };
+    // An outline is made as large as 1 and stood on the ground: that lies between the copy and its triangles.
+    let one = json!({ "outline": "M3 0H7V10H3Z" });
+    let with = |more: Value| { let mut p = one.clone(); p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); p };
+    let places = [([1.0, 2.0, 3.0], [10.0, 20.0, 30.0], 0.5), ([-1.0, 0.0, 0.0], [0.0, 90.0, 0.0], 2.0)];
+    let listed: Vec<Value> = places.iter().map(|(at, turn, scale)| json!({ "at": at, "turn": turn, "scale": scale })).collect();
+    let alone: serde_json::Map<String, Value> = places.iter().enumerate().map(|(i, (at, turn, scale))| (format!("p{i}"), with(json!({ "at": at, "turn": turn, "scale": scale })))).collect();
+    near(&laid(json!({ "a": with(json!({ "copies": { "places": listed } })) })), &laid(Value::Object(alone)));
+    // A grid is read from left to right and from the top down, and stands on the ground.
+    let grid = laid(json!({ "a": with(json!({ "at": [0, 1, 0], "copies": { "grid": { "count": [2, 2, 1], "step": [1, 2, 1] } } })) }));
+    let same: serde_json::Map<String, Value> = [[-0.5, 3.0], [0.5, 3.0], [-0.5, 1.0], [0.5, 1.0]].iter().enumerate().map(|(i, p)| (format!("p{i}"), with(json!({ "at": [p[0], p[1], 0] })))).collect();
+    near(&grid, &laid(Value::Object(same)));
+    // A carousel: the first in front, the next to the right, each with its back to the middle.
+    let ring = laid(json!({ "a": with(json!({ "copies": { "ring": { "count": 4, "radius": 2 } } })) }));
+    let same: serde_json::Map<String, Value> = [([0, 0, 2], 0), ([2, 0, 0], 90), ([0, 0, -2], 180), ([-2, 0, 0], 270)].iter().enumerate().map(|(i, (at, turn))| (format!("p{i}"), with(json!({ "at": at, "turn": [0, turn, 0] })))).collect();
+    near(&ring, &laid(Value::Object(same)));
+    // A wheel: the second row is below the first, half its height on either side of the rim.
+    let wheel = laid(json!({ "a": with(json!({ "copies": { "ring": { "axis": "x", "count": 4, "along": 2, "step": 3, "radius": 2 } } })) }));
+    let m = wheel.crowds["a"].places.iter().map(|m| point(*m, [0.0, 0.5, 0.0])).collect::<Vec<_>>();
+    for (at, is) in m.iter().zip([[-1.5, 0.0, 2.0], [1.5, 0.0, 2.0], [-1.5, -2.0, 0.0], [1.5, -2.0, 0.0]]) {
+        assert!((0..3).all(|i| (at[i] - is[i]).abs() < 1e-9), "{at:?} {is:?}");
+    }
+    // Part of a ring has one at each end.
+    let arc = laid(json!({ "a": with(json!({ "copies": { "ring": { "count": 3, "radius": 1, "arc": 180, "face": "same" } } })) }));
+    let x: Vec<f64> = arc.crowds["a"].places.iter().map(|m| m[3][0]).collect();
+    assert!((x[0] + 1.0).abs() < 1e-9 && x[1].abs() < 1e-9 && (x[2] - 1.0).abs() < 1e-9, "{x:?}");
+    // All of them are in view of a camera that nobody placed, turned or not.
+    let canvas = Canvas { width: 1920, height: 1080 };
+    for turn in [0, 40] {
+        let seen = laid(json!({ "a": with(json!({ "turn": [turn, 0, 0], "copies": { "ring": { "axis": "x", "count": 9, "along": 20, "radius": 3 } } })) })).bounds(Time::ZERO, crate::svg::IDENTITY, canvas).unwrap().unwrap();
+        assert!(seen.x0 > 0.0 && seen.y0 > 0.0 && seen.x1 < 1920.0 && seen.y1 < 1080.0 && seen.x1 - seen.x0 > 800.0, "{seen:?}");
+    }
+}
+
+#[test]
+fn each_copy_begins_with_a_cell_of_its_own() {
+    let cells = |sheet: Value, copies: Value| -> Vec<f32> {
+        let scene = patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "picture": "p", "sheet": sheet, "copies": copies } } })).unwrap();
+        Laid::new(&scene, &[], |_| Ok(four())).unwrap().crowds["a"].rows.iter().map(|r| r[16]).collect()
+    };
+    let row = |n: u32| json!({ "grid": { "count": [n, 1, 1] } });
+    assert_eq!(cells(json!({ "columns": 2, "rows": 2 }), row(5)), [0.0, 1.0, 2.0, 3.0, 0.0]);
+    assert_eq!(cells(json!({ "columns": 2, "rows": 2, "frames": 2 }), row(3)), [0.0, 2.0, 0.0]);
+    assert_eq!(cells(json!({ "columns": 2, "rows": 2 }), json!({ "places": [{ "cell": 3 }, {}, { "cell": 9 }] })), [3.0, 1.0, 1.0]);
+    // How far all have gone on: round and round, and backwards too.
+    let on = |frames: Option<u32>, cell: f64| copies::Sheet { columns: 2, rows: 2, frames, cell }.numbers()[2];
+    assert_eq!([on(None, 3.9), on(None, 4.0), on(None, -0.5), on(Some(3), 4.0), on(Some(1), 7.0)], [3.0, 0.0, 3.0, 1.0, 0.0]);
+    // Keys go through the cells, and only where there are some.
+    let mut s = patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "picture": "p", "sheet": { "columns": 2, "rows": 2 } }, "b": { "shape": "box" } } })).unwrap();
+    s.set("a.cell", KeyValue::Number(2.5)).unwrap();
+    assert_eq!(s.parts["a"].sheet.as_ref().unwrap().cell, 2.5);
+    assert!(s.set("b.cell", KeyValue::Number(1.0)).unwrap_err().message.contains("has no sheet"));
+}
+
+#[test]
+fn copies_have_limits_that_are_said() {
+    let of = |part: Value| {
+        let mut p = json!({ "shape": "box", "round": 0 });
+        p.as_object_mut().unwrap().extend(part.as_object().unwrap().clone());
+        Laid::new(&patched(&Space::default(), &json!({ "parts": { "a": p } }))?, &[], |_| Ok(four())).map(|_| ())
+    };
+    // A sharp box with copies is no more than its six sides.
+    let sharp = Laid::new(&patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "round": 0, "copies": { "ring": {} } } } })).unwrap(), &[], none).unwrap();
+    assert_eq!(sharp.pieces["a"][0].shape.mesh.index.len(), 12 * 3);
+    of(json!({ "copies": { "grid": { "count": [30, 20, 1], "step": [0.1, 0.1, 1] } } })).unwrap();
+    let huge = u32::MAX;
+    for (part, says) in [
+        (json!({ "copies": {} }), "exactly one of places, grid and ring"),
+        (json!({ "copies": { "ring": {}, "grid": {} } }), "exactly one of places, grid and ring"),
+        (json!({ "copies": { "places": [] } }), "has none"),
+        (json!({ "copies": { "ring": { "count": 0 } } }), "has none"),
+        (json!({ "copies": { "grid": { "count": [huge, huge, huge] } } }), "at most 20000"),
+        (json!({ "copies": { "ring": { "count": 20_001, "radius": 1 } } }), "at most 20000"),
+        (json!({ "copies": { "grid": { "count": [2000, 1, 1], "step": [2, 1, 1] } } }), "the width, height or depth"),
+        (json!({ "copies": { "places": vec![json!({}); 5_001] } }), "lists at most 5000"),
+        (json!({ "copies": { "places": [{ "at": [1e9, 0, 0] }] } }), "copies.places at"),
+        (json!({ "copies": { "colors": vec!["#ffffff"; 257], "ring": {} } }), "at most 256"),
+        (json!({ "sheet": { "columns": 2 } }), "there is none"),
+        (json!({ "picture": "p", "sheet": { "columns": 0 } }), "from 1 to 512"),
+        (json!({ "picture": "p", "sheet": { "columns": 2, "rows": 2, "frames": 5 } }), "the 4 cells"),
+        (json!({ "corner": 0.2, "round": 0.05, "copies": { "grid": { "count": [100, 100, 1], "step": [0.1, 0.1, 1] } } }), "use fewer copies"),
+    ] {
+        let said = of(part.clone()).unwrap_err().message;
+        assert!(said.contains(says), "{part}: {said}");
+    }
+    // A part without copies is stored as it always was.
+    let plain = serde_json::to_string(&patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box" } } })).unwrap()).unwrap();
+    assert!(!plain.contains("copies") && !plain.contains("sheet"));
+}
+
+/// Cells whose size halves badly: every smaller size of the picture still has each cell's own colour alone.
+#[test]
+fn the_cells_of_a_sheet_never_run_into_each_other() {
+    for (width, height, columns, rows) in [(60 * 5, 36 * 3, 5, 3), (100, 90, 3, 4), (64, 64, 2, 2), (7, 5, 7, 5), (3, 3, 5, 5)] {
+        let color = |c: u32, r: u32| [(40 * c + 9) as u8, (50 * r + 3) as u8, ((c + r) % 2 * 255) as u8, 255];
+        let data: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| color(x * columns / width, y * rows / height))).collect();
+        let (mut pic, [across, down, levels]) = glb::tiled(glb::Pic { width, height, data }, columns, rows);
+        if width < columns {
+            assert_eq!((pic.width, levels), (width, 0.0));
+            continue;
+        }
+        for level in 0..=levels as u32 {
+            assert_eq!((pic.width % columns, pic.height % rows), (0, 0));
+            let (w, h) = (pic.width / columns, pic.height / rows);
+            assert!(level == 0 || w.min(h) >= 4, "{w} x {h}");
+            // All that is read of a cell: as far as it is filled, and half a pixel within that.
+            for (i, p) in pic.data.chunks_exact(4).enumerate() {
+                let (x, y) = (i as u32 % pic.width, i as u32 / pic.width);
+                if ((x % w) as f64) < across * w as f64 && ((y % h) as f64) < down * h as f64 {
+                    assert_eq!(p, color(x / w, y / h), "{x} {y} at level {level} of {width} x {height}");
+                }
+            }
+            pic = pic.half();
+        }
+    }
+    let sheet = glb::tiled(glb::Pic { width: 8160, height: 60, data: vec![0; 8160 * 60 * 4] }, 60, 1);
+    assert!(sheet.0.width <= 8192 && sheet.1[2] > 0.0, "{} {:?}", sheet.0.width, sheet.1);
+}
+
+#[test]
+fn a_video_as_a_sheet_is_another_thing_with_other_cells() {
+    let key = |columns: u32| {
+        let scene = patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "video": { "media": "m" }, "sheet": { "columns": columns, "rows": 2 } } } })).unwrap();
+        let shown = BTreeMap::from([("a".to_string(), Shown { media: "m".into(), frame: 3, picture: Arc::new(glb::Pic { width: 16, height: 8, data: vec![0; 16 * 8 * 4] }) })]);
+        let frame = Laid::new(&scene, &[], none).unwrap().frame(Time::ZERO, None, crate::svg::IDENTITY, &shown).unwrap();
+        frame.moments[0].things[0].shape.key.clone()
+    };
+    assert!(key(2) != key(4) && key(2) == key(2));
+}
+
+#[test]
+fn copies_to_one_side_are_in_view_at_every_size_of_their_part() {
+    let scene = patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "copies": { "ring": { "count": 5, "radius": 10, "arc": 30 } } } } })).unwrap();
+    let lane: Keyframes = serde_json::from_value(json!({ "property": "scene", "param": "a.scale", "keys": [{ "at": 0, "value": 0.1 }, { "at": 2, "value": 1 }] })).unwrap();
+    let laid = Laid::new(&scene, &[lane], none).unwrap();
+    for t in 0..=4 {
+        let thing = laid.frame(Time::new(t, 2).unwrap(), None, crate::svg::IDENTITY, &Default::default()).unwrap().moments.remove(0).things.remove(0);
+        for row in &thing.copies.unwrap().rows {
+            let middle = point(math::mul(thing.place, copies::moved_by(row)), [0.0; 3]);
+            let away = sub(middle, laid.middle);
+            assert!(dot(away, away).sqrt() < laid.radius, "{t}: {middle:?}");
+        }
+    }
+}
 /// A scene whose camera has these keys: seconds, where it stands, and how it comes there.
 fn filmed(eyes: &[(f64, V3)], at: V3) -> Laid {
     let scene = patched(&Space::default(), &json!({ "camera": { "at": at }, "parts": { "a": { "shape": "box" } } })).unwrap();

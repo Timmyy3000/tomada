@@ -298,12 +298,42 @@ render_sheet {"project":"film.toma","of":"product"}
 
 **Check:** a large `render_png`. `layer_inspect` has the places.
 
-**Time:** without a graphics card (adapter: software) 1080p takes 3 to 25 s a frame, most with a `table`, 10 s of film up to 2 hours. Quick draft: `render_range` with `scale` 0.33.
+**Time:** without a graphics card (adapter: software) 1080p takes 3 to 25 s a frame, 10 s of film up to 2 hours. Draft: `render_range` with `scale` 0.33.
 
 **Usual mistakes**
 - `color` colours all of a model. For one: `materials` `{"<name>":{"color":"#1d4ed8"}}`; `layer_inspect` has the names.
 - Parts turn round their own middle: turn the camera.
+- Many alike: topic 3d copies.
 - People, liquid, glass: topic shots.
+
+=== 3d copies | Many in 3D | a wall or wheel of pictures, a crowd, thousands of one part, a flip book
+`copies` draws one part of a 3D scene at up to 20,000 places, as one thing to draw. Never build a .glb for that, and don't make hundreds of parts.
+
+- **Where they are**, exactly one of:
+  - `grid`: `count` `[across, up, back]`, `step` `[x, y, z]`.
+  - `ring`: `count` round an axis, `radius`, `axis` `y` (a carousel), `x` (a wheel towards the viewer) or `z` (a clock), `along`: rows beside each other, `step` apart. `arc` under 360: only a part. `face` `out`, `in` or `same`.
+  - `places`: a list of `{"at":[x,y,z],"turn":[..],"scale":1,"color":"#rrggbb"}`, up to 5,000.
+- **`colors`:** a list, taken in turn.
+- **Movement:** the part's own `at`, `turn` and `scale` move all of them, in keys too.
+- **A picture of its own on each:** put the pictures in one PNG, all the same size, and say how many with `sheet`. 3,900 frames of 64 by 36: `ffmpeg -i film.mp4 -vf "fps=13,scale=64:36,tile=60x65" -frames:v 1 sheet.png`. Then `asset_import` with `kind` `image`. A sheet may be 8192 pixels a side and 16 MB; for more use a second part.
+- **Pictures that come alive:** keys on `<part>.cell` go through the cells. With `"frames":12` in `sheet` 12 cells one after the other belong to each copy, which shows them over and over.
+- **A wall of screens:** `sheet` works for a `video` too: one file with the small films beside each other.
+- **For small flat pictures:** a `box` with `round` 0.
+
+`film.toma` is at revision 1 and lasts at least 6 s. A wheel of 390 pictures turns, and each goes on.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"A wheel of pictures","ops":[
+  {"op":"set_scene","layer":"wheel","scene":{"camera":{"eye":[0.6,0.8,8.2],"at":[0,0,0],"fov":38},"parts":{
+    "wheel":{"shape":"box","size":[0.45,0.44,0.01],"round":0,"picture":"<hash of sheet.png>","sheet":{"columns":60,"rows":65},
+      "copies":{"ring":{"axis":"x","count":39,"along":10,"radius":3,"step":0.5}}}}}},
+  {"op":"set_layer","layer":"wheel","start":1,"duration":4},
+  {"op":"set_keyframes","layer":"wheel","property":"scene","param":"wheel.turn","keys":[{"at":0,"value":[0,0,0]},{"at":4,"value":[180,0,0]}]},
+  {"op":"set_keyframes","layer":"wheel","property":"scene","param":"wheel.cell","keys":[{"at":0,"value":0},{"at":4,"value":48}]}]}
+render_sheet {"project":"film.toma","of":"wheel"}
+```
+
+**Check:** a large `render_png`: is each picture as sharp as it is seen? Then make the cells larger, or fewer.
 
 === characters | Characters | a figure with joints, poses, walking, waving, blinking, a mouth that speaks
 One SVG holds the whole figure. Every element with an `id` is a part and takes along what is inside it: a hand goes in its arm's `<g>`.
