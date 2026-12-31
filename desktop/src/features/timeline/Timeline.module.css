@@ -20,6 +20,8 @@
 .toolbar :global(button[aria-pressed="true"]):not(:hover) { background: transparent; color: var(--color-text-muted); }
 .timecode { flex: none; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); white-space: nowrap; }
 /* 10 px from the time, 3 of them the space between the two. */
+/* In a narrow panel the name of the scene that is open (ScenePlace, before the time) needs the room more. */
+@container (max-width: 640px) { .toolbar > :first-child:not(.timecode) ~ .timecode .total { display: none; } }
 .total { margin-left: 6.8px; color: var(--color-text-dim); font-weight: var(--weight-regular); }
 /* The value and an invisible all-zero copy share one grid cell; the copy sets the width. */
 .steady { display: inline-grid; }
@@ -30,7 +32,7 @@
 @container (max-width: 420px) { .toolbar .zoom { display: none; } }
 .flex { flex: 1; }
 .optionsMenu { width: 242px; }
-.addMenu { width: 186px; }
+.addMenu { min-width: 186px; }
 .rowHeight { display: flex; align-items: center; gap: var(--space-8); width: 180px; padding-left: var(--space-8); }
 
 /* Razor tool (C): a clip click splits it there; no move or trim. */

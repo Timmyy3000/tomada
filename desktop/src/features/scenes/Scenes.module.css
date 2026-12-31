@@ -1,0 +1,58 @@
+/* A scene on the film's timeline fills its clip, which gives the frame, the selection and the edges. */
+.face.face { position: absolute; inset: 0; display: flex; flex-direction: column; border-radius: inherit; background: var(--color-raised); color: var(--color-text); box-shadow: inset 0 0 0 1px var(--color-control-border); font-size: 11px; line-height: 14px; }
+.face[data-empty] { background: transparent; box-shadow: none; outline: 1.5px dashed var(--color-text-dim); outline-offset: -1.5px; }
+.head { display: flex; align-items: center; gap: 5px; flex: none; height: 17px; padding: 1px 6px 0 5px; min-width: 0; font-weight: 600; white-space: nowrap; }
+.head[data-slim] { justify-content: center; padding: 1px 0 0; }
+.n { flex: none; min-width: 9px; text-align: center; color: var(--color-accent); font-variant-numeric: tabular-nums; }
+.name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.body { position: relative; display: flex; gap: 6px; flex: 1; min-height: 0; margin: 0 1px 1px; pointer-events: none; }
+.picture { flex: none; height: 100%; aspect-ratio: 16 / 9; max-width: 100%; border-radius: 0 0 0 3px; background: center / cover; opacity: 0.9; }
+.picture[data-fills] { width: 100%; aspect-ratio: auto; }
+.none { margin: auto; color: var(--color-text-dim); }
+.inside { position: relative; flex: 1; min-width: 0; margin: 4px 6px 4px 0; overflow: hidden; }
+.inside i { position: absolute; min-width: 1px; height: 3px; border-radius: 1.5px; background: var(--color-text-muted); opacity: 0.75; }
+.inside i[data-kind="text"] { background: var(--clip-text-ink, var(--color-accent)); }
+.inside i[data-kind="picture"] { background: var(--clip-video-ink); }
+.inside i[data-kind="sound"] { background: var(--clip-audio-ink); }
+.open, .fit { position: absolute; z-index: 3; bottom: 5px; display: inline-flex; align-items: center; border: 0; font: inherit; white-space: nowrap; cursor: pointer; }
+.open { left: 50%; gap: 4px; height: 20px; padding: 0 7px; border-radius: 6px; background: var(--color-text); color: var(--color-canvas); font-weight: 600; transform: translateX(-50%); }
+.open[data-small] { padding: 0 4px; }
+.fit { right: 4px; height: 18px; padding: 0 6px; border-radius: 5px; background: var(--color-warning); color: var(--color-canvas); font-weight: 700; font-variant-numeric: tabular-nums; }
+.fit[data-longer] { background: color-mix(in srgb, var(--color-canvas) 82%, transparent); color: var(--color-text); font-weight: 600; }
+.bare { position: absolute; z-index: 1; top: 17px; right: 1px; bottom: 1px; border-left: 1.5px solid var(--color-warning); background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--color-warning) 22%, var(--color-panel)) 0 4px, var(--color-panel) 4px 8px); pointer-events: none; }
+
+/* Where one is: in the timeline's head, always at the same place. With room, it is said in full and the agent's line gives way. */
+.place { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; min-width: 0; margin: 0 8px 0 -8px; }
+.place > div, .place > span:not(.rule) { display: inline-flex; min-width: 0; }
+.place svg { flex: none; }
+.back, .here { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px 0 6px; border: 0; border-radius: 8px; background: transparent; color: var(--color-text); font: inherit; font-size: 13px; font-weight: 600; white-space: nowrap; min-width: 0; }
+.back { flex: none; padding-right: 11px; background: var(--color-accent); color: var(--color-canvas); }
+.here { min-width: 52px; max-width: 100%; padding: 0 6px 0 8px; }
+.here:hover, .here[aria-expanded="true"] { background: var(--color-hover); }
+.here > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.here b, .naming b { flex: none; color: var(--color-accent); font-variant-numeric: tabular-nums; }
+.naming { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 6px 0 8px; font-size: 13px; font-weight: 600; }
+.naming input { min-width: 0; height: 24px; padding: 0 5px; border: 0; border-radius: 5px; background: var(--color-field); color: var(--color-text); font: inherit; }
+.rule { flex: none; width: 1px; height: 18px; margin: 0 10px 0 4px; background: var(--color-control-border); }
+@container (max-width: 640px) { .place { flex-shrink: 1; } }
+
+.list { width: 316px; max-height: min(560px, 80vh); overflow: auto; }
+.film, .row { display: grid; grid-template-columns: 22px 40px minmax(0, 1fr) auto; align-items: center; gap: 9px; flex: none; width: 100%; height: 32px; padding: 0 9px 0 5px; border: 0; border-radius: 7px; background: transparent; color: var(--color-text); font: inherit; font-size: 13px; text-align: left; }
+.film { grid-template-columns: 22px minmax(0, 1fr) auto; margin-bottom: 4px; font-weight: 600; }
+.film svg { justify-self: end; color: var(--color-text-muted); }
+.row:hover, .film:hover { background: var(--color-hover); }
+.row[aria-checked="true"] { background: var(--color-selected); color: var(--color-on-selected, var(--color-text)); font-weight: 600; }
+.row b { color: var(--color-text-dim); font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.row[aria-checked="true"] b { color: var(--color-accent); }
+.row i { height: 22px; border-radius: 4px; background: var(--color-field) center / cover; }
+.row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row em, .film em { color: var(--color-text-dim); font-style: normal; font-weight: 400; font-variant-numeric: tabular-nums; }
+
+.pic { display: block; width: 100%; height: 100%; border-radius: inherit; background: center / cover; }
+.enter { display: flex; margin: 2px 0 12px; }
+.enter button { flex: 1; justify-content: center; gap: 7px; }
+.long { font-variant-numeric: tabular-nums; }
+.plain, .warn { font-size: 12.5px; line-height: 17px; }
+.plain p, .warn p { margin: 0 0 8px; }
+.plain { margin: 2px 0; color: var(--color-text-muted); }
+.warn { margin: 6px 0 2px; padding: 9px 10px; border-radius: 9px; background: color-mix(in srgb, var(--color-warning) 14%, transparent); color: var(--color-text); }

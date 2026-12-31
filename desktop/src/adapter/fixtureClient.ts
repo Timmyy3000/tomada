@@ -1,7 +1,8 @@
 import { DEFAULT_FRAME } from "../domain/properties";
 import { applyEdit } from "../domain/edits";
 import { effectProblem } from "../domain/effects";
-import { fileOf, MAIN, nameFor, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
+import { sceneAsset, sceneFacts } from "../domain/scenes";
+import { fileOf, filmOf, MAIN, nameFor, sceneId, sceneOf, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
 import { PERSON, type HistoryRow } from "../domain/history";
 import type { Id, MediaAsset, Project, RecentProject } from "../domain/types";
 import type { ProviderEvent, Reply } from "../../agent-host/events";
@@ -65,9 +66,34 @@ export class FixtureClient implements TomadaClient {
   readonly defaultFolder = "~/Tomada";
 
   unsupported(cap: Capability): string | null {
+    if ((cap === "addScene" || cap === "fitScene" || cap === "nameScene") && !this.scenes) return "Demo mode has no scenes.";
     if (cap === "sharing") return "Demo mode sends nothing.";
     if (cap === "importPaths") return "Demo mode imports files chosen in the browser.";
     return null;
+  }
+  /** Whether it can do scenes: only for a film given with `putFilm`, until the engine has them. */
+  private scenes = false;
+  /** Tests and pictures: a film with what its scenes hold. */
+  putFilm(film: Project, inside: ReadonlyMap<Id, Project["sequence"]>) {
+    this.scenes = true;
+    this.projects.set(film.id, film);
+    for (const [scene, sequence] of inside) this.projects.set(sceneId(film.id, scene), { ...film, id: sceneId(film.id, scene), sequence });
+  }
+  /** The film as it is seen from outside its scenes: how long each is now, and what stands for it in its clips. */
+  private filmNow(id: Id): Project["sequence"] {
+    const film = this.require(filmOf(id)).sequence;
+    if (!film.scenes) return film;
+    const scenes = film.scenes.map((s) => {
+      const has = this.projects.get(sceneId(id, s.id))?.sequence;
+      return has ? { ...s, ...sceneFacts(has) } : s;
+    });
+    const audio = new Set(film.tracks.filter(isAudioTrack).map((t) => t.id));
+    const assets = new Map(scenes.flatMap((s) => [true, false].map((sound) => [`${s.id}/${sound}`, { id: sceneAsset(s.id), name: s.name, kind: sound ? "audio" : "image", duration: s.runs, hasAudio: sound, status: "ready", addedAt: 0, ...(s.picture && !sound ? { url: s.picture, thumbnailUrl: s.picture, width: 1920, height: 1080 } : {}) } satisfies MediaAsset])));
+    return { ...film, scenes, clips: film.clips.map((c) => {
+      const asset = c.scene && assets.get(`${c.scene.id}/${audio.has(c.trackId)}`);
+      // Its place can be longer than there is of it, and is trimmed from there: there is nothing to see in the rest.
+      return asset ? { ...c, scene: { id: c.scene!.id, asset: { ...asset, duration: Math.max(asset.duration, c.sourceIn + c.duration) } } } : c;
+    }) };
   }
   private recents: RecentProject[];
   private projects = new Map<Id, Project>();
@@ -135,7 +161,8 @@ export class FixtureClient implements TomadaClient {
     const project = this.projects.get(id);
     if (!project) throw new Error("This project couldn’t be found.");
     if (recent) recent.openedAt = Date.now();
-    return structuredClone(project);
+    if (sceneOf(id) !== null) return structuredClone({ ...project, media: this.require(filmOf(id)).media, film: this.filmNow(id) });
+    return structuredClone({ ...project, sequence: this.filmNow(id) });
   }
 
   async createProjectFromFiles(files: File[]) {
@@ -173,7 +200,8 @@ export class FixtureClient implements TomadaClient {
   }
 
   async importFiles(projectId: Id, files: File[]): Promise<ImportResult> {
-    const project = this.require(projectId);
+    // A file belongs to the film, also when it is brought into a scene.
+    const project = this.require(filmOf(projectId));
     const imported: MediaAsset[] = [];
     const rejected: ImportResult["rejected"] = [];
     for (const file of files) {
@@ -272,10 +300,12 @@ export class FixtureClient implements TomadaClient {
       const why = effectProblem(project.sequence.clips.find((c) => c.id === op.clipId)?.effects ?? [], op);
       if (why) throw new Error(why);
     }
-    const durations = new Map(project.media.map((m) => [m.id, m.duration]));
-    const next = applyEdit(project.sequence, op, (id) => durations.get(id) ?? Number.MAX_SAFE_INTEGER);
+    const now = sceneOf(projectId) === null ? this.filmNow(projectId) : project.sequence;
+    const durations = new Map([...this.require(filmOf(projectId)).media.map((m) => [m.id, m.duration] as const), ...now.clips.flatMap((c) => (c.scene?.asset ? [[c.assetId, c.scene.asset.duration] as const] : []))]);
+    const next = applyEdit(now, op, (id) => durations.get(id) ?? Number.MAX_SAFE_INTEGER);
     // An edit that changes nothing (a trim clamped to zero) is not a step to undo.
-    if (JSON.stringify(next) === JSON.stringify(project.sequence)) return { ...this.result(projectId, project.sequence), changed: false };
+    if (JSON.stringify(next) === JSON.stringify(now)) return { ...this.result(projectId, project.sequence), changed: false };
+    if (op.type === "addScene") this.projects.set(sceneId(projectId, op.id), { ...project, id: sceneId(projectId, op.id), sequence: { ...this.blank("", "").sequence, fps: next.fps, frame: next.frame } });
     const h = this.historyOf(projectId);
     const s = this.stepsOf(projectId);
     h.past.push(project.sequence);
@@ -292,7 +322,7 @@ export class FixtureClient implements TomadaClient {
 
   private result(projectId: Id, sequence: Project["sequence"]): EditResult {
     const h = this.historyOf(projectId);
-    return { sequence: structuredClone(sequence), canUndo: h.past.length > 0, canRedo: h.future.length > 0 };
+    return { sequence: structuredClone(sequence.scenes ? this.filmNow(projectId) : sequence), canUndo: h.past.length > 0, canRedo: h.future.length > 0 };
   }
 
   /** Show `next`: asset durations are frames, so a new rate recounts them and the result carries every asset. */

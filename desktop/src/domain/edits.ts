@@ -6,6 +6,7 @@ import type { LevelChange } from "./mix";
 import { carried, movedMoments } from "./moments";
 import { applyPartOp, layersOnly, layerTargets, markParts, type PartOp } from "./parts";
 import { applyHold, applySpeed, goingOn, holds, room, type HoldOp, type SpeedOp } from "./speed";
+import { planScene, type SceneOp } from "./scenes";
 import { settleTransitions, transitionProblem, transitionsOf } from "./transitions";
 import type { CaptionStyle, CaptionTrack, Clip, Ease, Effect, KeyTarget, KeyValue, Transition, FrameSettings, Frames, Id, Sequence, Track } from "./types";
 import { applyCaptionOp } from "./captions";
@@ -107,6 +108,8 @@ export type EditOp =
   | HoldOp
   /** A part of the film as one: made, named, moved, hidden, locked, taken apart or removed (domain/parts.ts). */
   | PartOp
+  /** A scene of the film: made, named, or given the place it needs (domain/scenes.ts). */
+  | SceneOp
   /** Several ops committed as one undoable step (e.g. new rows + picture + its linked sound). */
   | { type: "batch"; ops: EditOp[] };
 
@@ -309,6 +312,13 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
     case "groupState":
     case "removeGroup":
       return applyPartOp(seq, op);
+    case "fitScene":
+    case "addScene":
+    case "nameScene": {
+      const { film, problem } = planScene(seq, op);
+      if (problem) throw new Error(problem);
+      return film;
+    }
     case "speed":
       return applySpeed(seq, op);
     case "hold": {

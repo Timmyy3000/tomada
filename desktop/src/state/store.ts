@@ -15,7 +15,9 @@ import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ExportProgress, ExportQuality, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
 import { assetOf } from "../domain/clips";
-import { fileOf, MAIN, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
+import { clipName } from "../domain/clips";
+import { beyond, EMPTY_SECONDS, filmProject, newSceneAt, planScene, roomSays, scenesIn, wholeFilm, type SceneOp } from "../domain/scenes";
+import { fileOf, filmOf, MAIN, sceneId, sceneOf, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
 import { whoName, whoOf } from "../domain/history";
 import { handsOff } from "./handsOff";
 import { audioStamp, captionTrack, cuesFromWords } from "../domain/captions";
@@ -384,6 +386,19 @@ export interface EditorActions {
   renameVersion(name: string, title: string): Promise<string | null>;
   /** Make the main version like the open one, as one step that Undo takes back, and show it. */
   useAsMain(): Promise<boolean>;
+  /**
+   * Go into a scene of the film (domain/scenes.ts), or with null back to the film, to the same picture. The film is as it
+   * was left: its zoom and what was selected.
+   */
+  openScene(scene: Id | null): Promise<boolean>;
+  /** An empty scene behind the one under the playhead, or at the next cut, and into it. */
+  newScene(): Promise<boolean>;
+  /** Make a scene's place in the film as long as the scene: what comes after moves along. */
+  fitScene(clipId: Id): Promise<boolean>;
+  /** Name a scene, from the film or from inside it. Says why it couldn't, or null. */
+  renameScene(id: Id, name: string): Promise<string | null>;
+  /** The name of the scene that is open is being typed. */
+  namingScene: boolean;
   /** Start the stopped engine again and reopen the project shown at its head (or refresh Home). */
   restartEngine(): Promise<void>;
   closeSettings(): void;
@@ -705,8 +720,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     };
     /** The project on screen, or null on Home. */
     const shownId = () => (get().screen === "editor" ? (get().project?.id ?? null) : null);
+    /** Whether the film `id` is on screen, or a scene of it. */
+    const onFilm = (id: Id) => filmOf(shownId() ?? "") === id;
     /** A status as it reads at project `at` (null: Home). */
-    const readAt = (t: Toast | null, at: Id | null): Toast | null => (t?.elsewhere && t.from !== at ? { ...t, text: t.elsewhere } : t);
+    const readAt = (t: Toast | null, at: Id | null): Toast | null => (t?.elsewhere && (at === null || !t.from || filmOf(t.from) !== filmOf(at)) ? { ...t, text: t.elsewhere } : t);
     /** What goes along to project `at`, or Home: work that's running, or how it ended when that hasn't gone yet. */
     const carried = (at: Id | null) => readAt(workToast() ?? (get().toast?.outcome ? get().toast : null), at);
     /** Says how an export or copy of `from` ended, wherever the user is now. */
@@ -817,15 +834,27 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     const reload = async (projectId: Id): Promise<boolean> => {
       // historyState reads what openProject just fetched, so it must come after it.
       let lost = false;
+      let gone = false;
       const fresh = await client.openProject(projectId).catch((e: { code?: string }) => {
+        if (sceneOf(projectId) !== null && e.code === "not_found") {
+          gone = true;
+          return client.openProject(filmOf(projectId));
+        }
         if (versionOf(projectId) === MAIN || e.code !== "not_found") throw e;
         lost = true;
         return client.openProject(fileOf(projectId));
       });
+      if (gone) {
+        await handsOff();
+        if (shownId() !== projectId || get().busy) return false;
+        await enterProject(fresh);
+        get().notify("The scene you were in isn’t in the film any more.");
+        return false;
+      }
       if (lost || filmsAt(fresh.id) !== films) return anotherFilm(projectId, fresh, lost);
       const history = await client.historyState(projectId);
       if (get().project?.id !== projectId) return false;
-      set((s) => (s.project ? { project: { ...s.project, media: fresh.media }, landed: { from: s.project.sequence, to: fresh.sequence, steps: client.broughtBy?.(projectId) } } : {}));
+      set((s) => (s.project ? { project: { ...s.project, media: fresh.media, ...(fresh.film ? { film: fresh.film } : {}) }, landed: { from: s.project.sequence, to: fresh.sequence, steps: client.broughtBy?.(projectId) } } : {}));
       applyResult({ sequence: fresh.sequence, ...history }, {});
       return true;
     };
@@ -1288,7 +1317,29 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     };
 
     /** `created`: a new project, which starts with no chats even where an earlier one at its path had some. `inPlace`: another film in the file of the one on screen. */
-    const enterProject = async (project: Project, lastImport: ImportResult | null = null, created = false, inPlace = false) => {
+    /** How the film was when a scene of it was opened. */
+    let filmLeft: { id: Id; zoom: number; selectedClipIds: Id[] } | null = null;
+    /** Scenes that were empty when they were opened, with their place then: they get the length they need on the way back. */
+    const begun = new Map<Id, { clipId: Id; duration: number }>();
+    /** One of the changes to scenes, in the film. What it does to the rest is said with it, or why it can't be done. */
+    const changeScene = async (op: SceneOp, says: string, undo: string): Promise<boolean> => {
+      const p = get().project;
+      if (!p) return false;
+      let plan;
+      try {
+        plan = planScene(p.sequence, op, (c) => clipName(p.media, c));
+      } catch (e) {
+        get().notify(plainError(e).text);
+        return false;
+      }
+      if (plan.problem) {
+        get().notify(plan.problem);
+        return false;
+      }
+      return get().edit(op, roomSays(says, plan.across), undo, p.id);
+    };
+
+    const enterProject = async (project: Project, lastImport: ImportResult | null = null, created = false, inPlace = false, place: Partial<Pick<EditorState, "frame" | "zoom" | "selectedClipIds">> = {}) => {
       const mine = ++session;
       films = filmsAt(project.id);
       wanted = null;
@@ -1358,6 +1409,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         picking: null,
         // Set with the screen change so the Media panel sees it on its first render; never carried into another project.
         lastImport,
+        namingScene: false,
+        ...place,
         // Rejections are listed in the Media panel, so make sure it's the one showing.
         ...(lastImport && lastImport.rejected.length > 0 ? { railTool: "media" as const } : {}),
       });
@@ -1585,6 +1638,89 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           get().goHome();
           set({ homeError: `${p.name} didn’t open again. ${plainError(e).text}` });
         }
+      },
+      namingScene: false,
+      openScene: async (scene) => {
+        const from = get().project;
+        if (!from || sceneOf(from.id) === scene) return false;
+        if (get().picking) {
+          get().notify("Finish or cancel picking for the chat first.");
+          return false;
+        }
+        // As between versions: nothing that was begun here may be left to end there.
+        const unsaved = await get().settle();
+        if (unsaved) {
+          get().notify(unsaved);
+          return false;
+        }
+        const to = sceneId(from.id, scene);
+        const opened = await serial(async () => {
+          const now = get().project;
+          if (now?.id !== from.id) return false;
+          try {
+            const next = await client.openProject(to, { quick: true });
+            const { frame, zoom, selectedClipIds } = get();
+            const film = wholeFilm(next);
+            const placed = (id: Id | null) => (id === null ? undefined : scenesIn(film).find((s) => s.scene.id === id));
+            const [was, is] = [placed(sceneOf(now.id)), placed(scene)];
+            if (!was) filmLeft = { id: now.id, zoom, selectedClipIds };
+            // Another length than an empty one gets was given to it by somebody, and stays.
+            if (is && is.scene.runs === 0 && is.clip.sourceIn === 0 && is.clip.duration === Math.round(EMPTY_SECONDS * film.fps)) begun.set(to, { clipId: is.clip.id, duration: is.clip.duration });
+            // The same picture: from its place in the film to its own time, and back.
+            const at = was ? was.clip.start + Math.min(Math.max(0, frame - was.clip.sourceIn), was.clip.duration - 1) : frame;
+            const into = is && at >= is.clip.start && at < is.clip.start + is.clip.duration ? is.clip.sourceIn + at - is.clip.start : 0;
+            const back = filmLeft?.id === to ? filmLeft : null;
+            await enterProject(next, null, false, false, scene === null ? { frame: Math.min(at, sequenceDuration(film)), ...(back ? { zoom: back.zoom, selectedClipIds: back.selectedClipIds.filter((id) => film.clips.some((c) => c.id === id)) } : {}) } : { frame: Math.min(into, sequenceDuration(next.sequence)), zoom: 1 });
+            void get().lookAgain();
+            return get().project?.id === to;
+          } catch (e) {
+            get().notify(`${scene === null ? "The film" : "That scene"} didn’t open. ${plainError(e).text}`);
+            return false;
+          }
+        });
+        if (opened && scene === null)
+          for (const s of scenesIn(get().project!.sequence)) {
+            const id = sceneId(to, s.scene.id);
+            const first = begun.get(id);
+            if (!first || s.scene.runs === 0) continue;
+            begun.delete(id);
+            // Trimmed since by hand, or by an agent: then it is as long as they want it.
+            if (s.clip.id === first.clipId && s.clip.duration === first.duration && s.clip.sourceIn === 0 && beyond(s) !== 0) await get().fitScene(s.clip.id);
+          }
+        return opened;
+      },
+      fitScene: async (clipId) => {
+        const seq = get().project?.sequence;
+        const s = scenesIn(seq).find((x) => x.clip.id === clipId);
+        if (!seq || !s) return false;
+        return changeScene({ type: "fitScene", clipId }, `Scene ${s.n} is ${((s.scene.runs - s.clip.sourceIn) / seq.fps).toFixed(1)} s long in the film now.`, `Fit scene ${s.n}`);
+      },
+      renameScene: async (id, name) => {
+        const p = get().project;
+        if (!p) return "No project is open.";
+        const op = { type: "nameScene" as const, id, name };
+        const label = "Rename scene";
+        if (sceneOf(p.id) === null) return get().tryEdit(op, `Named the scene ${name}`, label, p.id);
+        // Its name is the film's, not something inside it.
+        return serial(async () => {
+          try {
+            const r = await client.applyEdit(filmOf(p.id), op, label);
+            set((s) => (s.project && filmOf(s.project.id) === filmOf(p.id) ? { project: sceneOf(s.project.id) === null ? { ...s.project, sequence: r.sequence } : { ...s.project, film: r.sequence } } : {}));
+            return null;
+          } catch (e) {
+            return plainError(e).text;
+          }
+        });
+      },
+      newScene: async () => {
+        const p = get().project;
+        if (!p || sceneOf(p.id) !== null) return false;
+        const { at } = newSceneAt(p.sequence, get().frame);
+        const id = uid("scene");
+        const made = await changeScene({ type: "addScene", id, clipId: uid("c"), name: "New scene", at, duration: Math.round(EMPTY_SECONDS * p.sequence.fps) }, "Made a scene.", "New scene");
+        if (!made || !(await get().openScene(id))) return false;
+        set({ namingScene: true });
+        return true;
       },
       openVersion: async (name, auto = false) => {
         const from = get().project;
@@ -1960,7 +2096,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       closeExport: () => set((s) => ({ exportOpen: false, ...(s.exporting ? {} : { lastExport: null }), ...(s.projectCopy?.status === "running" ? {} : { projectCopy: null }) })),
       exportVideo: async (options) => {
         const s = get();
-        const p = s.project;
+        // The film, also while one of its scenes is open.
+        const p = s.project && filmProject(s.project);
         if (!p || s.exporting) return null;
         const why = client.unsupported("export") ?? (client.exportVideo ? null : "This version of Tomada can’t export.");
         if (why) {
@@ -1986,7 +2123,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             set((st) => ({ exportProgress: progress, ...(st.exportStartedAt === null ? { exportStartedAt: Date.now() } : {}) }));
           const r = await client.exportVideo!(p.id, { onProgress, ...(abort ? { signal: abort.signal } : {}), ...options });
           // The dialog shows it on its own project; the status says so wherever the user is by now.
-          if (get().project?.id === p.id) set({ lastExport: r });
+          if (filmOf(get().project?.id ?? "") === p.id) set({ lastExport: r });
           const notes = r.warnings.length ? `\n\nNotes from the engine:\n${r.warnings.join("\n")}` : "";
           const said = `Exported ${r.fileName}.${r.fast === false ? ` ${NOT_FAST}` : ""}`;
           sayOutcome("ok", p.id, said, said, {
@@ -2012,7 +2149,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       cancelExport: () => exportAbort?.abort(),
       copyProject: async (folder) => {
         const s = get();
-        const p = s.project;
+        const p = s.project && filmProject(s.project);
         if (!p || s.exporting || s.projectCopy?.status === "running") return;
         const why = client.unsupported("exportProject") ?? (client.exportProject ? null : "This version of Tomada can’t make an editable copy.");
         if (why) return s.notify(why);
@@ -2022,7 +2159,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // The dialog shows how it went; with the dialog closed, on Home or on another project, the status does.
         const end = (copy: ProjectCopy | null, text: string, elsewhere = text) => {
           set({ projectCopy: copy });
-          if (!get().exportOpen || shownId() !== p.id) sayOutcome(copy?.status === "failed" ? "failed" : "ok", p.id, text, elsewhere);
+          if (!get().exportOpen || !onFilm(p.id)) sayOutcome(copy?.status === "failed" ? "failed" : "ok", p.id, text, elsewhere);
           else if (get().toast === copyToast) set({ toast: null });
           copyToast = null;
         };
@@ -2048,7 +2185,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           const originals = err?.originals;
           // A file that has gone since the project was opened shows missing in Media too, where Locate finds it.
           const gone = new Set(originals?.filter((o) => !o.changed).map((o) => o.assetId));
-          if (gone.size) set((st) => (st.project?.id === p.id ? { project: { ...st.project, media: st.project.media.map((m) => (gone.has(m.id) ? { ...m, status: "missing" as const } : m)) } } : {}));
+          if (gone.size) set((st) => (st.project && filmOf(st.project.id) === p.id ? { project: { ...st.project, media: st.project.media.map((m) => (gone.has(m.id) ? { ...m, status: "missing" as const } : m)) } } : {}));
           // Export shows which originals, but only on this project; anywhere else the status names them itself.
           let [why, whyElsewhere] = [error, error];
           if (originals?.length) {

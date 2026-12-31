@@ -1,3 +1,4 @@
+import { assetOf } from "../../domain/clips";
 import { clipEnd, clipsAt } from "../../domain/edits";
 import { mixAt, type Voice } from "../../domain/mix";
 import { heldBy } from "../../domain/layers";
@@ -34,7 +35,7 @@ export function picturesAt(seq: Sequence, media: MediaAsset[], frame: Frames): L
   for (const clip of clipsAt(seq, frame)) {
     const track = seq.tracks.find((t) => t.id === clip.trackId);
     if (!track || isAudioTrack(track) || track.hidden || heldBy(seq.layerGroups, clip.group, "hidden")) continue;
-    const asset = media.find((m) => m.id === clip.assetId);
+    const asset = assetOf(media, clip);
     if (!asset || asset.kind === "audio") continue;
     out.push(layerFor(clip, asset, frame, seq.fps));
     // Through the clear parts of an image or a video what is below shows.
@@ -53,7 +54,7 @@ export function withDissolve(layers: Layer[], seq: Sequence, media: MediaAsset[]
   const j = layers.findIndex((l) => l.clip.id === d.to);
   if ((i < 0) === (j < 0)) return layers;
   const clip = seq.clips.find((c) => c.id === (i < 0 ? d.from : d.to));
-  const asset = clip && media.find((m) => m.id === clip.assetId);
+  const asset = clip && assetOf(media, clip);
   // With a side that is hidden it is a cut.
   if (!clip || !asset || asset.kind === "audio" || heldBy(seq.layerGroups, clip.group, "hidden")) return layers;
   const at = i < 0 ? j : i + 1;

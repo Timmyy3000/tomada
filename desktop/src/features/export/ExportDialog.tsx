@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { assetOf } from "../../domain/clips";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, Film, Folder, Minus, Play, TriangleAlert } from "lucide-react";
 import type { ExportQuality, ExportSettings } from "../../adapter/client";
@@ -11,6 +12,7 @@ import { Switch } from "../../components/Switch";
 import { Tabs } from "../../components/Tabs";
 import { TextField } from "../../components/TextField";
 import { sequenceDuration } from "../../domain/edits";
+import { filmProject } from "../../domain/scenes";
 import { formatCompact, SEP } from "../../domain/time";
 import type { Project } from "../../domain/types";
 import { SYSTEM } from "../../platform";
@@ -38,7 +40,9 @@ type View = "form" | "settings" | "missing";
  * Either is made from the project as it was when the button was pressed. While it runs, and when it has ended, a small
  * card under the Export button stands in for the dialog, and editing goes on. A missing original stops it until located.
  */
-export function ExportDialog({ project }: { project: Project }) {
+export function ExportDialog({ project: shown }: { project: Project }) {
+  // A scene that is open is a part of it: the whole film goes out.
+  const project = useMemo(() => filmProject(shown), [shown]);
   const api = useEditorApi();
   const client = api.getState().client;
   const exporting = useEditor((s) => s.exporting);
@@ -714,7 +718,7 @@ function SaveTo({ parts, path }: { parts: string[]; path: string | undefined }) 
 export function firstPoster(project: Project): string | undefined {
   const clips = [...project.sequence.clips].sort((a, b) => a.start - b.start);
   for (const c of clips) {
-    const asset = project.media.find((m) => m.id === c.assetId);
+    const asset = assetOf(project.media, c);
     if (asset && asset.kind !== "audio") {
       const url = posterUrl(asset);
       if (url) return url;
