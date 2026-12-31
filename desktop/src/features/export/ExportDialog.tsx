@@ -543,7 +543,7 @@ export function ExportDialog({ project }: { project: Project }) {
             <div className={styles.fast}>
               <span>Fast export</span>
               <Switch label="Fast export" checked={fast} disabled={quality !== "standard"} onChange={setWantsFast} />
-              <p>{quality === "standard" ? "Your graphics card makes the file, which is quicker." : "Only in Standard quality."}</p>
+              <p>{quality === "standard" ? "Your graphics card makes the file. Quicker for footage, hardly for 3D." : "Only in Standard quality."}</p>
             </div>
           )}
           <div className={styles.presets} role="radiogroup" aria-label="Preset">

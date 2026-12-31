@@ -177,6 +177,8 @@ It is for films of up to 1920 × 1080, or as many pixels in another shape. Measu
 
 VMAF says how near a picture comes to the film before encoding, 100 being the same to the eye.
 
+A film made mostly of 3D scenes gains little time, as there the drawing takes it. 40 seconds of one on the same laptop took 35 and 43 seconds the usual way and 39 and 40 with `fast`; its file was 32 % smaller.
+
 - **A larger film is made as usual,** without a warning, and `fast` in the reply is false. In 4K the card saved 8 and 15 % of the time and made one of two files a third larger.
 - **It is tried first.** The encoder gets eight frames of the film's size. Only if it takes them does the card make the file: what the card is called doesn't tell, as the driver, FFmpeg and the size have a say too.
 - **Without it the file is made as usual:** the same bytes as without `fast`. That is so where there is no such card, and also when it gives up half-way, takes nothing for a minute, or the finished file lacks a frame. Then the export begins again with the frames it has kept, and no part of the first file stays.

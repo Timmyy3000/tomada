@@ -109,7 +109,7 @@ describe("Export: a video (20)", () => {
     const { store, user } = await setup(client);
     const fast = await screen.findByRole("switch", { name: "Fast export" });
     expect(fast).not.toBeChecked();
-    expect(dialog()).toHaveTextContent("Your graphics card makes the file, which is quicker.");
+    expect(dialog()).toHaveTextContent("Your graphics card makes the file. Quicker for footage, hardly for 3D.");
     await user.click(fast);
     await pick(user, "Quality", "High, for uploading");
     expect(fast).toBeDisabled();
