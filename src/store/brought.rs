@@ -65,10 +65,11 @@ fn open_to_read(path: &Path) -> Result<Connection> {
     }
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(db)?;
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db)?;
-    only_tables(&conn)?;
+    // Said only of a project: anything else is none in the first place.
+    let plain = only_tables(&conn);
     let pragma = |name: &str| conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0));
     match (pragma("application_id"), pragma("user_version")) {
-        (Ok(APPLICATION_ID), Ok(FORMAT)) => Ok(conn),
+        (Ok(APPLICATION_ID), Ok(FORMAT)) => plain.map(|()| conn),
         (Ok(APPLICATION_ID), Ok(v)) if v > FORMAT => Err(Error::new(Code::NewerFormat, format!("that project was saved by a newer Tomada (project format {v}; this engine reads up to {FORMAT}). {UPDATE}"))),
         (Ok(APPLICATION_ID), Ok(1)) => Err(Error::new(Code::Unsupported, "that project has the first project format. Open it in Tomada once, which makes it over")),
         _ => Err(corrupt("not a .toma project file")),
