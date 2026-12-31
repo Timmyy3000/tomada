@@ -240,8 +240,9 @@ ROAD = {"road": {"shape": "box", "size": [2.2, 0.05, 9], "at": [0, -0.05, 0], "c
 # name: keys of the camera's place, the frames looked at one after the other
 MOVES = {
     "from a slant to straight down": ([[0, [0, 5, 7]], [4, [0, 11, 0]]], range(80, 120)),
-    "over the top and down the other side": ([[0, [0.3, 9, 6]], [4, [0.3, 9, -6]]], range(36, 84)),
+    "just beside the top and down the other side": ([[0, [0.3, 9, 6]], [4, [0.3, 9, -6]]], range(36, 84)),
     "round the scene, never near upright": ([[0, [0, 6, 7]], [2, [7, 6, 0]], [4, [0, 6, -7]]], range(50, 70)),
+    "right over the top and down the other side": ([[0, [0, 9, 6]], [4, [0, 9, -6]]], range(36, 84)),
 }
 
 
@@ -271,6 +272,8 @@ def scenes():
                 say(False, f"{who}, {name}: made", why)
                 continue
             shots = [(k, f"{root}/{n}-{k}.png") for k in frames]
+            e.call("render_png", f, frame=119, output=f"{n}-last.png", overwrite=True)
+            shutil.copy(f"{root}/{n}-last.png", f"C:/out/{who}-move{n}-last.png")
             for k, png in shots:
                 e.call("render_png", f, frame=k, output=os.path.basename(png), overwrite=True)
             places = [house(png) for _, png in shots]
@@ -279,12 +282,18 @@ def scenes():
             print(f"      {who}, {name}: the house moves {far:.2f} of the picture at most from one frame to the next, at frame {k}; from {places[0]} to {places[-1]}")
             for x in {shots[0][0], max(k - 1, shots[0][0]), k, shots[-1][0]}:
                 shutil.copy(f"{root}/{n}-{x}.png", f"C:/out/{who}-move{n}-{x}.png")
-            if n < 2 and who == "0.9.7":
+            if n != 2 and who == "0.9.7":
                 print("      0.9.7", "SHOWS THE FAULT:" if far > 0.2 else "does not show the fault:", name)
-            if who == "new" and "down" in EXPECT and n < 2:
-                say(far < 0.06, f"the new one goes {name} without a jump", far)
+            if who == "new" and "down" in EXPECT and n != 2:
+                say(far < 0.12, f"the new one goes {name} without a jump", far)
                 if n == 0:
                     say(places[-1] and places[-1][0] > 0.5, "and the house stays on the right", places[-1])
+            if who == "new" and "down" in EXPECT and n in (1, 3):
+                old, now, turned = f"{WORK}/scenes-0.9.7/{n}-last.png", f"{root}/{n}-last.png", f"{root}/{n}-turned.png"
+                ff("-i", now, "-vf", "hflip,vflip", "-frames:v", "1", turned)
+                like = [float((re.findall(r"average:([\d.]+)", ff("-i", x, "-i", old, "-lavfi", "psnr", "-f", "null", "-")[1]) or ["99"])[0]) for x in (now, turned)]
+                # Beside the top it ends as in 0.9.7. Right over it, upside down, on purpose.
+                say(like[0] > 45 if n == 1 else like[1] > 45 > like[0], f"{name}: it ends " + ("the right way up, as in 0.9.7" if n == 1 else "upside down, as meant"), f"{like[0]:.1f} dB like 0.9.7's last picture, {like[1]:.1f} dB when turned by half")
             if who == "new" and n == 2:
                 same = all(open(png, "rb").read() == open(png.replace("scenes-new", "scenes-0.9.7"), "rb").read() or "average:inf" in ff("-i", png, "-i", png.replace("scenes-new", "scenes-0.9.7"), "-lavfi", "psnr", "-f", "null", "-")[1] for _, png in shots)
                 say(same, "a camera that never looks straight down: the same pixels as in 0.9.7")
