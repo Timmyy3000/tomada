@@ -43,7 +43,7 @@ And each has `at`, `turn` (degrees: tipped about the axis to the right, turned a
 - **On a ball, cylinder or profile** it covers the front half of the outside, as seen from the front: as wide as the part at its widest and as high as all of it. So a PNG of the part's own proportions isn't stretched, and a logo needs clear room round it. Nothing of it is inside a cup, on a lid or at the back.
 - **`wrap`: true** takes it all the way round one of these, with its middle in front and its ends meeting at the back. A label that isn't stretched is 3.14 times the part's width wide, and as high as its side.
 
-**`turn` is `[tip, turn, roll]`, and the last is done first:** the part is rolled as it faces the viewer, then tipped forwards or back, and then turned about the upright axis. A page that lies flat, with its front up and its top away from the viewer:
+**`turn` is `[tip, turn, roll]`, and the last is done first:** the part is rolled as it faces the viewer, then tipped forwards or back, and then turned about the upright axis. All of it goes round `at`, where the part stands: the middle of its lower side. A page that lies flat, with its front up and its top away from the viewer:
 
 ```json
 { "shape": "box", "size": [1, 1.4, 0.02], "at": [0, 0.01, 0], "turn": [-90, 0, 0] }
