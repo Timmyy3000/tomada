@@ -456,6 +456,17 @@ pub(crate) fn silent(before: &State, after: &State) -> Vec<String> {
     }).collect()
 }
 
+/// What to say of clips that were linked, when one went into a new scene and the other stayed.
+pub(crate) fn parted(before: &State, after: &State) -> Vec<String> {
+    let new = after.sequences.iter().filter(|s| !before.sequences.iter().any(|b| b.id == s.id));
+    let pairs = new.flat_map(|s| s.clips.iter().map(move |c| (s, c))).filter_map(|(s, c)| {
+        let link = clips(before).find(|b| b.id == c.id && b.media == c.media)?.link.as_ref()?;
+        let stays = clips(after).find(|o| o.link.as_ref() == Some(link) && clips(before).any(|b| b.id == o.id && b.link == o.link))?;
+        Some(format!("clip {:?} went into sequence {:?}, and clip {:?}, which it was linked to, stays in the film: name both in clips to keep them together", c.id, s.id, stays.id))
+    });
+    crate::notes::few(pairs.collect())
+}
+
 /// What ops reach, for the question whether two edits meet.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Touched {

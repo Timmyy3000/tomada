@@ -50,10 +50,10 @@ An app can ask first: `project_fits` with `project`, the film, and `file` says t
 { "op": "set_sequence", "id": "break", "group": "break" }
 ```
 
-What `clips`, `layers`, `cues` or a `group` name moves into a new scene, and a clip that shows it takes their place, with a second one for its sound. `clip` gives that clip an id; without it, it gets the scene's. Every picture and every sound stays as it was.
+What `clips`, `layers`, `cues` or a `group` name moves into a new scene, and a clip that shows it takes their place, with a second one for its sound. `clip` gives that clip an id; without it, it gets the scene's. Every picture and every sound stays as it was. At soft edges, such as those of a text, a colour value can come out 1 of 255 different, because a scene is drawn on a picture of its own first.
 
 - The scene begins with the first thing in it, on a whole frame, and ends with the last.
-- What isn't named stays in the film, also when it is linked to something that goes.
+- What isn't named stays in the film, also when it is linked to something that goes. The edit's `notes` name such a pair.
 - Settings go along: those of groups, of tracks, and the look of the captions.
 - A moment goes along with the clip it follows, and with all that hangs on it.
 

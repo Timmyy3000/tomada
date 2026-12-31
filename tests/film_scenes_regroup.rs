@@ -314,6 +314,22 @@ fn a_scene_that_is_cut_off_comes_apart_where_it_can() {
     assert!(now["timeline"]["audio_tracks"].as_array().unwrap().iter().any(|t| t["muted"] == true), "{now}");
 }
 
+#[test]
+fn a_sound_that_is_left_behind_is_told() {
+    let mut s = Studio::new("linked");
+    let (video, tone) = (s.video.clone(), s.tone.clone());
+    s.edit(None, vec![
+        json!({ "op": "add_clip", "id": "face", "media": video, "stream": "video", "track": 0, "start": 0, "source_in": 0, "duration": 4 }),
+        json!({ "op": "add_clip", "id": "voice", "media": tone, "stream": "audio", "track": 0, "start": 0, "source_in": 0, "duration": 4 }),
+        json!({ "op": "link_clips", "clips": ["face", "voice"] }),
+    ]);
+    let made = s.edit(None, vec![json!({ "op": "set_sequence", "id": "a", "clips": ["face"] })]);
+    assert!(made.notes.iter().any(|n| n.contains("\"face\"") && n.contains("\"voice\"") && n.contains("stays in the film")), "{:?}", made.notes);
+    s.head = s.ws.edit_undo(P, s.head).unwrap().revision;
+    let made = s.edit(None, vec![json!({ "op": "set_sequence", "id": "a", "clips": ["face", "voice"] })]);
+    assert!(made.notes.is_empty(), "{:?}", made.notes);
+}
+
 struct Dice(u64);
 
 impl Dice {
@@ -398,8 +414,11 @@ fn any_part_of_any_film_stays_as_it_was_or_is_refused() {
                 *(if op["apart"] == true { &mut apart } else { &mut into }) += 1;
                 let now = s.pictures();
                 assert_eq!(now.len(), was.len(), "{what}: the length after {}\n{state}", op["op"]);
-                if let Some(k) = (0..was.len()).find(|k| now[*k] != was[*k]) {
-                    panic!("{what}: frame {k} is another after {}\n{state}\n{}", op["op"], s.state());
+                // A scene is drawn on a picture of its own first, so a soft edge may be rounded once more: by 1, here and there.
+                for k in 0..was.len() {
+                    let off = now[k].iter().zip(&was[k]).map(|(a, b)| a.abs_diff(*b)).filter(|d| *d > 0).collect::<Vec<_>>();
+                    let most = off.iter().max().copied().unwrap_or(0);
+                    assert!(most <= 1 && off.len() * 200 <= was[k].len(), "{what}: frame {k} is another after {}, {} values by {most} at most\n{state}\n{}", op["op"], off.len(), s.state());
                 }
             }
             while s.state() != state {
