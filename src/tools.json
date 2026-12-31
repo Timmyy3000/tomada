@@ -21,6 +21,7 @@
     "inputSchema": { "type": "object", "required": ["project", "path", "kind"],
       "properties": {
         "kind": {"enum": ["image", "font", "svg", "model"]},
+        "make_room": {"type": "boolean", "description": "Project full: first drop files never placed"},
         "path": {"type": "string"},
         "project": {"type": "string"} } } },
   { "name": "edit_apply",
