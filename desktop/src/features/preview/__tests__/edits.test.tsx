@@ -74,6 +74,23 @@ describe("what an agent changed, in the floating preview", () => {
     expect(small.queryByText(/^New edit at/)).toBeNull();
   });
 
+  it("nor does one that was still to be shown while the film played come after it", async () => {
+    const { small, agent, marks, client } = await watching();
+    let later: () => void = () => {};
+    vi.stubGlobal("requestIdleCallback", (f: () => void) => ((later = f), 1));
+    fireEvent.click(small.getByRole("button", { name: "Play" }));
+    await agent();
+    expect(marks()).toHaveLength(0);
+    Object.assign(client, { filmsAt: () => 1 });
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    act(() => later());
+    vi.unstubAllGlobals();
+    expect(marks()).toHaveLength(0);
+  });
+
   it("is no longer said once the film has come to it, nor when it was there already", async () => {
     const { small, agent, marks, to } = await watching();
     await agent();

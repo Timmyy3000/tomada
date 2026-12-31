@@ -312,7 +312,7 @@ export function useWatchAgentWork(): void {
         if (!s.playing) return show(Date.now() >= looking && !dragging() && !document.querySelector(":active"));
         // Playing, the picture comes first.
         const before = ended;
-        return whenIdle(() => !gone && api.getState().project?.id === project!.id && show(false, { late: true, over: ended !== before }));
+        return whenIdle(() => !gone && api.getState().project?.id === project!.id && api.getState().replaced === s.replaced && show(false, { late: true, over: ended !== before }));
       }
       if (s.project && s.project.sequence !== was.project!.sequence && s.project.sequence !== s.landed?.to) end();
     });
