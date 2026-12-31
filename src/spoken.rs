@@ -237,6 +237,8 @@ pub fn notes(before: &State, after: &State) -> Vec<String> {
 // ------------------------------------------------------------------ the picture
 
 struct Word {
+    /// Which word of the cue it is: one that is broken over lines has a piece in each.
+    nth: usize,
     letters: Vec<Shape>,
     outline: Vec<Shape>,
     /// What its shadow is of, where that falls.
@@ -291,12 +293,15 @@ fn sized(shape: &Shape, s: f64, (cx, cy): (f64, f64)) -> Shape {
 
 impl Words {
     /// `texts` are the lines as wrapped, `outline` makes a letter's outline.
-    pub fn of(look: CaptionLook, highlight: Option<[u8; 3]>, texts: &[String], laid: &Laid, mut outline: impl FnMut(usize, &crate::shape::Glyph) -> Result<Option<Shape>>) -> Result<Words> {
+    pub(crate) fn of(look: CaptionLook, highlight: Option<[u8; 3]>, texts: &[crate::captions::Row], laid: &Laid, mut outline: impl FnMut(usize, &crate::shape::Glyph) -> Result<Option<Shape>>) -> Result<Words> {
         let mut words: Vec<Word> = Vec::new();
-        for (text, line) in texts.iter().zip(&laid.lines) {
+        for (row, line) in texts.iter().zip(&laid.lines) {
+            // A word that goes on here is another piece of the one before, and spoken with it.
+            let first = words.len();
+            let begins = words.last().map_or(0, |w: &Word| if row.goes_on { w.nth } else { w.nth + 1 });
             // Which word each character is of: a line that runs to the left begins on the right.
             let (mut of, mut n, mut within) = (Vec::new(), words.len(), false);
-            for c in text.chars() {
+            for c in row.text.chars() {
                 if c.is_whitespace() {
                     n += within as usize;
                     within = false;
@@ -307,7 +312,7 @@ impl Words {
                 }
             }
             let last = n + within as usize;
-            words.resize_with(last, || Word { letters: Vec::new(), outline: Vec::new(), shadow: Vec::new(), x0: f64::INFINITY, x1: f64::NEG_INFINITY, base: 0.0 });
+            words.extend((first..last).map(|i| Word { nth: begins + i - first, letters: Vec::new(), outline: Vec::new(), shadow: Vec::new(), x0: f64::INFINITY, x1: f64::NEG_INFINITY, base: 0.0 }));
             for k in &line.clusters {
                 // A mark over a space is of the word that follows.
                 let Some(w) = of.iter().skip(k.start as usize).copied().find_map(|n| n).or(last.checked_sub(1)).filter(|_| !line.glyphs[k.glyphs.clone()].iter().all(|g| g.shape.is_empty())).map(|n| &mut words[n]) else { continue };
@@ -350,7 +355,8 @@ impl Words {
         let (mut shadow, mut outline, mut letters) = (Vec::new(), Vec::new(), Vec::new());
         let mut out = Shown::default();
         let (mut under, mut over) = (Vec::new(), Vec::new());
-        for (i, w) in self.words.iter().enumerate() {
+        for w in &self.words {
+            let i = w.nth;
             let lit = now == Some(i);
             // How long it has been there, this frame counted.
             let age = (frame - starts.get(i).copied().unwrap_or(0) + 1) as f64 / rate;
@@ -414,6 +420,21 @@ mod tests {
 
     fn times(c: &Cue) -> String {
         c.words.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(" ")
+    }
+
+    /// A word that is broken over lines is one word: the ones after it keep their number.
+    #[test]
+    fn a_broken_word_is_spoken_once() {
+        use crate::contract::{Canvas, CaptionStyle};
+        let text = format!("one {} two", "é".repeat(600));
+        let style = CaptionStyle { look: Some(CaptionLook::Color), ..Default::default() };
+        let laid = crate::captions::lay(&crate::captions::bundled(600), &cue(&text, 9, &[]), &style, Canvas { width: 640, height: 360 }).unwrap();
+        let words = &laid.spoken.as_ref().unwrap().words;
+        let nths: Vec<usize> = words.iter().map(|w| w.nth).collect();
+        assert!(nths.len() > 6 && nths[0] == 0 && *nths.last().unwrap() == 2 && nths[1..nths.len() - 1].iter().all(|n| *n == 1), "{nths:?}");
+        assert_eq!(starts(&cue(&text, 9, &[])).unwrap().len(), 3);
+        assert_eq!(words.iter().map(|w| w.letters.len()).sum::<usize>(), text.chars().filter(|c| *c != ' ').count(), "every letter is drawn once");
+        assert!(laid.lines.iter().all(|l| l.width <= 0.9 * 640.0));
     }
 
     #[test]

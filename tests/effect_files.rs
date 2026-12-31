@@ -2221,6 +2221,76 @@ fn a_layer_can_be_nothing_but_what_an_effect_draws() {
     assert_eq!(at(&frame(&mut ws, lit, 10), 40, 30), [255; 3]);
 }
 
+/// A generator asked at four places of a pixel has as much of an edge as the pixel has, in the same way in every frame. A
+/// draft asks in the middle, and is what it would be without.
+#[test]
+fn a_generator_with_samples_has_smooth_edges() {
+    let root = Root::new("samples");
+    let mut ws = root.workspace();
+    project(&mut ws);
+    let bare = ws.project_status(P, None).unwrap().revision;
+    // Red up to a third into pixel 64, and from there on nothing, which is green: none of that may be seen.
+    let edge = |name: &str, more: &str| file(name, "1", "", "", "fn effect(uv: vec2f) -> vec4f {\n    return select(vec4f(0.0, 1.0, 0.0, 0.0), vec4f(1.0, 0.0, 0.0, 1.0), uv.x * size.x < 64.3);\n}\n").replace("\"filter\"", &format!("\"generator\"{more}"));
+    ws.effect_create(P, Some(&edge("rough", "")), None).unwrap();
+    ws.effect_create(P, Some(&edge("smooth", ", \"samples\": 4")), None).unwrap();
+    let below = frame(&mut ws, bare, 40);
+    let on = |ws: &mut Workspace, effect: &str| edit(ws, json!([{ "op": "add_vector", "id": effect, "effect": effect }]));
+    let draft = |ws: &mut Workspace, name: &str| {
+        ws.execute(serde_json::from_value(json!({ "tool": "render_range", "args": { "project": P, "start": 1, "end": "31/30", "output": name, "scale": 0.5 } })).unwrap()).unwrap();
+        Command::new("ffmpeg").current_dir(&root.0).args(["-v", "error", "-i", name, "-map", "0:v", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout
+    };
+    let made = on(&mut ws, "rough");
+    let rough = frame(&mut ws, made, 40);
+    let quick = draft(&mut ws, "rough.mkv");
+    ws.edit_undo(P, made).unwrap();
+    let made = on(&mut ws, "smooth");
+    for k in [40, 41] {
+        let (seen, was) = (frame(&mut ws, made, k), frame(&mut ws, bare, k));
+        for y in [3, 36, 70] {
+            assert_eq!((at(&seen, 63, y), at(&seen, 65, y)), ([255, 0, 0], at(&was, 65, y)));
+            let was = at(&was, 64, y).map(f64::from);
+            assert!(near(at(&seen, 64, y), [255.0 * 0.25 + was[0] * 0.75, was[1] * 0.75, was[2] * 0.75], 1.5), "{was:?} {:?}", at(&seen, 64, y));
+        }
+    }
+    assert_eq!(at(&rough, 64, 36), at(&below, 64, 36));
+    assert!(!quick.is_empty() && draft(&mut ws, "smooth.mkv") == quick, "a draft is the same with and without");
+    // A frame that is in no cache, drawn right after the draft of the same still picture.
+    let after = ws.render_frame_pixels(P, Some(made), 50).unwrap().1;
+    assert!(after == ws.render_frame_pixels_clean(P, Some(made), 50).unwrap().1 && at(&after, 64, 36) != at(&frame(&mut ws, bare, 50), 64, 36), "it leaves nothing for the film");
+
+    // Turned by a quarter and half as large, the edge is level, and goes a quarter into row 36: the topmost place alone is in it.
+    let turned = edit(&mut ws, json!([
+        { "op": "set_keyframes", "layer": "smooth", "property": "rotation", "keys": [{ "at": 0, "value": 90 }] },
+        { "op": "set_keyframes", "layer": "smooth", "property": "scale", "keys": [{ "at": 0, "value": 0.5 }] }
+    ]));
+    let (seen, was) = (frame(&mut ws, turned, 40), frame(&mut ws, bare, 40));
+    assert_eq!((at(&seen, 64, 35), at(&seen, 64, 37)), ([255, 0, 0], at(&was, 64, 37)));
+    let below = at(&was, 64, 36).map(f64::from);
+    assert!(near(at(&seen, 64, 36), [255.0 * 0.25 + below[0] * 0.75, below[1] * 0.75, below[2] * 0.75], 1.5), "{below:?} {:?}", at(&seen, 64, 36));
+}
+
+/// What a sample leaves in Tomada's own values the next does not find, and one that is no number makes no hole.
+#[test]
+fn each_sample_of_a_pixel_stands_alone() {
+    let root = Root::new("samples-alone");
+    let mut ws = root.workspace();
+    project(&mut ws);
+    let made = |name: &str, code: &str| file(name, "1", "\"time\", \"seed\"", AMOUNT, code).replace("\"filter\"", "\"generator\", \"samples\": 4");
+    // Each sees the time, the size and the amount as they are, and changes them for whoever comes.
+    ws.effect_create(P, Some(&made("greedy", "fn effect(uv: vec2f) -> vec4f {\n    let seen = vec4f(params.amount * 2.0, size.x / 256.0, time / 4.0, 1.0);\n    time += 1.0; seed = 0.0; size = size * 2.0; params.amount = 0.0;\n    return seen;\n}\n")), None).unwrap();
+    // No number at one of the four places of column 64, and white at the others.
+    ws.effect_create(P, Some(&made("holed", "fn effect(uv: vec2f) -> vec4f {\n    let x = uv.x * size.x - 64.0;\n    let bad = x > 0.8 && x < 1.0;\n    let none = select(1.0, 0.0, bad);\n    return vec4f(1.0, 1.0, 1.0, none / none);\n}\n")), None).unwrap();
+    let on = edit(&mut ws, json!([{ "op": "add_vector", "id": "greedy", "effect": "greedy", "start": 0, "duration": 2 }]));
+    let px = frame(&mut ws, on, 30);
+    assert!(near(at(&px, 60, 30), [127.5, 127.5, 63.75], 1.5), "{:?}", at(&px, 60, 30));
+    let bare = ws.edit_undo(P, on).unwrap().revision;
+    let below = at(&frame(&mut ws, bare, 30), 64, 30).map(f64::from);
+    let on = edit(&mut ws, json!([{ "op": "add_vector", "id": "holed", "effect": "holed" }]));
+    let px = frame(&mut ws, on, 30);
+    assert_eq!(at(&px, 70, 30), [255; 3]);
+    assert!(near(at(&px, 64, 30), below.map(|b| 255.0 * 0.75 + b * 0.25), 1.5), "{below:?} {:?}", at(&px, 64, 30));
+}
+
 /// A group that fades keeps its light on the film: no frame differs in kind
 /// from the one before.
 #[test]

@@ -115,6 +115,37 @@ fn added(m: &Manifest) -> String {
     out
 }
 
+/// A generator asked at four places of a pixel, which are the same in every frame: their mean, as much of each colour as
+/// there is of it. In a draft it is asked in the middle, as one that takes one sample is. `ready`: what fills Tomada's own
+/// values, which the function may have changed: each sample finds them as the first did. What is no number is 0, but for
+/// `raw`, where whoever tests the file is told.
+fn many(function: &str, ready: &str) -> String {
+    format!(
+        "}}
+fn tomada_again() {{
+{ready}}}
+fn tomada_many(at: vec2f, raw: bool) -> vec4f {{
+    let m = tomada_given.back;
+    let middle = round(at - vec2f(0.5, 0.5) + tomada_given.corner.xy) + vec2f(0.5, 0.5) - tomada_given.at.xy;
+    var places = array<vec2f, 4>(vec2f(-0.125, -0.375), vec2f(0.375, -0.125), vec2f(-0.375, 0.125), vec2f(0.125, 0.375));
+    var sum = vec4f(0.0);
+    for (var i = 0; i < 4; i++) {{
+        if (i > 0) {{
+            tomada_again();
+        }}
+        let p = middle + places[i] * (1.0 - tomada_given.at.w);
+        let c = {function}(vec2f(m.x * p.x + m.z * p.y, m.y * p.x + m.w * p.y) / size);
+        if (tomada_given.at.w > 0.5 || (raw && !all(c - c == vec4f(0.0)))) {{
+            return c;
+        }}
+        let whole = vec4f(tomada_finite(c.r), tomada_finite(c.g), tomada_finite(c.b), tomada_finite(c.a));
+        sum += premultiply(clamp(whole, vec4f(0.0), vec4f(1.0))) * 0.25;
+    }}
+    return unpremultiply(sum);
+"
+    )
+}
+
 /// The entry points, once the author's function is known to be there:
 /// `tomada_draw` for drawing, `tomada_tell`, which also notes down when a loop
 /// spent its budget, and `tomada_raw`, whose values are as the function
@@ -148,14 +179,22 @@ fn entries(m: &Manifest) -> String {
         let _ = writeln!(out, "    params.{} = {value};", p.name());
     }
     let function = &m.passes[0].function;
+    // All that `tomada_ready` does but for the turns, which the samples share.
+    let ready: String = out.split_once("fn tomada_ready() {\n").map_or("", |(_, r)| r).lines().filter(|l| !l.contains("tomada_turns")).fold(String::new(), |all, l| all + l + "\n");
     // What a generator makes lies over what it is put on: an empty layer, or a picture.
     let made = match m.kind {
         Kind::Generator => {
             out.push_str("}\nfn tomada_over(c: vec4f, below: vec4f) -> vec4f {\n    if (!all(c - c == vec4f(0.0))) {\n        return c;\n    }\n    let top = clamp(c, vec4f(0.0), vec4f(1.0));\n    return unpremultiply(premultiply(top) + premultiply(below) * (1.0 - top.a));\n");
-            format!("tomada_over({function}(tomada_uv(at.xy)), sample(tomada_uv(at.xy)))")
+            let one = format!("{function}(tomada_uv(at.xy))");
+            let drawn = if m.samples > 1 { "tomada_many(at.xy, false)" } else { one.as_str() };
+            if m.samples > 1 {
+                out.push_str(&many(function, &ready));
+            }
+            format!("tomada_over({drawn}, sample(tomada_uv(at.xy)))")
         }
         _ => format!("{function}(tomada_uv(at.xy))"),
     };
+    let told = made.replace("tomada_many(at.xy, false)", "tomada_many(at.xy, true)");
     let _ = write!(
         out,
         "}}
@@ -184,7 +223,7 @@ fn tomada_tell(@builtin(position) at: vec4f) -> @location(0) vec4f {{
 @fragment
 fn tomada_raw(@builtin(position) at: vec4f) -> @location(0) vec4f {{
     tomada_ready();
-    var c = {made};
+    var c = {told};
     if (tomada_turns == 0u) {{
         return vec4f(1.0, 0.0, 1.0, {SPENT:?});
     }}
@@ -614,6 +653,12 @@ impl Author<'_> {
                     &[span],
                     "an effect declares no bindings, storage or shared memory; Tomada gives it what the manifest's inputs and params name",
                 ));
+            }
+        }
+        if self.m.samples > 1 {
+            // What one sample leaves behind in them the next would find there.
+            if let Some((handle, _)) = module.global_variables.iter().find(|(h, v)| v.space == AddressSpace::Private && self.wrote(module.global_variables.get_span(*h))) {
+                return Err(self.at(&[module.global_variables.get_span(handle)], "with samples an effect has no var<private>, which one sample would find as another left it: hand the value to the functions that need it, or leave samples out"));
             }
         }
         if let Some(entry) = module.entry_points.iter().find(|e| e.name != "tomada_corner") {
