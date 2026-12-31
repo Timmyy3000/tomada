@@ -371,6 +371,19 @@ struct Opened {
     compiled: Option<String>,
     /// Where it played last, at which revision, and when that was.
     played: Option<(i64, i32, Instant)>,
+    copies: Copies,
+}
+
+/// How far the small copies of a film that was just opened are seen to. From then on they follow whenever it rests.
+#[derive(PartialEq)]
+enum Copies {
+    None,
+    /// Those on disk are being read.
+    Read,
+    /// The others are being made too, but stand still as long as somebody waits for a picture.
+    Made,
+    /// It has rested once: nobody is only looking for a place any more.
+    Rested,
 }
 
 impl Opened {
@@ -507,7 +520,7 @@ fn open(ws: &mut Workspace, desk: &Arc<Desk>, project: String, most: (u32, u32),
         }
         None => (Way::Stream(None), Some(listen(desk.clone(), opens)?)),
     };
-    Ok((Opened { project, way, most, compiled: None, played: None }, Say::Opened { frames: film.frames, frame_rate: film.frame_rate, stream }, film))
+    Ok((Opened { project, way, most, compiled: None, played: None, copies: Copies::None }, Say::Opened { frames: film.frames, frame_rate: film.frame_rate, stream }, film))
 }
 
 /// Draw one frame, or with `play` those from it on, until something else is
@@ -526,6 +539,8 @@ fn draw(ws: &mut Workspace, desk: &Desk, opened: Option<&mut Opened>, id: i32, f
         stall::play(id, frame);
     }
     ws.live_playing(play);
+    // For a single picture before anything else is done: what is under way needs a moment until it stands still.
+    ws.live_copies_wait(!play && opened.copies == Copies::Made);
     let done = Answered::new(ws, &opened.project, id, revision, (view, quality), heard).and_then(|mut to| {
         let done = match play {
             true => run(ws, desk, opened, &mut to, frame),
@@ -535,6 +550,8 @@ fn draw(ws: &mut Workspace, desk: &Desk, opened: Option<&mut Opened>, id: i32, f
         done
     });
     ws.live_playing(false);
+    // Also when it was given up on the way.
+    ws.live_copies_wait(false);
     stall::stop();
     done
 }
@@ -599,13 +616,25 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, to: &mut Answered
         return Ok(());
     }
     ws.live_make_room(&to.film, i64::from(frame));
+    // The first picture of a film: while its clips are read, what an earlier time left on disk is, for the next place.
+    if opened.copies == Copies::None {
+        opened.copies = Copies::Read;
+        let _ = ws.live_copies_first(&to.film, i64::from(frame), false);
+    }
     let pixels = one(ws, desk, to, frame, to.view)?;
     if !opened.way.put(desk, &to.head(frame, 1, to.view), &pixels, i32::MIN)? {
         return Ok(());
     }
+    ws.live_copies_wait(false);
     to.time(frame, soft_at);
+    // And once one is on the screen, those that are missing are made, below the priority of everything else.
+    if opened.copies == Copies::Read {
+        opened.copies = Copies::Made;
+        let _ = ws.live_copies_first(&to.film, i64::from(frame), true);
+    }
     // With the frame on the screen: what playing on from here will need.
     if desk.rests(id, RESTED) {
+        opened.copies = Copies::Rested;
         ws.live_ahead(&to.film, i64::from(frame), || desk.past(id))?;
         to.film.let_go(|| desk.past(id));
     }

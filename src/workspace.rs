@@ -1321,8 +1321,8 @@ pub struct Workspace {
     coarse: Option<Coarse>,
     /// Small copies of footage, for the first look at a new place of a live preview.
     small: Small,
-    /// Which of them the film needs and at which of its frames: by project and state.
-    small_plan: Option<(String, String, Option<(u32, u32)>, live::Plan)>,
+    /// Which of them the film needs and at which of its frames: by project, state and stretch of the film.
+    small_plan: Option<(String, String, Option<(u32, u32)>, (i64, i64), live::Plan)>,
     /// Set for one frame of a live preview: the source frames to draw it from.
     soft: Option<HashMap<(String, i64), Arc<image::Rgba>>>,
 }
