@@ -328,6 +328,7 @@ render_sheet {"project":"film.toma","of":"product"}
 **Usual mistakes**
 - `color` colours all of a model. For one: `materials` `{"<name>":{"color":"#1d4ed8"}}`; `layer_inspect` has the names.
 - Parts turn round their own middle: turn the camera.
+- Large pictures in models: a file has at most 16 MB, a project 1 GB, every try in its history counted. `asset_import` says what is left.
 - People, liquid, glass: topic shots.
 
 ## Characters
