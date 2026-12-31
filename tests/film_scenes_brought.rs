@@ -6,7 +6,8 @@ use std::process::Command;
 
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
-use tomada::{state, store, Code, Op, Request, State, Workspace};
+use sha2::{Digest, Sha256};
+use tomada::{state, store, Code, Request, State, Workspace};
 
 const FILM: &str = "film.toma";
 const PART: &str = "parts/talk.toma";
@@ -111,12 +112,13 @@ impl Desk {
         std::fs::read(self.root.join("heard.wav")).unwrap()
     }
 
-    /// The part is refused with all of `says`, asked and done, and neither file has changed.
+    /// The part is refused with all of `says`, asked and done, and neither file has changed. Asking says so in `why`,
+    /// or refuses to read the file at all.
     #[track_caller]
     fn refuses(&mut self, what: &str, says: &[&str]) {
         let files = |d: &Desk| (std::fs::read(d.root.join(FILM)).unwrap(), std::fs::read(d.root.join(PART)).unwrap());
         let before = files(self);
-        let why = self.call(FILM, "project_fits", json!({ "file": PART })).unwrap_or_else(|e| panic!("{what}: {e}"))["why"].as_str().unwrap_or_else(|| panic!("{what}: it fits")).to_string();
+        let why = self.call(FILM, "project_fits", json!({ "file": PART })).map_or_else(|e| e.message, |fits| fits["why"].as_str().unwrap_or_else(|| panic!("{what}: it fits")).to_string());
         let said = self.bring("bad").expect_err(what);
         for says in says {
             assert!(why.contains(says) && said.message.contains(says), "{what}: {why}\n{said}");
@@ -258,44 +260,46 @@ fn what_no_scene_can_be_is_refused_with_the_reason() {
 }
 
 /// Write `change` of the newest state into the part as its next revision, with the hashes that belong to it: a file that
-/// opens, and that no engine made.
+/// opens, and that no engine made. The state stands in it as a snapshot, which holds anything at all.
 fn forge(d: &Desk, change: impl Fn(&mut Value)) {
     let file = d.root.join(PART);
     let conn = store::open(&file).unwrap();
     let (tip, state, _): (i64, State, String) = store::replay(&conn, None).unwrap();
+    let first = store::replay(&conn, Some(0)).unwrap().1;
     drop(conn);
-    let mut layers = json!(state);
-    change(&mut layers);
-    let next: State = serde_json::from_value(layers).unwrap();
-    // Whole layers and clips are what a stored undo puts back, with next to nothing asked.
-    let mut ops: Vec<Value> = Vec::new();
-    for (i, l) in next.layers.iter().enumerate().filter(|(i, l)| state.layers.get(*i) != Some(l)) {
-        ops.push(json!({ "op": "restore_layer", "index": i, "layer": l }));
-    }
+    let mut changed = json!(state);
+    change(&mut changed);
+    let next: State = serde_json::from_value(changed).unwrap();
+    assert!(next != state, "nothing was changed");
+    // Clips are put there by an edit too, for a snapshot that is passed over.
     let clips = |s: &State| s.timeline.as_ref().unwrap().clips.clone();
-    let changed: Vec<_> = clips(&next).into_iter().filter(|c| !clips(&state).contains(c)).collect();
-    if !changed.is_empty() {
-        ops.push(json!({ "op": "replace_clips", "clips": changed }));
-    }
-    let captions = &next.timeline.as_ref().unwrap().captions;
-    if *captions != state.timeline.as_ref().unwrap().captions {
-        ops.push(json!({ "op": "set_captions", "captions": captions }));
-    }
-    assert!(!ops.is_empty(), "nothing was changed");
-    let typed: Vec<Op> = serde_json::from_value(json!(ops)).unwrap();
-    let mut after = state;
-    for (i, op) in typed.iter().enumerate() {
-        state::apply(&mut after, op, tip + 1, i, None).unwrap_or_else(|e| panic!("a replay takes it: {e}"));
-    }
+    let clips: Vec<_> = clips(&next).into_iter().filter(|c| !clips(&state).contains(c)).collect();
+    let ops = if clips.is_empty() { json!([]) } else { json!([{ "op": "replace_clips", "clips": clips }]) };
+
     let db = Connection::open(&file).unwrap();
-    db.execute("INSERT INTO revisions (id, parent, kind, ops, inverse, state_hash) VALUES (?1, ?2, 'edit', ?3, '[]', ?4)", params![tip + 1, tip, json!(typed).to_string(), state::state_hash(&after)]).unwrap();
+    db.execute("INSERT INTO revisions (id, parent, kind, ops, inverse, state_hash) VALUES (?1, ?2, 'edit', ?3, '[]', ?4)", params![tip + 1, tip, ops.to_string(), state::state_hash(&next)]).unwrap();
     db.execute("UPDATE branches SET tip = ?1 WHERE name = 'main'", [tip + 1]).unwrap();
+    // The hash of all that led to it.
+    let mut sum = Sha256::digest(state::state_hash(&first));
+    let mut rows = db.prepare("SELECT id, parent, ops, state_hash FROM revisions ORDER BY id").unwrap();
+    let rows = rows.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))).unwrap();
+    for (id, parent, ops, hash) in rows.map(Result::unwrap) {
+        let mark = Sha256::new().chain_update(id.to_le_bytes()).chain_update(parent.unwrap_or(-1).to_le_bytes()).chain_update((ops.len() as u64).to_le_bytes()).chain_update(ops).chain_update(hash).finalize();
+        sum = Sha256::new().chain_update(sum).chain_update(mark).finalize();
+    }
+    db.execute_batch("CREATE TABLE IF NOT EXISTS snapshots (revision INTEGER PRIMARY KEY, sum BLOB NOT NULL, state TEXT NOT NULL)").unwrap();
+    db.execute("INSERT INTO snapshots VALUES (?1, ?2, ?3)", params![tip + 1, sum.as_slice(), json!(next).to_string()]).unwrap();
+}
+
+/// The one of `list` with this id.
+fn one<'a>(list: &'a mut Value, id: &str) -> &'a mut Value {
+    list.as_array_mut().unwrap().iter_mut().find(|l| l["id"] == id).unwrap()
 }
 
 #[test]
 fn a_project_that_no_edit_could_have_made_is_refused_whole() {
-    let layer = |s: &mut Value, id: &str, field: &str, value: Value| s["layers"].as_array_mut().unwrap().iter_mut().find(|l| l["id"] == id).unwrap()[field] = value;
-    let clip = |s: &mut Value, id: &str, field: &str, value: Value| s["timeline"]["clips"].as_array_mut().unwrap().iter_mut().find(|c| c["id"] == id).unwrap()[field] = value;
+    let layer = |s: &mut Value, id: &str, field: &str, value: Value| one(&mut s["layers"], id)[field] = value;
+    let clip = |s: &mut Value, id: &str, field: &str, value: Value| one(&mut s["timeline"]["clips"], id)[field] = value;
     let none = "0".repeat(64);
     type Change<'a> = Box<dyn Fn(&mut Value) + 'a>;
     let bad: Vec<(&str, Change, &str)> = vec![
@@ -308,11 +312,35 @@ fn a_project_that_no_edit_could_have_made_is_refused_whole() {
         ("a key on a moment that is not there", Box::new(|s| layer(s, "title", "keyframes", json!([{ "property": "rotation", "keys": [{ "at": 1, "value": 1, "on": { "moment": "none" } }] }]))), "moment \"none\""),
         ("an effect that is not in it", Box::new(|s| clip(s, "small", "effects", json!([{ "id": "red", "effect": "tint", "hash": none, "params": { "much": 0.7 } }]))), "no effect"),
         ("a value an effect doesn't take", Box::new(|s| {
-            let hash = s["timeline"]["clips"].as_array().unwrap().iter().find(|c| c["id"] == "small").unwrap()["effects"][0]["hash"].clone();
+            let hash = one(&mut s["timeline"]["clips"], "small")["effects"][0]["hash"].clone();
             clip(s, "small", "effects", json!([{ "id": "red", "effect": "tint", "hash": hash, "params": { "much": 900 } }]));
         }), "much"),
         ("more of a file than there is", Box::new(|s| clip(s, "small", "source_in", json!(7))), "ends at"),
         ("a sound that is no such sound", Box::new(|s| clip(s, "hit", "gain_db", json!(400))), "hit"),
+        ("a caption font that is not in it", Box::new(|s| s["timeline"]["captions"]["style"]["font"] = json!(none)), "font"),
+        ("a transition no one knows", Box::new(|s| {
+            let fade = one(&mut s["timeline"]["transitions"], "fade");
+            fade["transition"] = json!("nothing_known");
+            fade["hash"] = json!(none);
+        }), "transition \"fade\""),
+        ("a group's key out of all time", Box::new(|s| s["layer_groups"][0]["keyframes"][0]["keys"][0]["at"] = json!("1/900000000")), "key time"),
+        ("groups out of order", Box::new(|s| {
+            let mut other = s["layer_groups"][0].clone();
+            other["group"] = json!("a");
+            s["layer_groups"].as_array_mut().unwrap().push(other);
+        }), "in order"),
+        ("a model that is not in it", Box::new(|s| one(&mut s["layers"], "ball")["scene"]["parts"]["ball"] = json!({ "model": none })), "not an imported file of kind model"),
+        ("a made sound that is not in it", Box::new(|s| one(&mut s["timeline"]["clips"], "hit")["sound"]["hash"] = json!(none)), "sound"),
+        ("a matte no one knows", Box::new(|s| clip(s, "small", "mask", json!({ "matte": none }))), "the project doesn't know it"),
+        ("a duck out of range", Box::new(|s| s["timeline"]["audio_tracks"][0]["duck"]["depth_db"] = json!(6)), "depth_db"),
+        ("a clip of a scene that is not there", Box::new(|s| clip(s, "small", "media", json!("sequence:x"))), "no sequence with id \"x\""),
+        ("a resampler for a picture", Box::new(|s| clip(s, "small", "resampler", json!("another"))), "resampler"),
+        ("a picture that is a video", Box::new(|s| {
+            clip(s, "small", "still", json!(true));
+            clip(s, "small", "source_in", json!(-1));
+        }), "small"),
+        // More than is ever put in place at once.
+        ("more than a scene can be", Box::new(|s| layer(s, "title", "text", json!("x".repeat(65 << 20)))), "65.0 MB"),
     ];
     for (n, (what, change, says)) in bad.into_iter().enumerate() {
         let mut d = Desk::new(&format!("forged-{n}"));
@@ -335,4 +363,70 @@ fn a_project_that_no_edit_could_have_made_is_refused_whole() {
     std::fs::write(d.root.join(PART), b"no project").unwrap();
     assert_eq!(d.bring("bad").unwrap_err().code, Code::Corrupt);
     assert_eq!(d.tip(FILM), 0);
+}
+
+#[test]
+fn what_the_engine_works_out_is_not_taken_from_the_file() {
+    let mut d = Desk::new("worked-out");
+    d.part();
+    let done = Command::new("ffmpeg").args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=40x40", "-frames:v", "1"]).arg(d.root.join("parts/media/p.png")).status().expect("run ffmpeg");
+    assert!(done.success());
+    let photo = d.call(PART, "media_import", json!({ "path": "parts/media/p.png" })).unwrap()["hash"].clone();
+    d.edit(PART, json!([{ "op": "add_clip", "id": "photo", "media": photo, "stream": "video", "track": 2, "start": 0, "source_in": 0, "duration": 2 }]));
+    let honest = d.state(PART);
+    forge(&d, |s| {
+        one(&mut s["layers"], "title")["many_keys"] = json!(true);
+        for field in ["large", "more_pictures"] {
+            one(&mut s["layers"], "ball")["scene"][field] = json!(true);
+        }
+        let small = one(&mut s["timeline"]["clips"], "small");
+        (small["still"], small["clear"], small["mask"]["on_picture"]) = (json!(true), json!(true), json!(true));
+        let photo = one(&mut s["timeline"]["clips"], "photo");
+        (photo["still"], photo["clear"], photo["resampler"]) = (json!(false), json!(true), json!("another"));
+    });
+    store::forget();
+    let forged = d.state(PART);
+    assert!(forged["layers"] != honest["layers"] && forged["timeline"]["clips"] != honest["timeline"]["clips"]);
+    d.bring("talk").unwrap();
+    let scene = d.state(FILM)["sequences"][0].clone();
+    assert_eq!(scene["layers"], honest["layers"]);
+    assert_eq!(scene["clips"], honest["timeline"]["clips"]);
+}
+
+#[test]
+fn an_effect_that_is_not_what_its_hash_says_is_never_taken_for_that_one() {
+    let mut d = Desk::new("another-text");
+    d.part();
+    // The film has the real one, and it is allowed: it was made here.
+    d.call(FILM, "effect_create", json!({ "source": tint(1.0) })).unwrap();
+    let on = d.tip(FILM);
+    let db = Connection::open(d.root.join(PART)).unwrap();
+    assert_eq!(db.execute("UPDATE effects SET source = ?1 WHERE name = 'tint'", [tint(0.3)]).unwrap(), 1);
+    drop(db);
+    store::forget();
+    d.refuses("another text under that hash", &["does not match its hash"]);
+    assert_eq!(d.tip(FILM), on);
+    let read = |file: &str| Connection::open(d.root.join(file)).unwrap().query_row("SELECT source FROM effects WHERE name = 'tint'", [], |r| r.get::<_, String>(0)).unwrap();
+    assert!(read(FILM) == tint(1.0) && read(PART) == tint(0.3));
+}
+
+#[test]
+fn a_film_can_be_brought_into_itself_once() {
+    let mut d = Desk::new("itself");
+    d.part();
+    let was = d.state(PART);
+    let bring = |d: &mut Desk, id: &str| {
+        let on = d.tip(PART);
+        let why = d.call(PART, "project_fits", json!({ "file": PART })).unwrap()["why"].clone();
+        (why, d.call(PART, "edit_apply", json!({ "expected_revision": on, "ops": [{ "op": "set_sequence", "id": id, "file": PART }] })))
+    };
+    let (why, done) = bring(&mut d, "again");
+    assert!(why.is_null(), "{why}");
+    done.unwrap();
+    let now = d.state(PART);
+    assert_eq!((&now["layers"], &now["sequences"][0]["layers"], &now["sequences"][0]["clips"]), (&was["layers"], &was["layers"], &was["timeline"]["clips"]));
+    // Then it has a scene, which no scene can.
+    let (why, done) = bring(&mut d, "more");
+    let said = done.unwrap_err();
+    assert!(why.as_str().unwrap().contains("1 scenes of its own") && said.message.contains("1 scenes of its own"), "{why} {said}");
 }

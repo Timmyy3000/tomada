@@ -93,6 +93,8 @@ pub(crate) fn anew(state: &State, check: &dyn AssetCheck) -> Result<State> {
         tl.captions = Some(captions);
     }
 
+    // What the engine says of a layer, whatever the file did.
+    staging::count_keys(&mut out);
     groups::judge_layers(&out, out.layers.iter(), check)?;
     crate::captions::apart(&out)?;
     crate::footage::settled(&out)?;

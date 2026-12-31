@@ -33,9 +33,10 @@ What it is good for:
 With `file` the new scene is a copy of another project as its `main` is now: layers, clips, tracks, transitions, groups, captions and moments. It has the project's name unless you give `name`. The project is only read, and later edits in either don't reach the other.
 
 - It needs the size, frame rate and audio rate of the film. A project with scenes of its own, or with a background picture, is refused.
+- What it is made of, without its files, can be 64 MB at most, which is as much as is ever shown at once.
 - The videos and sounds it plays stay where they are and have to be readable from here. Pictures, fonts, models, drawings and effects are copied into the film.
 - Names keep their meaning. Where the project has another effect, sound or font under a name that the film has too, both are kept, a name in an edit means the film's, and the notes say so.
-- An effect that came with it is off until the person allows it, as in any project from elsewhere.
+- An effect that was not made on this computer has to be allowed by the person first, as in any project from elsewhere. Until then the pictures it is in are not drawn, and the message says so.
 - The target length is not taken over. Nor is the level of the whole mix: if there is one, the notes give the gain for the clip.
 
 The project may be from anybody, so what it says is checked as if each part of it were a new edit. If anything in it is wrong, nothing is brought in, and the message names it.
