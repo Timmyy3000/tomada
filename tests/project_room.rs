@@ -159,12 +159,17 @@ fn a_status_does_not_read_the_pictures_of_the_project() {
     // One an older engine brought in is read once, and says the same.
     let db = rusqlite::Connection::open(s.root.join(P)).unwrap();
     db.execute("DROP TABLE asset_sizes", []).unwrap();
+    // A table of that name that is another: all goes on without it, bringing in more too.
+    db.execute("CREATE TABLE asset_sizes (something TEXT)", []).unwrap();
     drop(db);
     s.anew();
     assert_eq!(s.call("project_status", json!({ "detail": "full" })).unwrap()["assets"], status["assets"]);
     let before = s.read();
     s.call("project_status", json!({ "detail": "full" })).unwrap();
     assert!(s.read() - before < 2 * MB);
+    s.drawing("logo.svg");
+    assert_eq!(s.import("logo.svg", json!({})).unwrap()["width"], 90);
+    assert_eq!(s.assets().len(), 7);
 }
 
 #[test]
@@ -219,6 +224,13 @@ fn a_full_project_says_what_helps_and_gives_up_only_what_nobody_can_ask_for() {
     drop(db);
     // What an edit draws by itself still fits.
     s.edit(json!([{ "op": "add_vector", "id": "z", "path": "M0 0H51V50H0Z", "fill": "#ff0000", "x": 5, "y": 5 }]));
+    // As long as what is kept for that lasts. Then it too says what would help.
+    s.fill("reserve", 1, 16 * MB);
+    let e = s.call("edit_apply", json!({ "expected_revision": s.head, "ops": [{ "op": "add_vector", "id": "y", "path": "M0 0H52V50H0Z", "fill": "#ff0000", "x": 5, "y": 5 }] })).unwrap_err();
+    assert!(e.contains("were imported and never placed") && e.contains("an asset_import with make_room: true"), "{e}");
+    let db = rusqlite::Connection::open(s.root.join(P)).unwrap();
+    db.execute("DELETE FROM assets WHERE name = 'reserve-0.png'", []).unwrap();
+    drop(db);
     let kept = s.assets();
     // As much goes as it takes: one of them.
     let made = s.import("new.svg", json!({ "make_room": true })).unwrap();

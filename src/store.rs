@@ -39,8 +39,9 @@ const FORMAT_2: &str = "
     INSERT INTO branches SELECT 'main', max(id), 0 FROM revisions;
     PRAGMA user_version = 2;";
 pub const MAX_ASSET_BYTES: u64 = 16 * 1024 * 1024;
-/// Aggregate budget for everything embedded in one project. Opening one and working in it take as long and as much
-/// memory however much there is, as no row is read but those that are used; a copy takes the time to write it.
+/// Aggregate budget for everything embedded in one project. No row is read but those that are used, so opening one and
+/// looking at it take as long however much there is. To bring in something new SQLite reads a few of the others on the
+/// way to its place, and a copy takes the time to write it.
 pub const MAX_EMBEDDED_BYTES: u64 = 1024 * 1024 * 1024;
 /// Beyond that, for what an edit brings in by itself: the drawing of a path or a graph, a bundled font. A project
 /// that is full of models still takes a word.
@@ -2316,7 +2317,8 @@ pub fn import_media(conn: &mut Connection, info: &MediaInfo, index: &media::Inde
 }
 
 /// Every look-up of an asset goes through the table (`+hash`): SQLite would compare the key with whole rows on its way
-/// down the tree, and read a few pictures of megabytes for each it is asked for. The table is a page for each.
+/// down the tree, and read a few pictures of megabytes for each it is asked for. The table is a page for each,
+/// in which thousands of small drawings are looked through in under a millisecond.
 const ASSET_KIND: &str = "SELECT kind FROM assets WHERE +hash = ?1";
 
 /// How much is embedded in the project.
@@ -2339,7 +2341,7 @@ fn never_placed(conn: &Connection) -> Result<Vec<AssetInfo>> {
             }
         }
     }
-    let mut all = assets(conn)?;
+    let mut all = infos(conn, None, false)?;
     all.retain(|a| !named.contains(a.hash.as_bytes()));
     all.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.hash.cmp(&b.hash)));
     Ok(all)
@@ -2351,41 +2353,39 @@ const SIZES: &str = "CREATE TABLE IF NOT EXISTS asset_sizes (hash TEXT PRIMARY K
 
 type Size = (Option<u32>, Option<u32>);
 
-/// Those of `hashes`, of which the ones that are noted nowhere are read from their rows, once in this process: what a
-/// hash stands for never changes.
+/// Those of `hashes`. What the table does not say, or not in a way this engine reads, is read from their rows, once in
+/// this process for a project.
 fn sizes(conn: &Connection, hashes: &[&str]) -> Result<Vec<Size>> {
-    static READ: std::sync::Mutex<Option<std::collections::HashMap<String, Size>>> = std::sync::Mutex::new(None);
-    let noted = |hash: &str| -> Result<Option<Size>> {
-        let row = match conn.prepare_cached("SELECT width, height FROM asset_sizes WHERE hash = ?1") {
-            Ok(mut q) => q.query_row([hash], |r| Ok((r.get(0)?, r.get(1)?))).optional(),
-            Err(e) if e.to_string().contains("no such table") => Ok(None),
-            Err(e) => Err(e),
-        };
-        row.map_err(db)
-    };
-    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
-    let read = read.get_or_insert_default();
+    static READ: std::sync::Mutex<Option<std::collections::HashMap<(String, String), Size>>> = std::sync::Mutex::new(None);
+    let whose = conn.path().unwrap_or_default().to_string();
+    // Not held while anything is read.
+    let read = || READ.lock().unwrap_or_else(|e| e.into_inner());
+    let noted = |hash: &str| conn.prepare_cached("SELECT width, height FROM asset_sizes WHERE hash = ?1")?.query_row([hash], |r| Ok((r.get(0)?, r.get(1)?)));
     hashes.iter().map(|hash| {
-        if let Some(size) = read.get(*hash) {
+        if let Ok(size) = noted(hash) {
+            return Ok(size);
+        }
+        let key = (whose.clone(), hash.to_string());
+        if let Some(size) = read().as_ref().and_then(|read| read.get(&key)) {
             return Ok(*size);
         }
-        let size = match noted(hash)? {
-            Some(size) => size,
-            None => conn.query_row("SELECT width, height FROM assets WHERE +hash = ?1", [hash], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db)?,
-        };
-        read.insert(hash.to_string(), size);
+        let size = conn.query_row("SELECT width, height FROM assets WHERE +hash = ?1", [hash], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db)?;
+        read().get_or_insert_default().insert(key, size);
         Ok(size)
     }).collect()
 }
 
-/// `only`: that one, or all of them.
-fn infos(conn: &Connection, only: Option<&str>) -> Result<Vec<AssetInfo>> {
+/// `only`: that one, or all of them. `measured`: with their sizes.
+fn infos(conn: &Connection, only: Option<&str>, measured: bool) -> Result<Vec<AssetInfo>> {
     let mut q = conn.prepare("SELECT hash, kind, name, length(bytes) FROM assets WHERE ?1 IS NULL OR +hash = ?1 ORDER BY hash").map_err(db)?;
     let rows = q.query_map([only], |r| {
         let (hash, kind, name, bytes) = (r.get(0)?, kind_of(&r.get::<_, String>(1)?), r.get(2)?, r.get::<_, i64>(3)? as u64);
         Ok(AssetInfo { hash, kind, name, bytes, width: None, height: None, materials: Vec::new(), project_bytes: None, project_bytes_left: None, taken_out: Vec::new() })
     });
     let mut all = rows.map_err(db)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db)?;
+    if !measured {
+        return Ok(all);
+    }
     // The others have none.
     let sized: Vec<usize> = (0..all.len()).filter(|i| matches!(all[*i].kind, AssetKind::Image | AssetKind::Svg)).collect();
     let found = sizes(conn, &sized.iter().map(|i| all[*i].hash.as_str()).collect::<Vec<_>>())?;
@@ -2396,12 +2396,12 @@ fn infos(conn: &Connection, only: Option<&str>) -> Result<Vec<AssetInfo>> {
 }
 
 pub fn assets(conn: &Connection) -> Result<Vec<AssetInfo>> {
-    infos(conn, None)
+    infos(conn, None, true)
 }
 
 /// What an embedded asset is, without its bytes.
 pub fn asset_info(conn: &Connection, hash: &str) -> Result<AssetInfo> {
-    infos(conn, Some(hash))?.pop().ok_or_else(|| Error::new(Code::NotFound, format!("this project has no asset {hash}")))
+    infos(conn, Some(hash), true)?.pop().ok_or_else(|| Error::new(Code::NotFound, format!("this project has no asset {hash}")))
 }
 
 pub fn asset_bytes(conn: &Connection, hash: &str) -> Result<Vec<u8>> {
@@ -2488,12 +2488,12 @@ fn embed(tx: &Connection, name: &str, kind: AssetKind, bytes: &[u8]) -> Result<A
     if known.is_none() {
         let used = embedded(tx)?;
         if used + bytes.len() as u64 > MAX_EMBEDDED_BYTES + RESERVE {
-            return Err(full(tx, &[], bytes.len() as u64)?);
+            return Err(full(tx, &never_placed(tx)?, bytes.len() as u64)?);
         }
         tx.execute("INSERT INTO assets VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![hash, kind_name, name, bytes, width, height]).map_err(db)?;
         if width.is_some() {
-            tx.execute_batch(SIZES).map_err(db)?;
-            tx.execute("INSERT OR IGNORE INTO asset_sizes VALUES (?1, ?2, ?3)", params![hash, width, height]).map_err(db)?;
+            // Only so that it need not be read: where it cannot be noted, all else goes on.
+            let _ = tx.execute_batch(SIZES).and_then(|()| tx.execute("INSERT OR IGNORE INTO asset_sizes (hash, width, height) VALUES (?1, ?2, ?3)", params![hash, width, height]));
         }
     } else if known.as_deref() != Some(kind_name) {
         return Err(Error::new(Code::InvalidRequest, "these bytes are already embedded as a different kind"));
@@ -2512,7 +2512,7 @@ fn full(tx: &Connection, idle: &[AssetInfo], more: u64) -> Result<Error> {
         let names: Vec<&str> = idle.iter().take(5).map(|a| a.name.as_str()).collect();
         let there = format!("{} files of {} together were imported and never placed ({}{})", idle.len(), mb(free), names.join(", "), if idle.len() > 5 { " and more" } else { "" });
         match used - free + more <= MAX_EMBEDDED_BYTES {
-            true => format!("{there}: asset_import with make_room: true first takes out as many of them as it needs"),
+            true => format!("{there}: an asset_import with make_room: true takes out as many of them as are in the way"),
             false => format!("{there}, but without them it would not fit either. {anew}"),
         }
     };

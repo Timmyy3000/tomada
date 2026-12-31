@@ -4,7 +4,7 @@
 
 - **Fast export**, if you have an NVIDIA graphics card: switch it on in the Export dialog, or ask your agent for it, and the card makes the video file. On one laptop two films in 1080p took 9 to 17 % less time that way, at about the same quality, and their files were 22 and 37 % smaller. It is for films up to 1080p, off unless you choose it, and offered only where it works on your computer. If the card gives up on the way, Tomada makes the file as usual and tells you. See [a fast export](docs/reference.md#a-fast-export).
 - **A project holds 16 times as much:** 1 GB of pictures, 3D models and drawings, not 64 MB, so that many tries at a scene fit into one film. Your agent is told how much is left. If a project does get full, what was brought in and never used can make room; whatever an undo or another version could still ask for stays.
-- Adding words to a project full of large pictures no longer reads those pictures each time.
+- Changing words, and other small edits, no longer read the large pictures and models of a project each time.
 
 ## 0.9.7 (31 December 2026)
 
