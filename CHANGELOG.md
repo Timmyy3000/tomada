@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A new 3D scene or a graph no longer has to lie on top of everything: your agent can put it under the titles as it makes it, and move any layer up or down in one step.
 - **Fast export**, if you have an NVIDIA graphics card: switch it on in the Export dialog, or ask your agent for it, and the card makes the video file. On one laptop two films in 1080p took 9 to 17 % less time that way, at about the same quality, and their files were 22 and 37 % smaller. It is for films up to 1080p, off unless you choose it, and offered only where it works on your computer. If the card gives up on the way, Tomada makes the file as usual and tells you. See [a fast export](docs/reference.md#a-fast-export).
 
 ## 0.9.7 (31 December 2026)

@@ -568,9 +568,33 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             group,
             blend,
             follow,
+            index,
         } => {
+            if let Some(to) = index {
+                let alone = Op::SetLayer { layer: id.clone(), start: None, start_on: None, duration: None, end_on: None, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: None, index: Some(*to) };
+                if *op != alone {
+                    return Err(invalid("the place in the order is stored as an op of its own"));
+                }
+                let from = crate::state::find(state, id)?;
+                if live && crate::groups::locked(state, &state.layers[from]) {
+                    return Err(invalid(format!("layer {id:?} is locked; unlock it first with set_layer, locked false")));
+                }
+                if *to >= state.layers.len() {
+                    return Err(invalid(format!("index {to} is past the top of {} layers; the top is {}", state.layers.len(), state.layers.len() - 1)));
+                }
+                if from == *to {
+                    return Err(invalid("set_layer changes nothing"));
+                }
+                let layer = state.layers.remove(from);
+                state.layers.insert(*to, layer);
+                let mut back = alone;
+                if let Op::SetLayer { index, .. } = &mut back {
+                    *index = Some(from);
+                }
+                return Ok(Some((op.clone(), back)));
+            }
             if start.is_none() && start_on.is_none() && duration.is_none() && end_on.is_none() && anchor.is_none() && below_track.is_none() && hidden.is_none() && locked.is_none() && group.is_none() && blend.is_none() && follow.is_none() {
-                return Err(invalid("set_layer needs start, duration, anchor, below_track, group, hidden or locked, or blend or follow"));
+                return Err(invalid("set_layer needs start, duration, anchor, below_track, group, hidden, locked, index, blend or follow"));
             }
             let i = crate::state::find(state, id)?;
             if start.is_some() || start_on.is_some() || duration.is_some() || end_on.is_some() || below_track.is_some() {

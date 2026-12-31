@@ -84,7 +84,8 @@ Text and vector layers are drawn over every clip. `below_track` puts one lower: 
 With the background clip on track 0 and the other clip on track 1, the order is background, words, clip. `set_layer` changes it, and `"below_track": null` puts the layer back over everything.
 
 - A clip that fills the canvas hides what is below it, layers too. Give it a transform, or frame it `fit`, to let them show round it.
-- Layers in one place keep their paint order, `index`. Captions are over everything.
+- Layers in one place keep their paint order. Whatever makes a layer takes `index`, its place in that order from 0, the lowest: `add_text`, `add_vector` with a file, a path or a generator, `set_scene`, and `set_plot` for all of a graph. Left out, a new layer is on top.
+- `set_layer` with `index` moves a layer that is there, and the others keep their order: `{ "op": "set_layer", "layer": "title", "index": 0 }` puts it under all of them. `project_status` lists the layers in this order. An engine older than contract 0.999.0 answers `newer_format` to a project where this was used. Captions are over everything.
 - `move_track` takes the layer along: it stays below the track it was put below. Moving a clip to another track does not.
 - `timeline_inspect` lists the drawing order as `order`, runs of frames with their clips and layers, lowest first. `layer_inspect` with `frame` gives the order in that frame. A layer that is missing there is off screen or hidden behind a clip that fills the canvas.
 

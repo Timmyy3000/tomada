@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.84.0";
+pub const CONTRACT_VERSION: &str = "0.999.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -1575,6 +1575,10 @@ pub enum Op {
         /// they came from; the keys stay. See [`Follow`].
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         follow: Option<Option<Follow>>,
+        /// Its new place in the paint order, a title's too: 0 is the lowest, and the
+        /// others keep their order. Stored as an op of its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
     },
     /// Hides or locks everything in a group, or moves it as one with
     /// keyframes. Only the fields given change. See [`LayerGroup`].
@@ -2675,7 +2679,14 @@ pub enum Op {
     /// Makes a 3D scene as a layer named `layer`, or changes the one there is:
     /// `scene` is laid over what it is now, `null` takes a thing away, and what
     /// is not named stays. See [`crate::solid::Space`].
-    SetScene { layer: String, scene: serde_json::Value },
+    SetScene {
+        layer: String,
+        scene: serde_json::Value,
+        /// Position in paint order. Of a new scene the top when omitted; one there
+        /// is moves there, which is stored as [`Op::SetLayer`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
+    },
     /// Places an imported SVG. Its paths become selectable by id.
     AddVector {
         /// Assigned by the engine when omitted.
@@ -2792,6 +2803,10 @@ pub enum Op {
         color: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ink: Option<String>,
+        /// Position in paint order of the lowest of its layers; the others come
+        /// right over it. Of a new graph the top when omitted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
     },
     /// Gives a text or vector layer a motion, replaces the one it has, or
     /// with `null` removes it. The whole motion is replaced: read it from
