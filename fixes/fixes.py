@@ -320,7 +320,7 @@ def scenes():
         shutil.copy(root + "/there.png", f"C:/out/{who}-there.png")
         f = "floor.toma"
         e.call("project_create", f, width=1920, height=1080, frame_rate="24")
-        got, why = e.edit({"op": "set_scene", "layer": "s", "scene": {"camera": {"eye": [0, 1.1, 5.6], "at": [0, 0.8, 0], "fov": 28}, "ground": {"kind": "table", "size": 9, "color": "#6a3fb0"}, "parts": people}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 1}, film=f)
+        got, why = e.edit({"op": "add_vector", "id": "back", "path": "M0 0H1920V1080H0Z", "fill": "#b050b0"}, {"op": "set_scene", "layer": "s", "scene": {"camera": {"eye": [0, 1.1, 5.6], "at": [0, 0.8, 0], "fov": 28}, "ground": {"kind": "shadow"}, "parts": people}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 1}, film=f)
         if got is None:
             say(False, f"{who}: the scene with the shadows is made", why)
         else:
