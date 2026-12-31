@@ -2,7 +2,7 @@
   "old": "v0.9.7",
   "old_sha256": "91b8d847fd14a430f3a9cc30fdafef37e2409264b1e5b1abd985909ff912198c",
   "version": "0.9.8",
-  "run": "52940424227",
-  "public": false,
+  "run": "",
+  "public": true,
   "says": "Your agent can make bigger 3D scenes. Colours of texts and graphics can change over time. With an NVIDIA graphics card, films with footage can export faster. And the preview needs less memory."
 }
