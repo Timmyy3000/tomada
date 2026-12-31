@@ -50,6 +50,8 @@ it("is off at first, offered once where the scene is silent and somebody speaks,
   // Outside what the film shows it says why nothing is heard.
   act(() => now().seek(s(2)));
   expect(screen.getByText(/^The film doesn’t show this part of the scene/)).toBeInTheDocument();
+  // Its row stays all the same: the rows below don't jump as the playhead goes.
+  expect(screen.getByRole("img", { name: /^The voice in the film at this place/ })).toBe(row);
   act(() => now().seek(s(5)));
   expect(screen.queryByText(/^The film doesn’t show this part/)).toBeNull();
   await enter(null);
@@ -61,6 +63,14 @@ it("is off at first, offered once where the scene is silent and somebody speaks,
   await enter(null);
   await enter(12);
   expect(now().toast?.offer).toBeUndefined();
+});
+
+it("takes the offer away as soon as it is on, also by the switch", async () => {
+  const { now, enter, user } = await setup();
+  await enter(12);
+  expect(now().toast?.offer).toBe("hearFilm");
+  await user.click(screen.getByTitle(/^Hear the film: what it plays/));
+  expect([now().hearFilm, now().toast]).toEqual([true, null]);
 });
 
 it("isn't offered where the scene has a sound", async () => {
