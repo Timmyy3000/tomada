@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Fast export**, if you have an NVIDIA graphics card: switch it on in the Export dialog, or ask your agent for it, and the card makes the video file. On one laptop two films in 1080p took 9 to 17 % less time that way, at about the same quality, and their files were 22 and 37 % smaller. It is for films up to 1080p, off unless you choose it, and offered only where it works on your computer. If the card gives up on the way, Tomada makes the file as usual and tells you. See [a fast export](docs/reference.md#a-fast-export).
+- A layer can hold a minute of motion capture and more: 131,072 keys instead of 4,096, 16,384 for one property. Your agent can hand them over as a table, a `.csv` in the project's folder. See [keys out of a table](docs/moving-graphics.md#keys-out-of-a-table).
 
 ## 0.9.7 (31 December 2026)
 

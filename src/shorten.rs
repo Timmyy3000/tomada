@@ -378,10 +378,10 @@ fn layer(l: &Layer, gone: &Gone, rate: Time, check: &dyn AssetCheck, out: &mut V
         for (part, lane) in f.lanes() {
             let new = match lane.property {
                 Animated::Pose | Animated::Shape => by_name(&lane.keys, from, gone)?,
-                _ => keys(&lane, from, gone, rate, &|v| held(&[], &lane, v, check))?.keys,
+                _ => keys(lane, from, gone, rate, &|v| held(&[], lane, v, check))?.keys,
             };
             if new != lane.keys {
-                out.push(Op::SetKeyframes { clip: None, layer: Some(id.clone()), property: lane.property, effect: None, param: None, keys: new, part, repeat: None });
+                out.push(Op::SetKeyframes { clip: None, layer: Some(id.clone()), property: lane.property, effect: None, param: None, keys: new, part: part.cloned(), repeat: None });
             }
         }
     }

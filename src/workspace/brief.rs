@@ -11,14 +11,25 @@ use crate::store::Seen;
 
 /// New clips named in one reply. The rest are counted.
 const NEW: usize = 20;
+/// Keys of one lane written out in a reply. Of more it says how many they are: a file of them
+/// can hold a value for every frame of every joint.
+const KEYS: usize = 200;
 
 /// The ops of a reply, with one row for each `take_out` that was asked for.
 /// `None`: none was, and they are told as they are stored.
 pub(super) fn ops(asked: &[Op], commit: &Commit, seen: Option<&Seen>) -> Option<Value> {
     // What moments did is in the notes; its stored form is for the engine.
-    let row = |op: &Op| if matches!(op, Op::FollowMoments { .. }) { json!({ "op": "follow_moments" }) } else { json!(op) };
+    let row = |op: &Op| match op {
+        Op::FollowMoments { .. } => json!({ "op": "follow_moments" }),
+        Op::SetKeyframes { clip, layer, property, effect, param, keys, part, repeat } if keys.len() > KEYS => {
+            let mut short = json!(Op::SetKeyframes { clip: clip.clone(), layer: layer.clone(), property: *property, effect: effect.clone(), param: *param, keys: Vec::new(), part: part.clone(), repeat: *repeat });
+            short["keys"] = json!(format!("{} keys", keys.len()));
+            short
+        }
+        _ => json!(op),
+    };
     if !asked.iter().any(|op| matches!(op, Op::TakeOut { .. } | Op::SetPlot { .. })) {
-        if commit.ops.iter().any(|op| matches!(op, Op::FollowMoments { .. })) {
+        if commit.ops.iter().any(|op| matches!(op, Op::FollowMoments { .. }) || matches!(op, Op::SetKeyframes { keys, .. } if keys.len() > KEYS)) {
             return Some(commit.ops.iter().map(row).collect());
         }
         return None;

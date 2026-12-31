@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::contract::{
-    Animated, Code, Effect, EffectParam, Error, KeyValue, Keyframe, Keyframes, Layer, Op, Result, State, Time, MAX_KEYS, MAX_ROTATION, MAX_SCALE,
+    Animated, Code, Effect, EffectParam, Error, KeyValue, Keyframe, Keyframes, Layer, Op, Result, State, Time, MAX_LANE_KEYS, MAX_LAYER_KEYS, MAX_ROTATION, MAX_SCALE,
 };
 use crate::easing::valid_ease;
 use crate::effects::stored;
@@ -327,7 +327,7 @@ pub(crate) fn check(layer: &Layer) -> Result<()> {
         return Err(invalid(format!("layer {id:?} has no number for keys of property number to count: give a text layer number and {} in its text. To take the number away, clear those keys first", crate::telling::NUMBER)));
     }
     if let Layer::Scene(l) = layer {
-        if s.keyframes.iter().map(|k| k.keys.len()).sum::<usize>() <= MAX_KEYS {
+        if s.keyframes.iter().map(|k| k.keys.len()).sum::<usize>() <= MAX_LAYER_KEYS {
             l.scene.valid_with(&s.keyframes)?;
         }
     } else if s.keyframes.iter().any(|l| l.property == Animated::Scene) {
@@ -359,10 +359,13 @@ pub(crate) fn check(layer: &Layer) -> Result<()> {
                 )));
             }
         }
+        if lane.keys.len() > MAX_LANE_KEYS {
+            return Err(invalid(format!("one property of a layer holds at most {MAX_LANE_KEYS} keys, and this has {}", lane.keys.len())));
+        }
         total += lane.keys.len();
     }
-    if total > MAX_KEYS {
-        return Err(invalid(format!("a layer holds at most {MAX_KEYS} keys")));
+    if total > MAX_LAYER_KEYS {
+        return Err(invalid(format!("a layer holds at most {MAX_LAYER_KEYS} keys")));
     }
     Ok(())
 }

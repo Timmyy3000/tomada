@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{Animated, Code, Error, KeyValue, Keyframe, Keyframes, Op, Rect, Result, State, Time, Vector, MAX_KEYS, MAX_SCALE};
+use crate::contract::{Animated, Code, Error, KeyValue, Keyframe, Keyframes, Op, Rect, Result, State, Time, Vector, MAX_LANE_KEYS, MAX_LAYER_KEYS, MAX_SCALE};
 use crate::motion::sin_turns;
 use crate::state::AssetCheck;
 use crate::svg::{self, compose, Affine, Doc, Placed, IDENTITY};
@@ -156,14 +156,14 @@ impl Held {
 
 impl Figure {
     /// Every lane of keys there is, and the part it is of. `None`: the poses of the whole.
-    pub fn lanes(&self) -> Vec<(Option<String>, Keyframes)> {
-        self.keyframes.iter().map(|l| (None, l.clone())).chain(self.parts.iter().flat_map(|(name, p)| p.keyframes.iter().map(|l| (Some(name.clone()), l.clone())))).collect()
+    pub fn lanes(&self) -> impl Iterator<Item = (Option<&String>, &Keyframes)> {
+        self.keyframes.iter().map(|l| (None, l)).chain(self.parts.iter().flat_map(|(name, p)| p.keyframes.iter().map(move |l| (Some(name), l))))
     }
 
     /// The largest a part is ever drawn, with what is round it, to judge its outlines by.
     pub fn largest(&self, doc: &Doc) -> f64 {
         // Any lane of poses may be the one a part follows.
-        let poses: Vec<Keyframes> = self.lanes().into_iter().map(|(_, l)| l).filter(|l| l.property == Animated::Pose).collect();
+        let poses: Vec<&Keyframes> = self.lanes().map(|(_, l)| l).filter(|l| l.property == Animated::Pose).collect();
         let posed = |part: &str| {
             // Most parts are never scaled by a pose.
             if !self.poses.values().any(|p| p.get(part).is_some_and(|h| h.scale.is_some())) {
@@ -200,7 +200,7 @@ fn listed<'a>(names: impl Iterator<Item = &'a str>) -> String {
     if all.len() > 40 { format!("{shown} and {} more", all.len() - 40) } else { shown }
 }
 
-fn valid(p: Animated, v: KeyValue) -> Result<KeyValue> {
+pub(crate) fn valid(p: Animated, v: KeyValue) -> Result<KeyValue> {
     match (p, v) {
         (Animated::Trim, KeyValue::Number(n)) if (0.0..=1.0).contains(&n) => Ok(v),
         (Animated::Trim, _) => Err(invalid("trim is how much of its strokes is drawn, from 0 to 1")),
@@ -248,8 +248,11 @@ pub(crate) fn sound(id: &str, f: &Figure) -> Result<()> {
             }
         }
     }
-    if f.lanes().iter().map(|(_, l)| l.keys.len()).sum::<usize>() > MAX_KEYS {
-        return Err(invalid(format!("the parts of a layer hold at most {MAX_KEYS} keys")));
+    if let Some((_, l)) = f.lanes().find(|(_, l)| l.keys.len() > MAX_LANE_KEYS) {
+        return Err(invalid(format!("one property of a part holds at most {MAX_LANE_KEYS} keys, and this has {}", l.keys.len())));
+    }
+    if f.lanes().map(|(_, l)| l.keys.len()).sum::<usize>() > MAX_LAYER_KEYS {
+        return Err(invalid(format!("the parts of a layer hold at most {MAX_LAYER_KEYS} keys")));
     }
     for (name, held) in &f.poses {
         for (part, h) in held {
@@ -346,8 +349,8 @@ fn repeated(keys: Vec<Keyframe>, times: u32) -> Result<Vec<Keyframe>> {
             _ => Err(invalid("repeat needs two keys at least: a round is from the first to the last")),
         };
     }
-    if times > MAX_REPEAT || keys.len() * times as usize > MAX_KEYS {
-        return Err(invalid(format!("repeat makes more than {MAX_KEYS} keys")));
+    if times > MAX_REPEAT || keys.len().saturating_mul(times as usize) > MAX_LANE_KEYS {
+        return Err(invalid(format!("repeat makes more than {MAX_LANE_KEYS} keys")));
     }
     if keys[0].value != keys[keys.len() - 1].value {
         return Err(invalid("repeat goes from the last key straight on to the second, so the last one has the value of the first"));
@@ -386,6 +389,9 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
     let mut new = old.clone();
     let f = new.figure.get_or_insert_with(Default::default);
     let mut stored = op.clone();
+    // Keys are taken back as keys. With the whole layer for each, the undo of a minute of
+    // movement of many parts would hold all of it once for each of them.
+    let mut back = None;
     match op {
         Op::SetFigure { parts, poses, .. } => {
             for (part, set) in parts {
@@ -444,7 +450,8 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
                 None => &mut f.keyframes,
                 Some(part) => &mut f.parts.entry(part.clone()).or_default().keyframes,
             };
-            lanes.retain(|l| l.property != *property);
+            let was = lanes.iter().position(|l| l.property == *property).map(|i| lanes.remove(i).keys);
+            back = Some(Op::SetKeyframes { clip: None, layer: layer.clone(), part: part.clone(), property: *property, effect: None, param: None, keys: was.unwrap_or_default(), repeat: None });
             if !all.is_empty() {
                 lanes.push(Keyframes { property: *property, effect: None, param: None, keys: all });
                 lanes.sort_by_key(|l| l.property);
@@ -464,7 +471,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
         check.place_vector(&new, 1.0).map_err(|e| invalid(e.message))?;
     }
     let was = std::mem::replace(&mut state.layers[i], crate::contract::Layer::Vector(new));
-    Ok(Some((stored, Op::RestoreLayer { index: i, layer: Box::new(was) })))
+    Ok(Some((stored, back.unwrap_or_else(|| Op::RestoreLayer { index: i, layer: Box::new(was) }))))
 }
 
 // ------------------------------------------------------------------ a frame

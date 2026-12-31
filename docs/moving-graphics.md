@@ -104,7 +104,28 @@ With the background clip on track 0 and the other clip on track 1, the order is 
 - A new or moved key must be from 0 to the layer's duration, when it has one. A key left outside by a later change of duration is kept.
 - `effect` sets a value of an effect on the layer, as on a clip: see [effect files](effect-files.md#on-words-and-graphics). The motion has a blur channel of its own.
 - Outlines are drawn again at every size, so a small layer scaled up stays sharp.
-- A layer holds at most 4,096 keys. Titles (`add_title`) take no time and no keys; use `add_text`.
+- A layer holds at most 131,072 keys, 16,384 for one property. More than a few hundred are quicker [out of a table](#keys-out-of-a-table). Titles (`add_title`) take no time and no keys; use `add_text`.
+
+### Keys out of a table
+
+Movement that something else worked out, such as motion capture or a script, comes in a `.csv` file from the project's folder:
+
+```
+frame,x,y,arm.rotation,hand.x,hand.y
+0,640,360,0,0,0
+1,642,360,3.5,0,-1
+2,645,361,7.25,,
+```
+
+```json
+{ "op": "load_keys", "layer": "figure", "file": "walk.csv", "fps": 24 }
+```
+
+- **The first column** is `frame`, with `fps` for how many make a second, or `time`, in seconds with decimals, to a millionth. Both count from when the layer appears; `start` is added to them. Each row is later than the one before.
+- **The other columns** are the layer's own `x`, `y`, `scale`, `rotation` and `opacity`; the same and `trim` of [a part of an SVG](figures.md), with its name in front, such as `arm.rotation`; or a value of [a 3D scene](scenes.md), such as `ball.at.x`, `ball.turn.y`, `ball.scale`, `camera.eye.z` or `camera.fov`. `x` and `y`, or `x`, `y` and `z`, go together. What the values mean is as above.
+- **An empty cell** is no key there: the value runs straight from the one before to the one after. All keys are `linear`.
+- It comes to one `set_keyframes` for each property and replaces the keys that were there. The project keeps the keys and not the file. One undo takes all of it back.
+- A file has at most 8 MB and 1,024 columns. One that does not fit is refused as a whole, with the row and the column and never with what stands there.
 
 ### The anchor
 

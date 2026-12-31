@@ -831,7 +831,7 @@ fn hanging(state: &State) -> BTreeMap<&str, Vec<(String, Time)>> {
     for (l, f) in figures(state) {
         let from = l.time().map_or(Time::ZERO, |t| t.0);
         for (part, keys) in f.lanes() {
-            all.extend(lane("part", &format!("{} {part:?}", l.id()), from, &[keys]));
+            all.extend(lane("part", &format!("{} {part:?}", l.id()), from, std::slice::from_ref(keys)));
         }
     }
     for l in &state.layers {

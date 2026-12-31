@@ -399,15 +399,20 @@ impl Space {
     pub fn valid_with(&self, lanes: &[Keyframes]) -> Result<()> {
         self.valid()?;
         let count: usize = lanes.iter().map(|l| l.keys.len().max(1)).sum();
-        if count > crate::contract::MAX_KEYS {
-            return Err(invalid(format!("a layer holds at most {} keys", crate::contract::MAX_KEYS)));
+        if count > crate::contract::MAX_LAYER_KEYS {
+            return Err(invalid(format!("a layer holds at most {} keys", crate::contract::MAX_LAYER_KEYS)));
         }
         let small = self.light();
         for lane in lanes.iter().filter(|l| l.property == Animated::Scene) {
             let param = lane.param.as_ref().ok_or_else(|| invalid("keys of a scene need param"))?;
-            for k in &lane.keys {
-                let mut then = small.clone();
+            // All that a key changes is one value of one thing, so that is what is looked at anew:
+            // there can be a key for each frame of every joint.
+            let mut then = small.clone();
+            for (i, k) in lane.keys.iter().enumerate() {
                 then.set(param.as_str(), k.value)?;
+                if i == 0 {
+                    then.parts.retain(|name, _| param.as_str().split_once('.').is_some_and(|(thing, _)| thing == name));
+                }
                 then.valid().map_err(|e| invalid(format!("the key of {:?} at {} s: {}", param.as_str(), k.at, e.message)))?;
             }
         }
