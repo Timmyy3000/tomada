@@ -31,7 +31,8 @@ await step("1 the small window", async () => {
   const w = spawn(A + "\\tomada-mcp.exe", ["watch", T + "\\film.toma", "--at", "3"], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true }); for (const o of [w.stdout, w.stderr]) o.on("data", (d) => say("watch says:", String(d).trim())); w.on("exit", (c) => say("watch ends with", c));
   const p = await attach(/preview\.html/); await until(async () => (await film_in(p, "small-old")) === "Old", 40000); say("small window:", (await text(p)).slice(0, 200)); await p.mouse.move(200, 100); const play = p.getByRole("button", { name: /^Play/ }).first(); await play.click(); await sleep(1500); await shot(p, "small-playing"); say("plays:", (await p.getByRole("button", { name: /^Pause/ }).count()) > 0);
   const m = await move("new.toma"); check("the file can be replaced while the small window plays it", m.ok, `tried again ${m.again} times ${m.why}`); if (!m.ok) return;
-  const took = await until(async () => (await film_in(p, "small-new")) === "New", 15000); check("it shows the new film by itself", took !== null, `${took} ms`); const said = await text(p); await p.mouse.move(210, 110); await sleep(300); check("and says so", SAYS.test(said) || SAYS.test(await text(p)), said.slice(0, 300)); check("it no longer plays", (await p.getByRole("button", { name: /^Play/ }).count()) > 0, (await text(p)).slice(0, 160));
+  const took = await until(async () => (await film_in(p, "small-new")) === "New", 15000); check("it shows the new film by itself", took !== null, `${took} ms`); // It says nothing here, on purpose: the message is the editor's.
+  check("it no longer plays", (await p.getByRole("button", { name: /^Play/ }).count()) > 0, (await text(p)).slice(0, 160));
 });
 await step("2 the editor", async () => {
   try { execFileSync("taskkill", ["/IM", "tomada-desktop.exe", "/F", "/T"], { stdio: "pipe" }); } catch {} b = null; await sleep(3000);
