@@ -147,6 +147,15 @@ def version(e, f, main=False, own=True):
         e.call("branch_to_main", f, name="shorter", expected_revision=head())
 
 
+def many_keys(e, f, rows):
+    """A drawing of four parts, each turned in every frame, from a table."""
+    open(WORK + "/four.svg", "w").write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">' + "".join(f'<path id="j{i}" d="M{i * 100} 0H{i * 100 + 60}V60H{i * 100}Z" fill="#ff8800"/>' for i in range(4)) + "</svg>")
+    open(WORK + "/t.csv", "w").write("frame,j0.rotation,j1.rotation,j2.rotation,j3.rotation\n" + "".join(f"{i},{i % 360},{-i % 360},{i / 2 % 360},{i / 3 % 360}\n" for i in range(rows)))
+    h = e.call("asset_import", f, path="four.svg", kind="svg")["hash"]
+    e.edit(f, {"op": "add_vector", "id": "d", "svg": h, "x": 20, "y": 20})
+    e.edit(f, {"op": "load_keys", "layer": "d", "file": "t.csv", "fps": 24})
+
+
 def many_pictures(e, f):
     """Seven pictures of noise, about 11 MB each, on one scene."""
     parts = {}
@@ -197,7 +206,10 @@ CASES = {
     "a drawing whose fill changes": (False, lambda e, f: (e.edit(f, {"op": "add_vector", "id": "bar", "path": "M0 0H400V80H0Z", "fill": "#ff0000", "start": 0, "duration": 5}), e.edit(f, {"op": "set_keyframes", "layer": "bar", "property": "fill", "keys": [{"at": 0, "value": "#ff0000"}, {"at": 1, "value": "#0000ff"}]}))),
     "copies of a part in a 3D scene": (False, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"parts": {"dot": {"shape": "box", "size": [0.2, 0.2, 0.2], "copies": {"grid": {"count": [10, 5, 1], "step": [0.3, 0.3, 0.3]}}}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})),
     "a camera that is rolled": (False, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"camera": {"eye": [0, 5, 7], "at": [0, 0, 0], "roll": 90}, "parts": {"road": {"shape": "box", "size": [2.2, 0.05, 9]}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})),
-    "LATER more than 4,096 keys in a layer": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "set_keyframes", "layer": "label", "property": "position", "keys": [{"at": f"{i}/1200", "value": {"x": 10 + i % 300, "y": 100}} for i in range(5000)]}))),
+    "LATER a text of several lines": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "update_text", "id": "label", "text": "a\nb"}))),
+    "LATER a layer that was moved in the order": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, dict(LABEL, id="two", y=250)), e.edit(f, {"op": "set_layer", "layer": "two", "index": 0}))),
+    "LATER more than 4,096 keys on a drawing's parts": (False, lambda e, f: many_keys(e, f, 1440)),
+    "LATER fewer than 4,096 keys from a file": (True, lambda e, f: many_keys(e, f, 900)),
     "more than 64 MB of pictures": (True, lambda e, f: many_pictures(e, f)),
     "a version without changes of its own used as the main one": (True, lambda e, f: version(e, f, main=True, own=False)),
 }
