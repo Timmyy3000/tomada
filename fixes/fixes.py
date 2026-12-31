@@ -428,6 +428,83 @@ def fast():
     e.close()
 
 
+PEOPLE = {f"b{i}": {"shape": "ball", "size": [0.36, 0.36, 0.36], "at": [(i % 5 - 2) * 0.7, (i // 5) * 0.62, (i % 3 - 1) * 0.3], "color": "#f8f5ee"} for i in range(20)}
+FLOOR = [{"op": "add_vector", "id": "back", "path": "M0 0H1920V1080H0Z", "fill": "#b050b0"},
+         {"op": "set_scene", "layer": "s", "scene": {"camera": {"eye": [0, 1.1, 5.6], "at": [0, 0.8, 0], "fov": 28}, "ground": {"kind": "shadow"}, "parts": PEOPLE}}]
+
+
+def same():
+    """Films made in 0.9.7, opened in the new one: the same pixels, but for the shadows of a 3D scene."""
+    root = f"{WORK}/same"
+    os.makedirs(root)
+    ff("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-f", "lavfi", "-i", "sine=r=48000", "-t", 6, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", root + "/shot.mp4")
+    made = {
+        "video": ([], [10, 60, 150]),
+        "titles": ([{"op": "add_vector", "id": "bar", "path": "M0 0H400V80H0Z", "fill": "#ff8800", "start": 0, "duration": 5}, {"op": "set_keyframes", "layer": "bar", "property": "opacity", "keys": [{"at": 0, "value": 0}, {"at": 2, "value": 1}]},
+                    {"op": "add_text", "id": "t", "text": "An ordinary film", "font": "DM Sans 700", "size_px": 60, "x": 320, "y": 200, "align": "center", "color": "#ffffff", "start": 0, "duration": 5}], [10, 40, 100]),
+        "effect": ([{"op": "add_effect", "clip": "v", "effect": "grade", "id": "look", "params": {"shadows": "#5f7f90"}}, {"op": "add_vector", "id": "burst", "effect": "sparks", "start": 1, "duration": 2}], [10, 45, 75]),
+        "speed": ([{"op": "set_speed", "clip": "v", "speed": "1/2"}], [10, 100]),
+    }
+    old = Engine(OLD, root)
+    for name, (more, frames) in made.items():
+        f = name + ".toma"
+        old.call("project_create", f, width=640, height=360, frame_rate="30")
+        m = old.call("media_import", f, path="shot.mp4")["hash"]
+        got, why = old.edit({"op": "add_clip", "id": "v", "media": m, "stream": "video", "track": 0, "start": 0, "duration": 6}, {"op": "set_transform", "clip": "v", "scale": 0.8}, *more, film=f)
+        if got is None:
+            say(False, f"{name}: made in 0.9.7", why)
+        for k in frames:
+            old.call("render_png", f, frame=k, output=f"{name}-{k}-old.png", overwrite=True)
+    old.call("project_create", "scene.toma", width=1920, height=1080, frame_rate="24")
+    got, why = old.edit(*FLOOR, {"op": "set_layer", "layer": "s", "start": 0, "duration": 1}, film="scene.toma")
+    say(got is not None, "a scene with shadows made in 0.9.7", why)
+    old.call("render_png", "scene.toma", frame=12, output="scene-old.png", overwrite=True)
+    old.close()
+    new = Engine(NEW, root)
+    psnr = lambda a, b, crop="": (re.findall(r"average:([\d.]+|inf)", ff("-i", f"{root}/{a}", "-i", f"{root}/{b}", "-lavfi", f"[0]{crop or 'null'}[x];[1]{crop or 'null'}[y];[x][y]psnr", "-f", "null", "-")[1]) or ["none"])[0]
+    for name, (_, frames) in made.items():
+        got, why = new.ask("project_status", name + ".toma")
+        say(got is not None, f"{name}: the new one opens the film of 0.9.7", why)
+        for k in frames:
+            new.call("render_png", name + ".toma", frame=k, output=f"{name}-{k}-new.png", overwrite=True)
+        like = [psnr(f"{name}-{k}-old.png", f"{name}-{k}-new.png") for k in frames]
+        say(set(like) == {"inf"}, f"{name}: the same pixels", like)
+    new.call("render_png", "scene.toma", frame=12, output="scene-new.png", overwrite=True)
+    new.close()
+    import shutil
+    os.makedirs("C:/out", exist_ok=True)
+    for w in ("old", "new"):
+        shutil.copy(f"{root}/scene-{w}.png", f"C:/out/same-scene-{w}.png")
+    light = [float(re.findall(r"YAVG=([\d.]+)", ff("-i", f"{root}/scene-{w}.png", "-vf", "format=gray,signalstats,metadata=print", "-frames:v", "1", "-f", "null", "-")[1])[-1]) for w in ("old", "new")]
+    whole, sky, uneven = psnr("scene-old.png", "scene-new.png"), psnr("scene-old.png", "scene-new.png", "crop=1920:60:0:0"), [blotches(f"{root}/scene-{w}.png", "860:150:150:920") for w in ("old", "new")]
+    say(whole != "inf" and float(whole) > 30 and abs(light[0] - light[1]) < 2, "the scene looks the same but for its shadows", f"{whole} dB, light {light[0]:.2f} and {light[1]:.2f} of 255")
+    say(sky == "inf", "where no shadow falls, the same pixels", sky)
+    say(uneven[1] < uneven[0], "and its floor is smoother", uneven)
+
+
+def draft():
+    """A draft of a scene with a floor takes at most 10 % longer than in 0.9.7: by turns on one machine."""
+    import statistics
+    root = f"{WORK}/draft"
+    os.makedirs(root)
+    who = {"0.9.7": Engine(OLD, root), "new": Engine(NEW, root)}
+    who["0.9.7"].call("project_create", "scene.toma", width=1920, height=1080, frame_rate="24")
+    got, why = who["0.9.7"].edit(*FLOOR, {"op": "set_layer", "layer": "s", "start": 0, "duration": 1}, {"op": "set_keyframes", "layer": "s", "property": "scene", "param": "camera.eye", "keys": [{"at": 0, "value": [0, 1.1, 5.6]}, {"at": 1, "value": [0.6, 1.1, 5.6]}]}, film="scene.toma")
+    assert got is not None, why
+    took = {k: [] for k in who}
+    for turn in range(6):
+        for k in list(who) if turn % 2 else list(who)[::-1]:
+            t = time.time()
+            who[k].call("render_range", "scene.toma", output="draft.mp4", scale=0.33, overwrite=True)
+            # The first of each also starts everything.
+            took[k] += [time.time() - t] if turn else []
+    for e in who.values():
+        e.close()
+    middle, best = ({k: f(v) for k, v in took.items()} for f in (statistics.median, min))
+    print("     ", {k: [round(x, 2) for x in v] for k, v in took.items()})
+    say(middle["new"] <= 1.1 * middle["0.9.7"], "a draft takes at most 10 % longer", f"median {middle['new'] / middle['0.9.7'] - 1:+.1%}, fastest {best['new'] / best['0.9.7'] - 1:+.1%}")
+
+
 os.makedirs(WORK, exist_ok=True)
 globals()[PART]()
 print(bad, "failed")

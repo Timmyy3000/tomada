@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(contains(github.event.head_commit.message, '[colour]') && '["colour", "scenes", "copies"]' || (contains(github.event.head_commit.message, '[replace]') || contains(github.event.head_commit.message, '[rest]')) && '["fast"]' || contains(github.event.head_commit.message, '[scenes]') && '["scenes"]' || '["long", "sound", "groups", "captions", "fast", "scenes", "colour", "copies"]') }}
+        part: ${{ fromJSON(contains(github.event.head_commit.message, '[colour]') && '["colour", "scenes", "copies"]' || (contains(github.event.head_commit.message, '[replace]') || contains(github.event.head_commit.message, '[rest]')) && '["fast"]' || contains(github.event.head_commit.message, '[scenes]') && '["scenes"]' || contains(github.event.head_commit.message, '[soft]') && '["same", "draft"]' || '["long", "sound", "groups", "captions", "fast", "scenes", "colour", "copies", "same", "draft"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -34,13 +34,13 @@ jobs:
           7z x -y -bso0 -bsp0 -oC:\new (Get-Item new\*setup.exe).FullName; 7z x -y -bso0 -bsp0 -oC:\old (Get-Item old\*setup.exe).FullName
       - run: New-Item -ItemType Directory -Force C:\out | Out-Null; python fixes/fixes.py ${{ matrix.part }} C:\new C:\old C:\work
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ !cancelled() && (matrix.part == 'scenes' || matrix.part == 'copies') }}
+        if: ${{ !cancelled() && (matrix.part == 'scenes' || matrix.part == 'same' || matrix.part == 'copies') }}
         with:
           name: ${{ matrix.part }}
           path: C:/out/*
           retention-days: 5
   app:
-    if: ${{ contains(github.event.head_commit.message, '[engines]') || (!contains(github.event.head_commit.message, '[rest]') && !contains(github.event.head_commit.message, '[colour]') && !contains(github.event.head_commit.message, '[scenes]') && !contains(github.event.head_commit.message, '[replace]')) }}
+    if: ${{ contains(github.event.head_commit.message, '[engines]') || (!contains(github.event.head_commit.message, '[rest]') && !contains(github.event.head_commit.message, '[soft]') && !contains(github.event.head_commit.message, '[colour]') && !contains(github.event.head_commit.message, '[scenes]') && !contains(github.event.head_commit.message, '[replace]')) }}
     runs-on: windows-latest
     timeout-minutes: 40
     strategy:
@@ -75,14 +75,14 @@ jobs:
           retention-days: 5
   # A film that is shown is replaced on disk (fixes/replace.mjs). Only once the build is said to have it.
   replace:
-    if: ${{ contains(github.event.head_commit.message, '[replace]') || contains(github.event.head_commit.message, '[rest]') || contains(github.event.head_commit.message, 'the release') }}
+    if: ${{ contains(github.event.head_commit.message, '[replace]') || contains(github.event.head_commit.message, '[rest]') || contains(github.event.head_commit.message, '[soft]') || contains(github.event.head_commit.message, 'the release') }}
     runs-on: windows-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         who: [old, new]
-        what: ${{ fromJSON(contains(github.event.head_commit.message, '[rest]') && '["rest", "lines"]' || contains(github.event.head_commit.message, 'the release') && '["replace", "rest", "lines"]' || '["replace"]') }}
+        what: ${{ fromJSON(contains(github.event.head_commit.message, '[rest]') && '["rest", "lines"]' || contains(github.event.head_commit.message, 'the release') && '["replace", "rest", "lines", "soft"]' || contains(github.event.head_commit.message, '[soft]') && '["soft"]' || '["replace"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
