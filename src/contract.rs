@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.99.0";
+pub const CONTRACT_VERSION: &str = "0.999.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -3720,6 +3720,9 @@ pub struct AssetInfo {
     /// Of a model, when it is imported: the names of its materials, for `materials` of a part in `set_scene`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub materials: Vec<String>,
+    /// Those of them that are clear in the file: `clear` on the part shows what lies behind them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clear_materials: Vec<String>,
     /// When it is imported: how much the project holds with it, and how much more it can take.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_bytes: Option<u64>,

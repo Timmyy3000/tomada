@@ -1272,3 +1272,152 @@ fn a_picture_lies_on_the_side_of_a_box_that_is_named() {
     }
     assert!(!serde_json::to_string(&patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "picture": "p" } } })).unwrap()).unwrap().contains("side"));
 }
+
+/// Two that are half clear, one behind the other, let through what is left of the light by both: neither hides the other,
+/// and neither is there where the other isn't. And each is there all through the time the shutter is open.
+#[test]
+fn clear_things_are_there_in_looks_of_their_own() {
+    use draw::{turn, DRAFT_LOOKS, LOOKS, ORDERS};
+    for (looks, most, stacked, gap) in [(LOOKS, 0.082, 0.076, 7), (DRAFT_LOOKS, 0.19, 0.2, 4)] {
+        let there = |k: usize, much: usize| (0..looks).filter(|i| turn(k, *i, looks) < much).collect::<Vec<_>>();
+        for a in 0..ORDERS {
+            assert_eq!((0..looks).map(|i| turn(a, i, looks)).collect::<std::collections::BTreeSet<_>>(), (0..looks).collect());
+            let some = there(a, (looks * 3).div_ceil(10));
+            let ends = [&some[..], &[some[0] + looks]].concat();
+            assert!(ends.windows(2).all(|w| w[1] - w[0] <= gap + 1), "order {a} of {looks}: {some:?}");
+            // Copies go on by other steps than the parts of a scene do.
+            for (much, step) in (1..looks).flat_map(|m| [1, 3, 5, 7].map(|step| (m, step))) {
+                let mut all = std::collections::BTreeSet::new();
+                for n in 1..=8 {
+                    all.extend(there((a + (n - 1) * step) % ORDERS, much));
+                    let off = all.len() as f64 / looks as f64 - (1.0 - (1.0 - much as f64 / looks as f64).powi(n as i32));
+                    assert!(off.abs() <= stacked, "{n} from {a} on by {step} at {much} of {looks}: {off}");
+                }
+            }
+            for b in a + 1..ORDERS {
+                for (x, y) in (1..looks).flat_map(|x| (1..looks).map(move |y| (x, y))) {
+                    let (p, q) = (there(a, x), there(b, y));
+                    let off = (p.iter().filter(|i| q.contains(i)).count() as f64 - (x * y) as f64 / looks as f64).abs() / looks as f64;
+                    assert!(off <= most, "{a} and {b} at {x} and {y} of {looks}: {off}");
+                }
+            }
+        }
+    }
+}
+
+/// Copies beside, above and behind each other, and across a ring, go by different orders, also those of a part that has
+/// several pieces which take one after the other.
+#[test]
+fn clear_copies_are_told_apart() {
+    let of = |copies: Value, pieces: usize| -> Vec<(V3, usize)> {
+        let made: Copies = serde_json::from_value(copies).unwrap();
+        let crowd = made.laid(None, math::ONE, 1.0, pieces);
+        crowd.places.iter().zip(&crowd.rows).map(|(m, row)| ([m[3][0], m[3][1], m[3][2]], row[copies::ROW - 1] as usize)).collect()
+    };
+    for (pieces, count) in [1, 2, 3].into_iter().flat_map(|p| [[1, 1, 16], [4, 4, 3], [16, 1, 4], [3, 5, 7], [8, 2, 9]].map(|c| (p, c))) {
+        let all = of(json!({ "grid": { "count": count, "step": [1, 1, 1] } }), pieces);
+        for (i, (a, x)) in all.iter().enumerate() {
+            for (b, y) in &all[i + 1..] {
+                let far = sub(*a, *b).map(|d| d.abs().round() as i32);
+                let apart = (x + draw::ORDERS - y) % draw::ORDERS;
+                assert!(far.iter().any(|d| *d > 1) || apart != 0, "{count:?}: {a:?} and {b:?}");
+                // Straight beside, above or behind it, whichever pieces of the two.
+                assert!(far.iter().sum::<i32>() > 1 || (apart >= pieces && draw::ORDERS - apart >= pieces), "{count:?} of {pieces}: {a:?} and {b:?}");
+            }
+        }
+    }
+    for (count, along) in (1..100).flat_map(|n| [(n, 1), (n, 3)]) {
+        for axis in ["x", "y", "z"] {
+            let all = of(json!({ "ring": { "count": count, "along": along, "radius": 2, "axis": axis, "face": "same" } }), 1);
+            let at = |k: usize, a: usize| all[if axis == "y" { a * count + k } else { k * along + a }].1;
+            for (k, a) in (0..count).flat_map(|k| (0..along).map(move |a| (k, a))) {
+                let mut beside = vec![((k + 1) % count, a), ((k + count / 2) % count, a), (k, a + 1), ((k + 1) % count, a + 1), ((k + count - 1) % count, a + 1)];
+                beside.retain(|(j, b)| *b < along && (*j, *b) != (k, a));
+                assert!(beside.iter().all(|(j, b)| at(*j, *b) != at(k, a)), "{axis} {count} by {along} at {k} {a}");
+            }
+        }
+    }
+    // Of a carousel of glasses with something in them, also the glass of one and what is in the next or the one across.
+    for (count, pieces) in (3..100).flat_map(|n| [(n, 2), (n, 3)]) {
+        let all = of(json!({ "ring": { "count": count, "radius": 2 } }), pieces);
+        let near = |k: usize, by: usize| { let off = (all[k].1 + draw::ORDERS - all[(k + by) % count].1) % draw::ORDERS; off.min(draw::ORDERS - off) };
+        let close = (0..count).flat_map(|k| [near(k, 1), near(k, count / 2)]).filter(|off| *off < pieces).count();
+        assert!(close <= if pieces == 2 { 0 } else { 2 } && (0..count).all(|k| near(k, 1) > 0 && near(k, count / 2) > 0), "{count} of {pieces}: {close}");
+    }
+}
+
+/// Of a model each piece that is clear has an order of its own, and the solid ones between them take none.
+#[test]
+fn a_clear_model_is_read_as_its_file_says() {
+    let (mut json, bin) = triangle();
+    let blend = |alpha: f64| json!({ "alphaMode": "BLEND", "pbrMetallicRoughness": { "baseColorFactor": [1, 1, 1, alpha] } });
+    let mut read = |materials: Vec<Value>| {
+        json["meshes"][0]["primitives"] = (0..materials.len()).map(|k| json!({ "attributes": { "POSITION": 0 }, "indices": 1, "material": k })).collect();
+        json["nodes"][0] = json!({ "mesh": 0 });
+        json["materials"] = json!(materials);
+        Arc::new(glb(&json, &bin))
+    };
+    let mut all = vec![blend(1.0); 17];
+    (all[0], all[16]) = (blend(0.3), blend(0.3));
+    let file = read(all);
+    let nths = |clear: bool| -> Vec<Option<usize>> {
+        let scene = patched(&Space::default(), &json!({ "parts": { "a": { "model": "m", "clear": clear } } })).unwrap();
+        let laid = Laid::new(&scene, &[], |_| Ok(file.clone())).unwrap();
+        laid.frame(Time::ZERO, None, crate::svg::IDENTITY, &Default::default()).unwrap().moments[0].things.iter().map(|t| t.clear.map(|c| c.nth)).collect()
+    };
+    assert_eq!(nths(true).iter().flatten().collect::<Vec<_>>(), [&0, &1]);
+    assert!(nths(false).iter().all(Option::is_none));
+    let of = |json: Value| glb::open(&glb(&json, &bin), &mut Default::default()).unwrap().0[0].clear;
+    let picture = |mode: &str, more: Value| {
+        let mut json = triangle().0;
+        json["materials"][0]["alphaMode"] = json!(mode);
+        json["materials"][0].as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json
+    };
+    assert_eq!(of(picture("BLEND", json!({}))), Some(draw::Clear::EVEN), "its picture can say so");
+    let mut gone = picture("BLEND", json!({}));
+    gone["images"][0] = json!({ "uri": "elsewhere.png" });
+    assert_eq!(of(gone), None);
+    // More than there can be of anything: none of it is there.
+    assert_eq!(of(picture("MASK", json!({ "alphaCutoff": 1.5 }))), Some(1.5));
+    assert_eq!((of(picture("MASK", json!({}))), of(picture("OPAQUE", json!({})))), (Some(0.5), None));
+    // That one's picture is solid in every pixel: it is not named.
+    let named = |json: Value| glb::read(&glb(&json, &bin), &mut Default::default()).map(|(parts, pics)| clear_materials(&parts, &pics)).unwrap();
+    assert!(named(picture("BLEND", json!({}))).is_empty());
+    assert_eq!(named(picture("BLEND", json!({ "pbrMetallicRoughness": { "baseColorFactor": [1, 1, 1, 0.5] } }))), ["material-0"]);
+    // In what is clear the colours of its picture are those round them, and in a solid one they are the file's.
+    let png = crate::image::encode_rgba_png(2, 1, &[200, 100, 50, 255, 0, 0, 0, 0]).unwrap();
+    let colours = |kind| shelf::How { kind, halved: 0 }.unpacked(&png).unwrap().data;
+    assert_eq!(colours(shelf::Kind::Clear), [200, 100, 50, 255, 200, 100, 50, 0]);
+    assert_eq!(colours(shelf::Kind::Model), [200, 100, 50, 255, 0, 0, 0, 0]);
+    // Each part of a scene has the one it needs, also when both show the same model.
+    let (json, mut bin) = (picture("BLEND", json!({})), bin.clone());
+    bin.truncate(44);
+    bin.extend(&png);
+    let mut json = json;
+    json["bufferViews"][2]["byteLength"] = json!(png.len());
+    json["buffers"][0]["byteLength"] = json!(bin.len());
+    let file = Arc::new(glb(&json, &bin));
+    for (a, b) in [(true, false), (false, true)] {
+        let scene = patched(&Space::default(), &json!({ "parts": { "a": { "model": "m", "clear": a }, "b": { "model": "m", "clear": b } } })).unwrap();
+        let laid = Laid::new(&scene, &[], |_| Ok(file.clone())).unwrap();
+        for (part, clear) in [("a", a), ("b", b)] {
+            let leaf = laid.pieces[part][0].shape.pics[0].clone().unwrap();
+            assert_eq!(shelf::unpacked(&[leaf]).unwrap()[0].data, colours(if clear { shelf::Kind::Clear } else { shelf::Kind::Model }), "{part} of {a} and {b}");
+        }
+    }
+}
+
+#[test]
+fn clear_is_asked_for_and_keeps_its_looks() {
+    let of = |part: Value| patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "picture": "p", "clear": true }, "b": part, "c": { "shape": "box", "picture": "p", "clear": true } } })).unwrap();
+    let nths = |scene: &Space| -> Vec<Option<usize>> { Laid::new(scene, &[], |_| Ok(four())).unwrap().frame(Time::ZERO, None, crate::svg::IDENTITY, &Default::default()).unwrap().moments[0].things.iter().map(|t| t.clear.map(|c| c.nth)).collect() };
+    assert_eq!(nths(&of(json!({ "shape": "box", "picture": "p" }))), [Some(0), None, Some(1)]);
+    assert_eq!(nths(&of(json!({ "shape": "box", "picture": "p", "clear": true }))), [Some(0), Some(1), Some(2)]);
+    // One that is too small to be seen for a while changes nothing for the others.
+    assert_eq!(nths(&of(json!({ "shape": "box", "picture": "p", "clear": true, "scale": 0 }))), [Some(0), Some(2)]);
+    let said = of(json!({ "shape": "ball", "clear": true })).valid().unwrap_err().message;
+    assert!(said.contains("it has none of these"), "{said}");
+    let plain = patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "picture": "p", "clear": true } } })).and_then(|s| patched(&s, &json!({ "parts": { "a": { "clear": null } } }))).unwrap();
+    assert!(!serde_json::to_string(&plain).unwrap().contains("clear"));
+}

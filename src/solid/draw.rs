@@ -21,10 +21,82 @@ use super::{GroundKind, Shape};
 use crate::contract::Result;
 use crate::svg::Affine;
 
+/// How a thing is clear: it is there in as many looks as there is of it, or cut out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clear {
+    /// How much of it there has to be for it to be there at all, or [`Clear::EVEN`].
+    pub least: f64,
+    /// Which of those it is, all through the film: it goes by one of the [`ORDERS`].
+    pub nth: usize,
+}
+
+impl Clear {
+    pub const EVEN: f64 = -1.0;
+}
+
+/// So many ways for a clear thing to be there in its share of the looks.
+pub const ORDERS: usize = 16;
+
+/// What is there to 30 % is there in 30 % of the looks: those that a row has the lowest numbers for. Two things one behind
+/// the other go by two rows, and have to be there together in 9 % of them: were they there in the same ones, one would
+/// hide the other. Eight that follow each other, or are 3, 5 or 7 rows apart, let through what all of them leave. A look is
+/// also a moment of the shutter, so the ones that a thing is there in lie all through the row. The rows were searched for,
+/// and `clear_things_are_there_in_looks_of_their_own` holds them to it.
+#[rustfmt::skip]
+const WHOLE: [&str; ORDERS] = [
+    "8mlvgo50dsha2qj61nue4rk7pb3itcf9",
+    "i6ekuo4b2gs8q1nc97jvlp3drmf50hat",
+    "h74k2qfud6obmj1s83vg5ernia0l9tpc",
+    "0avfp3gmt5bdr4ik6o9hle2us71jqnc8",
+    "6d2vk7sg1pm9bircul03e8jont54fqah",
+    "dv0oi84lr6te2cgmu7kpb1h9sjqfna53",
+    "dv96rhn1o2be7tilafp3um0cgkj85sq4",
+    "ql69vci1bo5sn3egp2u87kjdm0atfr4h",
+    "rt06f7jnhub4ldp19eiq5m3scoagk8v2",
+    "i5nfp93she1vaol6r28jbumdq7g0ckt4",
+    "tb7iro2ange5j80ulq3cfms49v1dphk6",
+    "3j8pug7mfn1car2tek9i6q4vbdol5h0s",
+    "9kfvm4p0dgatq82j7uen13oilhr65bsc",
+    "pcl794uj1mrgae6t2khnbvd5ifq8so30",
+    "2ql9gse814jumodbi36r7kft0nhcvpa5",
+    "d2mcgtp54rbi9k1un6fsq83evjalh0o7",
+];
+/// The same for the looks of a draft.
+#[rustfmt::skip]
+const DRAFTED: [&str; ORDERS] = [
+    "04721356",
+    "47123560",
+    "24731605",
+    "61540723",
+    "03174562",
+    "64150372",
+    "32175046",
+    "35624170",
+    "05472631",
+    "71362540",
+    "46032715",
+    "71320645",
+    "02571463",
+    "27160354",
+    "50362147",
+    "61523470",
+];
+
+/// The place that look `i` of `n` has for what goes by order `k`.
+pub fn turn(k: usize, i: usize, n: usize) -> usize {
+    let row = match n {
+        LOOKS => WHOLE[k],
+        DRAFT_LOOKS => DRAFTED[k],
+        // Two looks, which nobody sees.
+        _ => return (i + k) % n,
+    };
+    (row.as_bytes()[i] as char).to_digit(32).expect("rows are numbers") as usize
+}
+
 /// How many looks a frame is the mean of.
 pub const LOOKS: usize = 32;
 /// And in a draft: shadows are still soft with them.
-const DRAFT_LOOKS: usize = 8;
+pub const DRAFT_LOOKS: usize = 8;
 
 /// One shape at one moment.
 #[derive(Clone)]
@@ -46,6 +118,8 @@ pub struct Thing {
     pub tints: f64,
     /// Columns and rows of cells in its picture, and how many cells it has gone on.
     pub sheet: Option<V3>,
+    /// It isn't solid all over.
+    pub clear: Option<Clear>,
     /// Drawn at each of these places within its own.
     pub copies: Option<Arc<Crowd>>,
 }
@@ -262,6 +336,9 @@ pub struct Gpu {
     pics_bgl: wgpu::BindGroupLayout,
     maps_bgl: wgpu::BindGroupLayout,
     sum_bgl: wgpu::BindGroupLayout,
+    module: wgpu::ShaderModule,
+    /// `key`, `sky` and `thing` for what is clear, made when the first of it comes.
+    holed: Option<[wgpu::RenderPipeline; 3]>,
     key: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     thing: wgpu::RenderPipeline,
@@ -283,10 +360,10 @@ pub struct Gpu {
 
 /// Bytes from one look or thing to the next, and what the shader reads of each.
 const LOOK: u64 = 768;
-const LOOK_READ: u64 = 720;
+const LOOK_READ: u64 = 736;
 /// Places within a look's own share of a light: see `share` in the shader.
 const SHARE: usize = 4;
-const THING_READ: u64 = 208;
+const THING_READ: u64 = 224;
 const THING: u64 = 256;
 const D: F = F::Depth32Float;
 const HDR: F = F::Rgba16Float;
@@ -317,6 +394,26 @@ fn in_share(k: usize, i: usize) -> (f64, f64) {
     (far * cosine(way), far * sine(way))
 }
 
+/// `fs`: its name, and what it draws to. `depth`: the bias of what stands in the scene.
+fn pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, vs: &str, fs: Option<(&str, Option<(F, Option<wgpu::BlendState>)>)>, groups: &[&wgpu::BindGroupLayout], depth: Option<i32>) -> wgpu::RenderPipeline {
+    let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
+    let copy = wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x2];
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: groups, push_constant_ranges: &[] });
+    let buffers = [wgpu::VertexBufferLayout { array_stride: 32, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs }, wgpu::VertexBufferLayout { array_stride: 4 * ROW as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &copy }];
+    let targets: Vec<_> = fs.iter().filter_map(|f| f.1).map(|(format, blend)| Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })).collect();
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(vs),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState { module, entry_point: Some(vs), compilation_options: Default::default(), buffers: if depth.is_some() { &buffers } else { &[] } },
+        primitive: Default::default(),
+        depth_stencil: depth.map(|bias| wgpu::DepthStencilState { format: D, depth_write_enabled: true, depth_compare: wgpu::CompareFunction::Less, stencil: Default::default(), bias: wgpu::DepthBiasState { constant: bias, slope_scale: bias as f32, clamp: 0.0 } }),
+        multisample: Default::default(),
+        fragment: fs.map(|(name, _)| wgpu::FragmentState { module, entry_point: Some(name), compilation_options: Default::default(), targets: &targets }),
+        multiview: None,
+        cache: None,
+    })
+}
+
 impl Gpu {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Gpu {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("3D"), source: wgpu::ShaderSource::Wgsl(include_str!("solid.wgsl").into()) });
@@ -331,24 +428,8 @@ impl Gpu {
         let pics_bgl = group(&[entry(0, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)), entry(1, tex(soft)), entry(2, tex(soft)), entry(3, tex(soft)), entry(4, tex(soft))]);
         let maps_bgl = group(&[entry(0, tex(wgpu::TextureSampleType::Depth)), entry(1, tex(wgpu::TextureSampleType::Depth)), entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)), entry(3, tex(hard))]);
         let sum_bgl = group(&[entry(0, tex(hard))]);
-        let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
-        let copy = wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32];
-        let pipe = |vs: &str, fs: Option<(&str, F, Option<wgpu::BlendState>)>, groups: &[&wgpu::BindGroupLayout], depth: Option<i32>| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: groups, push_constant_ranges: &[] });
-            let buffers = [wgpu::VertexBufferLayout { array_stride: 32, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs }, wgpu::VertexBufferLayout { array_stride: 4 * ROW as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &copy }];
-            let targets = fs.map(|(_, format, blend)| [Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })]);
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(vs),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some(vs), compilation_options: Default::default(), buffers: if depth.is_some() { &buffers } else { &[] } },
-                primitive: Default::default(),
-                depth_stencil: depth.map(|bias| wgpu::DepthStencilState { format: D, depth_write_enabled: true, depth_compare: wgpu::CompareFunction::Less, stencil: Default::default(), bias: wgpu::DepthBiasState { constant: bias, slope_scale: bias as f32, clamp: 0.0 } }),
-                multisample: Default::default(),
-                fragment: fs.as_ref().zip(targets.as_ref()).map(|((name, ..), targets)| wgpu::FragmentState { module: &module, entry_point: Some(name), compilation_options: Default::default(), targets }),
-                multiview: None,
-                cache: None,
-            })
-        };
+        let pipe = |vs: &str, fs: (&str, F, Option<wgpu::BlendState>), groups: &[&wgpu::BindGroupLayout], depth: Option<i32>| pipeline(device, &module, vs, Some((fs.0, Some((fs.1, fs.2)))), groups, depth);
+        let map = |vs: &str| pipeline(device, &module, vs, None, &[&look_bgl, &thing_bgl], Some(2));
         let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
         let all = [&look_bgl, &thing_bgl, &pics_bgl, &maps_bgl];
         let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
@@ -358,19 +439,20 @@ impl Gpu {
         entries.extend(blank.iter().enumerate().map(|(i, v)| wgpu::BindGroupEntry { binding: i as u32 + 1, resource: wgpu::BindingResource::TextureView(v) }));
         let bare = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("3D pictures"), layout: &pics_bgl, entries: &entries });
         Gpu {
-            key: pipe("vs_key", None, &all[..2], Some(2)),
-            sky: pipe("vs_sky", None, &all[..2], Some(2)),
-            thing: pipe("vs_thing", Some(("fs_thing", HDR, None)), &all, Some(0)),
-            table: pipe("vs_thing", Some(("fs_table", HDR, None)), &all, Some(0)),
-            shadow: pipe("vs_thing", Some(("fs_shadow", HDR, over)), &all, Some(0)),
-            add: pipe("vs_full", Some(("fs_add", HDR, Some(wgpu::BlendState { color: add, alpha: add }))), &[&look_bgl, &sum_bgl], None),
-            out: pipe("vs_full", Some(("fs_out", HDR, None)), &[&look_bgl, &sum_bgl], None),
+            key: map("vs_key"),
+            sky: map("vs_sky"),
+            thing: pipe("vs_thing", ("fs_thing", HDR, None), &all, Some(0)),
+            table: pipe("vs_thing", ("fs_table", HDR, None), &all, Some(0)),
+            shadow: pipe("vs_thing", ("fs_shadow", HDR, over), &all, Some(0)),
+            add: pipe("vs_full", ("fs_add", HDR, Some(wgpu::BlendState { color: add, alpha: add })), &[&look_bgl, &sum_bgl], None),
+            out: pipe("vs_full", ("fs_out", HDR, None), &[&look_bgl, &sum_bgl], None),
             alone: device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("3D copies"), contents: bytemuck::cast_slice(&ALONE), usage: wgpu::BufferUsages::VERTEX }),
             ground: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("3D ground"),
                 contents: bytemuck::cast_slice(&[[-1.0f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|p| [p[0], 0.0, p[1], 0.0, 1.0, 0.0, 0.0, 0.0])),
                 usage: wgpu::BufferUsages::VERTEX,
             }),
+            holed: None,
             tasted: Vec::new(),
             shapes: Vec::new(),
             // So that nothing that is only made ready counts as drawn lately.
@@ -386,6 +468,7 @@ impl Gpu {
             pics_bgl,
             maps_bgl,
             sum_bgl,
+            module,
         }
     }
 
@@ -582,8 +665,9 @@ impl Gpu {
                 Some(sheet) => self.view(sheet, encoded).expect("handed over before"),
             });
         }
-        let (repeat, linear) = (wgpu::AddressMode::Repeat, wgpu::FilterMode::Linear);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { address_mode_u: repeat, address_mode_v: repeat, mag_filter: linear, min_filter: linear, mipmap_filter: linear, anisotropy_clamp: 8, ..Default::default() });
+        let linear = wgpu::FilterMode::Linear;
+        let [across, down] = shape.repeats.map(|yes| if yes { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { address_mode_u: across, address_mode_v: down, mag_filter: linear, min_filter: linear, mipmap_filter: linear, anisotropy_clamp: 8, ..Default::default() });
         let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Sampler(&sampler) }];
         entries.extend(views.iter().enumerate().map(|(i, v)| wgpu::BindGroupEntry { binding: i as u32 + 1, resource: wgpu::BindingResource::TextureView(&v.view) }));
         let (verts, index): (&[u8], &[u8]) = (bytemuck::cast_slice(&shape.mesh.verts), bytemuck::cast_slice(&shape.mesh.index));
@@ -604,6 +688,11 @@ impl Gpu {
 
     /// The picture of a frame, as large as the canvas: colours times alpha.
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, full: (u32, u32)) -> Result<wgpu::Texture> {
+        if self.holed.is_none() && frame.moments.iter().any(|m| m.things.iter().any(|t| t.clear.is_some())) {
+            let groups = [&self.look_bgl, &self.thing_bgl, &self.pics_bgl, &self.maps_bgl];
+            let map = |vs: &str| pipeline(device, &self.module, vs, Some(("fs_hole", None)), &groups[..3], Some(2));
+            self.holed = Some([map("vs_key_clear"), map("vs_sky_clear"), pipeline(device, &self.module, "vs_thing", Some(("fs_clear", Some((HDR, None)))), &groups, Some(0))]);
+        }
         let (looks, (w, h)) = match frame.coarse {
             None => (LOOKS, full),
             Some(Coarse::Taste) => (2, full),
@@ -697,18 +786,24 @@ impl Gpu {
                 let depth = depth.map(|view| wgpu::RenderPassDepthStencilAttachment { view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None });
                 work(&mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("3D"), color_attachments: &to, depth_stencil_attachment: depth, ..Default::default() }));
             };
-            let all = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, second: bool, maps: Option<&wgpu::BindGroup>, slab: bool| {
+            let all = |pass: &mut wgpu::RenderPass, (pipe, holed): (&wgpu::RenderPipeline, usize), second: bool, maps: Option<&wgpu::BindGroup>, slab: bool| {
                 pass.set_pipeline(pipe);
                 pass.set_bind_group(0, &look, &[if second { LOOK as u32 } else { 0 }]);
                 if let Some(maps) = maps {
                     pass.set_bind_group(3, maps, &[]);
                 }
+                let mut now = false;
                 for (k, (shape, thing_of)) in held.iter().zip(&moment.things).enumerate() {
                     if (shape.key == "table") != slab {
                         continue;
                     }
+                    let clear = thing_of.clear.is_some();
+                    if clear != now {
+                        pass.set_pipeline(self.holed.as_ref().filter(|_| clear).map_or(pipe, |h| &h[holed]));
+                        now = clear;
+                    }
                     pass.set_bind_group(1, thing, &[k as u32 * THING as u32]);
-                    if maps.is_some() {
+                    if maps.is_some() || clear {
                         pass.set_bind_group(2, &shape.pics, &[]);
                     }
                     pass.set_vertex_buffer(0, shape.verts.slice(..));
@@ -719,13 +814,13 @@ impl Gpu {
                 }
             };
             // The table keeps no light from what stands on it, and is not on itself.
-            pass(None, Some(&targets.key_map), &|p| all(p, &self.key, false, None, false));
-            pass(None, Some(&targets.sky_map), &|p| all(p, &self.sky, false, None, false));
+            pass(None, Some(&targets.key_map), &|p| all(p, (&self.key, 0), false, None, false));
+            pass(None, Some(&targets.sky_map), &|p| all(p, (&self.sky, 1), false, None, false));
             if moment.ground == GroundKind::Table {
-                pass(color(&targets.mirror, clear), Some(&targets.depth), &|p| all(p, &self.thing, true, Some(&maps_mirror), false));
+                pass(color(&targets.mirror, clear), Some(&targets.depth), &|p| all(p, (&self.thing, 2), true, Some(&maps_mirror), false));
             }
             pass(color(&targets.one, clear), Some(&targets.depth), &|p| {
-                all(p, &self.thing, false, Some(&maps_main), false);
+                all(p, (&self.thing, 2), false, Some(&maps_main), false);
                 let pipe = match moment.ground {
                     GroundKind::None => return,
                     GroundKind::Shadow => &self.shadow,
@@ -742,7 +837,7 @@ impl Gpu {
                 p.draw(0..6, 0..1);
                 // The slab last: what its own light covers, which is nearly all of it, need not be worked out.
                 if moment.ground == GroundKind::Table {
-                    all(p, &self.thing, false, Some(&maps_main), true);
+                    all(p, (&self.thing, 2), false, Some(&maps_main), true);
                 }
             });
             pass(color(&targets.sum, if i == 0 { clear } else { wgpu::LoadOp::Load }), None, &|p| {
@@ -815,24 +910,27 @@ fn nearest_first(crowd: &Crowd, place: M4, eye: V3) -> Vec<[f32; ROW]> {
 /// What the shaders take of each thing of a moment, and last of the ground.
 fn numbers(frame: &Frame, moment: &Moment, held: &[&Held]) -> Vec<f32> {
     let mut data: Vec<f32> = Vec::with_capacity((moment.things.len() + 1) * THING as usize / 4);
-    let mut put = |place: M4, rest: [f64; 24]| {
+    let mut put = |place: M4, rest: [f64; 28]| {
         data.extend(place.iter().flatten().map(|v| *v as f32));
         facing(place).iter().map(|c| unit_or(*c)).for_each(|c| data.extend([c[0] as f32, c[1] as f32, c[2] as f32, 0.0]));
         data.extend(rest.map(|v| v as f32));
         data.resize(data.len().next_multiple_of(THING as usize / 4), 0.0);
     };
     let yes = |v: bool| if v { 1.0 } else { 0.0 };
+    // Between two of the steps a frame has, one for each look, a grain finer than one of them. In a draft, which has
+    // fewer, it would show.
+    let grain = yes(!frame.quick());
     for (t, shape) in moment.things.iter().zip(held) {
         let [a, b, c, d] = [0, 1, 2, 3].map(|i| yes(shape.has[i] && t.pics[i]));
         let [columns, rows, on] = t.sheet.filter(|_| shape.has[0]).unwrap_or_default();
         let [across, down, levels] = t.shape.cells;
-        put(t.place, [t.base[0], t.base[1], t.base[2], t.base[3], t.metal, t.rough, t.coat, yes(t.screen), t.glow[0], t.glow[1], t.glow[2], yes(t.print && shape.has[0]), a, b, c, d, columns, rows, on, t.tints, across, down, levels, 0.0]);
+        put(t.place, [t.base[0], t.base[1], t.base[2], t.base[3], t.metal, t.rough, t.coat, yes(t.screen), t.glow[0], t.glow[1], t.glow[2], yes(t.print && shape.has[0]), a, b, c, d, columns, rows, on, t.tints, across, down, levels, 0.0, t.clear.map_or(0.0, |c| c.least), t.clear.map_or(0.0, |c| c.nth as f64), grain, 0.0]);
     }
     let place = match moment.ground {
         GroundKind::Shadow => mul(moved(frame.middle[0], 0.0, frame.middle[2]), scaled(6.0 * frame.size, 1.0, 6.0 * frame.size)),
         _ => scaled(moment.ground_size, 1.0, moment.ground_size),
     };
-    put(place, [0.0; 24]);
+    put(place, [0.0; 28]);
     data
 }
 
@@ -842,6 +940,11 @@ fn unit_or(c: V3) -> V3 {
 }
 
 impl Frame {
+    /// A draft, or part of finding out how long one takes.
+    fn quick(&self) -> bool {
+        matches!(self.coarse, Some(Coarse::Draft(_) | Coarse::Sample(_)))
+    }
+
     /// From the world to the canvas, before any look's own shift.
     pub fn view(&self, moment: &Moment, size: (u32, u32)) -> M4 {
         self.seen(moment, size, (0.0, 0.0), (0.0, 0.0)).0
@@ -932,10 +1035,10 @@ impl Frame {
             four(eye, 1.0);
             four(key_at, 4.0 * key.wide * key.high * size * size);
             four(tinted(times(key.tint, key.light)), 0.0);
-            four(faces, 0.0);
+            four(faces, n as f64);
             four(sky_dir, 0.0);
             // A draft has the quicker shadows, which each have an edge: see `seen` in the shader.
-            let quick = matches!(self.coarse, Some(Coarse::Draft(_) | Coarse::Sample(_)));
+            let quick = self.quick();
             four(tinted(SKY), if quick { -1.0 } else { (i as f64 * 0.754_877_7).fract() });
             for b in &STUDIO {
                 let (dir, far) = (unit(point(studio, b.at)), dot(b.at, b.at).sqrt());
@@ -948,6 +1051,9 @@ impl Frame {
             four(self.middle, parts[0]);
             four([STUDIO.len() as f64, 1.0 / n as f64, 1.0], below);
             shares.iter().chain([&depths]).for_each(|s| four([s[0], s[1], s[2]], s[3]));
+            // Four to a number, six bits each: a float holds as many whole.
+            let turns = |from: usize| (0..4).rev().fold(0, |all, k| all * 64 + turn(from + k, i, n)) as f64;
+            four([turns(0), turns(4), turns(8)], turns(12));
             out.resize(out.len().next_multiple_of(LOOK as usize / 4), 0.0);
         }
         out
@@ -1030,7 +1136,7 @@ mod tests {
     #[test]
     fn copies_are_drawn_from_the_nearest_on() {
         let copies: crate::solid::Part = serde_json::from_value(serde_json::json!({ "shape": "box", "copies": { "places": [{ "at": [0, 0, -5] }, { "at": [0, 0, 3] }, { "at": [1, 0, 0] }] } })).unwrap();
-        let crowd = copies.copies.unwrap().laid(None, super::super::math::ONE, 1.0);
+        let crowd = copies.copies.unwrap().laid(None, super::super::math::ONE, 1.0, 1);
         let z = |place: M4| nearest_first(&crowd, place, [0.0, 0.0, 10.0]).iter().map(|r| r[11]).collect::<Vec<_>>();
         assert_eq!(z(super::super::math::ONE), [3.0, 0.0, -5.0]);
         // Turned round, the last is the first.

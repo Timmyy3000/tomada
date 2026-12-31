@@ -116,6 +116,7 @@ mod tests {
             camera
             cell
             cell_width
+            clear
             coat
             color
             colors

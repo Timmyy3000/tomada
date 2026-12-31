@@ -222,6 +222,13 @@ pub fn materials(parts: &[glb::Part]) -> Vec<String> {
     names
 }
 
+/// Those of them that aren't solid all over in the file, whose pictures are `pics`.
+pub fn clear_materials(parts: &[glb::Part], pics: &[Option<Arc<glb::Pic>>]) -> Vec<String> {
+    let seen = |i: &usize| pics.get(*i).and_then(Option::as_ref).is_some_and(|pic| pic.data.chunks_exact(4).any(|c| c[3] < 255));
+    let clear = |p: &glb::Part| p.clear.is_some() && (p.base[3] < 1.0 || p.clear > Some(1.0) || p.pics[0].as_ref().is_some_and(seen));
+    materials(parts).into_iter().filter(|name| parts.iter().any(|p| p.material == *name && clear(p))).collect()
+}
+
 /// What a video does when its file is over.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -382,6 +389,10 @@ pub struct Part {
     /// The one side of a box the picture or video is on. Left out, it is on the front and the back.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub side: Option<Side>,
+    /// What lies behind it shows where its picture or video is clear, or as its model says of each material. Left out, a
+    /// picture shows the part's colour there, and a model is solid.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub clear: bool,
     /// A video there instead. It keeps its shape and fills the front: what is over at its sides is cut off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video: Option<Video>,
@@ -420,6 +431,7 @@ impl Default for Part {
             picture: None,
             wrap: false,
             side: None,
+            clear: false,
             video: None,
             materials: BTreeMap::new(),
             copies: None,
@@ -670,6 +682,9 @@ impl Part {
                 return Err(invalid("side says where a picture or video is, and there is none; null takes the side away"));
             }
         }
+        if self.clear && self.model.is_none() && self.picture.is_none() && self.video.is_none() {
+            return Err(invalid("clear lets show what lies behind where a picture, a video or the materials of a model are clear, and it has none of these. To see through all of a part, give it a picture of one half-clear colour; null takes clear away"));
+        }
         if let Some(copies) = &self.copies {
             copies.valid()?;
         }
@@ -713,6 +728,8 @@ pub struct Shape {
     pub passing: bool,
     /// How the cells lie in it, if it is a sheet.
     pub cells: glb::Cells,
+    /// Whether its picture begins again past its ends, across and down. Else its edge goes on.
+    pub repeats: [bool; 2],
 }
 
 /// A model of the project as scenes show it: one, however many of them do.
@@ -790,6 +807,8 @@ struct Piece {
     /// Within the part.
     place: M4,
     base: [f64; 4],
+    /// What its model says of it: see [`draw::Clear`].
+    clear: Option<f64>,
     metal: f64,
     rough: f64,
     glow: V3,
@@ -865,9 +884,37 @@ impl Laid {
         Laid::with(scene, keyframes, seen::Canvas::LARGE, read, None)
     }
 
-    /// What it takes, without unpacking a picture.
-    pub fn measured(scene: &Space, keyframes: &[Keyframes], canvas: seen::Canvas, read: impl FnMut(&str) -> Result<Arc<Vec<u8>>>) -> Result<Used> {
-        Laid::with(scene, keyframes, canvas, read, Some(&Files::nowhere())).map(|laid| laid.used)
+    /// To know what it takes, without unpacking a picture.
+    pub fn measured(scene: &Space, keyframes: &[Keyframes], canvas: seen::Canvas, read: impl FnMut(&str) -> Result<Arc<Vec<u8>>>) -> Result<Laid> {
+        Laid::with(scene, keyframes, canvas, read, Some(&Files::nowhere()))
+    }
+
+    /// Said with an edit that brought a clear part or changed it: when a model is drawn otherwise than its file says, and
+    /// when some of a part isn't drawn, as there is no picture on it. `before`: the scene as it was.
+    pub fn clear_note(&self, id: &str, before: Option<&Space>) -> Option<String> {
+        let new = |name: &String, p: &Part| before.and_then(|b| b.parts.get(name)).is_none_or(|b| (&b.model, b.clear, b.side, b.wrap, &b.shape) != (&p.model, p.clear, p.side, p.wrap, &p.shape));
+        let (mut solid, mut nothing, mut bare) = (Vec::new(), Vec::new(), Vec::new());
+        for (name, p) in self.scene.parts.iter().filter(|(name, p)| new(name, p)) {
+            if p.model.is_none() {
+                let without = |q: &Piece| q.shape.mesh.verts.iter().any(|v| v[6] < -5.0);
+                if p.clear && self.pieces.get(name).is_some_and(|made| made.iter().any(without)) {
+                    bare.push(name.as_str());
+                }
+                continue;
+            }
+            let clear = self.pieces.get(name).is_some_and(|made| made.iter().any(|q| q.clear.is_some()));
+            match (clear, p.clear) {
+                (true, false) => solid.push(name.as_str()),
+                (false, true) => nothing.push(name.as_str()),
+                _ => {}
+            }
+        }
+        let named = |names: &[&str]| names.iter().take(8).map(|n| format!("{n:?}")).collect::<Vec<_>>().join(", ") + if names.len() > 8 { " and more" } else { "" };
+        let solid = (!solid.is_empty()).then(|| format!("a model has materials that its file calls clear, and they are as solid as the rest of it: {}. With \"clear\": true on the part what lies behind them shows", named(&solid)));
+        let nothing = (!nothing.is_empty()).then(|| format!("clear changes nothing here, as every material of the model is solid in its file: {}", named(&nothing)));
+        let bare = (!bare.is_empty()).then(|| format!("a clear part is drawn only where its picture or video lies, and its other sides aren't: {}. For glass with a label take two parts: the glass with \"clear\": true and a picture of one half-clear colour, without \"side\", and the label as a flat clear box just in front of it", named(&bare)));
+        let said: Vec<String> = [solid, nothing, bare].into_iter().flatten().collect();
+        (!said.is_empty()).then(|| format!("3D scene {id:?}: {}", said.join(". And ")))
     }
 
     /// [`Laid::new`], as fine as it is seen on `canvas`, and with pictures that are unpacked when they are drawn, and
@@ -883,7 +930,7 @@ impl Laid {
         let mut work = 0;
         for (name, p) in &scene.parts {
             // A model that several parts show is read once, and is there once.
-            let same = scene.parts.iter().take_while(|(n, _)| *n != name).find(|(_, o)| p.model.is_some() && o.model == p.model);
+            let same = scene.parts.iter().take_while(|(n, _)| *n != name).find(|(_, o)| p.model.is_some() && (&o.model, o.clear) == (&p.model, p.clear));
             let made = match same.and_then(|(n, _)| pieces.get(n)) {
                 Some(there) => {
                     let count: usize = there.iter().map(|p| p.shape.mesh.index.len() / 3).sum();
@@ -911,11 +958,11 @@ impl Laid {
             pieces.insert(name.clone(), made);
         }
         let lanes: Vec<Keyframes> = keyframes.iter().filter(|l| l.property == Animated::Scene).cloned().collect();
-        let slab = (scene.ground.kind == GroundKind::Table).then(|| Arc::new(Shape { key: "table".into(), mesh: mesh::extrude(&[mesh::circle(1.0)], 0.07, 0.016, Fine::FULL).unwrap_or_default().into(), pics: Default::default(), passing: false, cells: WHOLE }));
+        let slab = (scene.ground.kind == GroundKind::Table).then(|| Arc::new(Shape { key: "table".into(), mesh: mesh::extrude(&[mesh::circle(1.0)], 0.07, 0.016, Fine::FULL).unwrap_or_default().into(), pics: Default::default(), passing: false, cells: WHOLE, repeats: [true; 2] }));
         let crowds: BTreeMap<String, Arc<Crowd>> = scene.parts.iter().filter_map(|(name, p)| {
             let (copies, made) = (p.copies.as_ref()?, pieces.get(name)?);
             // Those of a model lie in it alike.
-            Some((name.clone(), Arc::new(copies.laid(p.sheet.as_ref(), made.first()?.place, boxed(made).1[1]))))
+            Some((name.clone(), Arc::new(copies.laid(p.sheet.as_ref(), made.first()?.place, boxed(made).1[1], made.iter().filter(|q| p.clear && q.clear.is_some()).count()))))
         }).collect();
         let (middle, radius) = ball_round(scene, &lanes, &pieces, &crowds);
         let seen = Seen::new(scene, &lanes, canvas, middle, radius);
@@ -1048,8 +1095,12 @@ impl Laid {
 
     fn moment(&self, scene: &Space, up: V3, screens: &BTreeMap<&String, Arc<Shape>>) -> draw::Moment {
         let mut things = Vec::new();
+        // Of those that are clear, also of one too small to be seen at this moment.
+        let mut nth = 0;
         for (name, pieces) in &self.pieces {
             let p = &scene.parts[name];
+            let mut next = nth;
+            nth += pieces.iter().filter(|q| p.clear && q.clear.is_some()).count();
             if p.scale <= 0.0 {
                 continue;
             }
@@ -1059,7 +1110,7 @@ impl Laid {
                 let film = screens.get(name);
                 let shown = p.picture.is_some() || film.is_some();
                 let own = p.materials.get(&piece.material);
-                let mut base = own.and_then(|m| m.color).map(light).or(color).map_or(piece.base, |c| [c[0], c[1], c[2], 1.0]);
+                let mut base = own.and_then(|m| m.color).map(light).or(color).map_or(piece.base, |c| [c[0], c[1], c[2], piece.base[3]]);
                 let glows = own.and_then(|m| m.glow).unwrap_or(p.glow);
                 let screen = shown && glows > 0.0;
                 let glow = match (glows > 0.0, screen) {
@@ -1086,6 +1137,10 @@ impl Laid {
                     pics: [!shown, true, true, !shown],
                     tints: if glows > 0.0 && !screen { glows } else { 0.0 },
                     sheet: p.sheet.as_ref().filter(|_| shown).map(Sheet::numbers),
+                    clear: piece.clear.filter(|_| p.clear).map(|least| {
+                        next += 1;
+                        draw::Clear { least, nth: next - 1 }
+                    }),
                     copies: self.crowds.get(name).cloned(),
                 });
             }
@@ -1107,6 +1162,7 @@ impl Laid {
                 pics: [false; 4],
                 tints: 0.0,
                 sheet: None,
+                clear: None,
                 copies: None,
             });
         }
@@ -1191,7 +1247,7 @@ fn on_front(shape: &Shape, shown: &Shown, part: &Part) -> Shape {
         }
     };
     let picture = Some(Leaf::there(picture));
-    Shape { key: format!("{} video {} {} {columns} {rows} {}", shape.key, shown.media, shown.frame, part.wrap), mesh: mesh.into(), pics: [picture, None, None, None], passing: true, cells }
+    Shape { key: format!("{} video {} {} {columns} {rows} {}", shape.key, shown.media, shown.frame, part.wrap), mesh: mesh.into(), pics: [picture, None, None, None], passing: true, cells, repeats: shape.repeats }
 }
 
 /// Light as people write its colour.
@@ -1263,7 +1319,7 @@ fn fitted(scene: &Space, pieces: &mut BTreeMap<String, Vec<Piece>>, crowds: &BTr
         if fits {
             for (name, fine, mesh) in &found {
                 let piece = &mut pieces.get_mut(*name).expect("made for each part")[0];
-                piece.shape = Arc::new(Shape { key: format!("{} {:x}", piece.shape.key, fine.0.to_bits()), mesh: mesh.clone(), pics: piece.shape.pics.clone(), passing: false, cells: piece.shape.cells });
+                piece.shape = Arc::new(Shape { key: format!("{} {:x}", piece.shape.key, fine.0.to_bits()), mesh: mesh.clone(), pics: piece.shape.pics.clone(), passing: false, cells: piece.shape.cells, repeats: piece.shape.repeats });
             }
             return Ok(found.iter().map(|f| f.1).collect());
         }
@@ -1319,23 +1375,23 @@ fn ball_round(scene: &Space, lanes: &[Keyframes], pieces: &BTreeMap<String, Vec<
     (middle, radius.clamp(1e-3, 4.0 * FAR))
 }
 
-type Models = std::collections::HashMap<(String, String), std::sync::Weak<Model>>;
+type Models = std::collections::HashMap<(String, String, bool), std::sync::Weak<Model>>;
 static MODELS: std::sync::Mutex<Option<Models>> = std::sync::Mutex::new(None);
 
 impl Model {
     /// The model of that hash, if a scene has it.
-    fn known(files: &Files, hash: &str) -> Option<Arc<Model>> {
+    fn known(files: &Files, hash: &str, clear: bool) -> Option<Arc<Model>> {
         let models = MODELS.lock().unwrap_or_else(|e| e.into_inner());
-        models.as_ref()?.get(&(files.whose.clone(), hash.to_string()))?.upgrade()
+        models.as_ref()?.get(&(files.whose.clone(), hash.to_string(), clear))?.upgrade()
     }
 
     /// It is known from now on, for as long as a scene has it.
-    fn keep(files: &Files, hash: &str, pieces: &[Piece], prints: &[Print], takes: glb::Room) -> Arc<Model> {
+    fn keep(files: &Files, hash: &str, clear: bool, pieces: &[Piece], prints: &[Print], takes: glb::Room) -> Arc<Model> {
         let model = Arc::new(Model { pieces: pieces.to_vec(), prints: prints.to_vec(), takes });
         let mut models = MODELS.lock().unwrap_or_else(|e| e.into_inner());
         let models = models.get_or_insert_default();
         models.retain(|_, m| m.strong_count() > 0);
-        models.insert((files.whose.clone(), hash.to_string()), Arc::downgrade(&model));
+        models.insert((files.whose.clone(), hash.to_string(), clear), Arc::downgrade(&model));
         model
     }
 }
@@ -1444,7 +1500,7 @@ impl Part {
             // Its own pictures are counted from the first of the scene's that are free.
             let first = prints.len();
             let put = |pieces: &[Piece]| pieces.iter().cloned().map(|q| Piece { prints: q.prints.map(|k| k.map(|k| first + k)), ..q }).collect::<Vec<_>>();
-            let known = files.and_then(|f| Model::known(f, hash));
+            let known = files.and_then(|f| Model::known(f, hash, self.clear));
             if let Some(model) = known.filter(|m| room.takes(&m.takes)) {
                 models.push(model.clone());
                 prints.extend(model.prints.iter().cloned());
@@ -1454,9 +1510,18 @@ impl Part {
             let bytes = read(hash)?;
             let (parts, images) = glb::open(&bytes, room).map_err(|e| invalid(format!("the model cannot be used: {e}")))?;
             let (mut own, mut at): (Vec<Print>, Vec<Option<usize>>) = Default::default();
-            for image in images {
-                at.push(image.as_ref().map(|_| own.len()));
-                own.extend(image.map(|i| Print::new(hash, &bytes, i.at, Kind::Model, i.whole, files)));
+            // The colours of what is clear are other ones where they are not to be seen.
+            let holed = |p: &glb::Part, slot: usize| self.clear && slot == 0 && p.clear.is_some();
+            let mut faded = Vec::new();
+            for (k, image) in images.into_iter().enumerate() {
+                let used = |clear: bool| parts.iter().any(|p| (0..4).any(|slot| p.pics[slot] == Some(k) && holed(p, slot) == clear));
+                let mut put = |kind: Kind, wanted: bool| {
+                    let i = image.as_ref().filter(|_| wanted)?;
+                    own.push(Print::new(hash, &bytes, i.at.clone(), kind, i.whole, files));
+                    Some(own.len() - 1)
+                };
+                at.push(put(Kind::Model, used(false)));
+                faded.push(put(Kind::Clear, used(true)));
             }
             let mut whole = Mesh::default();
             // The box of all of it, as eight corners.
@@ -1469,13 +1534,13 @@ impl Part {
                 .enumerate()
                 .map(|(i, p)| {
                     let (low, high) = p.mesh.bounds();
-                    let prints: [Option<usize>; 4] = p.pics.map(|k| *at.get(k?)?);
+                    let prints: [Option<usize>; 4] = std::array::from_fn(|slot| *if holed(&p, slot) { &faded } else { &at }.get(p.pics[slot]?)?);
                     let spans = prints.map(|k| k.map_or(0.0, |k| prints::stretched(&p.mesh, (own[k].whole.0 as f64, own[k].whole.1 as f64), false)));
-                    Piece { material: p.material, shape: Arc::new(Shape { key: format!("model {hash} {i}"), pics: Default::default(), mesh: p.mesh.into(), passing: false, cells: WHOLE }), full: 0, work: 0, prints, spans, deep: 0.0, place, base: p.base, metal: p.metal, rough: p.rough, glow: p.glow, low, high }
+                    Piece { material: p.material, shape: Arc::new(Shape { key: format!("model {hash} {i}{}", if self.clear { " clear" } else { "" }), pics: Default::default(), mesh: p.mesh.into(), passing: false, cells: WHOLE, repeats: [true; 2] }), full: 0, work: 0, prints, spans, deep: 0.0, place, base: p.base, clear: p.clear, metal: p.metal, rough: p.rough, glow: p.glow, low, high }
                 })
                 .collect();
             if let Some(files) = files {
-                models.push(Model::keep(files, hash, &pieces, &own, before.less(room)));
+                models.push(Model::keep(files, hash, self.clear, &pieces, &own, before.less(room)));
             }
             let pieces = put(&pieces);
             prints.extend(own);
@@ -1517,10 +1582,10 @@ impl Part {
                 (wide / across).max(tall / down)
             }
         };
-        let made = (&self.word, &self.font, &self.outline, &self.profile, &self.shape, self.size, self.depth, self.round, self.corner, &self.picture, self.wrap, &sheet, self.copies.is_some(), self.side);
+        let made = (&self.word, &self.font, &self.outline, &self.profile, &self.shape, self.size, self.depth, self.round, self.corner, &self.picture, self.wrap, &sheet, self.copies.is_some(), self.side, self.clear);
         // Its triangles follow once it is known how large it is seen: see [`fitted`].
-        let shape = Shape { key: serde_json::to_string(&made).expect("it serialises"), mesh: Default::default(), pics: Default::default(), passing: false, cells };
-        Ok(vec![Piece { material: String::new(), shape: Arc::new(shape), full: (mesh.index.len() / 3).max(mesh.before).max(SHARP), work: mesh.work, prints: [print, None, None, None], spans: [span, 0.0, 0.0, 0.0], deep: if round || self.side.is_some() { 0.0 } else { high[2] - low[2] }, place, base: [0.7, 0.7, 0.7, 1.0], metal: 0.0, rough: 0.4, glow: [0.0; 3], low, high }])
+        let shape = Shape { key: serde_json::to_string(&made).expect("it serialises"), mesh: Default::default(), pics: Default::default(), passing: false, cells, repeats: if self.clear { [self.wrap, false] } else { [true; 2] } };
+        Ok(vec![Piece { material: String::new(), shape: Arc::new(shape), full: (mesh.index.len() / 3).max(mesh.before).max(SHARP), work: mesh.work, prints: [print, None, None, None], spans: [span, 0.0, 0.0, 0.0], deep: if round || self.side.is_some() { 0.0 } else { high[2] - low[2] }, place, base: [0.7, 0.7, 0.7, 1.0], clear: Some(draw::Clear::EVEN), metal: 0.0, rough: 0.4, glow: [0.0; 3], low, high }])
     }
 }
 

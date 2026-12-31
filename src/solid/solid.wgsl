@@ -16,6 +16,7 @@ struct Look {
     // map of what the light meets, for one of its depth between that and what is lit.
     share: array<vec4f, 4>,
     depths: vec4f, // of both maps: see `lit`
+    turns: vec4f, // for each of 16 orders, which one this look is in it: four to a number, six bits each
 }
 struct Thing {
     model: mat4x4f,
@@ -26,12 +27,14 @@ struct Thing {
     pics: vec4f, // colour, rough and metal, bumps, glow
     sheet: vec4f, // columns and rows of cells in its picture, how many it has gone on; how brightly a copy's own colour glows
     cells: vec4f, // the part of its place a cell fills, across and down, and how small they may be read
+    clear: vec4f, // 0 solid, -1 clear, else how much of it there has to be where it isn't cut out; which of those it is,
+    // and how much of a grain it has
 }
 // Where one of its copies is within it.
 struct Copy {
     @location(3) x: vec4f, @location(4) y: vec4f, @location(5) z: vec4f,
     @location(6) color: vec4f, // and whether it has one
-    @location(7) cell: f32,
+    @location(7) cell: vec2f, // and what tells it from the copies round it
 }
 fn put(c: Copy, p: vec3f) -> vec4f { let at = vec4f(p, 1.0); return vec4f(dot(c.x, at), dot(c.y, at), dot(c.z, at), 1.0); }
 @group(0) @binding(0) var<uniform> look: Look;
@@ -52,16 +55,17 @@ struct Out {
     @location(1) faces: vec3f,
     @location(2) uv: vec2f,
     @location(3) @interpolate(flat) color: vec4f,
-    @location(4) @interpolate(flat) cell: vec2f, // its column and row
+    @location(4) @interpolate(flat) cell: vec3f, // its column and row; of what is clear the order it goes by
 }
 
-@vertex fn vs_thing(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, c: Copy) -> Out {
+@vertex fn vs_thing(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, c: Copy) -> Out { return placed(p, n, uv, c); }
+fn placed(p: vec3f, n: vec3f, uv: vec2f, c: Copy) -> Out {
     let at = thing.model * put(c, p);
     let faces = vec3f(dot(c.x.xyz, n), dot(c.y.xyz, n), dot(c.z.xyz, n));
     let columns = max(thing.sheet.x, 1.0);
-    let k = (c.cell + thing.sheet.z) % (columns * max(thing.sheet.y, 1.0));
+    let k = (c.cell.x + thing.sheet.z) % (columns * max(thing.sheet.y, 1.0));
     let row = floor((k + 0.5) / columns);
-    return Out(look.view * at, at.xyz, thing.face0.xyz * faces.x + thing.face1.xyz * faces.y + thing.face2.xyz * faces.z, uv, c.color, vec2f(k - row * columns, row));
+    return Out(look.view * at, at.xyz, thing.face0.xyz * faces.x + thing.face1.xyz * faces.y + thing.face2.xyz * faces.z, uv, c.color, vec3f(k - row * columns, row, (thing.clear.y + c.cell.y) % 16.0));
 }
 @vertex fn vs_key(@location(0) p: vec3f, c: Copy) -> @builtin(position) vec4f { return look.key_view * thing.model * put(c, p); }
 @vertex fn vs_sky(@location(0) p: vec3f, c: Copy) -> @builtin(position) vec4f { return look.sky_view * thing.model * put(c, p); }
@@ -79,7 +83,7 @@ fn on_sheet(i: Out, dx: vec2f, dy: vec2f) -> vec4f {
     let edge = min(vec2f(0.5 * exp2(ceil(level))) / size, filled * 0.5);
     // Round a thing a picture goes on past its left end, which is its right one.
     let on = vec2f(select(i.uv.x, i.uv.x + 1.0, i.uv.x < 0.0), i.uv.y);
-    return textureSampleLevel(pic_base, smooth_s, (i.cell + clamp(on * filled, edge, filled - edge)) / places, level);
+    return textureSampleLevel(pic_base, smooth_s, (i.cell.xy + clamp(on * filled, edge, filled - edge)) / places, level);
 }
 
 // How much of a look's share of a light comes to `at`, which faces `n`. One point of the light alone would draw an
@@ -208,7 +212,41 @@ fn lit(at: vec3f, n: vec3f, flat_n: vec3f) -> vec4f {
     return vec4f(look.key_color.rgb * key * key_seen / 3.14159 + look.sky_color.rgb * from_sky, 0.35 + 0.65 * mix(key_seen, open, 0.5));
 }
 
-@fragment fn fs_thing(i: Out) -> @location(0) vec4f {
+// What is half clear is there in half of the looks, whatever is before or behind it. Which ones goes by one of 16 orders:
+// see `ORDERS`.
+fn is_there(i: Out) -> bool {
+    var pic: vec4f;
+    let du1 = dpdx(i.uv); let du2 = dpdy(i.uv);
+    if thing.sheet.x > 0.0 { pic = on_sheet(i, du1, du2); } else { pic = textureSample(pic_base, smooth_s, i.uv); }
+    // Of a part with a picture laid on it only that is there.
+    let much = pic.a * thing.base.a * select(1.0, 0.0, thing.glow.w > 0.0 && i.uv.x < -5.0);
+    if thing.clear.x > 0.0 { return much >= thing.clear.x; }
+    let n = look.key_faces.w;
+    let which = u32(i.cell.z + 0.5);
+    let nth = f32((u32(look.turns[which / 4u]) >> (6u * (which % 4u))) & 63u);
+    let grain = (fract(52.9829189 * fract(dot(floor(i.clip.xy), vec2f(0.06711056, 0.00583715)))) - 0.5) * thing.clear.z;
+    return much * n > nth + 0.5 + grain;
+}
+@fragment fn fs_clear(i: Out) -> @location(0) vec4f {
+    // What is dropped comes last: the pixels beside it still go by it.
+    let there = is_there(i);
+    let c = shaded(i);
+    if !there { discard; }
+    return c;
+}
+// Its shadow has the same holes.
+@vertex fn vs_key_clear(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, c: Copy) -> Out {
+    var o = placed(p, n, uv, c); o.clip = look.key_view * vec4f(o.at, 1.0); return o;
+}
+@vertex fn vs_sky_clear(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, c: Copy) -> Out {
+    var o = placed(p, n, uv, c); o.clip = look.sky_view * vec4f(o.at, 1.0); return o;
+}
+@fragment fn fs_hole(i: Out) {
+    if !is_there(i) { discard; }
+}
+
+@fragment fn fs_thing(i: Out) -> @location(0) vec4f { return shaded(i); }
+fn shaded(i: Out) -> vec4f {
     // The table mirrors what is on it, not itself.
     if look.count.w > 0.0 && i.at.y < 0.0 { discard; }
     let v = normalize(look.eye.xyz - i.at);
@@ -232,7 +270,8 @@ fn lit(at: vec3f, n: vec3f, flat_n: vec3f) -> vec4f {
     var pic: vec4f;
     if thing.sheet.x > 0.0 { pic = on_sheet(i, du1, du2); } else { pic = textureSample(pic_base, smooth_s, i.uv); }
     // Far outside of the picture is what has none of it.
-    let over = pic.a * thing.glow.w * select(0.0, 1.0, i.uv.x > -5.0);
+    // What is clear isn't there at all, instead of showing the part's colour.
+    let over = select(pic.a, 1.0, thing.clear.x != 0.0) * thing.glow.w * select(0.0, 1.0, i.uv.x > -5.0);
     let own = mix(thing.base.rgb, i.color.rgb, i.color.a);
     let base = mix(own * mix(vec3f(1.0), pic.rgb, thing.pics.x), pic.rgb * (1.0 - thing.make.w), over);
     let make = mix(vec3f(1.0), textureSample(pic_make, smooth_s, i.uv).rgb, thing.pics.y);

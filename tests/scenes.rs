@@ -204,6 +204,30 @@ fn a_soft_shadow_has_no_edges_in_it() {
     assert_eq!(s.frame(0).0, hash);
 }
 
+/// A model of one level sheet, 1 wide and deep, that looks so. `picture`: the one picture in the file, a PNG.
+fn level_sheet(picture: &[u8], look: Value) -> Vec<u8> {
+    let floats = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
+    let mut bin = floats(&[-0.5, 0.0, -0.5, 0.5, 0.0, -0.5, 0.5, 0.0, 0.5, -0.5, 0.0, 0.5]);
+    bin.extend(floats(&[0.0, 1.0, 0.0].repeat(4)));
+    bin.extend(floats(&[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]));
+    bin.extend([0u16, 2, 1, 0, 3, 2].iter().flat_map(|i| i.to_le_bytes()));
+    bin.extend(picture);
+    bin.resize(bin.len().next_multiple_of(4), 0);
+    let view = |from: usize, len: usize| json!({ "buffer": 0, "byteOffset": from, "byteLength": len });
+    let mut text = json!({ "asset": { "version": "2.0" }, "scene": 0, "scenes": [{ "nodes": [0] }], "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 }, "indices": 3, "material": 0 }] }],
+        "materials": [look],
+        "textures": [{ "source": 0 }], "images": [{ "bufferView": 4, "mimeType": "image/png" }], "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": [view(0, 48), view(48, 48), view(96, 32), view(128, 12), view(140, picture.len())],
+        "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-0.5, 0, -0.5], "max": [0.5, 0, 0.5] }, { "bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3" },
+            { "bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2" }, { "bufferView": 3, "componentType": 5123, "count": 6, "type": "SCALAR" }] }).to_string().into_bytes();
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let mut file = b"glTF".to_vec();
+    [2, 28 + text.len() + bin.len(), text.len()].iter().for_each(|n| file.extend((*n as u32).to_le_bytes()));
+    file.extend([b"JSON", &text[..], &(bin.len() as u32).to_le_bytes(), b"BIN\0", &bin].concat());
+    file
+}
+
 #[test]
 fn a_soft_shadow_comes_through_no_wall_and_from_no_bump() {
     let mut s = Studio::new("walls");
@@ -228,26 +252,8 @@ fn a_soft_shadow_comes_through_no_wall_and_from_no_bump() {
     // A level sheet whose picture of bumps leans all of it by 40 degrees: darker, as it takes the light at a slant, but
     // nothing stands in its light.
     let bumps = ffmpeg(&s.root, &["-f", "lavfi", "-i", "color=c=0xd280e1:s=4x4", "-frames:v", "1", "-pix_fmt", "rgb24", "-c:v", "png", "-f", "image2pipe", "-"]);
-    let floats = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
-    let mut bin = floats(&[-0.5, 0.0, -0.5, 0.5, 0.0, -0.5, 0.5, 0.0, 0.5, -0.5, 0.0, 0.5]);
-    bin.extend(floats(&[0.0, 1.0, 0.0].repeat(4)));
-    bin.extend(floats(&[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]));
-    bin.extend([0u16, 2, 1, 0, 3, 2].iter().flat_map(|i| i.to_le_bytes()));
-    bin.extend(&bumps);
-    bin.resize(bin.len().next_multiple_of(4), 0);
-    let view = |from: usize, len: usize| json!({ "buffer": 0, "byteOffset": from, "byteLength": len });
-    let mut text = json!({ "asset": { "version": "2.0" }, "scene": 0, "scenes": [{ "nodes": [0] }], "nodes": [{ "mesh": 0 }],
-        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 }, "indices": 3, "material": 0 }] }],
-        "materials": [{ "pbrMetallicRoughness": { "baseColorFactor": [0.6, 0.6, 0.6, 1], "metallicFactor": 0, "roughnessFactor": 0.9 }, "normalTexture": { "index": 0 } }],
-        "textures": [{ "source": 0 }], "images": [{ "bufferView": 4, "mimeType": "image/png" }], "buffers": [{ "byteLength": bin.len() }],
-        "bufferViews": [view(0, 48), view(48, 48), view(96, 32), view(128, 12), view(140, bumps.len())],
-        "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-0.5, 0, -0.5], "max": [0.5, 0, 0.5] }, { "bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3" },
-            { "bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2" }, { "bufferView": 3, "componentType": 5123, "count": 6, "type": "SCALAR" }] }).to_string().into_bytes();
-    text.resize(text.len().next_multiple_of(4), b' ');
-    let mut file = b"glTF".to_vec();
-    [2, 28 + text.len() + bin.len(), text.len()].iter().for_each(|n| file.extend((*n as u32).to_le_bytes()));
-    file.extend([b"JSON", &text[..], &(bin.len() as u32).to_le_bytes(), b"BIN\0", &bin].concat());
-    std::fs::write(s.root.join("sheet.glb"), file).unwrap();
+    let look = json!({ "pbrMetallicRoughness": { "baseColorFactor": [0.6, 0.6, 0.6, 1], "metallicFactor": 0, "roughnessFactor": 0.9 }, "normalTexture": { "index": 0 } });
+    std::fs::write(s.root.join("sheet.glb"), level_sheet(&bumps, look)).unwrap();
     let sheet = s.call("asset_import", json!({ "path": "sheet.glb", "kind": "model" })).unwrap()["hash"].clone();
     s.edit(json!([{ "op": "set_scene", "layer": "sheet", "scene": { "camera": { "eye": [0, 2, 1.5], "at": [0, 0.3, 0], "fov": 36 }, "parts": { "m": { "model": sheet, "at": [0, 0.3, 0] } } } }]));
     let lit = at(&s.frame(0).1, W / 2, H / 2);
@@ -875,4 +881,162 @@ fn a_page_on_a_table_shows_its_picture_on_top() {
     let main = |x: usize, y: usize| { let c = at(&px, x, y); (0..3).max_by_key(|i| c[*i]).unwrap() };
     // Far from the viewer the upper half, near the lower one, and below it the front of the box in its colour.
     assert_eq!([main(96, 36), main(96, 60), main(96, 80)], [0, 2, 1], "{:?}", [at(&px, 96, 36), at(&px, 96, 60), at(&px, 96, 80)]);
+}
+
+/// How much white there is over the green of the film, at 1.0 nothing else: the mean of a few pixels round there, as a
+/// clear thing has a fine grain.
+fn white(px: &[u8], w: usize, x: usize, y: usize) -> f64 {
+    let all: Vec<f64> = (y - 4..y + 4).flat_map(|y| (x - 4..x + 4).map(move |x| px[(y * w + x) * 3] as f64)).collect();
+    (all.iter().sum::<f64>() / all.len() as f64 - GREEN[0] as f64) / (255.0 - GREEN[0] as f64)
+}
+
+#[test]
+fn what_lies_behind_shows_through_what_is_clear() {
+    let mut s = Studio::new("clear");
+    // White, there to 30 %. And white on the left with nothing on the right.
+    let mut png = |name: &str, alpha: &dyn Fn(usize) -> u8| {
+        std::fs::write(s.root.join("raw"), (0..64 * 64).flat_map(|i| [255, 255, 255, alpha(i % 64)]).collect::<Vec<u8>>()).unwrap();
+        ffmpeg(&s.root, &["-f", "rawvideo", "-pix_fmt", "rgba", "-s", "64x64", "-i", "raw", name]);
+        s.call("asset_import", json!({ "path": name, "kind": "image" })).unwrap()["hash"].clone()
+    };
+    let (faint, half) = (png("faint.png", &|_| 77), png("half.png", &|x| if x < 32 { 255 } else { 0 }));
+    let pane = |picture: &Value, z: f64| json!({ "shape": "box", "size": [1, 1, 0.01], "round": 0, "picture": picture, "color": "#ff0000", "glow": 1, "clear": true, "at": [0, 0, z] });
+    let camera = json!({ "eye": [0, 0.5, 4], "at": [0, 0.5, 0], "fov": 30 });
+    let there = std::cell::Cell::new(false);
+    let show = |s: &mut Studio, parts: Value| {
+        if there.replace(true) {
+            s.edit(json!([{ "op": "remove_layer", "id": "glass" }]));
+        }
+        s.edit(json!([{ "op": "set_scene", "layer": "glass", "scene": { "camera": camera, "parts": parts } }]));
+        s.frame(0).1
+    };
+    // One, and several behind each other, that let through what the ones before them do.
+    for (parts, wanted, off) in [
+        (json!({ "a": pane(&faint, 0.0) }), 0.3, 0.02),
+        (json!({ "a": pane(&faint, 0.0), "b": pane(&faint, -0.2) }), 0.51, 0.08),
+        (json!({ "a": pane(&faint, 0.0), "b": pane(&faint, -0.2), "c": pane(&faint, 0.2) }), 0.66, 0.1),
+    ] {
+        let there = white(&show(&mut s, parts), W, W / 2, H / 2);
+        assert!((there - wanted).abs() < off, "{there} for {wanted}");
+    }
+    // Copies of one part are told apart too.
+    let mut many = pane(&faint, 0.0);
+    many["copies"] = json!({ "grid": { "count": [1, 1, 5], "step": [1, 1, 0.15] } });
+    let there = white(&show(&mut s, json!({ "a": many })), W, W / 2, H / 2);
+    assert!((there - 0.83).abs() < 0.07, "{there} of five");
+    // A picture of four rows that ends in nothing at its top: there it has nothing of its other end.
+    std::fs::write(s.root.join("raw"), (0..16).flat_map(|i| [255, 255, 255, if i < 8 { 0 } else { 255 }]).collect::<Vec<u8>>()).unwrap();
+    ffmpeg(&s.root, &["-f", "rawvideo", "-pix_fmt", "rgba", "-s", "4x4", "-i", "raw", "low.png"]);
+    let low = s.call("asset_import", json!({ "path": "low.png", "kind": "image" })).unwrap()["hash"].clone();
+    let px = show(&mut s, json!({ "a": pane(&low, 0.0) }));
+    let (top, end) = (at(&px, W / 2, H / 2 - 24), at(&px, W / 2, H / 2 + 20));
+    assert!(top.iter().zip(at(&px, 4, 4)).all(|(a, b)| a.abs_diff(b) <= 2) && end == [255; 3], "{top:?} at its top, {end:?} at its end");
+    // Where there is nothing of it, all that lies behind shows, and none of the part's colour.
+    let px = show(&mut s, json!({ "a": pane(&half, 0.0) }));
+    assert_eq!((at(&px, W / 2 - 12, H / 2), at(&px, W / 2 + 12, H / 2)), ([255; 3], at(&px, 4, 4)));
+    let mut solid = pane(&half, 0.0);
+    solid["clear"] = Value::Null;
+    let red = at(&show(&mut s, json!({ "a": solid })), W / 2 + 12, H / 2);
+    assert!(red[0] > red[1] + 40, "{red:?}");
+
+    // Glass: a box with one half-clear colour is there on every side, whichever is seen, and a ball all round. On a named
+    // side a picture is alone, and the edit says that the others aren't drawn.
+    for (turn, shape, more, there, said) in [
+        ([0, 0, 0], "box", json!({}), 0.3, false),
+        ([0, 90, 0], "box", json!({}), 0.3, false),
+        ([90, 0, 0], "box", json!({}), 0.3, false),
+        ([0, 180, 0], "ball", json!({ "wrap": true }), 0.3, false),
+        ([0, 0, 0], "box", json!({ "side": "front" }), 0.3, true),
+        ([0, 90, 0], "box", json!({ "side": "bottom" }), 0.0, true),
+    ] {
+        let mut part = pane(&faint, 0.0);
+        part["size"] = json!([1, 1, 1]);
+        part["turn"] = json!(turn);
+        // Tipped over it goes round the middle of its lower side.
+        part["at"] = json!([0, if turn[0] == 0 { 0.0 } else { 0.5 }, 0]);
+        part["shape"] = json!(shape);
+        part.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        s.edit(json!([{ "op": "remove_layer", "id": "glass" }]));
+        let done = s.edit(json!([{ "op": "set_scene", "layer": "glass", "scene": { "camera": camera, "parts": { "a": part } } }])).to_string();
+        let is = white(&s.frame(0).1, W, W / 2, H / 2);
+        assert!((is - there).abs() < 0.02 && done.contains("take two parts") == said, "{shape} {turn:?} {more}: {is}, {done}");
+    }
+
+    // A draft has fewer steps, and no grain that would show with them.
+    show(&mut s, json!({ "a": pane(&faint, 0.0) }));
+    s.call("render_range", json!({ "start": 0, "end": "1/10", "output": "draft.mkv", "scale": 0.5 })).unwrap();
+    let px = ffmpeg(&s.root, &["-i", "draft.mkv", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+    let there = white(&px, W / 2, W / 4, H / 4);
+    assert!((there - 0.25).abs() < 0.02, "{there} in a draft");
+
+    // It takes as much of the light as there is of it.
+    let mut under = |clear: Option<bool>| {
+        let mut parts = json!({ "floor": { "shape": "box", "size": [4, 0.1, 4], "at": [0, -0.1, 0], "color": "#ffffff", "rough": 1 } });
+        if let Some(clear) = clear {
+            parts["lid"] = json!({ "shape": "box", "size": [1.6, 0.01, 1.6], "round": 0, "picture": faint, "clear": clear, "at": [0, 0.8, 0] });
+        }
+        s.edit(json!([{ "op": "remove_layer", "id": "glass" }]));
+        s.edit(json!([{ "op": "set_scene", "layer": "glass", "scene": { "camera": { "eye": [0, 0.4, 4], "at": [0, 0, 0], "fov": 20 }, "parts": parts } }]));
+        at(&s.frame(0).1, W / 2, H / 2)[1]
+    };
+    let (dark, some, light) = (under(Some(false)), under(Some(true)), under(None));
+    assert!(dark + 20 < some && some + 8 < light, "{dark}, {some} and {light}");
+}
+
+#[test]
+fn a_clear_thing_that_moves_is_blurred_all_along_its_way() {
+    let mut s = Studio::new("clear-blur");
+    std::fs::write(s.root.join("raw"), [255u8, 255, 255, 77].repeat(16)).unwrap();
+    ffmpeg(&s.root, &["-f", "rawvideo", "-pix_fmt", "rgba", "-s", "4x4", "-i", "raw", "faint.png"]);
+    let faint = s.call("asset_import", json!({ "path": "faint.png", "kind": "image" })).unwrap()["hash"].clone();
+    // Sixteen small ones one below the other, each in an order of its own, that go to the right by a third of the
+    // picture in the time the shutter is open.
+    let parts: serde_json::Map<String, Value> = (0..16).map(|k| (format!("p{k:02}"), json!({ "shape": "box", "round": 0, "size": [0.1, 0.05, 0.001], "picture": faint, "glow": 1, "clear": true, "at": [0, 0.97 - k as f64 * 0.0625, 0] }))).collect();
+    s.edit(json!([{ "op": "set_scene", "layer": "glass", "scene": { "camera": { "eye": [0, 0.5, 4], "at": [0, 0.5, 0], "fov": 30 }, "parts": parts } }]));
+    let keys: Vec<Value> = (0..16).map(|k| json!({ "op": "set_keyframes", "layer": "glass", "property": "scene", "param": format!("p{k:02}.at"), "keys": [{ "at": 0, "value": [-6, 0.97 - k as f64 * 0.0625, 0] }, { "at": 1, "value": [6, 0.97 - k as f64 * 0.0625, 0] }] })).collect();
+    s.edit(json!(keys));
+    s.edit(json!([{ "op": "set_shutter", "layer": "glass", "shutter": 360 }]));
+    let px = s.frame(5).1;
+    for k in 0..16 {
+        let y = ((0.5 - (0.995 - k as f64 * 0.0625 - 0.5) / (2.0 * 4.0 * 15f64.to_radians().tan())) * H as f64) as usize;
+        let row: Vec<f64> = (0..W).map(|x| at(&px, x, y)[0] as f64 - GREEN[0] as f64).map(|v| v.max(0.0)).collect();
+        let all: f64 = row.iter().sum();
+        let middle = row.iter().enumerate().map(|(x, v)| x as f64 * v).sum::<f64>() / all;
+        let thirds: Vec<f64> = (0..3).map(|t| row[W / 2 - 30 + t * 20..W / 2 - 10 + t * 20].iter().sum::<f64>() / all).collect();
+        assert!(all > 100.0 && (middle - W as f64 / 2.0).abs() < 6.0 && thirds.iter().all(|t| *t > 0.15), "{k}: {middle}, {thirds:?}, {all}");
+    }
+}
+
+#[test]
+fn a_model_is_as_clear_as_its_file_says_where_that_is_asked_for() {
+    let mut s = Studio::new("clear-model");
+    let dot = ffmpeg(&s.root, &["-f", "lavfi", "-i", "color=c=white:s=4x4", "-frames:v", "1", "-pix_fmt", "rgb24", "-c:v", "png", "-f", "image2pipe", "-"]);
+    let mut shown = |mode: &str, alpha: f64, clear: bool| {
+        let look = json!({ "name": "Pane", "alphaMode": mode, "pbrMetallicRoughness": { "baseColorFactor": [1, 1, 1, alpha], "baseColorTexture": { "index": 0 } }, "emissiveFactor": [1, 1, 1] });
+        std::fs::write(s.root.join("pane.glb"), level_sheet(&dot, look)).unwrap();
+        let file = s.call("asset_import", json!({ "path": "pane.glb", "kind": "model" })).unwrap();
+        let mut part = json!({ "model": file["hash"], "at": [0, 0.3, 0] });
+        if clear {
+            part["clear"] = json!(true);
+        }
+        let done = s.edit(json!([{ "op": "set_scene", "layer": "m", "scene": { "camera": { "eye": [0, 2, 1.5], "at": [0, 0.3, 0], "fov": 36 }, "parts": { "m": null } } }, { "op": "set_scene", "layer": "m", "scene": { "parts": { "m": part } } }])).to_string();
+        let said = if done.contains("as solid as the rest") { "solid" } else if done.contains("clear changes nothing") { "nothing" } else { "" };
+        (file["clear_materials"] == json!(["Pane"]), said, white(&s.frame(0).1, W, W / 2, H / 2))
+    };
+    // What glows as white as this is not quite 255 in the picture.
+    let full = shown("OPAQUE", 1.0, false).2;
+    assert!(full > 0.9, "{full}");
+    for ((mode, alpha, clear), (named, said, there)) in [
+        (("BLEND", 0.3, false), (true, "solid", 1.0)),
+        (("BLEND", 0.3, true), (true, "", 0.3)),
+        // Cut out, it is there or not.
+        (("MASK", 0.3, true), (true, "", 0.0)),
+        (("MASK", 0.7, true), (true, "", 1.0)),
+        // Said to be clear, with nothing that makes it so.
+        (("BLEND", 1.0, false), (false, "", 1.0)),
+        (("OPAQUE", 0.3, true), (false, "nothing", 1.0)),
+    ] {
+        let is = shown(mode, alpha, clear);
+        assert!((is.0, is.1) == (named, said) && (is.2 - there * full).abs() < 0.03, "{mode} {alpha} {clear}: {is:?}");
+    }
 }

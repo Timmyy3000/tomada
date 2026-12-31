@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Letters on a window:** 3D parts can be clear, so that what stands behind them shows: a sign with a soft edge, a half-clear pane, or a model with clear materials. Tomada 0.9.10 and older can't open a film that uses this.
+
 ## 0.9.10 (31 December 2026)
 
 Long films with many texts and graphics are quicker to work on. Your agent finds words in a film at once. And in a 3D scene, a picture or video can lie on top of a box, like a page on a table.
