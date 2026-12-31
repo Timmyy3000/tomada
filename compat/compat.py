@@ -207,9 +207,9 @@ CASES = {
     "copies of a part in a 3D scene": (False, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"parts": {"dot": {"shape": "box", "size": [0.2, 0.2, 0.2], "copies": {"grid": {"count": [10, 5, 1], "step": [0.3, 0.3, 0.3]}}}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})),
     "a camera that is rolled": (False, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"camera": {"eye": [0, 5, 7], "at": [0, 0, 0], "roll": 90}, "parts": {"road": {"shape": "box", "size": [2.2, 0.05, 9]}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})),
     "a text of several lines": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "update_text", "id": "label", "text": "a\nb"}))),
-    "LATER a layer that was moved in the order": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, dict(LABEL, id="two", y=250)), e.edit(f, {"op": "set_layer", "layer": "two", "index": 0}))),
-    "LATER more than 4,096 keys on a drawing's parts": (False, lambda e, f: many_keys(e, f, 1440)),
-    "LATER fewer than 4,096 keys from a file": (True, lambda e, f: many_keys(e, f, 900)),
+    "a layer that was moved in the order": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, dict(LABEL, id="two", y=250)), e.edit(f, {"op": "set_layer", "layer": "two", "index": 0}))),
+    "more than 4,096 keys on a drawing's parts": (False, lambda e, f: many_keys(e, f, 1440)),
+    "fewer than 4,096 keys from a file": (True, lambda e, f: many_keys(e, f, 900)),
     "more than 64 MB of pictures": (True, lambda e, f: many_pictures(e, f)),
     "a version without changes of its own used as the main one": (True, lambda e, f: version(e, f, main=True, own=False)),
 }
