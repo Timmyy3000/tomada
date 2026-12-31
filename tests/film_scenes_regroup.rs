@@ -123,6 +123,18 @@ impl Studio {
         json!(self.ws.project_status(P, None).unwrap().state)
     }
 
+    /// Every picture there is, to the end of the film.
+    fn pictures(&mut self) -> Vec<Vec<u8>> {
+        let mut all = Vec::new();
+        loop {
+            match self.ws.render_frame_pixels_clean(P, None, all.len() as i64) {
+                Ok(made) => all.push(made.1),
+                Err(e) if e.message.contains("outside the timeline") => return all,
+                Err(e) => panic!("frame {}: {e:?}", all.len()),
+            }
+        }
+    }
+
     /// All there is to see and hear.
     fn all(&mut self, seconds: i64) -> (Vec<Vec<u8>>, Vec<f32>) {
         ((0..seconds * FPS).map(|k| self.look(None, k)).collect(), self.hear(None))
@@ -183,7 +195,7 @@ fn a_part_becomes_a_scene_and_comes_back() {
     assert_eq!((ids(&in_scene["layers"]), in_scene["timeline"]["clips"].as_array().unwrap().len()), (vec!["early", "late"], 4));
     assert!(in_scene["layer_groups"].is_null() && in_scene["timeline"]["transitions"].is_null());
     let shown = in_scene["timeline"]["clips"].as_array().unwrap().iter().find(|c| c["id"] == "shown").unwrap();
-    assert_eq!((&shown["track"], &shown["start"], &shown["duration"]), (&json!(1), &json!(2), &json!(6)));
+    assert_eq!((&shown["track"], &shown["start"], &shown["duration"]), (&json!(1), &json!("2"), &json!("6")));
     // Alone it begins where it began in the film, and an edit in it is one like any other.
     assert!(s.look(Some("part"), 0) != s.look(Some("part"), 12));
     s.edit(Some("part"), vec![json!({ "op": "update_text", "id": "title", "text": "Other" })]);
@@ -216,7 +228,7 @@ fn what_would_look_or_sound_different_is_refused_by_name() {
         json!({ "op": "set_track", "track": 1, "role": "effects" }),
         json!({ "op": "set_duck", "track": 0, "by": ["effects"], "depth_db": -12 }),
         json!({ "op": "set_moment", "id": "beat", "clip": "high", "edge": "start" }),
-        json!({ "op": "set_layer", "layer": "late", "start": { "moment": "beat", "offset": 4 } }),
+        json!({ "op": "set_layer", "layer": "late", "start_on": { "moment": "beat", "offset": 4 } }),
     ]);
     let before = s.state();
     let ask = |fields: Value| {
@@ -234,7 +246,7 @@ fn what_would_look_or_sound_different_is_refused_by_name() {
         ("a sound without what it goes down under", json!({ "clips": ["low"] }), &["\"low\" is turned down under clip \"high\""]),
         ("nothing there", json!({ "clips": ["none"] }), &["no clip \"none\""]),
         ("an empty group", json!({ "group": "none" }), &["nothing is in a group \"none\""]),
-        ("a file as well", json!({ "clips": ["bed"], "file": "x.toma" }), &["x.toma"]),
+        ("a file as well", json!({ "clips": ["bed"], "file": "x.toma" }), &["takes a file, or clips"]),
         ("a taken id for the clip", json!({ "clips": ["bed"], "clip": "under" }), &["\"under\""]),
         ("a patch of one's own", json!({ "made": true, "patch": { "to": 1 } }), &["set by the engine"]),
     ] {
@@ -254,7 +266,7 @@ fn a_scene_that_is_cut_off_comes_apart_where_it_can() {
     let (video, tone) = (s.video.clone(), s.tone.clone());
     let clip = |id: &str, media: &str, stream: &str, start: i64, from: i64, long: i64| json!({ "op": "add_clip", "id": id, "media": media, "stream": stream, "track": 0, "start": start, "source_in": from, "duration": long });
     let text = |id: &str, y: i64| json!({ "op": "add_text", "id": id, "text": id, "font": "DM Sans 700", "size_px": 16, "x": 5, "y": y, "color": "#ff40a0" });
-    s.edit(None, vec![json!({ "op": "set_sequence", "id": "a", "name": "Part" }), clip("main", &video, "video", 0, 0, 2), clip("voice", &tone, "audio", 0, 0, 1), text("words", 80)]);
+    s.edit(None, vec![json!({ "op": "set_sequence", "id": "a", "name": "Part" }), clip("main", &video, "video", 0, 0, 2), clip("voice", &tone, "audio", 0, 0, 1), text("words", 80), json!({ "op": "set_layer", "layer": "words", "duration": 2 })]);
     s.edit(None, vec![json!({ "op": "group_range", "group": "Part", "layers": ["words"], "clips": [] }), json!({ "op": "add_clip", "id": "over", "media": video, "stream": "video", "track": 1, "start": 3, "source_in": 1, "duration": 4 }), json!({ "op": "set_transform", "clip": "over", "scale": 0.3, "x": 40, "y": 20 })]);
     s.edit(Some("a"), vec![clip("main", &video, "video", 0, 1, 6), clip("voice", &tone, "audio", 0, 1, 6), json!({ "op": "set_clip_gain", "clip": "voice", "gain_db": -3 }), text("words", 40), json!({ "op": "add_cue", "id": "said", "text": "What is said", "start": 0, "end": 3 })]);
     // From its second second on, until a second before its end; the film's own clip lies over it on the next track.
@@ -269,7 +281,7 @@ fn a_scene_that_is_cut_off_comes_apart_where_it_can() {
     let clips = ids(&now["timeline"]["clips"]).into_iter().map(String::from).collect::<Vec<_>>();
     assert!(clips.iter().any(|c| c == "main") && clips.iter().any(|c| c == "main-2") && clips.iter().any(|c| c == "voice-2"), "{clips:?}");
     let words = now["layers"].as_array().unwrap().iter().find(|l| l["id"] == "words-2").unwrap();
-    assert_eq!((&words["group"], &words["start"], &words["duration"]), (&json!("Part 2"), &json!(2), &json!(4)), "{words}");
+    assert_eq!((&words["group"], &words["start"], &words["duration"]), (&json!("Part 2"), &json!("2"), &json!("4")), "{words}");
 
     // What can't be cut, shared or placed says so.
     s.head = s.ws.edit_undo(P, s.head).unwrap().revision;
@@ -339,7 +351,7 @@ fn any_part_of_any_film_stays_as_it_was_or_is_refused() {
         }
         for i in 0..6 {
             let id = format!("t{i}");
-            let mut text = json!({ "op": "add_text", "id": id, "text": format!("Text {i}"), "font": "DM Sans 700", "size_px": 30, "x": dice.below(60), "y": 30 + dice.below(50), "color": ["#ff4040", "#40ff40", "#4040ff"][dice.below(3) as usize], "start": dice.below(7) });
+            let mut text = json!({ "op": "add_text", "id": id, "text": format!("Text {i}"), "font": "DM Sans 700", "size_px": 30, "x": dice.below(60), "y": 30 + dice.below(50), "color": (["#ff4040", "#40ff40", "#4040ff"][dice.below(3) as usize]), "start": dice.below(7) });
             if dice.below(6) > 0 {
                 text["duration"] = json!(1 + dice.below(4));
             }
@@ -358,10 +370,16 @@ fn any_part_of_any_film_stays_as_it_was_or_is_refused() {
         ops.push(json!({ "op": "add_cue", "id": "q", "text": "Said", "start": dice.below(4), "end": 5 }));
         s.edit(None, ops);
         let state = s.state();
-        let was: Vec<Vec<u8>> = (0..9 * FPS).map(|k| s.look(None, k)).collect();
+        let was = s.pictures();
         for turn in 0..12 {
             let most = 2 + dice.below(5);
-            let mut some = |list: &Value| ids(list).into_iter().filter(|_| dice.below(most) == 0).map(String::from).collect::<Vec<_>>();
+            // Here and there, or nearly all that begins in some seconds.
+            let (stretch, first, long) = (dice.below(2) == 0, dice.below(6), 2 + dice.below(5));
+            let mut some = |list: &Value| {
+                let begins = |v: &Value| v["start"].as_str().map_or(0, |t| t.parse::<i64>().unwrap());
+                let of = |v: &&Value| if stretch { (first..first + long).contains(&begins(v)) && dice.below(12) > 0 } else { dice.below(most) == 0 };
+                list.as_array().into_iter().flatten().filter(of).map(|v| v["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+            };
             let (clips, layers, cues) = (some(&state["timeline"]["clips"]), some(&state["layers"]), some(&state["timeline"]["captions"]["cues"]));
             let what = format!("seed {seed}, turn {turn}: {clips:?} {layers:?} {cues:?}");
             if clips.is_empty() && layers.is_empty() && cues.is_empty() {
@@ -378,8 +396,10 @@ fn any_part_of_any_film_stays_as_it_was_or_is_refused() {
                 };
                 s.head = made.revision;
                 *(if op["apart"] == true { &mut apart } else { &mut into }) += 1;
-                for (k, was) in was.iter().enumerate() {
-                    assert!(s.look(None, k as i64) == *was, "{what}: frame {k} is another after {}\n{state}\n{}", op["op"], s.state());
+                let now = s.pictures();
+                assert_eq!(now.len(), was.len(), "{what}: the length after {}\n{state}", op["op"]);
+                if let Some(k) = (0..was.len()).find(|k| now[*k] != was[*k]) {
+                    panic!("{what}: frame {k} is another after {}\n{state}\n{}", op["op"], s.state());
                 }
             }
             while s.state() != state {
