@@ -789,20 +789,23 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         ...(f.lost === undefined ? [] : [`It has no version “${f.lost}”, so you see its main one.`]),
         ...(f.typed.length ? [`You were typing: ${f.typed.join("\n")}`] : []),
       ].join("\n");
-      set({ toast: { id: f.toast, text, undoable: false, keep: true, ...(what ? { detail, detailLabel: "What happened:" } : {}) } });
+      set({ toast: { id: f.toast, text, undoable: false, keep: true, ...(what || f.lost !== undefined ? { detail, detailLabel: "What happened:" } : {}) } });
       return true;
     };
     const anotherFilm = async (projectId: Id, fresh: Project, lost: boolean): Promise<boolean> => {
       await handsOff();
       // Left for Home, or for another project that is being opened: what is shown next is read anew.
       if (shownId() !== projectId || get().busy) return false;
+      // One right after the other: what the last one cost is still being said.
+      const before = filmSaid && get().toast?.id === filmSaid.toast ? filmSaid : null;
       const typed = [...drafts].map((d) => d.left()).filter((t) => t !== null);
       const settings = [...forms].some((says) => says());
       for (const d of [...drafts]) d.drop?.();
       const title = titleOf(versionOf(projectId), get().versions.find((v) => v.name === versionOf(projectId))?.title);
       await enterProject(fresh, null, false, true);
       if (get().project !== fresh) return false;
-      filmSaid = { toast: ++toastId, unsaved: [...(typed.length ? ["what you were typing"] : []), ...(settings ? ["what you typed in Settings"] : [])], typed, ...(lost ? { lost: title } : {}) };
+      const unsaved = [...(before?.unsaved ?? []), ...(typed.length ? ["what you were typing"] : []), ...(settings ? ["what you typed in Settings"] : [])];
+      filmSaid = { toast: ++toastId, unsaved: [...new Set(unsaved)], typed: [...(before?.typed ?? []), ...typed], ...(lost ? { lost: title } : {}) };
       sayFilm();
       return true;
     };
@@ -846,7 +849,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const why = "This project changed elsewhere. Showing the latest version; your change wasn’t applied.";
         if (tell) tell(why);
         // Another film is there now, which the status says already.
-        else if (mine === session || !sayFilm("your last change")) set({ toast: { id: ++toastId, text: why, undoable: false } });
+        else if (mine === session || (!sayFilm("your last change") && !get().toast?.keep)) set({ toast: { id: ++toastId, text: why, undoable: false } });
         return;
       }
       const plain = plainError(e);

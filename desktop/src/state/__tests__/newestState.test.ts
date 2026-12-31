@@ -66,6 +66,10 @@ it("lets nothing that was begun in the last film end in the one that took its pl
   expect(text).toBe("What you were typing and your last change weren’t saved: this is another film now.");
   expect(text.length).toBeLessThan(90);
   expect(detail).toBe("Another film was put in the last one’s place.\nYou were typing: Half a w");
+  // And another right after that: what was lost is still said.
+  films = 2;
+  expect(await store.getState().syncExternal()).toBe(true);
+  expect(store.getState().toast).toMatchObject({ text, detail });
   // One stays where one was in it, and goes on editing.
   expect([store.getState().frame, store.getState().zoom, store.getState().landed]).toEqual([40, 3, null]);
   expect(await store.getState().tryEdit({ type: "delete", clipIds: ["c-street"] }, "Deleted")).toBeNull();
