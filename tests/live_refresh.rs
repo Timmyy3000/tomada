@@ -110,10 +110,18 @@ fn a_watch_reports_every_commit_whoever_made_it() {
     agent.edit_apply_on(P, "alt", alt.revision, &[clip("more", &a, 4, 0)], None, None).unwrap();
     assert!(app.poll_watches().is_empty());
 
-    // A watched file that goes away ends its watch, once.
+    // A watched file that goes away ends its watch, once: not at once, as another may be put in its place.
     app.project_watch(P, None).unwrap();
     std::fs::remove_file(root.0.join(P)).unwrap();
-    let events = app.poll_watches();
+    assert!(app.poll_watches().is_empty());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let events = loop {
+        let events = app.poll_watches();
+        if !events.is_empty() || Instant::now() > deadline {
+            break events;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
     assert!(matches!(&events[..], [WatchEvent::Ended(e)] if e.project == P), "{events:?}");
     assert!(app.poll_watches().is_empty() && app.watches().is_empty());
 }
@@ -447,4 +455,86 @@ fn an_outside_commit_wakes_the_watcher_without_polling() {
     let note = revision(&events[0]);
     assert_eq!((note.revision, note.own), (made.revision, false));
     assert!(watches.poll().is_empty());
+}
+
+/// A film made anew under another name and renamed over the one that is watched.
+#[test]
+fn a_film_can_be_replaced_while_it_is_watched() {
+    let root = Root::new("replaced");
+    let mut app = Workspace::without_cache(&root.0).unwrap();
+    app.project_create_timeline(P, 64, 36, Time::int(30), None).unwrap();
+    let a = app.media_import(P, "a.wav").unwrap().hash;
+    app.edit_apply(P, 0, &[clip("old", &a, 0, 0)], None, None).unwrap();
+    app.project_watch(P, None).unwrap();
+    app.poll_watches();
+    let mut agent = Workspace::without_cache(&root.0).unwrap();
+    let anew = |agent: &mut Workspace, id: &str, steps: i64| {
+        let name = format!("{id}.toma");
+        agent.project_create_timeline(&name, 64, 36, Time::int(30), None).unwrap();
+        let b = agent.media_import(&name, "b.wav").unwrap().hash;
+        for n in 0..steps {
+            agent.edit_apply(&name, n, &[clip(&format!("{id}{n}"), &b, 0, n)], None, None).unwrap();
+        }
+        root.0.join(name)
+    };
+    let next = |app: &mut Workspace| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(e) = app.poll_watches().into_iter().next() {
+                return revision(&e).clone();
+            }
+            assert!(Instant::now() < deadline, "nothing was told");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let film = root.0.join(P);
+
+    // As many steps as the old one has: only what is in it tells them apart.
+    let made = anew(&mut agent, "one", 1);
+    std::fs::rename(&made, &film).expect("a watched film can be renamed over");
+    // An edit that was meant for the old one, before anyone has told of the new one, and after.
+    let meant = [op(json!({ "op": "set_clip_gain", "clip": "one0", "gain_db": -3 }))];
+    let refused = |app: &mut Workspace| {
+        let e = app.edit_apply(P, 1, &meant, None, None).unwrap_err();
+        assert_eq!((e.code, e.head_revision), (Code::StaleRevision, None), "{e:?}");
+    };
+    refused(&mut app);
+    let n = next(&mut app);
+    assert_eq!((false, n.revision, n.previous_revision, n.own), (true, 1, 1, false));
+    refused(&mut app);
+    assert!(app.poll_watches().is_empty());
+    // Read, it is a film like any other, and goes on being watched.
+    assert_eq!(app.project_status(P, None).unwrap().state_hash, n.state_hash);
+    app.edit_apply(P, 1, &meant, None, None).unwrap();
+    let n = next(&mut app);
+    assert_eq!((false, n.revision, n.own), (false, 2, true));
+
+    // One with fewer steps, copied into the file in two halves: told of once it is whole.
+    let made = std::fs::read(anew(&mut agent, "two", 0)).unwrap();
+    std::fs::write(&film, &made[..made.len() / 2]).unwrap();
+    for _ in 0..10 {
+        assert!(app.poll_watches().is_empty(), "half a film was told of");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::write(&film, &made).unwrap();
+    let n = next(&mut app);
+    assert_eq!((false, n.revision, n.previous_revision), (true, 0, 2));
+
+    // Taken away first, and another put there a little later.
+    let made = anew(&mut agent, "three", 3);
+    std::fs::remove_file(&film).unwrap();
+    assert!(app.poll_watches().is_empty());
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::rename(&made, &film).unwrap();
+    let n = next(&mut app);
+    assert_eq!((false, n.revision, app.watches().len()), (true, 3, 1));
+
+    // The same film, gone on with elsewhere and put back, is no other: its new steps are told as ever.
+    app.project_status(P, None).unwrap();
+    std::fs::copy(&film, root.0.join("copy.toma")).unwrap();
+    let b = agent.media_import("copy.toma", "b.wav").unwrap().hash;
+    agent.edit_apply("copy.toma", 3, &[clip("more", &b, 0, 9)], None, None).unwrap();
+    std::fs::rename(root.0.join("copy.toma"), &film).unwrap();
+    let n = next(&mut app);
+    assert_eq!((false, n.revision, n.previous_revision), (false, 4, 3));
 }
