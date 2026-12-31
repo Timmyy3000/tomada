@@ -16,7 +16,7 @@ fn effect(uv: vec2f) -> vec4f {
 }
 """
 RAIN_FX = """/* tomada effect
-{ "name": "rain_round", "version": "1.0.0", "description": "Drops round the things of a scene.", "use_when": "Over a 3D scene.", "fails_when": "Alone.", "kind": "generator", "inputs": ["camera"] }
+{ "name": "rain_round", "version": "1.0.0", "description": "Drops round the things of a scene.", "use_when": "Over a 3D scene.", "fails_when": "Alone.", "kind": "generator", "inputs": ["camera", "time"] }
 */
 fn effect(uv: vec2f) -> vec4f {
     var light = 0.0;
