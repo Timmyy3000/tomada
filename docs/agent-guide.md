@@ -662,7 +662,7 @@ It's a command for your terminal, not a tool. Give the film's whole path:
 - The window follows each `edit_apply` by itself and stays where it is. To show what you changed somewhere else, give the command again with that place.
 - Nothing plays until the person presses Play. Its **Open editor** button opens the whole app at the same place.
 
-**You made the film anew, as another file:** rename it over the one that's shown. The window and the editor show the new one by themselves; nobody has to close anything. Rename, don't copy: a copy is half a film for a moment. If Windows says the file is in use, a picture or an export of it is just being made: try again after a few seconds. The old film and its history are gone then, so keep a copy first. Never rename a film while something still writes it: no `.toma-journal` may lie beside either.
+**You made the film anew, as another file:** rename it over the one that's shown. The window and the editor show the new one by themselves; nobody has to close anything. Rename, don't copy: a copy is half a film for a moment. If Windows says the file is in use, a picture or an export of it is just being made: try again after a few seconds. The old film and its history are gone then, so keep a copy first. Never rename a film while something still writes it: no `.toma-journal` may lie beside either. One that stays was left by a crash. Don't delete it: open that film once first, with any call, so that it is whole again and the file gone.
 
 **It answers in one sentence.** Pass on what it says when the film didn't open:
 - **Another film is open.** Tomada shows one at a time. The person closes that one, then you try again.

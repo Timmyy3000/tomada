@@ -121,3 +121,18 @@ it("keeps what was found of the media though some of it changed meanwhile", asyn
   expect(now.find((m) => m.id === a.id)!.status).toBe("missing");
   expect(now.find((m) => m.id === b.id)).toMatchObject({ name: "relinked.mp4", status: b.status });
 });
+
+it("gives the engine's own words where a save that was cut off left its journal beside a film", async () => {
+  const client = new FixtureClient();
+  const store = createEditorStore(client);
+  const says = async (message: string) => {
+    client.openProject = async () => {
+      throw Object.assign(new Error(message), { code: "corrupt" });
+    };
+    await store.getState().openProject("films/a.toma");
+    return store.getState().homeError;
+  };
+  expect(await says("not a .toma project file")).toBe("Tomada can’t read a.toma. It isn’t a Tomada project, or it’s damaged.");
+  const why = "a.toma is not whole, neither as it is nor with a.toma-journal, which a save that was cut off left beside it.";
+  expect(await says(why)).toBe(why);
+});
