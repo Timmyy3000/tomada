@@ -348,7 +348,7 @@ fn texts_with_no_clip_between_them_keep_their_order() {
     assert!(said.contains("layer \"blue\" is drawn over layer \"red\" at 0 s"), "{said}");
 
     // Only the scene keeps them apart.
-    s.edit(None, vec![json!({ "op": "set_sequence", "id": "a" }), json!({ "op": "add_clip", "id": "shown", "media": "sequence:a", "stream": "video", "track": 1, "start": 0, "source_in": 0, "duration": 2 })]);
+    s.edit(None, vec![json!({ "op": "set_layer", "layer": "red", "below_track": null }), json!({ "op": "set_sequence", "id": "a" }), json!({ "op": "add_clip", "id": "shown", "media": "sequence:a", "stream": "video", "track": 1, "start": 0, "source_in": 0, "duration": 2 })]);
     s.edit(Some("a"), vec![json!({ "op": "add_text", "id": "small", "text": "x", "font": "DM Sans 700", "size_px": 12, "x": 5, "y": 85, "color": "#ffffff", "duration": 2 })]);
     let apart = json!({ "op": "remove_sequence", "id": "a", "apart": true });
     let said = s.refused(None, json!([apart]));

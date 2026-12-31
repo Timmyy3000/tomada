@@ -7,7 +7,7 @@ use crate::store::brought::{self, Brought};
 
 impl Workspace {
     /// `ops`, and each `set_sequence` with what its `file` is now. What is wrong with that, the store says.
-    pub(super) fn with_projects(&self, project: &str, mut ops: Vec<Op>) -> Result<Vec<Op>> {
+    pub(super) fn with_projects(&mut self, project: &str, mut ops: Vec<Op>) -> Result<Vec<Op>> {
         for (i, op) in ops.iter_mut().enumerate() {
             let Op::SetSequence { file: Some(file), brought, .. } = op else { continue };
             let read = self.project_to_bring(project, file).map_err(|e| Error::new(e.code, format!("ops[{i}]: {file:?} can't be a scene of this film: {}. Nothing was committed", e.message)))?;
@@ -16,7 +16,7 @@ impl Workspace {
         Ok(ops)
     }
 
-    fn project_to_bring(&self, project: &str, file: &str) -> Result<Brought> {
+    fn project_to_bring(&mut self, project: &str, file: &str) -> Result<Brought> {
         let path = self.root.readable(file, "toma")?;
         let film = self.root.existing(project, "toma")?;
         let mut brought = brought::read(&path, file)?;
@@ -36,6 +36,8 @@ impl Workspace {
                 _ => brought.missing.push(info.name.clone()),
             }
         }
+        let not_allowed = brought.effects().filter(|(hash, _)| !self.effect_allowed(hash)).map(|(_, name)| name.to_string()).collect();
+        brought.not_allowed = not_allowed;
         Ok(brought)
     }
 
@@ -55,6 +57,7 @@ impl Workspace {
             frame_rate: tl.map(|tl| tl.frame_rate),
             audio_rate: tl.map(|tl| tl.audio_rate),
             duration: tl.map(|_| timeline::duration(state)).transpose()?,
+            target_duration: tl.and_then(|tl| tl.target_duration),
             layers: state.layers.len(),
             clips: clips(Stream::Video),
             sounds: clips(Stream::Audio),
@@ -62,6 +65,7 @@ impl Workspace {
             files: brought.media.len(),
             bytes: brought.bytes(),
             missing: brought.missing.clone(),
+            effects_not_allowed: brought.not_allowed.clone(),
             why,
         })
     }

@@ -36,12 +36,12 @@ With `file` the new scene is a copy of another project as its `main` is now: lay
 - What it is made of, without its files, can be 64 MB at most, which is as much as is ever shown at once.
 - The videos and sounds it plays stay where they are and have to be readable from here. Pictures, fonts, models, drawings and effects are copied into the film.
 - Names keep their meaning. Where the project has another effect, sound or font under a name that the film has too, both are kept, a name in an edit means the film's, and the notes say so.
-- An effect that was not made on this computer has to be allowed by the person first, as in any project from elsewhere. Until then the pictures it is in are not drawn, and the message says so.
-- The target length is not taken over. Nor is the level of the whole mix: if there is one, the notes give the gain for the clip.
+- An effect that was not made on this computer has to be allowed by the person first, as in any project from elsewhere. Until then the pictures it is in are not drawn. The notes of the edit name such effects.
+- The target length is not taken over, and nothing is cut to it. If the project runs past it, the notes say by how much. The level of the whole mix isn't taken over either: if there is one, the notes give the gain for the clip.
 
 The project may be from anybody, so what it says is checked as if each part of it were a new edit. If anything in it is wrong, nothing is brought in, and the message names it.
 
-An app can ask first: `project_fits` with `project`, the film, and `file` says the project's size, rates and length, how much is in it, the level of its whole mix as `master_gain_db` where it isn't 0, which files are `missing`, and `why` it can't be brought in. Without `why` it can. It changes neither file.
+An app can ask first: `project_fits` with `project`, the film, and `file` says the project's size, rates and length, its `target_duration` if it has one, how much is in it, the level of its whole mix as `master_gain_db` where it isn't 0, which files are `missing`, which `effects_not_allowed` the person has to allow first, and `why` it can't be brought in. Without `why` it can. It changes neither file.
 
 ## Making one of a part of the film
 
