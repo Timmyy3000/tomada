@@ -1,8 +1,8 @@
 {
-  "old": "v0.9.8",
-  "old_sha256": "bd6b7c8440009c519be26a8e99a90e6954617c93a839474351e723ea790422e8",
-  "version": "0.9.9",
-  "run": "",
-  "public": true,
-  "says": "Rain, dust or an endless floor can move with the camera of a 3D scene, and more pictures fit into a scene. On Windows, you can rename a video while its film is open."
+  "old": "v0.9.9",
+  "old_sha256": "32f2dd5c3c271d960458bc1d13707053a2d82ef42eaed517524d194a834084b2",
+  "version": "0.9.10",
+  "run": "53008866097",
+  "public": false,
+  "says": "Long films with many texts and graphics are quicker to work on. Your agent finds words in a film at once. And in a 3D scene, a picture or video can lie on top of a box, like a page on a table."
 }
