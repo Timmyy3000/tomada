@@ -352,7 +352,7 @@ fn texts_with_no_clip_between_them_keep_their_order() {
     s.edit(Some("a"), vec![json!({ "op": "add_text", "id": "small", "text": "x", "font": "DM Sans 700", "size_px": 12, "x": 5, "y": 85, "color": "#ffffff", "duration": 2 })]);
     let apart = json!({ "op": "remove_sequence", "id": "a", "apart": true });
     let said = s.refused(None, json!([apart]));
-    assert!(said.contains("layer \"blue\" is drawn under layer \"red\" at 0 s") && said.contains("Put layer \"red\" later"), "{said}");
+    assert!(said.contains("layer \"blue\" is drawn under layer \"red\" at 0 s") && said.contains("with index in set_layer"), "{said}");
     let was = s.all(2);
     s.edit(None, vec![json!({ "op": "set_layer", "layer": "red", "index": 1 })]);
     s.keeps("in another order", &was, vec![apart]);

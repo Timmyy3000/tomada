@@ -120,7 +120,8 @@ fn drawn<'a>(mut all: Vec<&'a Seen<'a>>, scene: Option<u32>) -> Vec<&'a Seen<'a>
 }
 
 impl<'a> Stretch<'a> {
-    /// Two things, the lower one first, that change places between the film and the film with a scene on `track`.
+    /// Two things, the lower one first, that change places between the film and the film with a scene on `track`: two
+    /// that are in no scene, if there are such.
     fn swapped(&self, track: u32) -> Option<(&'a Seen<'a>, &'a Seen<'a>)> {
         let film = drawn(self.film.clone(), None);
         let mut then = drawn(self.rest.clone(), Some(track));
@@ -133,10 +134,15 @@ impl<'a> Stretch<'a> {
         }
         let place: HashMap<&str, usize> = then.iter().enumerate().map(|(i, s)| (s.name.as_str(), i)).collect();
         let cue = |s: &Seen| matches!(s.what, What::Cue(_));
-        film.iter().enumerate().find_map(|(i, low)| {
-            let high = film[i + 1..].iter().find(|high| !(cue(low) && cue(high)) && place.get(low.name.as_str()) > place.get(high.name.as_str()))?;
-            Some((*low, *high))
-        })
+        let rest: BTreeSet<&str> = self.rest.iter().map(|s| s.name.as_str()).collect();
+        let outside = |s: &Seen| rest.contains(s.name.as_str());
+        let first = |both_outside: bool| {
+            film.iter().enumerate().filter(|(_, low)| !both_outside || outside(low)).find_map(|(i, low)| {
+                let high = film[i + 1..].iter().find(|high| (!both_outside || outside(high)) && !(cue(low) && cue(high)) && place.get(low.name.as_str()) > place.get(high.name.as_str()))?;
+                Some((*low, *high))
+            })
+        };
+        first(true).or_else(|| first(false))
     }
 }
 
@@ -599,7 +605,7 @@ pub(crate) fn taken_apart(film: &State, id: &str, check: &dyn AssetCheck) -> Res
             why = None;
             break;
         };
-        why.get_or_insert(format!("{} is drawn under {} at {when} s, and would be over it without the scene between them. Put {} later in the order first, with index in set_layer", low.name, high.name, high.name));
+        why.get_or_insert(format!("{} is drawn under {} at {when} s, and would be over it without the scene between them. First put the layers of the film that lie under the scene before those that lie over it, with index in set_layer", low.name, high.name));
     }
     if let Some(why) = why {
         return Err(invalid(why));
