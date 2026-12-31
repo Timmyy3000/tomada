@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **An effect can follow the camera of a 3D scene.** Rain, dust or an endless floor that your agent writes as an effect then moves with the scene: one camera move moves both. See [the camera of a 3D scene](docs/effect-files.md#the-camera-of-a-3d-scene).
+- **Long films with many texts and graphics are quicker to work on.** The preview gets ready what a picture shows, no longer every text, graphic and 3D scene of the whole film each time. Every picture looks as it did.
 
 ## 0.9.8 (31 December 2026)
 

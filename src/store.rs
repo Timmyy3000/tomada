@@ -1019,8 +1019,8 @@ fn stored(conn: &Connection) -> Result<(Vec<Arc<Revision>>, Vec<[u8; 32]>)> {
 
 /// States this process has already rebuilt and checked: the project file, a
 /// revision, a hash of everything stored about that revision and its
-/// ancestors, and the state. See [`replay`].
-type Checked = Vec<(String, i64, [u8; 32], State)>;
+/// ancestors, the state, and the hash of that. See [`replay`].
+type Checked = Vec<(String, i64, [u8; 32], State, String)>;
 static CHECKED: std::sync::Mutex<Checked> = std::sync::Mutex::new(Vec::new());
 /// How many checked states are kept, newest first.
 const KEPT: usize = 16;
@@ -1254,11 +1254,14 @@ fn rebuild_from(conn: &Connection, revision: Option<i64>, shortcuts: bool, all: 
     let sums = sums(&state, &chain, marks);
     let file = file_of(conn);
     let mut from = 0;
+    // The hash of the state, where it is the very one that was hashed before.
+    let mut hashed = None;
     if let (true, Some(file)) = (shortcuts, &file) {
         let checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
         for (i, id) in chain.iter().enumerate().rev() {
             if let Some(found) = checked.iter().find(|c| &c.0 == file && c.1 == *id && c.2 == sums[i]) {
                 state = found.3.clone();
+                hashed = (*id == target).then(|| found.4.clone());
                 from = i + 1;
                 break;
             }
@@ -1280,12 +1283,19 @@ fn rebuild_from(conn: &Connection, revision: Option<i64>, shortcuts: bool, all: 
     for id in &chain[from..] {
         step(&mut state, &all[*id as usize], all).map_err(|e| replay_failed(conn, e))?;
     }
-    let hash = state_hash(&state);
+    let known = hashed.is_some();
+    let hash = hashed.unwrap_or_else(|| state_hash(&state));
     let sum = *sums.last().expect("a chain holds its target");
     if let (true, Some(file)) = (shortcuts, file) {
         let mut checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
-        checked.retain(|c| !(c.0 == file && c.1 == target));
-        checked.insert(0, (file, target, sum, state.clone()));
+        // Another thread may have put it out since, or in a new form.
+        match checked.iter().position(|c| c.0 == file && c.1 == target && c.2 == sum).filter(|_| known) {
+            Some(at) => checked[..=at].rotate_right(1),
+            None => {
+                checked.retain(|c| !(c.0 == file && c.1 == target));
+                checked.insert(0, (file, target, sum, state.clone(), hash.clone()));
+            }
+        }
         checked.truncate(KEPT);
     }
     let since = chain.len() - 1 - snaps.last().copied().unwrap_or(0);

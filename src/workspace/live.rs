@@ -483,26 +483,33 @@ impl Workspace {
 
     /// Have the pictures of the 3D scenes that come in next, within two seconds, unpacked beside this, and let the
     /// triangles and pictures of the film's scenes together take no more than their share.
-    fn scenes_ahead(&mut self, film: &Film, frame: i64) -> Result<()> {
+    pub(crate) fn scenes_ahead(&mut self, film: &Film, frame: i64) -> Result<()> {
         use crate::contract::Layer;
         let until = frame + film.frame_rate.num().div_euclid(film.frame_rate.den()).max(1) * 2;
-        let (mut some, mut next, mut ids) = (false, i64::MAX, Vec::new());
+        let (mut some, mut next, mut soon) = (false, i64::MAX, Vec::new());
         for layer in film.state.layers.iter().filter(|l| matches!(l, Layer::Scene(_))) {
             some = true;
             let Some(first) = pose::span(layer, film.frame_rate)?.map(|s| s.first).filter(|first| *first > frame && *first <= until && *first <= next) else { continue };
             if first < next {
-                (next, ids) = (first, Vec::new());
+                (next, soon) = (first, Vec::new());
             }
-            ids.push(layer.id());
+            soon.push(layer);
         }
         if !some {
             return Ok(());
         }
-        let laid = |id: &str| self.laid.values().find(|d| d.id == id).and_then(|d| match &d.laid {
-            Laid::Scene(laid, _) => Some(laid),
-            _ => None,
-        });
-        let counted = Some((film.project.clone(), film.revision));
+        // Laid out now if they are not yet. What fails is told by the frame that needs it.
+        let state = &film.state;
+        let mut next_laid = Vec::new();
+        for layer in soon.iter().filter(|l| !order::hidden(state, l)) {
+            let key = Self::laid_key(&film.conn, layer, state, Some(film.frame_rate));
+            if !self.laid.contains_key(&key) {
+                let Ok(drawn) = Self::lay_with(&mut Assets::new(&film.conn, &mut self.fonts), layer, state, Some(film.frame_rate)) else { continue };
+                self.laid.insert(key.clone(), Arc::new(drawn));
+            }
+            next_laid.extend(self.laid.get(&key).cloned());
+        }
+        let counted = Some((film.project.clone(), film.revision, self.laid.values().filter(|d| matches!(d.laid, Laid::Scene(..))).count()));
         if self.scenes_counted != counted {
             let mut seen = HashSet::new();
             let triangles: usize = self.laid.values().filter_map(|d| match &d.laid {
@@ -513,9 +520,12 @@ impl Workspace {
             crate::solid::shelf::limit(self.live_scenes.1.saturating_sub(triangles).max(self.live_scenes.1 / 4));
             self.scenes_counted = counted;
         }
-        let comes = Some((film.project.clone(), film.revision, next)).filter(|_| !ids.is_empty());
+        let comes = Some((film.project.clone(), film.revision, next)).filter(|_| !soon.is_empty());
         if comes.is_some() && self.scene_ahead != comes {
-            let leaves = ids.into_iter().filter_map(laid).flat_map(|l| l.leaves()).collect();
+            let leaves = next_laid.iter().filter_map(|d| match &d.laid {
+                Laid::Scene(laid, _) => Some(laid.leaves()),
+                _ => None,
+            }).flatten().collect();
             if !crate::solid::shelf::ahead(leaves) {
                 return Ok(());
             }
@@ -864,10 +874,14 @@ impl Workspace {
         self.compile_each(&film.conn, &film.state, &stacks, Some((0, film.frames)), stop)
     }
 
-    /// Lay the film's words and graphics out and read its effect files, before a
-    /// frame is asked for. What fails is told by the frame that needs it.
-    pub fn live_prepare(&mut self, film: &Film) {
-        let _ = self.scene(&film.conn, &film.state);
+    /// Lay the film's words, graphics and 3D scenes out, before a frame is asked for or playing comes to them.
+    /// Those that are laid out already take no time. False when `stop` ended it. What fails is told by the frame that needs it.
+    pub fn live_prepare(&mut self, film: &Film, stop: impl Fn() -> bool) -> bool {
+        self.lay_ahead(&film.conn, &film.state, stop)
+    }
+
+    /// Read the effect files of the whole film. What fails is told by the frame that needs it.
+    pub fn live_effect_files(&mut self, film: &Film) {
         if let Ok(stacks) = timeline::of(&film.state).and_then(|tl| timeline::stacks(tl, &film.library, film.state.canvas, 0, film.frames)) {
             let _ = self.effect_files(&film.conn, &film.state, &stacks, Some((0, film.frames)), None);
         }
@@ -1097,6 +1111,12 @@ impl Workspace {
     pub fn live_memory(&self) -> (u64, u32, usize, usize) {
         let kept = self.warm.kept.lock().unwrap_or_else(|e| e.into_inner());
         (kept.iter().filter_map(|(k, _)| k.takes()).sum(), self.warm.threads, self.sources.held().0, self.small.held().1 + self.painted.bytes())
+    }
+
+    /// How many layers are held laid out. For tests.
+    #[doc(hidden)]
+    pub fn layers_held(&self) -> usize {
+        self.laid.len()
     }
 
     /// Bytes of the pictures of 3D scenes that are unpacked, and how many may be. For tests.
