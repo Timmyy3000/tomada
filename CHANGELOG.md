@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Fast export**, if you have an NVIDIA graphics card: switch it on in the Export dialog, or ask your agent for it, and the card makes the video file. On one laptop two films in 1080p took 9 to 17 % less time that way, at about the same quality, and their files were 22 and 37 % smaller. It is for films up to 1080p, off unless you choose it, and offered only where it works on your computer. If the card gives up on the way, Tomada makes the file as usual and tells you. See [a fast export](docs/reference.md#a-fast-export).
+- A text layer can have several lines, with the space between them set and each aligned to the left, the middle or the right. Letters and words that come one by one go on from line to line. See [several lines](docs/editable-type.md#several-lines).
 
 ## 0.9.7 (31 December 2026)
 

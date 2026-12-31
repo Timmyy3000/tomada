@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.84.0";
+pub const CONTRACT_VERSION: &str = "0.999.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -169,6 +169,9 @@ pub enum VectorKind {
     Vector,
 }
 
+/// The distance from one line of a text to the next, in times its size, when it says none.
+pub const LINE_HEIGHT: f64 = 1.2;
+
 /// One line of shaped text: bidirectional order, script runs, font fallback,
 /// OpenType substitution and positioning. `x`, `y` position the baseline in
 /// canvas pixels, origin top-left, y down.
@@ -196,6 +199,10 @@ pub struct Text {
     /// Extra space between clusters, in pixels. Any value other than 0 also
     /// turns optional ligatures off.
     pub tracking_px: f64,
+    /// From one baseline to the next where the text has more than one line, in times `size_px`.
+    /// Absent: [`LINE_HEIGHT`]. `y` is the first baseline, and each line is aligned to `x`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f64>,
     /// Named character ranges, sorted by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ranges: Vec<TextRange>,
@@ -2584,6 +2591,9 @@ pub enum Op {
         opacity: f64,
         #[serde(default)]
         tracking_px: f64,
+        /// See [`Text::line_height`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line_height: Option<f64>,
         #[serde(default)]
         ranges: Vec<TextRange>,
         /// See [`Text::number`].
@@ -2641,6 +2651,8 @@ pub enum Op {
         opacity: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tracking_px: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line_height: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ranges: Option<Vec<TextRange>>,
         /// `null` takes it away.

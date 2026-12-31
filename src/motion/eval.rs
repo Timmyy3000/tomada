@@ -139,25 +139,35 @@ pub fn evaluate_line(motion: &LineMotion, line: &Line, t: f64) -> Result<LineFra
     if !(p.focal.is_finite() && p.focal > 0.0 && p.vanish_x.is_finite() && p.vanish_y.is_finite()) {
         return Err(MotionError::BadProjection);
     }
-    if !(line.x.is_finite() && line.baseline.is_finite() && line.anchors.iter().all(|a| a.advance.is_finite() && a.ink.as_ref().is_none_or(finite_rect))) {
+    if !(line.x.is_finite() && line.baseline.is_finite() && line.rows.iter().all(|r| r.1.is_finite()) && line.anchors.iter().all(|a| a.advance.is_finite() && a.ink.as_ref().is_none_or(finite_rect))) {
         return Err(MotionError::BadLayout);
     }
 
     let n = line.anchors.len();
     let tracking = motion.tracking.at(t, 0);
-    let width = line.anchors.iter().map(|a| a.advance).sum::<f64>() + tracking * (n.max(1) - 1) as f64;
-    let left = match line.align {
-        Align::Left => line.x,
-        Align::Center => line.x - width / 2.0,
-        Align::Right => line.x - width,
-    };
+    // Each line is spaced and aligned by itself.
+    let one = [(0, line.baseline)];
+    let rows = if line.rows.is_empty() { &one[..] } else { &line.rows[..] };
     let mut pens = Vec::with_capacity(n);
-    let mut pen = left;
-    for a in &line.anchors {
-        pens.push(pen);
-        pen += a.advance + tracking;
+    let (mut left, mut width) = (f64::INFINITY, 0.0f64);
+    for (r, (first, baseline)) in rows.iter().enumerate() {
+        let anchors = line.anchors.get(*first..rows.get(r + 1).map_or(n, |next| next.0)).ok_or(MotionError::BadLayout)?;
+        let wide = anchors.iter().map(|a| a.advance).sum::<f64>() + tracking * (anchors.len().max(1) - 1) as f64;
+        let mut pen = match line.align {
+            Align::Left => line.x,
+            Align::Center => line.x - wide / 2.0,
+            Align::Right => line.x - wide,
+        };
+        (left, width) = (left.min(pen), if r == 0 { wide } else { width.max(wide) });
+        for a in anchors {
+            pens.push((pen, *baseline));
+            pen += a.advance + tracking;
+        }
     }
-    let place = |i: usize| Xf { sx: 1.0, sy: 1.0, tx: pens[i], ty: line.baseline };
+    if pens.len() != n {
+        return Err(MotionError::BadLayout);
+    }
+    let place = |i: usize| Xf { sx: 1.0, sy: 1.0, tx: pens[i].0, ty: pens[i].1 };
 
     let (camera_scale, camera_centre) = match &motion.camera {
         None => (1.0, None),
@@ -183,14 +193,14 @@ pub fn evaluate_line(motion: &LineMotion, line: &Line, t: f64) -> Result<LineFra
             return Err(MotionError::BehindViewer { id: a.id });
         }
         let perspective = p.focal / distance;
-        let mut xf = place(i).then_scale_about(1.0, squash, pens[i] + a.advance / 2.0, line.baseline).then_scale_about(perspective, perspective, p.vanish_x, p.vanish_y);
+        let mut xf = place(i).then_scale_about(1.0, squash, pens[i].0 + a.advance / 2.0, pens[i].1).then_scale_about(perspective, perspective, p.vanish_x, p.vanish_y);
         if let Some((cx, cy)) = camera_centre {
             xf = xf.then_scale_about(camera_scale, camera_scale, cx, cy);
         }
         if ![depth, opacity, squash, xf.sx, xf.sy, xf.tx, xf.ty].iter().all(|v| v.is_finite()) {
             return Err(MotionError::Overflow);
         }
-        glyphs.push(GlyphState { id: a.id, ordinal: i, pen_x: pens[i], depth, opacity, squash, perspective, xf, rest_ink: a.ink.map(|r| place(i).map_rect(r)), ink: a.ink.map(|r| xf.map_rect(r)) });
+        glyphs.push(GlyphState { id: a.id, ordinal: i, pen_x: pens[i].0, depth, opacity, squash, perspective, xf, rest_ink: a.ink.map(|r| place(i).map_rect(r)), ink: a.ink.map(|r| xf.map_rect(r)) });
     }
     Ok(LineFrame { tracking, left, width, camera_scale, camera_centre, glyphs })
 }
