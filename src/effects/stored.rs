@@ -1,9 +1,9 @@
 //! How an effect is stored on a clip: what an edit asks for made whole and
 //! checked, so that replay needs to look nothing up.
 
-use super::file::{Kind, Manifest};
+use super::file::{Input, Kind, Manifest};
 use super::types::{EffectKind, EffectParam, EffectParams, ParamValue};
-use crate::contract::{Code, Effect, Error, KeyValue, Keyframes, Op, Result, Transition, TransitionKind, BLUR_RADIUS, MAX_EFFECTS, MAX_STACKED_BLUR};
+use crate::contract::{Code, Effect, Error, KeyValue, Keyframes, Layer, Op, Result, State, Transition, TransitionKind, BLUR_RADIUS, MAX_EFFECTS, MAX_STACKED_BLUR};
 use crate::state::AssetCheck;
 
 fn invalid(msg: impl Into<String>) -> Error {
@@ -17,6 +17,7 @@ pub struct Asked<'a> {
     pub hash: Option<&'a String>,
     pub radius: Option<f64>,
     pub params: Option<&'a EffectParams>,
+    pub follow: Option<Option<&'a String>>,
     pub bypass: Option<bool>,
 }
 
@@ -59,6 +60,39 @@ fn filled(m: &Manifest, held: &EffectParams, given: &EffectParams) -> Result<Eff
             Ok((p.name().to_string(), p.valid(&value).map_err(invalid)?))
         })
         .collect()
+}
+
+/// The scene an effect of this file follows: one that takes a camera needs one, and no other has any.
+fn followed_by(m: &Manifest, follow: Option<&String>) -> Result<Option<String>> {
+    match (m.takes(Input::Camera), follow) {
+        (true, None) => Err(invalid(format!("{:?} sees through the camera of a 3D scene: say which with follow, the id of a layer made with set_scene", m.name))),
+        (false, Some(_)) => Err(invalid(format!("{:?} takes no camera, so it can follow none: its file has to list \"camera\" in inputs", m.name))),
+        (_, follow) => Ok(follow.cloned()),
+    }
+}
+
+/// The scenes these effects follow, as far as they are drawn.
+pub fn leaders<'a>(effects: impl Iterator<Item = &'a Effect>) -> std::collections::BTreeSet<String> {
+    effects.filter(|e| !e.bypass).filter_map(|e| e.follow.clone()).collect()
+}
+
+/// Whether what effects follow is there, asked at the end of an edit: a scene and what follows it may come
+/// and go in one, in any order.
+pub fn followed(state: &State) -> Result<()> {
+    let of_clips = state.timeline.iter().flat_map(|tl| &tl.clips).map(|c| ("clip", &c.id, &c.effects));
+    let of_layers = state.layers.iter().filter_map(|l| Some(("layer", l.id(), &l.staging()?.effects))).map(|(what, id, effects)| (what, id.to_string(), effects));
+    let of_groups = state.layer_groups.iter().map(|g| ("group", g.group.clone(), &g.effects));
+    for (what, id, effects) in of_clips.map(|(what, id, effects)| (what, id.clone(), effects)).chain(of_layers).chain(of_groups) {
+        for (e, scene) in effects.iter().filter_map(|e| Some((e, e.follow.as_ref()?))) {
+            let why = match state.layers.iter().find(|l| l.id() == scene) {
+                Some(Layer::Scene(_)) => continue,
+                Some(_) => "which is no 3D scene",
+                None => "and there is no such layer",
+            };
+            return Err(invalid(format!("effect {:?} of {what} {id:?} follows the camera of {scene:?}, {why}. In the same edit remove the effect with remove_effect, or give it another scene with update_effect and follow", e.id)));
+        }
+    }
+    Ok(())
 }
 
 /// A transition is made of both pictures of a cut, and a filter of one.
@@ -146,9 +180,10 @@ pub fn added(id: String, asked: &Asked, check: Option<&dyn AssetCheck>) -> Resul
     let kind = asked.effect.unwrap_or(EffectKind::Blur);
     let given = asked.params.unwrap_or(&none);
     let bypass = asked.bypass.unwrap_or(false);
+    let follow = asked.follow.flatten();
     if kind == EffectKind::Blur {
-        if asked.hash.is_some() || !given.is_empty() {
-            return Err(invalid("a blur takes a radius, and no hash or params"));
+        if asked.hash.is_some() || !given.is_empty() || follow.is_some() {
+            return Err(invalid("a blur takes a radius, and no hash, params or follow"));
         }
         return Ok(Effect {
             id,
@@ -156,6 +191,7 @@ pub fn added(id: String, asked: &Asked, check: Option<&dyn AssetCheck>) -> Resul
             hash: None,
             radius: radius(asked.radius)?,
             params: none,
+            follow: None,
             bypass,
         });
     }
@@ -170,6 +206,7 @@ pub fn added(id: String, asked: &Asked, check: Option<&dyn AssetCheck>) -> Resul
             hash: asked.hash.cloned(),
             radius: None,
             params: given.clone(),
+            follow: follow.cloned(),
             bypass,
         });
     };
@@ -181,6 +218,7 @@ pub fn added(id: String, asked: &Asked, check: Option<&dyn AssetCheck>) -> Resul
         hash: Some(hash),
         radius: None,
         params: filled(&m, &none, given)?,
+        follow: followed_by(&m, follow)?,
         bypass,
     })
 }
@@ -197,7 +235,7 @@ fn file_kind(m: &Manifest) -> Result<EffectKind> {
 pub fn updated(before: &Effect, asked: &Asked, check: Option<&dyn AssetCheck>) -> Result<Effect> {
     let bypass = asked.bypass.unwrap_or(before.bypass);
     if before.effect == EffectKind::Blur {
-        if asked.effect.is_some() || asked.hash.is_some() || asked.params.is_some() {
+        if asked.effect.is_some() || asked.hash.is_some() || asked.params.is_some() || asked.follow.is_some() {
             return Err(invalid(
                 "a blur has a radius, and no version or params to change; to use another effect, add it and remove this one",
             ));
@@ -217,6 +255,7 @@ pub fn updated(before: &Effect, asked: &Asked, check: Option<&dyn AssetCheck>) -
             effect: asked.effect.unwrap_or(before.effect),
             hash: asked.hash.cloned().or(before.hash.clone()),
             params: asked.params.cloned().unwrap_or(before.params.clone()),
+            follow: asked.follow.map_or(before.follow.clone(), |f| f.cloned()),
             bypass,
             ..before.clone()
         });
@@ -248,9 +287,13 @@ pub fn updated(before: &Effect, asked: &Asked, check: Option<&dyn AssetCheck>) -
         }
         _ => e,
     })?;
+    // A version that takes no camera lets go of the scene the last one followed.
+    let held = before.follow.as_ref().filter(|_| m.takes(Input::Camera));
+    let follow = followed_by(&m, asked.follow.map_or(held, |f| f))?;
     Ok(Effect {
         hash: Some(hash),
         params,
+        follow,
         bypass,
         ..before.clone()
     })
@@ -302,8 +345,8 @@ fn well_formed(all: &[Keyframes], e: &Effect) -> Result<()> {
     let lanes = || all.iter().filter(|l| l.effect.as_ref() == Some(&e.id));
     if e.effect == EffectKind::Blur {
         radius(e.radius)?;
-        if e.hash.is_some() || !e.params.is_empty() {
-            return Err(invalid("a blur takes a radius, and no hash or params"));
+        if e.hash.is_some() || !e.params.is_empty() || e.follow.is_some() {
+            return Err(invalid("a blur takes a radius, and no hash, params or follow"));
         }
         for lane in lanes() {
             if lane.param != Some(EffectParam::Radius) {
@@ -342,6 +385,7 @@ pub fn checked(effects: &[Effect], lanes: &[Keyframes], check: &dyn AssetCheck) 
         if filled(&m, &e.params, &EffectParams::new())? != e.params {
             return Err(invalid(format!("effect {:?} does not have exactly the params of {:?}", e.id, m.name)));
         }
+        followed_by(&m, e.follow.as_ref())?;
         for lane in lanes.iter().filter(|l| l.effect.as_ref() == Some(&e.id)) {
             let name = lane.param.as_ref().map_or("", |p| p.as_str());
             let keyed: Vec<&str> = m.params.iter().filter(|p| p.keyed()).map(|p| p.name()).collect();
@@ -394,6 +438,7 @@ pub fn apply(what: &str, effects: &mut Vec<Effect>, lanes: &mut Vec<Keyframes>, 
             hash,
             radius,
             params,
+            follow,
             id,
             index,
             bypass,
@@ -409,6 +454,7 @@ pub fn apply(what: &str, effects: &mut Vec<Effect>, lanes: &mut Vec<Keyframes>, 
                 hash: hash.as_ref(),
                 radius: *radius,
                 params: params.as_ref(),
+                follow: follow.as_ref().map(Some),
                 bypass: Some(*bypass),
             };
             let new = added(id.clone(), &asked, check)?;
@@ -434,12 +480,13 @@ pub fn apply(what: &str, effects: &mut Vec<Effect>, lanes: &mut Vec<Keyframes>, 
             effect,
             hash,
             params,
+            follow,
             radius,
             bypass,
             index,
         } => {
-            if effect.is_none() && hash.is_none() && params.is_none() && radius.is_none() && bypass.is_none() && index.is_none() {
-                return Err(invalid("update_effect needs at least one of effect, params, radius, bypass and index"));
+            if effect.is_none() && hash.is_none() && params.is_none() && follow.is_none() && radius.is_none() && bypass.is_none() && index.is_none() {
+                return Err(invalid("update_effect needs at least one of effect, params, follow, radius, bypass and index"));
             }
             let was = find(effects, id)?;
             let before = effects.remove(was);
@@ -454,6 +501,7 @@ pub fn apply(what: &str, effects: &mut Vec<Effect>, lanes: &mut Vec<Keyframes>, 
                     hash: hash.as_ref(),
                     radius: *radius,
                     params: params.as_ref(),
+                    follow: follow.as_ref().map(Option::as_ref),
                     bypass: *bypass,
                 },
                 check,
@@ -462,7 +510,7 @@ pub fn apply(what: &str, effects: &mut Vec<Effect>, lanes: &mut Vec<Keyframes>, 
                 return Err(invalid("update_effect changes nothing"));
             }
             effects.insert(to as usize, after.clone());
-            update_op((clip.clone(), layer.clone()), &after, to)
+            update_op((clip.clone(), layer.clone()), &after, to, before.follow != after.follow)
         }
         Op::RemoveEffect { id, .. } => {
             effects.remove(find(effects, id)?);
@@ -488,6 +536,7 @@ pub fn add_op(on: (Option<String>, Option<String>), e: Effect, index: u32, keyfr
         hash: e.hash,
         radius: e.radius,
         params,
+        follow: e.follow,
         id: Some(e.id),
         index: Some(index),
         bypass: e.bypass,
@@ -495,8 +544,9 @@ pub fn add_op(on: (Option<String>, Option<String>), e: Effect, index: u32, keyfr
     }
 }
 
-/// The op that gives the effect with `e`'s id all of `e`'s values and place.
-pub fn update_op(on: (Option<String>, Option<String>), e: &Effect, index: u32) -> Op {
+/// The op that gives the effect with `e`'s id all of `e`'s values and place. `led`: also the scene it follows,
+/// which is said only where it changes.
+pub fn update_op(on: (Option<String>, Option<String>), e: &Effect, index: u32, led: bool) -> Op {
     let file = e.effect != EffectKind::Blur;
     Op::UpdateEffect {
         clip: on.0,
@@ -506,6 +556,7 @@ pub fn update_op(on: (Option<String>, Option<String>), e: &Effect, index: u32) -
         effect: file.then_some(e.effect),
         hash: e.hash.clone(),
         params: file.then(|| e.params.clone()),
+        follow: led.then(|| e.follow.clone()),
         radius: e.radius,
         bypass: Some(e.bypass),
         index: Some(index),

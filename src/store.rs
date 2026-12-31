@@ -1681,7 +1681,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
             inverse.push(inv);
         }
     }
-    held.finish(&state).and_then(|()| crate::captions::apart(&state)).and_then(|()| crate::footage::settled(&state)).and_then(|()| crate::whole::judge(&base.state, &state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
+    held.finish(&state).and_then(|()| crate::captions::apart(&state)).and_then(|()| crate::footage::settled(&state)).and_then(|()| crate::whole::judge(&base.state, &state)).and_then(|()| crate::effects::stored::followed(&state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
     let left_out = nothing.is_some();
     let mut first = links.told();
     // What was left out of a group comes before anything else, whatever the batch did first.
@@ -1728,10 +1728,13 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
 /// A shape given as a path: the same op with an SVG of the project in its
 /// place, stored with the edit. What is kept is an op every engine knows.
 fn with_file(tx: &Connection, state: &State, op: &Op) -> Result<Option<Op>> {
-    let Op::AddVector { svg, path, fill, effect, params, x, y, scale, .. } = op else { return Ok(None) };
+    let Op::AddVector { svg, path, fill, effect, params, follow, x, y, scale, .. } = op else { return Ok(None) };
     let wrong = |why: &str| Err(Error::new(Code::InvalidOp, format!("add_vector {why}")));
     if params.is_some() && effect.is_none() {
         return wrong("takes params with effect: they are the values of that effect");
+    }
+    if follow.is_some() && effect.is_none() {
+        return wrong("takes follow with effect: it names the 3D scene whose camera that effect is given");
     }
     // Nothing but what an effect draws: an empty drawing as large as the canvas.
     if let (Some(EffectKind::File(name)), None, None, true) = (effect, path, fill, svg.is_empty()) {

@@ -30,6 +30,34 @@ pub struct Look {
     pub time: f32,
     /// From 0 up to 1, for a file that reads the seed; otherwise 0.
     pub seed: f32,
+    /// For a file that takes one.
+    pub camera: Option<Camera>,
+}
+
+/// The camera of a 3D scene at one moment, as an effect file is given it. These numbers are all it learns of
+/// the scene.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Camera {
+    pub eye: [f64; 3],
+    pub at: [f64; 3],
+    pub right: [f64; 3],
+    pub up: [f64; 3],
+    pub forward: [f64; 3],
+    /// Degrees from the top of the picture to the bottom.
+    pub fov: f64,
+}
+
+/// What an effect is tried out with, where there is no scene.
+pub const PLAIN: Camera = Camera { eye: [0.0, 1.0, 5.0], at: [0.0, 1.0, 0.0], right: [1.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], forward: [0.0, 0.0, -1.0], fov: 30.0 };
+
+impl Camera {
+    fn slots(&self) -> [f32; 20] {
+        use crate::solid::math::{cosine, sine};
+        let four = |v: [f64; 3], w: f64| [v[0] as f32, v[1] as f32, v[2] as f32, w as f32];
+        let half = self.fov / 2.0;
+        let all = [four(self.eye, self.fov), four(self.at, sine(half) / cosine(half)), four(self.right, 0.0), four(self.up, 0.0), four(self.forward, 0.0)];
+        std::array::from_fn(|i| all[i / 4][i % 4])
+    }
 }
 
 impl Look {
@@ -42,7 +70,8 @@ impl Look {
             0.0
         };
         let seed = if file.manifest.takes(Input::Seed) { seed_of(id) } else { 0.0 };
-        Look { file, values, time, seed }
+        let camera = file.manifest.takes(Input::Camera).then_some(PLAIN);
+        Look { file, values, time, seed, camera }
     }
 
     /// How far from what it is made from a pixel can lie, in the picture's own
@@ -84,6 +113,7 @@ impl Look {
                 .chain(&[e, f, self.file.turns as f64, 0.0, place.corner.0, place.corner.1, 0.0, 0.0])
                 .map(|v| *v as f32),
         );
+        out.extend(self.camera.iter().flat_map(Camera::slots));
         out.extend(self.values.iter().flatten());
         out.resize(out.len().max(28), 0.0);
         out
@@ -172,6 +202,7 @@ impl Step {
                     .flatten()
                     .chain([&look.time, &look.seed])
                     .for_each(|v| out.extend(v.to_le_bytes()));
+                look.camera.iter().flat_map(Camera::slots).for_each(|v| out.extend(v.to_le_bytes()));
                 out
             }
         }
@@ -190,7 +221,7 @@ pub fn has_looks(clip: &Clip) -> bool {
 /// picture has a clock of its own there, which can stand below 0.
 pub fn steps(clip: &Clip, at: Time, files: &Files) -> Result<Vec<Step>> {
     let time = clip.source_at(at).map_or_else(|_| clip.source_in.as_f64() + at.as_f64() * clip.speed.map_or(1.0, |s| s.as_f64()), |t| t.as_f64());
-    stack(&clip.effects, &clip.keyframes, Some(at), time, files)
+    stack(&clip.effects, &clip.keyframes, Some(at), time, files, Some(clip.start.plus(at)?))
 }
 
 /// What the effect file of a transition draws at one point of it.
@@ -200,13 +231,33 @@ pub fn transition(t: &Transition, progress: f64, files: &Files) -> Result<Step> 
     Ok(Step::Look(Look::new(file.clone(), &t.params, progress, &t.id)))
 }
 
-/// Effect files that have been read, by hash.
-pub type Files = HashMap<String, Arc<File>>;
+/// The camera of one scene, at a time of the film or at rest.
+pub type Seen = Arc<dyn Fn(Option<Time>) -> Result<Camera>>;
+
+/// Effect files that have been read, by hash, and the cameras of the scenes that effects follow, by layer.
+#[derive(Clone, Default)]
+pub struct Files {
+    read: HashMap<String, Arc<File>>,
+    pub cameras: HashMap<String, Seen>,
+}
+
+impl std::ops::Deref for Files {
+    type Target = HashMap<String, Arc<File>>;
+    fn deref(&self) -> &Self::Target {
+        &self.read
+    }
+}
+
+impl std::ops::DerefMut for Files {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.read
+    }
+}
 
 /// What a stack of effects does with its keys as they are at `at`, or with
 /// `None` at rest, where keys are not looked at. Neighbouring blurs are one.
-/// `time` is what a file that reads the time is given.
-pub fn stack(effects: &[Effect], lanes: &[Keyframes], at: Option<Time>, time: f64, files: &Files) -> Result<Vec<Step>> {
+/// `time` is what a file that reads the time is given, and `now` the time of the film, for the scenes they follow.
+pub fn stack(effects: &[Effect], lanes: &[Keyframes], at: Option<Time>, time: f64, files: &Files, now: Option<Time>) -> Result<Vec<Step>> {
     let mut out: Vec<Step> = Vec::new();
     for e in effects.iter().filter(|e| !e.bypass) {
         let mut params = e.params.clone();
@@ -234,7 +285,12 @@ pub fn stack(effects: &[Effect], lanes: &[Keyframes], at: Option<Time>, time: f6
         let file = files
             .get(hash)
             .ok_or_else(|| Error::new(Code::NotFound, format!("effect {:?} was not read", e.id)))?;
-        out.push(Step::Look(Look::new(file.clone(), &params, time, &e.id)));
+        let mut look = Look::new(file.clone(), &params, time, &e.id);
+        if let Some(scene) = e.follow.as_ref().filter(|_| look.camera.is_some()) {
+            let seen = files.cameras.get(scene).ok_or_else(|| Error::new(Code::Corrupt, format!("effect {:?} follows {scene:?}, which is no 3D scene of the film", e.id)))?;
+            look.camera = Some(seen(now)?);
+        }
+        out.push(Step::Look(look));
     }
     out.retain(|s| !matches!(s, Step::Blur(sigma) if *sigma <= 0.0));
     Ok(out)

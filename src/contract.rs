@@ -823,6 +823,9 @@ pub struct Effect {
     /// An effect file: the value of every one of its parameters.
     #[serde(default, skip_serializing_if = "EffectParams::is_empty")]
     pub params: EffectParams,
+    /// An effect file that takes `camera`: the 3D scene, a layer, whose camera it is given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<String>,
     /// Kept with its values and skipped when drawing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bypass: bool,
@@ -1883,6 +1886,9 @@ pub enum Op {
         radius: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         params: Option<EffectParams>,
+        /// For an effect that takes `camera`: the 3D scene, a layer, whose camera it is given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        follow: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1916,6 +1922,9 @@ pub enum Op {
         hash: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         params: Option<EffectParams>,
+        /// Another scene to follow. Stored as `null` where a version that takes no camera comes in.
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        follow: Option<Option<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         radius: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2701,6 +2710,9 @@ pub enum Op {
         effect: Option<EffectKind>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         params: Option<EffectParams>,
+        /// The 3D scene the effect follows, as in `add_effect`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        follow: Option<String>,
         /// Where the SVG's top left corner lies; of a `path`, how far it is moved.
         #[serde(default)]
         x: f64,

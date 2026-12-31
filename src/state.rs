@@ -520,7 +520,7 @@ fn add_text_op(t: &Text, index: usize) -> Op {
 }
 
 fn add_vector_op(v: &Vector, index: usize) -> Op {
-    Op::AddVector { id: Some(v.id.clone()), index: Some(index), svg: v.svg.clone(), path: None, fill: None, effect: None, params: None, x: v.x, y: v.y, scale: v.scale, opacity: v.opacity, paths: v.paths.clone(), motion: v.motion.clone(), start: v.staging.start, start_on: v.staging.start_on.clone(), duration: v.staging.duration, end_on: v.staging.end_on.clone(), below_track: v.staging.below_track, group: v.staging.group.clone() }
+    Op::AddVector { id: Some(v.id.clone()), index: Some(index), svg: v.svg.clone(), path: None, fill: None, effect: None, params: None, follow: None, x: v.x, y: v.y, scale: v.scale, opacity: v.opacity, paths: v.paths.clone(), motion: v.motion.clone(), start: v.staging.start, start_on: v.staging.start_on.clone(), duration: v.staging.duration, end_on: v.staging.end_on.clone(), below_track: v.staging.below_track, group: v.staging.group.clone() }
 }
 
 pub const MAX_TRACK: u32 = 63;
@@ -1729,8 +1729,8 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             Ok((op.clone(), Op::RestoreLayer { index: i, layer: Box::new(Layer::Scene(old)) }))
         }
         Op::AddVector { path, fill, .. } if path.is_some() || fill.is_some() => Err(invalid("a path is made into an SVG of the project before it is added")),
-        Op::AddVector { effect, params, .. } if effect.is_some() || params.is_some() => Err(invalid("a layer needs a timeline to have effects: create the project with frame_rate")),
-        Op::AddVector { id, index, svg, path: _, fill: _, effect: _, params: _, x, y, scale, opacity, paths, motion, start, start_on, duration, end_on, below_track, group } => {
+        Op::AddVector { effect, params, follow, .. } if effect.is_some() || params.is_some() || follow.is_some() => Err(invalid("a layer needs a timeline to have effects: create the project with frame_rate")),
+        Op::AddVector { id, index, svg, path: _, fill: _, effect: _, params: _, follow: _, x, y, scale, opacity, paths, motion, start, start_on, duration, end_on, below_track, group } => {
             let (id, index) = new_layer_id(state, id, "vector", rev, index_in_batch, index)?;
             validate_motion(state, motion, LayerKind::Vector)?;
             let v = Vector { kind: VectorKind::Vector, id: id.clone(), svg: svg.clone(), x: *x, y: *y, scale: *scale, opacity: *opacity, paths: paths.clone(), motion: motion.clone(), figure: None, staging: staged(state, (*start, start_on), (*duration, end_on), *below_track, group)? };
@@ -2650,11 +2650,12 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             let on = (Some(clip.clone()), None);
             let held = |id: &String| was.iter().enumerate().find(|(_, e)| &e.id == id).map(|(i, e)| (i as u32, e.clone())).expect("it was found");
+            let followed = matches!(&done, Op::UpdateEffect { follow: Some(_), .. });
             let inverse = match &done {
                 Op::AddEffect { id, .. } => Op::RemoveEffect { clip: Some(clip.clone()), layer: None, group: None, id: id.clone().expect("an id was given") },
                 Op::UpdateEffect { id, .. } => {
                     let (i, e) = held(id);
-                    stored::update_op(on, &e, i)
+                    stored::update_op(on, &e, i, followed)
                 }
                 Op::RemoveEffect { id, .. } => {
                     let (i, e) = held(id);
@@ -3165,7 +3166,7 @@ mod tests {
             Op::SetRange { layer: "t".into(), range: "x".into(), start: 0, end: 1 }, // changes nothing, refused
             Op::SetRange { layer: "t".into(), range: "y".into(), start: 0, end: 1 },
             Op::RemoveRange { layer: "t".into(), range: "x".into() },
-            Op::AddVector { start_on: None, end_on: None, id: Some("v".into()), index: Some(0), svg: "s".into(), path: None, fill: None, effect: None, params: None, x: 0.0, y: 0.0, scale: 2.0, opacity: 1.0, paths: vec![], motion: None, start: Time::ZERO, duration: None, below_track: None, group: None },
+            Op::AddVector { start_on: None, end_on: None, id: Some("v".into()), index: Some(0), svg: "s".into(), path: None, fill: None, effect: None, params: None, follow: None, x: 0.0, y: 0.0, scale: 2.0, opacity: 1.0, paths: vec![], motion: None, start: Time::ZERO, duration: None, below_track: None, group: None },
             path(Some(Some("M0 0h1v1z")), Some(Some("#FF0000")), Some(Some(0.5))),
             path(Some(None), Some(Some("none")), None),
             path(None, Some(None), Some(None)),

@@ -72,6 +72,10 @@ The world's up is up in the picture, and a camera that looks straight down has n
 
 A camera that never comes that near is held level, as ever. How it is held comes from the keys of `camera.eye` and `camera.at` and the time alone, so a frame is the same alone and in a range.
 
+## Effects in the same space
+
+An effect file of yours can see through this camera, for rain, dust or an endless floor round the parts: it lists `camera` in its `inputs`, and `follow` names the scene. See [the camera of a 3D scene](effect-files.md#the-camera-of-a-3d-scene).
+
 ## A video on a surface
 
 **Contract 0.74.0.** A film on a phone, a screen or a poster: a part made here takes a `video` where it would take a `picture`.

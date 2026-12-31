@@ -159,18 +159,18 @@ impl<'a> Links<'a> {
                 Ok(steps)
             }
             // Stored as the two ops it stands for.
-            Op::AddVector { id, effect: Some(asked), params, .. } => {
+            Op::AddVector { id, effect: Some(asked), params, follow, .. } => {
                 let mut layer = op.clone();
                 let own = id.clone().unwrap_or_else(|| format!("vector-{rev}-{nth}"));
-                if let Op::AddVector { id, effect, params, .. } = &mut layer {
-                    (*id, *effect, *params) = (Some(own.clone()), None, None);
+                if let Op::AddVector { id, effect, params, follow, .. } = &mut layer {
+                    (*id, *effect, *params, *follow) = (Some(own.clone()), None, None, None);
                 }
                 let EffectKind::File(_) = asked else {
                     return Err(invalid("add_vector takes an effect file; put a blur on the layer with add_effect"));
                 };
                 // It is called as the layer is, so that two bursts of one effect are not the same: the seed comes from its id.
                 let called = own.clone();
-                let effect = Op::AddEffect { clip: None, layer: Some(own), group: None, effect: *asked, hash: None, radius: None, params: params.clone(), id: Some(called), index: None, bypass: false, keyframes: Vec::new() };
+                let effect = Op::AddEffect { clip: None, layer: Some(own), group: None, effect: *asked, hash: None, radius: None, params: params.clone(), follow: follow.clone(), id: Some(called), index: None, bypass: false, keyframes: Vec::new() };
                 Ok(vec![Step { op: layer, partner: None }, Step { op: effect, partner: None }])
             }
             Op::TakeOut { .. } => {

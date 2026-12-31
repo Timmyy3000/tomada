@@ -567,3 +567,73 @@ fn a_camera_over_the_top_is_the_same_alone_and_in_a_range() {
     s.edit(json!([{ "op": "set_scene", "layer": "street", "scene": { "camera": { "roll": 0 } } }]));
     assert_eq!(s.frame(5).0, turned);
 }
+
+/// Paints a square of the canvas red where the camera it follows sees the place (0.6, 0, 0.4).
+const MARK: &str = r#"/* tomada effect
+{ "name": "mark", "version": "1.0.0", "description": "A dot at one place of a scene.", "use_when": "In tests.", "fails_when": "Elsewhere.",
+  "kind": "generator", "inputs": ["camera"] }
+*/
+fn effect(uv: vec2f) -> vec4f {
+    let at = seen(vec3f(0.6, 0.0, 0.4));
+    // The way there and the way back are one.
+    let back = camera.eye + ray(at.xy) * length(vec3f(0.6, 0.0, 0.4) - camera.eye);
+    let true_way = distance(back, vec3f(0.6, 0.0, 0.4)) < 0.01;
+    let there = length((uv - at.xy) * size) < 3.0 && at.z > 0.0 && true_way;
+    return vec4f(1.0, 0.0, 0.0, select(0.0, 1.0, there));
+}
+"#;
+
+#[test]
+fn an_effect_sees_through_the_camera_of_the_scene_it_follows() {
+    let mut s = Studio::new("follows");
+    s.call("effect_create", json!({ "source": MARK })).unwrap();
+    let refused = |s: &mut Studio, ops: Value| s.call("edit_apply", json!({ "expected_revision": s.head, "ops": ops })).unwrap_err().message;
+    let scene = json!({ "op": "set_scene", "layer": "room", "scene": { "camera": { "at": [0, 0, 0], "fov": 40, "roll": 20 }, "parts": { "dot": { "shape": "ball", "size": [0.16, 0.16, 0.16], "at": [0.6, -0.08, 0.4], "color": "#2020e0" } } } });
+    let keys = json!({ "op": "set_keyframes", "layer": "room", "property": "scene", "param": "camera.eye", "keys": [{ "at": 0, "value": [0, 3, 4] }, { "at": 1, "value": [0.2, 4, -3], "ease": "smooth" }] });
+    // What it follows may come after it in one edit; it needs one, and one that is a scene.
+    assert!(refused(&mut s, json!([{ "op": "add_vector", "id": "dot", "effect": "mark" }])).contains("say which with follow"));
+    assert!(refused(&mut s, json!([{ "op": "add_vector", "id": "dot", "effect": "mark", "follow": "room" }])).contains("there is no such layer"));
+    assert!(refused(&mut s, json!([scene, { "op": "add_vector", "id": "dot", "effect": "sparks", "follow": "room" }])).contains("takes no camera"));
+    s.edit(json!([{ "op": "add_vector", "id": "dot", "effect": "mark", "follow": "room" }, scene, keys, { "op": "set_layer", "layer": "room", "start": "1/2" }]));
+    // Red lies on the blue ball all along the move, over the top too, before it begins and after it is done.
+    let middle = |px: &[u8], of: usize| {
+        let on: Vec<usize> = (0..W * H).filter(|i| px[i * 3 + of] > 120 && px[i * 3 + 2 - of] < 90).collect();
+        assert!(!on.is_empty(), "nothing of colour {of}");
+        (on.iter().map(|i| i % W).sum::<usize>() as f64 / on.len() as f64, on.iter().map(|i| i / W).sum::<usize>() as f64 / on.len() as f64)
+    };
+    let mut hashes = Vec::new();
+    for k in [19, 5, 10, 8, 12, 15] {
+        let (hash, px) = s.frame(k);
+        let red = middle(&px, 0);
+        s.edit(json!([{ "op": "set_layer", "layer": "dot", "hidden": true }]));
+        let blue = middle(&s.frame(k).1, 2);
+        s.edit(json!([{ "op": "set_layer", "layer": "dot", "hidden": false }]));
+        assert!((red.0 - blue.0).abs() < 2.0 && (red.1 - blue.1).abs() < 2.0, "frame {k}: red at {red:?}, blue at {blue:?}");
+        hashes.push((k as usize, hash));
+    }
+    let range = s.call("render_range", json!({ "start": 0, "end": 2, "output": "out.mkv", "frame_hashes": true, "overwrite": true })).unwrap();
+    hashes.iter().for_each(|(k, hash)| assert_eq!(range["frame_hashes"][k], json!(hash), "frame {k}"));
+    // Hidden, the scene still lends its camera, and so it does to its follower drawn alone.
+    let red = middle(&s.frame(12).1, 0);
+    s.edit(json!([{ "op": "set_layer", "layer": "room", "hidden": true }]));
+    assert_eq!(middle(&s.frame(12).1, 0), red);
+    s.call("render_png", json!({ "frame": 12, "only": [{ "layer": "dot" }], "output": "alone.png" })).unwrap();
+    // It cannot be taken away from under it, but with it, and undo brings both back.
+    let said = refused(&mut s, json!([{ "op": "remove_layer", "id": "room" }]));
+    assert!(said.contains("\"dot\"") && said.contains("follows the camera of \"room\"") && said.contains("remove_effect"), "{said}");
+    let before = s.frame(12).0;
+    s.edit(json!([{ "op": "remove_layer", "id": "room" }, { "op": "remove_layer", "id": "dot" }]));
+    s.head = s.call("edit_undo", json!({ "expected_revision": s.head })).unwrap()["revision"].as_i64().unwrap();
+    assert_eq!(s.frame(12).0, before);
+    // Another scene to follow, on a clip as well, and back again.
+    s.edit(json!([{ "op": "set_scene", "layer": "other", "scene": { "camera": { "eye": [0, 0, 9], "at": [0, 0, 0] } } }, { "op": "update_effect", "layer": "dot", "id": "dot", "follow": "other" }, { "op": "add_effect", "clip": "film", "effect": "mark", "id": "m", "follow": "room" }]));
+    assert_ne!(s.frame(12).0, before);
+    s.edit(json!([{ "op": "update_effect", "clip": "film", "id": "m", "follow": "other" }]));
+    let both = s.frame(12).0;
+    for _ in 0..2 {
+        s.head = s.call("edit_undo", json!({ "expected_revision": s.head })).unwrap()["revision"].as_i64().unwrap();
+    }
+    assert_eq!(s.frame(12).0, before);
+    assert_ne!(both, before);
+    assert_eq!(s.call("project_replay", json!({})).unwrap()["head_revision"], json!(s.head));
+}
