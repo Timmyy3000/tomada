@@ -75,6 +75,13 @@ pub fn of<'a>(tl: &'a Timeline, id: &str) -> Option<&'a Arc<Placed>> {
     tl.placed.iter().find(|p| p.clip == clip)
 }
 
+/// Where something lies among the scenes that show at frame `k`: what is of a scene has an odd number, and what is of
+/// the film an even one, below or above it. `below` is the track that a layer of the film lies under.
+pub fn tier<'a>(placed: impl Iterator<Item = &'a Arc<Placed>>, of: Option<&Placed>, below: Option<u32>, k: i64) -> u32 {
+    let track = of.map_or(below.unwrap_or(u32::MAX), |p| p.tracks.0);
+    2 * placed.filter(|p| p.covers(k) && p.tracks.0 < track).count() as u32 + u32::from(of.is_some())
+}
+
 /// The frames of the film in which a clip of it as drawn can show. `None`: it is the film's own.
 pub fn window(tl: &Timeline, clip: &Clip) -> Option<(i64, i64)> {
     of(tl, &clip.id).map(|p| (p.first, p.end))

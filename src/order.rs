@@ -78,16 +78,13 @@ pub fn spans(state: &State, library: &Library, stacks: &[Stack], first: i64) -> 
         let seats = seats(state, library, stack, k)?;
         let mut order = Vec::new();
         for place in 0..=stack.len() {
-            for (layer, _) in state
-                .layers
-                .iter()
-                .zip(&times)
-                .zip(&seats)
-                .filter(|((_, time), seat)| **seat == Some(place) && time.is_none_or(|t| t.covers(k)))
-                .map(|(l, _)| l)
-            {
-                order.push(DrawnItem::Layer(layer.id().to_string()));
+            let here = |((_, time), seat): &((&Layer, &Option<Span>), &Option<usize>)| **seat == Some(place) && time.is_none_or(|t| t.covers(k));
+            let mut layers: Vec<&Layer> = state.layers.iter().zip(&times).zip(&seats).filter(here).map(|((l, _), _)| l).collect();
+            if !tl.placed.is_empty() {
+                // Stable: layers in one place stay in paint order.
+                layers.sort_by_key(|l| crate::placed::tier(tl.placed.iter(), crate::placed::of(tl, l.id()).map(|p| &**p), l.staging().and_then(|s| s.below_track), k));
             }
+            order.extend(layers.into_iter().map(|l| DrawnItem::Layer(l.id().to_string())));
             order.extend(stack.get(place).map(|(clip, _)| DrawnItem::Clip(tl.clips[*clip].id.clone())));
         }
         match out.last_mut() {

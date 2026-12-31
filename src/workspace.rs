@@ -2389,25 +2389,15 @@ impl Scene {
         !self.wholes.is_empty() || self.layers.iter().any(|l| l.of.is_some() || l.drawn.span.is_some() || l.drawn.stack.is_some() || l.drawn.changes())
     }
 
-    /// Where a layer lies among the scenes that show at a frame: what is of a scene has an odd number, and what is of
-    /// the film an even one, below or above it. All 0 in a film without scenes.
+    /// Where a layer lies among the scenes that show at a frame. All 0 in a film without scenes.
     fn tier(&self, layer: usize, frame: i64) -> u32 {
         let layer = &self.layers[layer];
-        match (&layer.of, layer.below) {
-            _ if self.placed.is_empty() => 0,
-            (Some((of, _)), _) => self.scene_tier(*of, frame),
-            (None, below) => 2 * self.under(below.unwrap_or(u32::MAX), frame),
-        }
+        crate::placed::tier(self.placed.iter().map(|(p, _)| p), layer.of.as_ref().map(|(_, p)| &**p), layer.below, frame)
     }
 
     /// The same of a scene and all in it.
     fn scene_tier(&self, of: usize, frame: i64) -> u32 {
-        2 * self.under(self.placed[of].0.tracks.0, frame) + 1
-    }
-
-    /// How many scenes that show at a frame lie below a track.
-    fn under(&self, track: u32, frame: i64) -> u32 {
-        self.placed.iter().filter(|(p, _)| p.covers(frame) && p.tracks.0 < track).count() as u32
+        crate::placed::tier(self.placed.iter().map(|(p, _)| p), Some(&self.placed[of].0), None, frame)
     }
 
     /// The layers with a seat, by their number, in the order they are drawn in.
@@ -4406,11 +4396,10 @@ impl Workspace {
     /// The cues that show on output frames `first .. end`, laid out, unless
     /// the caption track is hidden.
     fn lay_captions(&mut self, conn: &Connection, tl: &Timeline, canvas: Canvas, first: i64, end: i64) -> Result<Vec<CueDrawn>> {
-        let Some(track) = tl.captions.as_ref().filter(|c| !c.hidden) else { return Ok(Vec::new()) };
         let mut out = Vec::new();
         // Each imported font is read once.
         let mut read: HashMap<String, Vec<u8>> = HashMap::new();
-        for cue in &track.cues {
+        for (track, cue) in tl.captions.iter().filter(|c| !c.hidden).flat_map(|track| track.cues.iter().map(move |cue| (track, cue))) {
             let (a, b) = (timeline::frame_at_or_after(tl, cue.start)?, timeline::frame_at_or_after(tl, cue.end)?);
             if b <= first || a >= end || a >= b {
                 continue;
@@ -7424,12 +7413,21 @@ impl Workspace {
         };
         // A layer below a track changes places when a clip changes tracks.
         let seats = |state: &State, s: &Stack, k: i64| order::seats(state, &library, s, k).ok();
-        let (cues_a, cues_b) = (shown_cues(tl_a)?, shown_cues(tl_b)?);
+        // Those of the film, and of each scene where it lies.
+        let everywhere = |tl: &Timeline| -> Result<Vec<Vec<Shown>>> {
+            let scene = |p: &Arc<crate::placed::Placed>| {
+                let cues = shown_cues(timeline::of(&p.state)?)?.into_iter().map(|(a, b, look)| ((a + p.frames).max(p.first), (b + p.frames).min(p.end), look));
+                Ok(cues.filter(|(a, b, _)| a < b).collect())
+            };
+            std::iter::once(shown_cues(tl)).chain(tl.placed.iter().map(scene)).collect()
+        };
+        let (cues_a, cues_b) = (everywhere(tl_a)?, everywhere(tl_b)?);
         fn cue_at(cues: &[Shown], k: i64) -> Option<&(String, CaptionStyle, Vec<String>, Vec<i64>)> {
             let i = cues.partition_point(|c| c.0 <= k);
             i.checked_sub(1).map(|i| &cues[i]).filter(|c| k < c.1).map(|c| &c.2)
         }
-        let affected: Vec<bool> = shown_a.iter().zip(&shown_b).enumerate().map(|(offset, (x, y))| { let k = first_frame + offset as i64; scene_differs || wholes_differ(k) || source(tl_a, x, k) != source(tl_b, y, k) || seats(&state_a, x, k) != seats(&state_b, y, k) || cue_at(&cues_a, k) != cue_at(&cues_b, k) }).collect();
+        let cues_at = |all: &[Vec<Shown>], k: i64| all.iter().filter_map(|cues| cue_at(cues, k).cloned()).collect::<Vec<_>>();
+        let affected: Vec<bool> = shown_a.iter().zip(&shown_b).enumerate().map(|(offset, (x, y))| { let k = first_frame + offset as i64; scene_differs || wholes_differ(k) || source(tl_a, x, k) != source(tl_b, y, k) || seats(&state_a, x, k) != seats(&state_b, y, k) || cues_at(&cues_a, k) != cues_at(&cues_b, k) }).collect();
 
         let (first_sample, end_sample) = (timeline::sample_at_frame(longer, first_frame)?, timeline::sample_at_frame(longer, end_frame)?);
         self.job.stage(0.9, 0.95);

@@ -62,8 +62,8 @@ enum Does {
 struct Film {
     ws: Workspace,
     head: i64,
-    /// Of each revision, where it was made. `None`: on a branch aside.
-    log: Vec<Option<At>>,
+    /// Of each revision, what it reached: more than one place at the most by an undo. Nothing: it is on a branch aside.
+    log: Vec<Vec<At>>,
     named: u64,
 }
 
@@ -128,6 +128,17 @@ fn own(state: &Value) -> Value {
     own
 }
 
+/// Where two states differ.
+fn changed(a: &Value, b: &Value) -> Vec<At> {
+    let settings = |state: &Value| {
+        let mut own = own(state);
+        ["layers", "layer_groups"].iter().for_each(|k| drop(own.as_object_mut().unwrap().remove(*k)));
+        own
+    };
+    let film = if settings(a) != settings(b) { Some(At::Settings) } else { (own(a) != own(b)).then_some(At::Film) };
+    film.into_iter().chain(["a", "b"].into_iter().filter(|id| scene(a, id) != scene(b, id)).map(At::Scene)).collect()
+}
+
 fn run(seed: u64) {
     let dir = std::env::temp_dir().join(format!("tomada-film-scenes-random-{}-{seed}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -142,7 +153,7 @@ fn run(seed: u64) {
     ]))
     .unwrap();
     let head = ws.edit_apply(P, 0, &make, None, None).unwrap().revision;
-    let mut film = Film { ws, head, log: vec![Some(At::Settings); head as usize + 1], named: 0 };
+    let mut film = Film { ws, head, log: vec![vec![At::Settings]; head as usize + 1], named: 0 };
     let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut seen = [head; 2];
     let (mut late, mut refused) = (0, 0);
@@ -160,7 +171,7 @@ fn run(seed: u64) {
             7..=8 => Does::Undo,
             _ => Does::Redo,
         };
-        // One that goes back on the film can take back anything of it.
+        // One that goes back on the film takes back whatever was last.
         let at = if at == At::Settings && !matches!(does, Does::Edit) { At::Film } else { at };
         let what = format!("seed {seed}, step {step}: agent {who} {does:?} {at:?}, by {} on {}", seen[who], film.head);
         let planned = film.state(seen[who]);
@@ -206,9 +217,8 @@ fn run(seed: u64) {
         if at.sequence().is_some() {
             assert_eq!(own(&before), own(&after), "{what}: changed the film");
         }
-        film.log.resize(made as usize, None);
-        // Whatever an undo of the film took back, it may have been anything.
-        film.log.push(Some(if matches!((at, does), (At::Film, Does::Undo | Does::Redo)) { At::Settings } else { at }));
+        film.log.resize(made as usize, Vec::new());
+        film.log.push(if matches!((at, does), (At::Film, Does::Undo | Does::Redo)) { changed(&before, &after) } else { vec![at] });
         film.head = made;
         seen[who] = made;
         if dice.below(4) == 0 {

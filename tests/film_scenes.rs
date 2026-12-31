@@ -78,7 +78,8 @@ impl Studio {
 }
 
 /// What a scene holds, `by` seconds later and on tracks `up` higher: two clips with a cross fade, one with keys and an
-/// effect in a group, words before and behind, a count, a 3D scene, and captions.
+/// effect in a group, words before and behind, a count, a 3D scene, and captions. The keys of a group go by the clock
+/// it is in, those of a clip or layer by its own.
 fn content(s: &Studio, by: i64, up: i64) -> Vec<Value> {
     let clip = |id: &str, track: i64, start: i64, from: i64, long: i64| json!({ "op": "add_clip", "id": id, "media": s.video, "stream": "video", "track": track + up, "start": start + by, "source_in": from, "duration": long });
     vec![
@@ -95,7 +96,7 @@ fn content(s: &Studio, by: i64, up: i64) -> Vec<Value> {
         json!({ "op": "add_text", "id": "n", "text": "{number}", "number": {}, "font": "DM Sans 700", "size_px": 18, "x": 90, "y": 60, "color": "#ffd400", "start": 2 + by, "duration": 4 }),
         json!({ "op": "set_keyframes", "layer": "n", "property": "number", "keys": [{ "at": 0, "value": 0 }, { "at": 4, "value": 400 }] }),
         json!({ "op": "group_range", "group": "both", "clips": ["small"], "layers": ["title", "n"] }),
-        json!({ "op": "set_group", "group": "both", "keyframes": [{ "property": "opacity", "keys": [{ "at": 0, "value": 1 }, { "at": 4, "value": 0.3 }] }] }),
+        json!({ "op": "set_group", "group": "both", "keyframes": [{ "property": "opacity", "keys": [{ "at": by, "value": 1 }, { "at": 4 + by, "value": 0.3 }] }] }),
         json!({ "op": "set_scene", "layer": "ball", "scene": { "parts": { "ball": { "shape": "ball", "color": "#e02020" } } } }),
         json!({ "op": "set_layer", "layer": "ball", "start": 3 + by, "duration": 3 }),
         json!({ "op": "add_cue", "id": "said", "text": "What is said", "start": 1 + by, "end": 5 + by }),
@@ -152,11 +153,13 @@ fn a_scene_looks_as_what_is_in_it_does_in_the_film_itself() {
         ]
     };
     let mut flat = Studio::new("flat");
-    let ops = [content(&flat, 1, 1), around(&flat)].concat();
+    // Captions of the film lie over all of it, those of a scene under what the film has over that.
+    let quiet = |ops: Vec<Value>| ops.into_iter().filter(|op| op["op"] != "add_cue").collect::<Vec<_>>();
+    let ops = [quiet(content(&flat, 1, 1)), around(&flat)].concat();
     flat.edit(None, ops);
     let mut film = Studio::new("film");
     film.edit(None, vec![json!({ "op": "set_sequence", "id": "a" })]);
-    let ops = content(&film, 0, 0);
+    let ops = quiet(content(&film, 0, 0));
     film.edit(Some("a"), ops);
     let ops = [around(&film), vec![place("shown", "a", "video", 1, 1, 0, 6)]].concat();
     film.edit(None, ops);
@@ -164,6 +167,18 @@ fn a_scene_looks_as_what_is_in_it_does_in_the_film_itself() {
         let (a, b) = (flat.look(None, k), film.look(None, k));
         same(&a, &b, &format!("frame {k}"));
     }
+}
+
+/// Of two revisions, the frames that a change inside a scene reaches are told, where the film shows them.
+#[test]
+fn what_a_change_in_a_scene_reaches_is_told() {
+    let mut s = Studio::new("reach");
+    s.edit(None, vec![json!({ "op": "set_sequence", "id": "a" }), place("shown", "a", "video", 0, 3, 1, 4)]);
+    let clip = json!({ "op": "add_clip", "id": "one", "media": s.video, "stream": "video", "track": 0, "start": 0, "duration": 6 });
+    let before = s.edit(Some("a"), vec![clip, json!({ "op": "add_cue", "id": "said", "text": "One", "start": 2, "end": 3 })]).revision;
+    let after = s.edit(Some("a"), vec![json!({ "op": "update_cue", "id": "said", "text": "Two" })]).revision;
+    let told = serde_json::to_value(s.ws.render_compare(P, before, after, None, None).unwrap()).unwrap();
+    assert_eq!((&told["differing_frames"], &told["affected_frames"]), (&json!([[20, 25]]), &json!([[20, 25]])), "{told}");
 }
 
 #[test]
