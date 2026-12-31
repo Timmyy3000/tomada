@@ -168,20 +168,23 @@ Slower x264 presets took up to five times the processor time. They made the smal
 
 `render_range` to an `.mp4` in `standard` quality takes `fast` (contract 0.999.0). An NVIDIA card then encodes the picture: FFmpeg's `h264_nvenc`, preset `p4`, with `-rc vbr -cq 25 -b:v 0`. Left out, exports are what they always were, on every computer.
 
-It is a trade. Measured on one laptop with an RTX 3060, one film for each size, against `standard`:
+It is for films of up to 1920 × 1080, or as many pixels in another shape. Measured on one laptop with an RTX 3060, 20 seconds of each film, exported three times each way in turns:
 
-| film | time | file | VMAF | PSNR |
+| film in 1080p | usual | `fast` | time | file |
 | --- | --- | --- | --- | --- |
-| 1920 × 1080, live action | about 20 % less | 8 % smaller | 97.6, not 97.2 | the same, 46.85 dB |
-| 3840 × 2160, animation | about 27 % less | 15 % larger | 98.8, not 98.7 | 0.2 dB less, 49.0 dB |
+| made for the test, moving, with titles and effects | 10.8 s | 9.2 s | 15 % less | 22 % smaller |
+| real footage | 7.9 s | 6.6 s | 17 % less | 37 % smaller |
 
+The picture of the first came as near to the film as in the usual export: VMAF 97.4 and 97.3, and 94.1 and 94.6 for the worst hundredth of its frames.
+
+- **A larger film is made as usual,** without a warning, and `fast` in the reply is false. In 4K the card saved 8 and 15 % of the time and made one of two files a third larger.
 - **It is tried first.** The encoder gets eight frames of the film's size. Only if it takes them does the card make the file: what the card is called doesn't tell, as the driver, FFmpeg and the size have a say too.
 - **Without it the file is made as usual:** the same bytes as without `fast`. That is so where there is no such card, and also when it gives up half-way, takes nothing for a minute, or the finished file lacks a frame. Then the export begins again with the frames it has kept, and no part of the first file stays.
-- **The reply says which it was:** `fast` is true or false, and when false one sentence of `warnings` says so.
+- **The reply says which it was:** `fast` is true or false, and one sentence of `warnings` says so when the card should have made the file and didn't.
 - The frames and the sound are the same before encoding. The file is not the same from one card or driver to another.
 - AMD and Intel cards and Macs have encoders as well. They are not used, because they were not measured.
 
-An app asks with `fast_check` whether to offer it: `works`, and if not, `why`. It gives the encoder the same eight frames and writes nothing.
+An app asks with `fast_check` whether to offer it: `works`, and if not, `why`. It gives the encoder the same eight frames and writes nothing. For a film that is too large the answer is no.
 
 ### A long export
 

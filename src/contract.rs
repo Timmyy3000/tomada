@@ -3235,8 +3235,8 @@ pub enum Request {
         /// For `.mp4` only. Left out: `standard`.
         #[serde(default)]
         quality: Option<Quality>,
-        /// For `.mp4` in `standard` quality only: have an NVIDIA card encode it, which takes less time and in 4K makes
-        /// larger files. Where that does not work the file is made as without it, and the reply says so.
+        /// For `.mp4` in `standard` quality only: have an NVIDIA card encode it, which takes less time. Where that does
+        /// not work the file is made as without it, and the reply says so; and so is one of more pixels than 1920x1080.
         #[serde(default)]
         fast: bool,
         /// From 0.1 to 1. Below 1 a draft, so many times as wide and high, with coarser 3D scenes.
@@ -5519,7 +5519,8 @@ pub struct RangeRender {
     /// With `scale`: that this is not the finished film, and what differs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<String>,
-    /// With `fast`: whether the graphics card encoded it. If not, `warnings` says so, and the file is as without `fast`.
+    /// With `fast`: whether the graphics card encoded it. If not, the file is as without `fast`; `warnings` says so when
+    /// the card should have, which is up to 1920x1080 pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
     pub frame_rate: Time,

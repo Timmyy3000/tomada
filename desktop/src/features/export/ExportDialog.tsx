@@ -17,7 +17,7 @@ import { SYSTEM } from "../../platform";
 import { MAIN, titleOf, versionOf } from "../../domain/versions";
 import { NOT_FAST, useEditor, useEditorApi } from "../../state/store";
 import { posterUrl } from "../media/posters";
-import { fastWords, formatBytes, is4K, missingOriginals, presetOf, presets, QUALITIES, safeName, timeLeft, videoBytes, type PresetId } from "./exportMath";
+import { formatBytes, missingOriginals, presetOf, presets, QUALITIES, safeName, timeLeft, videoBytes, type PresetId } from "./exportMath";
 import styles from "./ExportDialog.module.css";
 
 /** Mounted with the editor: the Export dialog, or its small card, while the store says it is open. */
@@ -500,7 +500,7 @@ export function ExportDialog({ project }: { project: Project }) {
     );
     footer = (
       <>
-        {estimate(videoBytes(settings, seconds, quality, fast))}
+        {estimate(videoBytes(settings, seconds, quality))}
         {exportButton(false)}
       </>
     );
@@ -536,7 +536,7 @@ export function ExportDialog({ project }: { project: Project }) {
             <div className={styles.fast}>
               <span>Fast export</span>
               <Switch label="Fast export" checked={fast} disabled={quality !== "standard"} onChange={setWantsFast} />
-              <p className={is4K(settings) ? styles.more : undefined}>{quality === "standard" ? fastWords(settings) : "Only in Standard quality."}</p>
+              <p>{quality === "standard" ? "Your graphics card makes the file, which is quicker." : "Only in Standard quality."}</p>
             </div>
           )}
           <div className={styles.presets} role="radiogroup" aria-label="Preset">
@@ -549,7 +549,7 @@ export function ExportDialog({ project }: { project: Project }) {
                     {p.settings.width} × {p.settings.height}, {Number(p.settings.fps.toFixed(3))} fps
                   </span>
                 </span>
-                <span className={styles.size}>{formatBytes(videoBytes(p.settings, seconds, quality, fast))}</span>
+                <span className={styles.size}>{formatBytes(videoBytes(p.settings, seconds, quality))}</span>
               </label>
             ))}
           </div>

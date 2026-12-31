@@ -2125,7 +2125,7 @@ pub enum Format {
     Mkv,
     /// MP4 with H.264 and AAC, for viewing.
     Mp4(Quality),
-    /// The same as `standard`, its H.264 made by an NVIDIA card. See [`card_encodes`].
+    /// The same as `standard`, its H.264 made by an NVIDIA card. See [`fast_is_for`] and [`card_encodes`].
     Fast,
 }
 
@@ -2165,6 +2165,15 @@ fn h264(c: &mut Command, format: Format, height: u32) {
         _ => c.args(NVENC),
     };
     c.args(["-pix_fmt", "yuv420p"]);
+}
+
+/// The most pixels a frame may have for [`Format::Fast`], upright or not. In 4K it saved less time and could make a file
+/// a third larger.
+const FAST_PIXELS: u64 = 1920 * 1080;
+
+/// Whether [`Format::Fast`] is for frames of this size.
+pub fn fast_is_for(width: u32, height: u32) -> bool {
+    width as u64 * height as u64 <= FAST_PIXELS
 }
 
 /// Whether [`Format::Fast`] works on this computer for frames of this size: the encoder is given a few. An error says

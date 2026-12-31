@@ -6609,7 +6609,9 @@ impl Workspace {
         let begun = Instant::now();
         let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(&conn, project)?)?;
         let mut format = format;
-        if options.fast {
+        // A larger film goes the usual way, and nothing is wrong with that.
+        let fast = options.fast && media::fast_is_for(width, height);
+        if fast {
             match media::card_encodes(width, height, tl.frame_rate, &|| self.job.check()) {
                 Ok(()) => format = Format::Fast,
                 Err(e) => eprintln!("[tomada] the card's encoder does not work here, so FFmpeg's own is used: {e}"),
@@ -6686,7 +6688,7 @@ impl Workspace {
             }
         }
         let (pass, all, each) = done?;
-        let unlike = (options.fast && format != Format::Fast).then(|| "fast: the graphics card's encoder did not work on this computer, so the file was made the usual way, which takes longer".to_string());
+        let unlike = (fast && format != Format::Fast).then(|| "fast: the graphics card's encoder did not work on this computer, so the file was made the usual way, which takes longer".to_string());
         let Pass { stacks, composited, how, .. } = pass;
         let file_sha256 = file_sha256(pending.tmp()).map_err(|e| Error::new(Code::Io, format!("reading the render back: {e}")))?;
         // Cancelled while the file was finished: it is removed, not published.
@@ -6733,7 +6735,11 @@ impl Workspace {
     pub fn fast_check(&mut self, project: &str) -> Result<FastCheck> {
         let conn = self.open(project)?;
         let (_, state, _) = store::replay(&conn, None)?;
-        let tried = media::card_encodes(state.canvas.width, state.canvas.height, timeline::of(&state)?.frame_rate, &|| self.job.check());
+        let (width, height) = (state.canvas.width, state.canvas.height);
+        if !media::fast_is_for(width, height) {
+            return Ok(FastCheck { works: false, why: Some("fast is for films up to 1920x1080, or as many pixels".into()) });
+        }
+        let tried = media::card_encodes(width, height, timeline::of(&state)?.frame_rate, &|| self.job.check());
         self.job.check()?;
         Ok(FastCheck { works: tried.is_ok(), why: tried.err().map(|e| e.message) })
     }

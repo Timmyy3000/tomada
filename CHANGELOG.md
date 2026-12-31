@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Fast export**, if you have an NVIDIA graphics card: switch it on in the Export dialog, or ask your agent for it, and the card makes the video file. On one laptop that took about 20 % less time at 1080p and about 27 % less at 4K, where the files got about 15 % larger. It is off unless you choose it, and offered only where it works on your computer. If the card gives up on the way, Tomada makes the file as usual and tells you. See [a fast export](docs/reference.md#a-fast-export).
+- **Fast export**, if you have an NVIDIA graphics card: switch it on in the Export dialog, or ask your agent for it, and the card makes the video file. On one laptop two films in 1080p took 15 and 17 % less time that way, and their files were 22 and 37 % smaller. It is for films up to 1080p, off unless you choose it, and offered only where it works on your computer. If the card gives up on the way, Tomada makes the file as usual and tells you. See [a fast export](docs/reference.md#a-fast-export).
 - Importing a file with damaged sound no longer makes Tomada hang.
 - Ungrouping no longer drops a group's motion blur without a word. Your agent is told to turn it off first.
 - Automatic captions no longer join words with a long pause between them.

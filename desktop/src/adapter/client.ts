@@ -342,7 +342,7 @@ export interface TomadaClient {
     projectId: Id,
     options?: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void; name?: string; settings?: ExportSettings; quality?: ExportQuality; fast?: boolean },
   ): Promise<ExportResult>;
-  /** Whether `fast` of exportVideo, in standard quality, works for this project on this computer: its graphics card is tried. */
+  /** Whether `fast` of exportVideo, in standard quality, works for this project on this computer: its graphics card is tried. No for a film larger than 1080p. */
   canExportFast?(projectId: Id): Promise<boolean>;
   /** Whether exportVideo can be cancelled, and edits go on while it renders. */
   readonly backgroundExport?: boolean;

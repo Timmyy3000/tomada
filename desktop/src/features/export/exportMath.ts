@@ -34,16 +34,9 @@ export const QUALITIES: { value: ExportQuality; label: string; size: number }[] 
   { value: "high", label: "High, for uploading", size: 1.6 },
 ];
 
-/** From here up a file the graphics card makes is larger than a standard one, by so much (docs/reference.md, "A fast export"). */
-export const is4K = (s: ExportSettings) => s.width * s.height >= 3840 * 2160;
-const FAST_4K = 1.15;
-
-/** Said under the switch for a fast export. */
-export const fastWords = (s: ExportSettings) => `Your graphics card makes the file, which is quicker.${is4K(s) ? " The file gets about 15% larger." : ""}`;
-
 /** Bytes a video of these settings, length and quality takes, from its video bitrate. */
-export const videoBytes = (s: ExportSettings, seconds: number, quality: ExportQuality = "standard", fast = false) =>
-  Math.round((s.bitrateMbps * 1_000_000 * seconds * QUALITIES.find((q) => q.value === quality)!.size * (fast && is4K(s) ? FAST_4K : 1)) / 8);
+export const videoBytes = (s: ExportSettings, seconds: number, quality: ExportQuality = "standard") =>
+  Math.round((s.bitrateMbps * 1_000_000 * seconds * QUALITIES.find((q) => q.value === quality)!.size) / 8);
 
 /** "49 MB", "1.2 GB". */
 export function formatBytes(n: number): string {

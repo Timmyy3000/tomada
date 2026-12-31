@@ -239,4 +239,23 @@ exec ffmpeg "$@"
         assert!(begun.elapsed().as_secs() < 15, "{:?}", begun.elapsed());
         s.nothing_left(&[]);
     }
+
+    /// By the number of pixels, so an upright film counts as one that lies.
+    #[test]
+    fn a_film_larger_than_1080p_goes_the_usual_way_without_a_word() {
+        let mut s = Studio::new("large", Some(&|root| ffmpeg(root, ":")));
+        let shot = s.call("media_import", json!({ "project": P, "path": "shot.mkv" })).unwrap()["hash"].clone();
+        for (width, height, fits) in [(1920, 1080, true), (1080, 1920, true), (1920, 1082, false), (3840, 2160, false), (2160, 3840, false)] {
+            let film = format!("{width}x{height}.toma");
+            s.call("project_create", json!({ "project": film, "width": width, "height": height, "frame_rate": 20 })).unwrap();
+            assert_eq!(s.call("fast_check", json!({ "project": film })).unwrap()["works"], fits, "{film}");
+            s.call("media_import", json!({ "project": film, "path": "shot.mkv" })).unwrap();
+            let clip = json!({ "op": "add_clip", "id": "a", "media": shot, "stream": "video", "track": 0, "start": 0, "source_in": 0, "duration": "1/10" });
+            s.call("edit_apply", json!({ "project": film, "expected_revision": 0, "ops": [clip] })).unwrap();
+            let mut made = |name: &str, fast: bool| s.call("render_range", json!({ "project": film, "output": format!("{width}-{height}-{name}.mp4"), "fast": fast })).unwrap();
+            let (usual, fast) = (made("usual", false), made("fast", true));
+            assert!(fast["fast"] == fits && !said_so(&fast), "{fast}");
+            assert_eq!(fast["file_sha256"] == usual["file_sha256"], !fits, "{film}");
+        }
+    }
 }

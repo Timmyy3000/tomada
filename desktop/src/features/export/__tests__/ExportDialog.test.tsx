@@ -7,7 +7,7 @@ import { FixtureClient } from "../../../adapter/fixtureClient";
 import { captionTrack } from "../../../domain/captions";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { ExportHost } from "../ExportDialog";
-import { formatBytes, presetOf, presets, timeLeft, videoBytes, fastWords } from "../exportMath";
+import { formatBytes, presetOf, presets, timeLeft } from "../exportMath";
 
 vi.setConfig({ testTimeout: 20_000 });
 /** A job runs on a timer: on a busy PC it takes more than the second a find waits by itself. */
@@ -109,7 +109,6 @@ describe("Export: a video (20)", () => {
     const fast = await screen.findByRole("switch", { name: "Fast export" });
     expect(fast).not.toBeChecked();
     expect(dialog()).toHaveTextContent("Your graphics card makes the file, which is quicker.");
-    expect(dialog()).not.toHaveTextContent("larger");
     await user.click(fast);
     await pick(user, "Quality", "High, for uploading");
     expect(fast).toBeDisabled();
@@ -511,13 +510,6 @@ describe("export arithmetic (20)", () => {
   it("estimates, names presets and counts time left from progress, never the clock alone", async () => {
     expect(formatBytes(48_750_000)).toBe("49 MB");
     expect(formatBytes(1_200_000_000)).toBe("1.2 GB");
-    // Made by the graphics card, a file is larger in 4K and not below it.
-    const of = (width: number, height: number) => ({ width, height, fps: 30, format: "mp4-h264", audio: "aac-stereo", captions: "off", bitrateMbps: 10 }) as const;
-    const sized = (width: number, height: number, fast: boolean) => videoBytes(of(width, height), 8, "standard", fast);
-    // And that is said before anybody chooses, also of an upright film.
-    expect(fastWords(of(1920, 1080))).toBe("Your graphics card makes the file, which is quicker.");
-    for (const film of [of(3840, 2160), of(2160, 3840)]) expect(fastWords(film)).toBe("Your graphics card makes the file, which is quicker. The file gets about 15% larger.");
-    expect([sized(1920, 1080, true), sized(3840, 2160, false), sized(3840, 2160, true)]).toEqual([10_000_000, 10_000_000, 11_500_000]);
     expect(timeLeft(61, 19_000)).toBe("About 13 seconds left");
     expect(timeLeft(2, 1000)).toBeNull();
     expect(timeLeft(10, 60_000)).toBe("About 9 minutes left");
