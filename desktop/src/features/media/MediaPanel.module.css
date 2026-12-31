@@ -122,3 +122,6 @@
   opacity: 0.96;
   pointer-events: none;
 }
+
+/* In a scene: its files, or all of the film. */
+.which { flex: none; margin: 0 16px 10px; }
