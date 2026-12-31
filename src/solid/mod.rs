@@ -870,6 +870,15 @@ impl Laid {
         }
     }
 
+    /// Its camera `t` seconds after the layer appears, for an effect that follows it.
+    pub fn seen(&self, t: Time) -> Result<crate::effects::look::Camera> {
+        let scene = self.scene.at(&self.lanes, t)?;
+        let (eye, at) = self.camera(&scene.camera);
+        let back = unit(sub(eye, at));
+        let (right, up) = math::beside(back, self.up(&scene, t));
+        Ok(crate::effects::look::Camera { eye, at, right, up, forward: times(back, -1.0), fov: scene.camera.fov })
+    }
+
     /// The box on the canvas round its things at `t`, without ground and shadow.
     pub fn bounds(&self, t: Time, lay: Affine, canvas: Canvas) -> Result<Option<Rect>> {
         let frame = self.frame(t, None, lay, &BTreeMap::new())?;

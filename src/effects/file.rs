@@ -37,6 +37,8 @@ pub enum Input {
     Backdrop,
     Time,
     Seed,
+    /// Where the camera of a 3D scene is, which the effect is told to follow.
+    Camera,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -471,6 +473,9 @@ fn valid(m: &Manifest, reserve: bool) -> Result<()> {
         Kind::Transition => {
             if m.takes(Input::Time) {
                 return Err(wrong("a transition has no time; it reads progress, which runs from 0 to 1"));
+            }
+            if m.takes(Input::Camera) {
+                return Err(wrong("a transition follows no camera"));
             }
             if m.reach.is_some() || m.soft.is_some() || m.past_edge {
                 return Err(wrong("reach, soft and past_edge are for filters; a transition reads two whole frames"));

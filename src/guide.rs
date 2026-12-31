@@ -148,6 +148,7 @@ mod tests {
             hash
             height
             image
+            inputs
             key
             keys
             kind
