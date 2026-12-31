@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(contains(github.event.head_commit.message, '[scenes]') && '["scenes"]' || '["long", "sound", "groups", "captions", "fast", "scenes"]') }}
+        part: ${{ fromJSON(contains(github.event.head_commit.message, '[replace]') && '["fast"]' || contains(github.event.head_commit.message, '[scenes]') && '["scenes"]' || '["long", "sound", "groups", "captions", "fast", "scenes"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -40,7 +40,7 @@ jobs:
           path: C:/out/*
           retention-days: 5
   app:
-    if: ${{ !contains(github.event.head_commit.message, '[scenes]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[scenes]') && !contains(github.event.head_commit.message, '[replace]') }}
     runs-on: windows-latest
     timeout-minutes: 40
     strategy:
@@ -71,6 +71,40 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: out-${{ matrix.who }}
+          path: C:/out/*
+          retention-days: 5
+  # A film that is shown is replaced on disk (fixes/replace.mjs). Only once the build is said to have it.
+  replace:
+    if: ${{ contains(github.event.head_commit.message, '[replace]') || contains(github.event.head_commit.message, 'the release') }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        who: [old, new]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The version, and no word to the real server
+        run: |
+          Add-Content "$env:windir\System32\drivers\etc\hosts" "`r`n127.0.0.1 usage.tomada.video"; ipconfig /flushdns | Out-Null
+          if ("$([System.Net.Dns]::GetHostAddresses("usage.tomada.video"))" -ne "127.0.0.1") { throw "not blocked" }
+          New-Item -ItemType Directory -Force C:\in, C:\out, C:\Films | Out-Null; Copy-Item fixes\* C:\in
+          if ("${{ matrix.who }}" -eq "new") { gh run download (Get-Content fixes/run.txt -TotalCount 1) -R $env:R -n tomada-windows-installer -D setup } else { gh release download v0.9.7 -R $env:R -p "*setup.exe" -D setup }
+          7z x -y -bso0 -bsp0 -oC:\app (Get-Item setup\*setup.exe).FullName
+          Copy-Item (Get-Command node).Source C:\in\node.exe; cd C:\in; npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f
+          python C:\in\installfilms.py C:\app C:\app "$env:USERPROFILE\Documents\Tomada" C:\Films
+          "INSTALLED $((Start-Process (Get-Item $env:GITHUB_WORKSPACE\setup\*setup.exe).FullName -ArgumentList '/S' -Wait -PassThru).ExitCode)"
+      - name: In the installed app
+        run: |
+          $env:TOMADA_TELEMETRY = "0"
+          C:\in\node.exe C:\in\replace.mjs ${{ matrix.who }}; exit $LASTEXITCODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: replace-${{ matrix.who }}
           path: C:/out/*
           retention-days: 5
   # App design's trial (try/home.mjs): 61 projects nobody opened, their pictures, and every project file compared byte for byte.
