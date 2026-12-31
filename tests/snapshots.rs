@@ -107,6 +107,7 @@ fn agree(root: &Root) {
         let full = store::replay_full(&conn, Some(r)).unwrap();
         assert_eq!(cold(&conn, Some(r)).0.unwrap(), full, "revision {r}, new process");
         assert_eq!(store::replay(&conn, Some(r)).unwrap(), full, "revision {r}, same process");
+        assert_eq!(tomada::state::state_hash(&full.1), full.2, "revision {r}: the hash that is given is that of the state");
     }
     assert_eq!(store::verify(&conn).unwrap(), count);
 }

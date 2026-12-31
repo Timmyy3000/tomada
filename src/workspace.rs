@@ -8139,7 +8139,10 @@ impl Workspace {
                 let (commit, seen) = self.committing(&project, made, |c| c.0.revision)?;
                 // Of what was measured, the notes say enough: there can be a key for every frame.
                 let brief = if measured.is_none() { brief::ops(&ops, &commit, seen.as_ref()) } else { Some(serde_json::json!(ops)) };
+                let clock = timing::start();
                 let (layers, more_layers) = self.where_landed(&project, &commit, seen.map(|s| s.0));
+                timing::add("edit: where its layers lie", clock);
+                timing::report("an edit", 1);
                 let mut reply = out(Applied { commit, layers, more_layers })?;
                 if let Some(ops) = brief {
                     reply["ops"] = ops;

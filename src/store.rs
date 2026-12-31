@@ -23,7 +23,7 @@ use crate::contract::*;
 use crate::effects::builtin;
 use crate::state::{self, sha256_hex, state_hash, AssetCheck};
 use crate::timeline::{Library, Media};
-use crate::{image, media, shape, svg, text};
+use crate::{image, media, shape, svg, text, timing};
 
 pub mod effects;
 mod left;
@@ -1034,7 +1034,7 @@ fn stored(conn: &Connection) -> Result<(Vec<Arc<Revision>>, Vec<[u8; 32]>)> {
 /// States this process has already rebuilt and checked: the project file, a
 /// revision, a hash of everything stored about that revision and its
 /// ancestors, the state, and the hash of that. See [`replay`].
-type Checked = Vec<(String, i64, [u8; 32], State, String)>;
+type Checked = Vec<(String, i64, [u8; 32], State)>;
 static CHECKED: std::sync::Mutex<Checked> = std::sync::Mutex::new(Vec::new());
 /// How many checked states are kept, newest first.
 const KEPT: usize = 16;
@@ -1263,19 +1263,20 @@ fn rebuild_from(conn: &Connection, revision: Option<i64>, shortcuts: bool, all: 
     if target < 0 || target >= all.len() as i64 {
         return Err(Error::new(Code::NotFound, format!("no revision {target}; the newest revision is {}", all.len() as i64 - 1)));
     }
+    let clock = timing::start();
     let chain = ancestry(all, target);
     let mut state = initial(conn)?;
     let sums = sums(&state, &chain, marks);
     let file = file_of(conn);
     let mut from = 0;
-    // The hash of the state, where it is the very one that was hashed before.
-    let mut hashed = None;
+    // The very state asked for is held already.
+    let mut known = false;
     if let (true, Some(file)) = (shortcuts, &file) {
         let checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
         for (i, id) in chain.iter().enumerate().rev() {
             if let Some(found) = checked.iter().find(|c| &c.0 == file && c.1 == *id && c.2 == sums[i]) {
                 state = found.3.clone();
-                hashed = (*id == target).then(|| found.4.clone());
+                known = *id == target;
                 from = i + 1;
                 break;
             }
@@ -1294,11 +1295,13 @@ fn rebuild_from(conn: &Connection, revision: Option<i64>, shortcuts: bool, all: 
             snaps.pop();
         }
     }
+    let clock = timing::add("project: the state it starts from", clock);
     for id in &chain[from..] {
         step(&mut state, &all[*id as usize], all).map_err(|e| replay_failed(conn, e))?;
     }
-    let known = hashed.is_some();
-    let hash = hashed.unwrap_or_else(|| state_hash(&state));
+    let clock = timing::add("project: make its edits again and check each", clock);
+    // Each way here has held the state against the hash that is stored with it.
+    let hash = all[target as usize].state_hash.clone();
     let sum = *sums.last().expect("a chain holds its target");
     if let (true, Some(file)) = (shortcuts, file) {
         let mut checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
@@ -1307,11 +1310,12 @@ fn rebuild_from(conn: &Connection, revision: Option<i64>, shortcuts: bool, all: 
             Some(at) => checked[..=at].rotate_right(1),
             None => {
                 checked.retain(|c| !(c.0 == file && c.1 == target));
-                checked.insert(0, (file, target, sum, state.clone(), hash.clone()));
+                checked.insert(0, (file, target, sum, state.clone()));
             }
         }
         checked.truncate(KEPT);
     }
+    timing::add("project: keep it for the next read", clock);
     let since = chain.len() - 1 - snaps.last().copied().unwrap_or(0);
     Ok(Rebuilt { revision: target, state, hash, sum, since })
 }
@@ -1593,7 +1597,9 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
     }
     let ops = measured.map_or(ops, |m| &m.ops);
     let base = rebuild(&tx, Some(head), true)?;
+    let clock = timing::start();
     let mut state = base.state.clone();
+    let clock = timing::add("edit: copy the state", clock);
     let revision = next_revision(&tx)?;
     let (mut stored, mut inverse) = (Vec::new(), Vec::new());
     let mut notes = Vec::new();
@@ -1742,7 +1748,9 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
             inverse.push(inv);
         }
     }
+    let clock = timing::add("edit: make it", clock);
     held.finish(&state).and_then(|()| crate::captions::apart(&state)).and_then(|()| crate::footage::settled(&state)).and_then(|()| crate::whole::judge(&base.state, &state)).and_then(|()| crate::effects::stored::followed(&state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
+    let clock = timing::add("edit: hold it to the rules", clock);
     let left_out = nothing.is_some();
     let mut first = links.told();
     // What was left out of a group comes before anything else, whatever the batch did first.
@@ -1764,7 +1772,9 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
         return Err(e);
     }
     inverse.reverse();
+    let clock = timing::add("edit: what to say of it", clock);
     let hash = state_hash(&state);
+    let clock = timing::add("edit: hash the state", clock);
     if !write {
         // The transaction ends here, and with it whatever it held.
         return Ok((Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false, notes }, None));
@@ -1778,12 +1788,16 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
     advance(&tx, branch, head, revision)?;
     sign(&tx)?;
     record_by(&tx, revision, by)?;
+    let clock = timing::add("edit: write it", clock);
     record_step(&tx, revision, &crate::history::changes(&base.state, &state))?;
+    let clock = timing::add("edit: count what it changed", clock);
     if (left_out || told) && batch_id.is_some() {
         keep_notes(&tx, revision, &notes)?;
     }
     keep(&tx, &base, revision, &ops_json, &state, &hash);
+    let clock = timing::add("edit: store a snapshot", clock);
     tx.commit().map_err(db)?;
+    timing::add("edit: wait for the disk", clock);
     Ok((Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false, notes }, Some(((base.state, state), came_of))))
 }
 
