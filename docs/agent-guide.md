@@ -298,15 +298,15 @@ render_png {"project":"film.toma","frame":112}
 
 ## 3D
 
-A 3D scene is a layer: camera, light and parts, over the footage.
+A 3D scene is a layer over the footage.
 
 - **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` takes a part away. A blue cup: `{"parts":{"cup":{"color":"#1d4ed8"}}}`.
 - **A part** is one of: `model` (hash of a .glb from `asset_import` with `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
-- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, these three 0 to 1, and `glow`. `round`, `corner`: edges of a box; `depth`: of a word or outline.
+- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, the last three 0 to 1, `glow`. `round`, `corner`: a box's edges; `depth`: of a word or outline.
 - **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front, as wide and high as the part: leave room round a logo. `wrap` true: all round a cup, can or ball. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
-- **`camera`:** `eye`, `at`, `fov`, and `blur` for a soft background (0.02). Without `eye` and `at` all is in view. `roll`: degrees the picture is turned. Once over the top it is upside down: `camera.roll` 0 to 180 on the way rights it.
+- **`camera`:** `eye`, `at`, `fov`, `blur` for a soft background (0.02). Without `eye` and `at` all is in view. `camera.roll` turns the picture: over the top it ends upside down, 0 to 180 on the way rights it.
 - **`ground`:** `kind` `none`, `shadow` (on the footage) or `table` (a round white slab, `size`, `color`). **`light`:** `strength`, `color`, `turn`.
-- **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `cup.turn`. `set_shutter` 180 blurs what is fast.
+- **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `light.turn`, `cup.turn`. `set_shutter` 180 blurs what is fast.
 
 `film.toma` is at revision 1 and lasts at least 6 s.
 
@@ -316,7 +316,6 @@ edit_apply {"project":"film.toma","expected_revision":1,"label":"A cup that turn
     "cup":{"profile":[[0,0],[0.4,0],[0.45,0.05],[0.5,1],[0.46,1],[0.42,0.08],[0,0.08]],"color":"#f3efe6","rough":0.3,"coat":1},
     "handle":{"outline":"M0 0C60 0 60 70 0 70V56C40 56 40 14 0 14Z","depth":0.16,"round":0.05,"scale":0.6,"at":[0.68,0.2,0],"color":"#f3efe6","rough":0.3,"coat":1}}}},
   {"op":"set_layer","layer":"product","start":1,"duration":4},
-  {"op":"set_keyframes","layer":"product","property":"scene","param":"light.turn","keys":[{"at":0,"value":-40},{"at":4,"value":40}]},
   {"op":"set_keyframes","layer":"product","property":"scene","param":"camera.eye","keys":[{"at":0,"value":[0.8,1.6,5]},{"at":4,"value":[0.4,1.1,3],"ease":"smooth"}]}]}
 render_sheet {"project":"film.toma","of":"product"}
 ```
