@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::Connection;
 use serde_json::Value;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::contract::{Code, Error, Layer, Op, Result, State};
 use crate::store::{font_asked, FontMeant};
@@ -30,6 +31,11 @@ pub(crate) fn refused(what: &str, fix: &str, chars: &[char]) -> Error {
     Error::new(Code::InvalidOp, format!("{what} glyph for {}. {fix}; {NEVER}", named(chars)))
 }
 
+/// What a font lacks of a text, for whoever asks several.
+fn asks(font: &[u8]) -> crate::shape::Lacks<'_> {
+    Box::new(move |text| crate::text::missing_glyphs(font, text))
+}
+
 /// What later operations of a refused edit lack, as far as they say it themselves: one whose font or style another
 /// operation changes on the way is passed by. Each is only looked at, and held to nothing else.
 struct Later<'a> {
@@ -37,8 +43,8 @@ struct Later<'a> {
     state: &'a State,
     /// Fonts by what they were asked for, each read once.
     fonts: HashMap<String, Option<Vec<u8>>>,
-    /// Characters of cues that were looked for, and whether a caption font has them.
-    cues: HashMap<char, bool>,
+    /// Letters of cues, with their marks, that were looked for, and what the caption fonts lack of them.
+    cues: HashMap<String, Vec<char>>,
     /// Layers whose fonts were changed on the way, and whether those of the captions were.
     changed: HashSet<&'a str>,
     restyled: bool,
@@ -69,20 +75,23 @@ impl<'a> Later<'a> {
         if self.restyled || text.chars().count() > crate::contract::MAX_CUE_TEXT {
             return None;
         }
-        let new: String = text.chars().filter(|c| *c != '\n' && !crate::shape::hidden(*c) && !self.cues.contains_key(c)).collect();
-        if !new.is_empty() {
-            let style = self.state.timeline.as_ref().and_then(|t| t.captions.as_ref()).map(|c| c.style.clone()).unwrap_or_default();
-            let mut left = new.clone();
-            for font in crate::captions::bundled(style.weight) {
-                left = crate::text::missing_glyphs(font, &left).ok()?.into_iter().collect();
+        let style = self.state.timeline.as_ref().and_then(|t| t.captions.as_ref()).map(|c| c.style.clone()).unwrap_or_default();
+        let bundled = crate::captions::bundled(style.weight);
+        let mut all = Vec::new();
+        for g in text.graphemes(true) {
+            if !self.cues.contains_key(g) {
+                // The font of the captions is read only when those that come with the engine don't do.
+                let mut lacks = crate::shape::lacking(g, bundled.iter().copied().map(asks)).ok()?;
+                if let Some(font) = style.font.as_ref().filter(|_| !lacks.is_empty()) {
+                    self.has(font)?;
+                    let own = self.fonts[font].as_deref()?;
+                    lacks = crate::shape::lacking(g, bundled.iter().copied().chain([own]).map(asks)).ok()?;
+                }
+                self.cues.insert(g.to_string(), lacks);
             }
-            if let Some(font) = style.font.filter(|_| !left.is_empty()) {
-                self.has(&font)?;
-                left = crate::text::missing_glyphs(self.fonts[&font].as_deref()?, &left).ok()?.into_iter().collect();
-            }
-            new.chars().for_each(|c| _ = self.cues.insert(c, !left.contains(c)));
+            all.extend(&self.cues[g]);
         }
-        Some(text.chars().filter(|c| self.cues.get(c) == Some(&false)).collect())
+        Some(all)
     }
 
     fn lacks(&mut self, op: &'a Op) -> Option<Vec<char>> {

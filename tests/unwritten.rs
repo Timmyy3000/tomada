@@ -139,3 +139,69 @@ fn a_word_in_a_3d_scene_is_whole_or_refused() {
     assert!(names(&d.refused(scene(json!({ "a": { "word": "日" } }))), "日"));
     d.edit(scene(json!({ "a": { "color": "#ff0000" } }))).unwrap();
 }
+
+/// Captions and texts take every blank there is a width for, and a letter with its mark comes from one font or not at all.
+#[test]
+fn blanks_and_marks_are_drawn_or_refused_at_the_edit() {
+    let mut d = Desk::new("blanks");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/fonts/NotoSansArabic-Bold.ttf"), d.1.join("arabic.ttf")).unwrap();
+    let arabic = d.call("asset_import", json!({ "path": "arabic.ttf", "kind": "font" })).unwrap()["hash"].clone();
+    let cue = |i: usize, text: &str| json!({ "op": "add_cue", "start": i, "end": i + 1, "text": text });
+    let mut board = text("board", "There");
+    board["duration"] = json!(30);
+    d.edit(json!([board])).unwrap();
+    // The letter is in one font only, and the mark in the others.
+    let pair = "\u{628}\u{301}";
+    let blanks = ["Oui\u{202f}!", "a\u{2009}b", "a\u{3000}b", "a\u{a0}b", "\u{628}\u{3000}\u{628}\u{202f}!", "e\u{301}t\u{e9}", "\u{628}\u{64e}"];
+    d.edit(json!([cue(0, "x"), { "op": "set_caption_style", "font": arabic }])).unwrap();
+    for (i, t) in blanks.iter().enumerate() {
+        d.edit(json!([cue(i + 1, t)])).unwrap_or_else(|e| panic!("{t:?}: {e}"));
+        let mut line = text(&format!("t{i}"), t);
+        line["fallback"] = json!(["Noto Sans 700", arabic]);
+        d.edit(json!([line])).unwrap_or_else(|e| panic!("{t:?}: {e}"));
+        d.call("render_png", json!({ "frame": i * 10 + 15, "output": "o.png", "overwrite": true })).unwrap_or_else(|e| panic!("{t:?}: {e}"));
+    }
+    let mut line = text("pair", pair);
+    line["fallback"] = json!(["Noto Sans 700", arabic]);
+    for op in [cue(20, pair), line] {
+        let said = d.refused(json!([op]));
+        assert!(names(&said, pair), "{said}");
+    }
+    // Two cues beside each other are no letter with a mark, and further on in an edit the same holds.
+    d.edit(json!([cue(21, "\u{628}"), cue(22, "\u{301}x")])).unwrap();
+    // It is the cue with the pair that is named, not those with the letter alone.
+    let cues: Vec<Value> = (0..6).map(|i| json!({ "id": format!("c{i}"), "start": i, "end": i + 1, "text": if i == 5 { pair } else { "\u{628}" } })).collect();
+    let said = d.refused(json!([{ "op": "set_captions", "captions": { "style": { "font": arabic }, "cues": cues } }]));
+    assert!(names(&said, pair) && said.contains("in cue \"c5\". "), "{said}");
+    let said = d.refused(json!([cue(23, "日"), cue(24, pair), cue(25, "Oui\u{202f}!")]));
+    assert!(names(&said, "日\u{628}\u{301}") && said.contains("ops[1]: ") && !said.contains("ops[2]"), "{said}");
+}
+
+/// A font without a plain space of its own leaves a blank to the next one, and what no font draws is refused at the edit.
+#[test]
+fn what_the_check_of_a_caption_takes_can_be_drawn() {
+    let mut d = Desk::new("same-rule");
+    let mut font = |name: &str| {
+        std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/fonts").join(name), d.1.join(name)).unwrap();
+        d.call("asset_import", json!({ "path": name, "kind": "font" })).unwrap()["hash"].clone()
+    };
+    let (emoji, serif) = (font("NotoEmoji-few-Bold.ttf"), font("NotoSerif-Bold.ttf"));
+    let cue = |i: usize, text: &str| json!({ "op": "add_cue", "start": i, "end": i + 1, "text": text });
+    let mut board = text("board", "There");
+    board["duration"] = json!(30);
+    d.edit(json!([board, cue(0, "x"), { "op": "set_caption_style", "font": emoji }])).unwrap();
+    for (i, t) in ["\u{1f600}\u{3000}x", "\u{1f600}\u{202f}!", "\u{1f600}\u{a0}\u{1f600}"].iter().enumerate() {
+        d.edit(json!([cue(i + 1, t)])).unwrap_or_else(|e| panic!("{t:?}: {e}"));
+        d.call("render_png", json!({ "frame": i * 10 + 15, "output": "o.png", "overwrite": true })).unwrap_or_else(|e| panic!("{t:?}: {e}"));
+    }
+    // A blank that is varied, fillers alone and in a letter, one with a mark, and a break that the font has a glyph for.
+    for font in [emoji, serif] {
+        if font != d.call("project_status", json!({ "detail": "full" })).unwrap()["state"]["timeline"]["captions"]["style"]["font"] {
+            d.edit(json!([{ "op": "set_captions", "captions": null }, cue(0, "x"), { "op": "set_caption_style", "font": font }])).unwrap();
+        }
+        for t in ["a\u{3000}\u{fe0f}b", "a\u{3164}b", "\u{1100}\u{1160}", "\u{2800}\u{301}", "a\u{2028}b"] {
+            let said = d.refused(json!([cue(18, t)]));
+            assert!(said.contains("in cue ") || said.contains("line break"), "{t:?}: {said}");
+        }
+    }
+}

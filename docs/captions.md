@@ -143,10 +143,10 @@ The geometry, for a viewer that draws captions itself, with `size` as s: the box
 These ops are refused with `invalid_op` when any of the following holds:
 - a cue has no text (no character that is not Unicode White_Space), more
   than 1000 characters (Unicode scalar values), a blank line, a line break
-  at its start or end, a control character other than `\n`, a start
+  at its start or end, a control character or line break other than `\n`, a start
   before 0, or a start or end after 1,000,000 s or with a denominator over
   1,000,000;
-- a cue's text has a character that none of its fonts has. The fonts are the
+- a cue's text has a character that none of its fonts has, or a letter with a mark, such as an accent, that no single font has both of. Special spaces, such as the narrow one before a French exclamation mark, need none: they are drawn from the font's plain space. The fonts are the
   cue's `font`, then the track's, then the bundled DM Sans, then the bundled
   Noto Sans, which adds Greek, Cyrillic and Vietnamese. A `\n` needs no
   glyph. The message names the character and its script. A style change

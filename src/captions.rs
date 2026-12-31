@@ -239,38 +239,44 @@ pub fn check_glyphs(c: &Captions, which: impl Fn(&Cue) -> bool, check: &dyn Asse
         if cue.text.chars().all(|c| c.is_whitespace() || crate::shape::hidden(c)) {
             return Err(invalid(format!("cue {:?} has no text that shows", cue.id)));
         }
+        // Whatever the font has for them, no line is drawn with one.
+        if let Some(c) = cue.text.chars().find(|c| matches!(c, '\u{2028}' | '\u{2029}')) {
+            return Err(invalid(format!("cue {:?} has the line break {c:?} (U+{:04X}); a new line is \\n alone, U+000A", cue.id, c as u32)));
+        }
         let imported = fonts_of(&c.style, cue);
         let weight = style_of(&c.style, cue).weight;
         match chains.iter_mut().find(|(f, w, _)| *f == imported && *w == weight) {
-            Some((_, _, text)) => text.push_str(&cue.text),
+            Some((_, _, text)) => {
+                // Apart, so that a mark at the beginning isn't one on the letter before.
+                text.push('\n');
+                text.push_str(&cue.text);
+            }
             None => chains.push((imported, weight, cue.text.clone())),
         }
     }
     let mut all: Vec<char> = Vec::new();
-    for (fonts, weight, text) in chains {
-        // A line break is no glyph, and what shows nothing needs none.
-        let text: String = text.chars().filter(|ch| *ch != '\n' && !crate::shape::hidden(*ch)).collect();
-        let [first, second] = bundled(weight);
-        let mut missing: Vec<char> = crate::text::missing_glyphs(first, &text)?;
-        if !missing.is_empty() {
-            let lacking = crate::text::missing_glyphs(second, &missing.iter().collect::<String>())?;
-            missing.retain(|ch| lacking.contains(ch));
-        }
-        for font in &fonts {
-            if missing.is_empty() {
-                break;
-            }
-            let lacking = check.missing_glyphs(font, &missing.iter().collect::<String>())?;
-            missing.retain(|ch| lacking.contains(ch));
-        }
-        all.extend(missing);
+    // The letters that can't be drawn, by the fonts they were looked for in.
+    let mut undrawn: Vec<(&[String], u16, std::collections::HashSet<&str>)> = Vec::new();
+    for (fonts, weight, text) in &chains {
+        let bundled = bundled(*weight).map(|font| Box::new(move |text: &str| crate::text::missing_glyphs(font, text)) as crate::shape::Lacks);
+        let imported = fonts.iter().map(|font| Box::new(move |text: &str| check.missing_glyphs(font, text)) as crate::shape::Lacks);
+        let (letters, chars) = crate::shape::undrawn(text, bundled.into_iter().chain(imported))?;
+        all.extend(chars);
+        undrawn.push((fonts, *weight, letters.into_iter().collect()));
     }
     if all.is_empty() {
         return Ok(());
     }
+    use unicode_segmentation::UnicodeSegmentation;
+    let lacks = |q: &Cue| {
+        let (fonts, weight) = (fonts_of(&c.style, q), style_of(&c.style, q).weight);
+        undrawn.iter().any(|(f, w, letters)| *f == fonts && *w == weight && q.text.graphemes(true).any(|g| letters.contains(g)))
+    };
+    let of: Vec<String> = c.cues.iter().filter(|q| which(q) && lacks(q)).take(4).map(|q| format!("{:?}", q.id)).collect();
+    let of = of[..of.len().min(3)].join(", ") + if of.len() > 3 { " and more" } else { "" };
     let scripts: std::collections::BTreeSet<&str> = all.iter().map(|c| unicode_script::UnicodeScript::script(c).full_name()).collect();
     Err(invalid(format!(
-        "no caption font has a glyph for {} (script: {}). The bundled fonts cover Latin, Greek and Cyrillic, so import a font that covers them and set it as the caption font; {}",
+        "no caption font has a glyph for {} (script: {}), in cue {of}. The bundled fonts cover Latin, Greek and Cyrillic, so import a font that covers them, a letter together with its marks, and set it as the caption font; {}",
         crate::unwritten::named(&all),
         scripts.iter().take(5).copied().chain((scripts.len() > 5).then_some("and more")).collect::<Vec<_>>().join(", "),
         crate::unwritten::NEVER
