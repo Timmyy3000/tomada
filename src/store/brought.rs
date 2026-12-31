@@ -65,10 +65,11 @@ fn open_to_read(path: &Path) -> Result<Connection> {
     }
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(db)?;
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db)?;
-    only_tables(&conn)?;
+    // Said only of a project: anything else is none in the first place.
+    let plain = only_tables(&conn);
     let pragma = |name: &str| conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0));
     match (pragma("application_id"), pragma("user_version")) {
-        (Ok(APPLICATION_ID), Ok(FORMAT)) => Ok(conn),
+        (Ok(APPLICATION_ID), Ok(FORMAT)) => plain.map(|()| conn),
         (Ok(APPLICATION_ID), Ok(v)) if v > FORMAT => Err(Error::new(Code::NewerFormat, format!("that project was saved by a newer Tomada (project format {v}; this engine reads up to {FORMAT}). {UPDATE}"))),
         (Ok(APPLICATION_ID), Ok(1)) => Err(Error::new(Code::Unsupported, "that project has the first project format. Open it in Tomada once, which makes it over")),
         _ => Err(corrupt("not a .toma project file")),
@@ -229,11 +230,14 @@ impl Brought {
 /// `set_sequence` with a project's file, as it is stored: with all that is in the scene. And what to
 /// say of it. `None`: the op is something else.
 pub(super) fn made(tx: &Connection, film: &State, op: &Op) -> Result<Option<(Op, Vec<String>)>> {
-    let Op::SetSequence { id, name, file, made, holds, brought } = op else { return Ok(None) };
-    if *made || holds.is_some() {
-        return Err(refused("made and holds are set by the engine; leave them out"));
+    let Op::SetSequence { id, name, file, clips, layers, cues, group, clip, made, holds, patch, brought } = op else { return Ok(None) };
+    if *made || holds.is_some() || patch.is_some() {
+        return Err(refused("made, holds and patch are set by the engine; leave them out"));
     }
     let Some(file) = file else { return Ok(None) };
+    if !(clips.is_empty() && layers.is_empty() && cues.is_empty() && group.is_none() && clip.is_none()) {
+        return Err(refused("set_sequence takes a file, or clips, layers, cues and group of the film: make two scenes"));
+    }
     let brought = brought.as_ref().ok_or_else(|| refused("set_sequence with file is an edit of edit_apply, which reads the file"))?;
     if film.sequences.iter().any(|s| s.id == *id) {
         return Err(refused(format!("there is a sequence {id:?} already, and a file makes a new one: give another id")));
@@ -244,7 +248,7 @@ pub(super) fn made(tx: &Connection, film: &State, op: &Op) -> Result<Option<(Op,
     let name = name.clone().unwrap_or_else(|| brought.called());
     let tl = state.timeline.expect("it was looked at");
     let holds = Sequence { id: id.clone(), name: name.clone(), layers: state.layers, clips: tl.clips, audio_tracks: tl.audio_tracks, video_tracks: tl.video_tracks, transitions: tl.transitions, captions: tl.captions, layer_groups: state.layer_groups, moments: state.moments };
-    Ok(Some((Op::SetSequence { id: id.clone(), name: Some(name), file: None, made: true, holds: Some(Shared::new(holds)), brought: None }, notes)))
+    Ok(Some((Op::SetSequence { id: id.clone(), name: Some(name), file: None, clips: Vec::new(), layers: Vec::new(), cues: Vec::new(), group: None, clip: None, made: true, holds: Some(Shared::new(holds)), patch: None, brought: None }, notes)))
 }
 
 /// Why `brought` can't be a scene of the film in `conn`, whose state is `film`: what bringing it in

@@ -230,7 +230,9 @@ pub fn steps(clip: &Clip, at: Time, files: &Files) -> Result<Vec<Step>> {
 pub fn transition(t: &Transition, progress: f64, files: &Files) -> Result<Step> {
     let file = t.hash.as_ref().and_then(|hash| files.get(hash));
     let file = file.ok_or_else(|| Error::new(Code::NotFound, format!("the effect of transition {:?} was not read", t.id)))?;
-    Ok(Step::Look(Look::new(file.clone(), &t.params, progress, &t.id)))
+    // One of a scene has the clip's name before its own, and looks the same wherever the scene is.
+    let own = crate::placed::own_name(&t.id);
+    Ok(Step::Look(Look::new(file.clone(), &t.params, progress, own)))
 }
 
 /// The camera of one scene, at a time of the film or at rest.

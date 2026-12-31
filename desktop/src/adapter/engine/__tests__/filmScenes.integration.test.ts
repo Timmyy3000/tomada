@@ -1,5 +1,8 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { filmHere, filmVoice, sceneLock, scenesIn, unheard } from "../../../domain/scenes";
+import { chosenFor, makeProblem } from "../../../domain/sceneEdits";
+import { partsOf } from "../../../domain/parts";
+import { plainError } from "../errors";
 import type { EditOp } from "../../../domain/edits";
 import { heardByEngine } from "../../../domain/mix";
 import { sceneId, sceneOf } from "../../../domain/versions";
@@ -253,6 +256,9 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
     expect((await client.projectFits(id, await part("slow", { width, height, frame_rate: "25" }, "2"))).why).toBe("It has 25 frames a second, this film 30.");
     expect((await client.projectFits(id, await part("small", { width: 640, height: 360 }, "2"))).why).toBe(`It is 640 × 360, this film ${width} × ${height}.`);
     await expect(client.projectFits(id, "/tmp/elsewhere.toma")).rejects.toThrow(/^It lies outside the folder this film works in/);
+    const fs = await nodeModule<{ writeFile(p: string, text: string): Promise<void> }>("node:fs/promises");
+    await fs.writeFile(`${root}/no.toma`, "Not a project.");
+    await expect(client.projectFits(id, `${root}/no.toma`)).rejects.toThrow("It is no Tomada project, or it is damaged.");
 
     const at = 90;
     const r = await client.applyEdit(id, { type: "importScenes", at, scenes: files.map((file, i) => ({ id: `p${i + 1}`, clipId: `c${i + 1}`, name: `Part ${i + 1}`, file, duration: [60, 120][i]!, sound: true, ...(fits[i]!.gainDb ? { gainDb: fits[i]!.gainDb } : {}) })) }, "Bring in 2 projects");
@@ -265,6 +271,49 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
     await open();
     const back = await client.undo(id);
     expect([scenesIn(back!.sequence).length, start(back!, "after")]).toEqual([1, 90]);
+  });
+
+  it("makes a scene of what is selected, and takes it apart into a group: the film stays as it was", async () => {
+    const { client, id, open, edit, agent, text } = await setup();
+    await agent(null, text("title", "3", "1"), { op: "group_range", group: "End", clips: ["after"], layers: ["title"] });
+    const before = (await open()).sequence;
+    const chosen = chosenFor(before, [], "End");
+    expect([chosen.clips.map((c) => c.id), chosen.layers.map((l) => l.id), makeProblem(before, chosen, () => "")]).toEqual([["after"], ["title"], null]);
+    const made = await edit(id, { type: "makeScene", id: "end", clipId: "c-end", name: "End", clipIds: [], group: "End" }, "Make a scene");
+    const placed = scenesIn(made.sequence)[1]!;
+    expect([placed.scene.name, placed.scene.runs, placed.scene.clips, placed.scene.layers, placed.clip.id, placed.clip.start, placed.clip.duration]).toEqual(["End", 60, 1, 1, "c-end", 90, 60]);
+    expect([made.sequence.layers, made.sequence.clips.some((c) => c.id === "after"), start(made, "voice")]).toEqual([undefined, false, 60]);
+    const inside = await open(sceneId(id, "end"));
+    expect([start(inside, "after"), inside.sequence.layers!.map((l) => [l.id, l.start])]).toEqual([0, [["title", 0]]]);
+
+    await open();
+    const apart = await edit(id, { type: "apartScene", clipId: "c-end" }, "Take apart");
+    expect([scenesIn(apart.sequence).length, start(apart, "after")]).toEqual([1, 90]);
+    expect(partsOf(apart.sequence).map((p) => p.path)).toContain("End");
+    expect(apart.sequence.layers!.map((l) => [l.id, l.start])).toEqual([["title", 90]]);
+    // Each is a step of its own.
+    await client.undo(id);
+    expect(scenesIn((await client.undo(id))!.sequence)).toHaveLength(1);
+    const now = (await open()).sequence;
+    expect([now.clips, now.layers]).toEqual([before.clips, before.layers]);
+  });
+
+  it("says in plain words why a scene can't be made of it, or taken apart", async () => {
+    const { id, open, edit, agent, text } = await setup();
+    // A text under what is selected, and over the picture that is as well.
+    await agent(null, text("low", "3", "2"), text("high", "3", "2"));
+    await open();
+    const why = (op: EditOp) => edit(id, op).then(() => "It went through.", (e: unknown) => plainError(e).text);
+    await agent(null, { op: "group_range", group: "Pair", clips: ["after"], layers: ["high"] });
+    await open();
+    expect(await why({ type: "makeScene", id: "x", clipId: "c-x", name: "X", clipIds: [], group: "Pair" })).toBe("A text or graphic that isn’t selected lies between them in the picture at 0:03. Select it too, or move it away.");
+    // The film shows only the middle of the scene, and the text in it has a motion.
+    await agent("one", { op: "set_keyframes", layer: "hello", property: "opacity", keys: [{ at: "0", value: 0 }, { at: "2", value: 1 }] });
+    await open();
+    await edit(id, { type: "trim", clipId: "shown", edge: "start", delta: 30 });
+    expect(await why({ type: "apartScene", clipId: "shown" })).toBe("The picture and the sound of this scene show different parts of it. Give both the same start and end first.");
+    await edit(id, { type: "trim", clipId: "shown-sound", edge: "start", delta: 30 });
+    expect(await why({ type: "apartScene", clipId: "shown" })).toMatch(/^The film shows only a part of this scene, and something in it can’t be cut off there\./);
   });
 
   it("asks only for the scenes that are others now, and has all of them", async () => {

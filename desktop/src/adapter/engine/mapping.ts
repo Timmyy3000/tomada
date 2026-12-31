@@ -1215,10 +1215,10 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       return by > 0 ? [...shift, ...trim] : [...trim, ...shift];
     }
     case "makeScene": {
-      if (op.group !== undefined) return [{ op: "set_sequence", id: op.id, name: op.name, clip: op.clipId, group: op.group }];
-      const { clips, layers, cues } = chosenFor(ctx.seq, op.clipIds);
+      // By name, a group too: what is linked with something in it goes along, as was looked at beforehand.
+      const { clips, layers, cues } = chosenFor(ctx.seq, op.clipIds, op.group);
       const ids = (all: readonly { id: Id }[]) => all.map((o) => o.id);
-      return [{ op: "set_sequence", id: op.id, name: op.name, clip: op.clipId, clips: ids(clips), ...(layers.length ? { layers: ids(layers) } : {}), ...(cues.length ? { cues: ids(cues) } : {}) }];
+      return [{ op: "set_sequence", id: op.id, name: op.name, clip: op.clipId, ...(clips.length ? { clips: ids(clips) } : {}), ...(layers.length ? { layers: ids(layers) } : {}), ...(cues.length ? { cues: ids(cues) } : {}) }];
     }
     case "apartScene": {
       const id = sceneIn(clipOf(ctx, op.clipId).media);

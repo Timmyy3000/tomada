@@ -372,8 +372,10 @@ fn a_project_that_no_edit_could_have_made_is_refused_whole() {
         assert!(d.state(FILM)["sequences"].is_null() && d.call(FILM, "project_status", json!({ "detail": "full" })).unwrap()["media"].as_array().is_none_or(|m| m.is_empty()), "{what}: nothing of it is left in the film");
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
 
-    // A file that is no project, and one that runs what it says.
+#[test]
+fn a_file_that_is_no_project_or_runs_what_it_says_is_refused() {
     let mut d = Desk::new("strange");
     let db = Connection::open(d.root.join(PART)).unwrap();
     db.execute_batch("CREATE VIEW extra AS SELECT 1").unwrap();

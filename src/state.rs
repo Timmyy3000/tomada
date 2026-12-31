@@ -660,12 +660,12 @@ fn valid_gain(clip: &Clip, g: &Gain) -> Result<()> {
 }
 
 /// What is set on an audio track, or what a track with nothing set has.
-fn audio_track(tl: &Timeline, track: u32) -> AudioTrack {
+pub(crate) fn audio_track(tl: &Timeline, track: u32) -> AudioTrack {
     tl.audio_tracks.iter().find(|t| t.track == track).cloned().unwrap_or(AudioTrack { track, role: Role::Audio, muted: false, solo: false, gain_db: 0.0, duck: None, locked: false })
 }
 
 /// Store what is set on an audio track. A track with nothing set has no entry.
-fn put_audio_track(tl: &mut Timeline, after: AudioTrack) {
+pub(crate) fn put_audio_track(tl: &mut Timeline, after: AudioTrack) {
     tl.audio_tracks.retain(|t| t.track != after.track);
     if after != audio_track(tl, after.track) {
         tl.audio_tracks.push(after);
@@ -870,7 +870,7 @@ fn valid_effects(clip: &Clip) -> Result<()> {
 
 /// A level of a track or of the whole mix, inside [`GAIN_DB`], with negative
 /// zero made zero so one level has one stored form.
-fn valid_level(db: f64) -> Result<f64> {
+pub(crate) fn valid_level(db: f64) -> Result<f64> {
     if !db.is_finite() || db < GAIN_DB.0 || db > GAIN_DB.1 {
         return Err(invalid(format!("gain_db must be between {} and {}", GAIN_DB.0, GAIN_DB.1)));
     }
@@ -1136,7 +1136,7 @@ fn apply_whole(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, chec
         // The store names the revision before it when it keeps this.
         return Ok((op.clone(), Op::RestoreState { revision: rev, branch: None, patch: Box::new(back) }));
     }
-    if let Some(done) = crate::sequence::apply(state, op, rev, index_in_batch, check.is_some())? {
+    if let Some(done) = crate::sequence::apply(state, op, rev, index_in_batch, check)? {
         return Ok(done);
     }
     let before = state.timeline.as_ref().map(|t| t.transitions.clone()).unwrap_or_default();
