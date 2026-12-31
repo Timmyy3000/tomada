@@ -336,9 +336,10 @@ pub(crate) fn settled(state: &State) -> Result<()> {
     Ok(())
 }
 
-/// Whether a scene is the same in both, with what the film gives it.
+/// Whether a scene is the same in both, whatever it is called, with what the film gives it.
 pub(crate) fn same(id: &str, a: &State, b: &State) -> bool {
-    let of = |s: &State| Some((s.sequences.iter().find(|s| s.id == id)?.hash().to_string(), s.canvas, s.timeline.as_ref().map(|tl| (tl.frame_rate, tl.audio_rate))));
+    let content = |s: &Shared| Sequence { name: String::new(), ..Sequence::clone(s) };
+    let of = |s: &State| Some((content(s.sequences.iter().find(|s| s.id == id)?), s.canvas, s.timeline.as_ref().map(|tl| (tl.frame_rate, tl.audio_rate))));
     of(a).is_some_and(|a| of(b) == Some(a))
 }
 
@@ -390,6 +391,11 @@ impl Touched {
             }),
         }
         out
+    }
+
+    /// Whether it can have changed what a scene is, or what the film gives it, without being an edit in that scene.
+    pub fn reaches_scenes(&self) -> bool {
+        self.film == Film::Shared
     }
 
     /// Whether one of them made after the other was planned could be wrong.

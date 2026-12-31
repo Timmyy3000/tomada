@@ -124,11 +124,26 @@ pub fn with_cues(mut state: State) -> Result<State> {
 /// A state as it is seen and heard, with what its scenes show in place. The
 /// film itself comes back when it has none.
 pub fn seen(state: State) -> Result<State> {
+    seen_in(state, None)
+}
+
+/// [`seen`] for pictures of the frames `within` alone: a scene that shows in none of them is left out. All that is there
+/// lies where it does in the whole film. Not for sound.
+pub fn seen_in(state: State, within: Option<(i64, i64)>) -> Result<State> {
+    let clock = crate::timing::start();
     let state = footage::shown(state);
     let Some(tl) = state.timeline.as_ref().filter(|tl| !state.sequences.is_empty() && tl.placed.is_empty() && tl.lasts.is_none()) else { return Ok(state) };
     let lasts = timeline::duration(&state)?;
+    let there = |c: &Clip| -> Result<bool> {
+        let Some((first, end)) = within else { return Ok(true) };
+        Ok(timeline::frame_at_or_after(tl, c.start)? < end && timeline::frame_at_or_after(tl, c.start.plus(c.duration)?)? > first)
+    };
     let mut scenes: Vec<(String, Arc<State>)> = Vec::new();
-    for id in tl.clips.iter().filter_map(Clip::sequence) {
+    for c in &tl.clips {
+        let Some(id) = c.sequence() else { continue };
+        if !there(c)? {
+            continue;
+        }
         if !scenes.iter().any(|(known, _)| known == id) {
             scenes.push((id.to_string(), Arc::new(footage::shown(sequence::inside(&state, id)?))));
         }
@@ -136,11 +151,11 @@ pub fn seen(state: State) -> Result<State> {
     let scene = |id: &str| scenes.iter().find(|(known, _)| known == id).map(|(_, s)| s.clone()).expect("each was just opened");
     let hidden = |track: u32| !footage::known(track) || tl.video_tracks.iter().any(|t| t.track == track && t.hidden);
     let shows = |c: &&Clip| c.stream == Stream::Video && c.sequence().is_some() && !hidden(c.track);
-    // As many tracks as the scene has that has most, for each of the film's that shows any.
-    let needs = |s: &State| timeline::of(s).map_or(1, |tl| tl.clips.iter().filter(|c| c.stream == Stream::Video && footage::known(c.track)).map(|c| c.track + 1).max().unwrap_or(1));
+    // As many tracks as the scene has that has most, for each of the film's that shows any: also of one left out here.
+    let needs = |s: &sequence::Sequence| s.clips.iter().filter(|c| c.stream == Stream::Video && footage::known(c.track)).map(|c| c.track + 1).max().unwrap_or(1);
     let mut wide: Vec<(u32, u32)> = Vec::new();
     for c in tl.clips.iter().filter(shows) {
-        let n = needs(&scene(c.sequence().expect("it shows one")));
+        let n = needs(sequence::find(&state, c.sequence().expect("it shows one"))?);
         match wide.iter_mut().find(|(track, _)| *track == c.track) {
             Some((_, most)) => *most = n.max(*most),
             None => wide.push((c.track, n)),
@@ -160,6 +175,9 @@ pub fn seen(state: State) -> Result<State> {
         s.below_track = s.below_track.map(on);
     }
     for c in tl.clips.iter().filter(shows) {
+        if !there(c)? {
+            continue;
+        }
         let id = c.sequence().expect("it shows one");
         let own = scene(id);
         let by = c.start.minus(c.source_in)?;
@@ -191,10 +209,10 @@ pub fn seen(state: State) -> Result<State> {
                 film.clips.push(clip);
             }
         }
-        let there = |film: &Timeline, id: &str| film.clips.iter().any(|c| c.id == id);
+        let holds = |film: &Timeline, id: &str| film.clips.iter().any(|c| c.id == id);
         for t in &inner.transitions {
             let t = Transition { id: at(&t.id), from: at(&t.from), to: at(&t.to), ..t.clone() };
-            if there(film, &t.from) && there(film, &t.to) {
+            if holds(film, &t.from) && holds(film, &t.to) {
                 film.transitions.push(t);
             }
         }
@@ -238,5 +256,6 @@ pub fn seen(state: State) -> Result<State> {
     film.scenes = scenes;
     film.clips.sort_by(|a, b| (a.stream, a.track, a.start, &a.id).cmp(&(b.stream, b.track, b.start, &b.id)));
     crate::state::sort_transitions(film);
+    crate::timing::add("project: put its scenes in place", clock);
     Ok(out)
 }

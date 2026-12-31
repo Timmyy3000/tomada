@@ -77,7 +77,7 @@ impl Film {
         let n = self.named;
         if at == At::Settings {
             return match dice.below(3) {
-                0 => json!([{ "op": "set_canvas", "width": 100 + 2 * n, "height": 90 }]),
+                0 => json!([{ "op": "set_canvas", "width": 1000 + 2 * n, "height": 90 }]),
                 1 => json!([{ "op": "set_master_gain", "gain_db": -(n as f64) / 100.0 }]),
                 _ => json!([{ "op": "add_cue", "id": format!("c{n}"), "text": "Said", "start": n, "end": n + 1 }]),
             };

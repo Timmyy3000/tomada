@@ -2216,7 +2216,7 @@ pub fn undo(conn: &mut Connection, branch: &str, sequence: Option<&str>, expecte
         crate::sequence::find(&before.state, id)?;
     }
     let (targets, mut notes) = asked_back(&tx, &steps, branch, sequence, head, from, by)?;
-    if let (Some(id), Some(newest)) = (sequence, targets.first()) {
+    if let (Some(id), Some(newest)) = (sequence, targets.first().filter(|id| moved_since(&tx, head, **id).unwrap_or(true))) {
         // It is taken back where it was made: the scene has to be as that edit left it.
         let then = rebuild(&tx, Some(*newest), true)?;
         if !crate::sequence::same(id, &then.state, &before.state) {
@@ -2234,7 +2234,10 @@ pub fn undo(conn: &mut Connection, branch: &str, sequence: Option<&str>, expecte
     }
     tx.commit().map_err(db)?;
     let (revision, state_hash, state) = now;
+    let clock = timing::start();
     notes.extend(crate::notes::uncovered(&before.state, &state));
+    timing::add("undo: what to say of it", clock);
+    timing::report("an undo", 1);
     let named = |id: &i64| Named { revision: *id, label: steps[*id as usize].label.clone() };
     let undone = if targets.len() > 1 { targets.iter().map(named).collect() } else { Vec::new() };
     Ok(Undo { revision, undone_revision: targets[0], undone, state_hash, label: named(&targets[0]).label, changes: crate::history::changes(&before.state, &state), notes })
@@ -2247,6 +2250,14 @@ fn within_reach(tx: &Connection, branch: &str, sequence: Option<&str>, expected:
     }
     let head = tip(tx, branch)?;
     if expected == head { Ok((head, Vec::new())) } else { Err(stale(branch, expected, head)) }
+}
+
+/// Whether anything after revision `since`, on the line to `head`, can have changed a scene as a whole. Without that a
+/// scene is as its newest step left it: whatever came after in the scene itself was taken back exactly.
+fn moved_since(conn: &Connection, head: i64, since: i64) -> Result<bool> {
+    let all = stored(conn)?.0;
+    let line = std::iter::successors(all.get(head as usize), |r| all.get(r.parent? as usize));
+    Ok(line.take_while(|r| r.revision > since).any(|r| Touched::by(&r.ops, None).reaches_scenes()))
 }
 
 /// Every edit in a scene behind `tip` that has not been undone, the newest
@@ -2265,12 +2276,15 @@ fn undo_one(tx: &Connection, branch: &str, head: i64, target: i64, author: Optio
     // Unreadable here means a newer engine wrote it, when one has; only otherwise is it damage.
     let inverse: Vec<Op> = serde_json::from_str(&inverse_json).map_err(|e| newer(tx, format!("the inverse operations of revision {target} are unreadable: {e}")))?;
     let base = rebuild(tx, Some(head), true)?;
+    let clock = timing::start();
     let mut state = base.state.clone();
     let revision = next_revision(tx)?;
     for (i, op) in inverse.iter().enumerate() {
         state::apply(&mut state, op, revision, i, None).map_err(|e| corrupt(format!("revision {target} cannot be undone: {}", e.message)))?;
     }
+    let clock = timing::add("undo: make it", clock);
     let hash = state_hash(&state);
+    let clock = timing::add("undo: hash the state", clock);
     restores(&inverse, &hash, revision, Some(head), &stored(tx)?.0)?;
     tx.execute(
         "INSERT INTO revisions (id, parent, kind, undoes, ops, inverse, state_hash) VALUES (?1, ?2, 'undo', ?3, ?4, ?5, ?6)",
@@ -2280,8 +2294,11 @@ fn undo_one(tx: &Connection, branch: &str, head: i64, target: i64, author: Optio
     advance(tx, branch, head, revision)?;
     sign(tx)?;
     record_author(tx, revision, author)?;
+    let clock = timing::add("undo: write it", clock);
     record_step(tx, revision, &crate::history::changes(&base.state, &state))?;
+    let clock = timing::add("undo: count what it changed", clock);
     keep(tx, &base, revision, &inverse_json, &state, &hash);
+    timing::add("undo: store a snapshot", clock);
     Ok((revision, hash, state))
 }
 
@@ -2325,7 +2342,7 @@ pub fn redo(conn: &mut Connection, branch: &str, sequence: Option<&str>, expecte
         }
     }
     let before = rebuild(&tx, Some(head), true)?;
-    if let Some(id) = sequence {
+    if let Some(id) = sequence.filter(|_| moved_since(&tx, head, undo).unwrap_or(true)) {
         let then = rebuild(&tx, steps[edit as usize].parent, true)?;
         if !crate::sequence::same(id, &then.state, &before.state) {
             return Err(Error::new(Code::InvalidRequest, format!("nothing was made again: sequence {id:?} is not as it was when revision {edit} was made in it, for the film was changed as a whole since. Leave out sequence to go through the film's own steps")));

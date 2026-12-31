@@ -415,7 +415,7 @@ impl Workspace {
     pub fn boxes(&mut self, project: &str, revision: Option<i64>, frame: Option<i64>) -> Result<Boxes> {
         let conn = self.open(project)?;
         let (revision, state, _) = self.film(&conn, revision)?;
-        let state = crate::placed::seen(state)?;
+        let state = crate::placed::seen_in(state, frame.map(|k| (k, k + 1)))?;
         let canvas = state.canvas;
         let library = if frame.is_some() { self.library(&conn)? } else { Default::default() };
         if let Some(k) = frame {

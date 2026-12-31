@@ -414,7 +414,12 @@ impl Workspace {
                 (conn, read)
             }
         };
-        let state = crate::placed::seen(state)?;
+        // Asked for with every picture, and the same until an edit.
+        let state = match self.live_seen.take().filter(|(of, _)| *of == state_hash) {
+            Some((_, seen)) => seen,
+            None => crate::placed::seen(state)?,
+        };
+        self.live_seen = (!timeline::of(&state)?.placed.is_empty()).then(|| (state_hash.clone(), state.clone()));
         let frame_rate = timeline::of(&state)?.frame_rate;
         let frames = timeline::frames(&state)?;
         let library = self.library_of(&conn, Some(path.clone()))?;
