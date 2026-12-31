@@ -36,6 +36,7 @@ struct Seen<'a> {
     order: Order,
     start: Time,
     end: Time,
+    hidden: bool,
     what: What<'a>,
 }
 
@@ -69,16 +70,74 @@ fn seen(state: &State, until: Time) -> Result<Vec<Seen<'_>>> {
                 end = end.max(footage::end(c)?.plus(t.after)?);
             }
         }
-        out.push(Seen { name: format!("clip {:?}", c.id), order: (c.track, true, 0), start, end, what: What::Clip(c) });
+        out.push(Seen { name: format!("clip {:?}", c.id), order: (c.track, true, 0), start, end, hidden: footage::hidden(state, &c.group) || locks::video_track(tl, c.track).hidden, what: What::Clip(c) });
     }
     for (i, l) in state.layers.iter().enumerate() {
         let (start, end) = groups::times(l)?;
-        out.push(Seen { name: format!("layer {:?}", l.id()), order: (below(l), false, i), start, end: end.unwrap_or(until.max(start)), what: What::Layer(l) });
+        out.push(Seen { name: format!("layer {:?}", l.id()), order: (below(l), false, i), start, end: end.unwrap_or(until.max(start)), hidden: groups::hidden(state, l), what: What::Layer(l) });
     }
     for (i, q) in cues(tl).iter().enumerate() {
-        out.push(Seen { name: format!("caption {:?}", q.id), order: (TOP, true, i), start: q.start, end: q.end, what: What::Cue(q) });
+        out.push(Seen { name: format!("caption {:?}", q.id), order: (TOP, true, i), start: q.start, end: q.end, hidden: false, what: What::Cue(q) });
     }
     Ok(out)
+}
+
+/// What is there from `at` on until something comes or goes: with all of it in the film, and with some of it in a scene.
+struct Stretch<'a> {
+    at: Time,
+    film: Vec<&'a Seen<'a>>,
+    rest: Vec<&'a Seen<'a>>,
+    scene: Vec<&'a Seen<'a>>,
+}
+
+/// The stretches of `span`, once with what is hidden and, if anything is, once without: showing it again must not
+/// change the order either.
+fn stretches<'a>(film: &[&'a Seen<'a>], rest: &[&'a Seen<'a>], scene: &[&'a Seen<'a>], span: (Time, Time)) -> Vec<Stretch<'a>> {
+    let changes: BTreeSet<Time> = film.iter().flat_map(|s| [s.start, s.end]).chain([span.0]).filter(|t| (span.0..span.1).contains(t)).collect();
+    let mut out = Vec::new();
+    for hidden in [true, false] {
+        if !hidden && !film.iter().any(|s| s.hidden) {
+            break;
+        }
+        for at in &changes {
+            let there = |all: &[&'a Seen<'a>]| all.iter().filter(|s| s.start <= *at && *at < s.end && (hidden || !s.hidden)).copied().collect::<Vec<_>>();
+            out.push(Stretch { at: *at, film: there(film), rest: there(rest), scene: there(scene) });
+        }
+    }
+    out
+}
+
+/// In the order they are drawn. A layer lies over the clips below its track that are there now, so two layers with none
+/// between them keep the order of the list, whatever tracks they name.
+fn drawn<'a>(mut all: Vec<&'a Seen<'a>>, scene: Option<u32>) -> Vec<&'a Seen<'a>> {
+    let mut tracks: Vec<u32> = all.iter().filter(|s| matches!(s.what, What::Clip(_))).map(|s| s.order.0).chain(scene).collect();
+    tracks.sort_unstable();
+    all.sort_by_key(|s| match s.what {
+        What::Cue(_) => (usize::MAX, true, s.order.2),
+        _ => (tracks.partition_point(|t| *t < s.order.0), s.order.1, s.order.2),
+    });
+    all
+}
+
+impl<'a> Stretch<'a> {
+    /// Two things, the lower one first, that change places between the film and the film with a scene on `track`.
+    fn swapped(&self, track: u32) -> Option<(&'a Seen<'a>, &'a Seen<'a>)> {
+        let film = drawn(self.film.clone(), None);
+        let mut then = drawn(self.rest.clone(), Some(track));
+        // Of the rest nothing is on that track now.
+        let over = |s: &Seen| s.order.0 > track || matches!(s.what, What::Cue(_));
+        let at = then.iter().position(|s| over(s)).unwrap_or(then.len());
+        then.splice(at..at, drawn(self.scene.clone(), None));
+        if film.iter().map(|s| &s.name).eq(then.iter().map(|s| &s.name)) {
+            return None;
+        }
+        let place: HashMap<&str, usize> = then.iter().enumerate().map(|(i, s)| (s.name.as_str(), i)).collect();
+        let cue = |s: &Seen| matches!(s.what, What::Cue(_));
+        film.iter().enumerate().find_map(|(i, low)| {
+            let high = film[i + 1..].iter().find(|high| !(cue(low) && cue(high)) && place.get(low.name.as_str()) > place.get(high.name.as_str()))?;
+            Some((*low, *high))
+        })
+    }
 }
 
 /// From when on both are there, if they ever are.
@@ -324,27 +383,28 @@ pub(crate) fn taken_in(film: &State, id: &str, name: &str, chosen: &Chosen) -> R
 
     // On which track it lies as all of it did.
     let shut = |t: u32| tl.video_tracks.iter().any(|v| v.track == t && (v.locked || v.hidden));
+    let parts = stretches(&all.iter().collect::<Vec<_>>(), &others, &ours, span);
     let seated = |t: u32| -> Option<String> {
         for x in &others {
             let there = both((x.start, x.end), span);
             if let (What::Clip(c), Some(at)) = (x.what, there.filter(|_| matches!(x.what, What::Clip(c) if c.track == t))) {
                 return Some(format!("clip {:?} lies on video track {t} at {at} s, where the scene would. Name it too, or take it to another track with move_clip", c.id));
             }
-            let above = match x.what {
-                What::Cue(_) => true,
-                _ => x.order.0 > t,
+        }
+        for part in &parts {
+            let Some((low, high)) = part.swapped(t) else { continue };
+            let at = part.at;
+            let (x, s, above) = match (picked(low), picked(high)) {
+                (false, true) => (low, high, true),
+                (true, false) => (high, low, false),
+                _ => return Some(format!("{} is drawn under {} at {at} s, and would be over it with the scene between them. Give both the same below_track with set_layer first", low.name, high.name)),
             };
-            for s in &ours {
-                let Some(at) = both((x.start, x.end), (s.start, s.end)) else { continue };
-                if (x.order > s.order) != above {
-                    let does = match (x.what, above) {
-                        (What::Layer(_), true) => format!("Name it too, or give it below_track {t} with set_layer"),
-                        (What::Clip(_), true) => format!("Name it too, or take it below video track {t} with move_clip"),
-                        _ => "Name it too, or take it over all of the scene".into(),
-                    };
-                    return Some(format!("{} is drawn {} {} at {at} s, and would be {} the whole scene. {does}", x.name, if above { "under" } else { "over" }, s.name, if above { "over" } else { "under" }));
-                }
-            }
+            let does = match (x.what, above) {
+                (What::Layer(_), true) => format!("Name it too, or give it below_track {t} with set_layer"),
+                (What::Clip(_), true) => format!("Name it too, or take it below video track {t} with move_clip"),
+                _ => "Name it too, or take it over all of the scene".into(),
+            };
+            return Some(format!("{} is drawn {} {} at {at} s, and would be {} the whole scene. {does}", x.name, if above { "under" } else { "over" }, s.name, if above { "over" } else { "under" }));
         }
         None
     };
@@ -493,6 +553,7 @@ pub(crate) fn taken_apart(film: &State, id: &str, check: &dyn AssetCheck) -> Res
     ends(&mut inner, film, shows, id)?;
     move_all(&mut inner, by)?;
     let name = renamed(&mut inner, &out, &scene.name, shows.group.as_deref())?;
+    let in_scene = inner.clone();
     if let Some(v) = video {
         seat(&mut inner, &mut out, v, until)?;
     }
@@ -523,7 +584,26 @@ pub(crate) fn taken_apart(film: &State, id: &str, check: &dyn AssetCheck) -> Res
     }
     // Over what the scene was over, and under the rest.
     let at = video.and_then(|v| film.layers.iter().position(|l| below(l) > v.track)).unwrap_or(out.layers.len());
-    out.layers.splice(at..at, layers);
+    let rest = std::mem::take(&mut out.layers);
+    let mut why = None;
+    for at in [at, rest.len(), 0] {
+        out.layers = rest.clone();
+        out.layers.splice(at..at, layers.iter().cloned());
+        let Some(v) = video else { break };
+        let ends = timeline::duration(&out)?.max(until);
+        let (now, was, own) = (seen(&out, ends)?, seen(film, ends)?, seen(&in_scene, ends)?);
+        let was: Vec<&Seen> = was.iter().filter(|s| !matches!(s.what, What::Clip(c) if c.id == v.id)).collect();
+        let parts = stretches(&now.iter().collect::<Vec<_>>(), &was, &own.iter().collect::<Vec<_>>(), (v.start, until));
+        // Here the film is what comes of it, so the two are the other way round.
+        let Some((high, low, when)) = parts.iter().find_map(|p| p.swapped(v.track).map(|(a, b)| (a, b, p.at))) else {
+            why = None;
+            break;
+        };
+        why.get_or_insert(format!("{} is drawn under {} at {when} s, and would be over it without the scene between them. Put {} later in the order first, with index in set_layer", low.name, high.name, high.name));
+    }
+    if let Some(why) = why {
+        return Err(invalid(why));
+    }
     out.layer_groups.extend(layer_groups);
     out.layer_groups.sort_by(|a, b| a.group.split('/').cmp(b.group.split('/')));
     out.moments.extend(moments);

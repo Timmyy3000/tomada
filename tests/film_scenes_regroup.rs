@@ -330,6 +330,34 @@ fn a_sound_that_is_left_behind_is_told() {
     assert!(made.notes.is_empty(), "{:?}", made.notes);
 }
 
+/// Under a track with nothing on it, a text is over what comes before it in the list. A scene there would change that.
+#[test]
+fn texts_with_no_clip_between_them_keep_their_order() {
+    let mut s = Studio::new("order");
+    let text = |id: &str, color: &str, below: Value| json!({ "op": "add_text", "id": id, "text": "Same", "font": "DM Sans 700", "size_px": 40, "x": 10, "y": 50, "color": color, "start": 0, "duration": 2, "below_track": below });
+    s.edit(None, vec![text("red", "#ff0000", Value::Null), text("blue", "#0000ff", json!(3))]);
+    let was = s.all(2);
+    let into = json!({ "op": "set_sequence", "id": "a", "layers": ["red"] });
+    let now = s.keeps("the lower one goes", &was, vec![into.clone()]);
+    assert!(now["timeline"]["clips"][0]["track"].as_i64().unwrap() < 3, "{now}");
+    s.keeps("and comes back", &was, vec![json!({ "op": "remove_sequence", "id": "a", "apart": true })]);
+
+    s.edit(None, vec![json!({ "op": "set_layer", "layer": "blue", "below_track": 0 })]);
+    assert!(s.all(2).0 == was.0, "blue is still over red");
+    let said = s.refused(None, json!([into]));
+    assert!(said.contains("layer \"blue\" is drawn over layer \"red\" at 0 s"), "{said}");
+
+    // Only the scene keeps them apart.
+    s.edit(None, vec![json!({ "op": "set_sequence", "id": "a" }), json!({ "op": "add_clip", "id": "shown", "media": "sequence:a", "stream": "video", "track": 1, "start": 0, "source_in": 0, "duration": 2 })]);
+    s.edit(Some("a"), vec![json!({ "op": "add_text", "id": "small", "text": "x", "font": "DM Sans 700", "size_px": 12, "x": 5, "y": 85, "color": "#ffffff", "duration": 2 })]);
+    let apart = json!({ "op": "remove_sequence", "id": "a", "apart": true });
+    let said = s.refused(None, json!([apart]));
+    assert!(said.contains("layer \"blue\" is drawn under layer \"red\" at 0 s") && said.contains("Put layer \"red\" later"), "{said}");
+    let was = s.all(2);
+    s.edit(None, vec![json!({ "op": "set_layer", "layer": "red", "index": 1 })]);
+    s.keeps("in another order", &was, vec![apart]);
+}
+
 struct Dice(u64);
 
 impl Dice {
