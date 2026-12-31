@@ -305,7 +305,7 @@ fn unmoved(before: &State, after: &State) -> Option<String> {
         }))
     };
     let still = |l: &&Layer| {
-        let old = before.layers.iter().find(|b| b.id() == l.id()).filter(|b| of_layer(b).is_some() && of_layer(l).is_some());
+        let old = of_layer(l).and_then(|_| before.layers.iter().find(|b| b.id() == l.id())).filter(|b| of_layer(b).is_some());
         old.is_some_and(|b| {
             let ((x, y, off), (u, v, was)) = (lies(l), lies(b));
             (x, y) != (u, v) && off.zip(was).map_or(off.is_none() && was.is_none(), |(a, b)| (a.0 - b.0).abs() + (a.1 - b.1).abs() < 1.0e-6)

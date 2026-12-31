@@ -294,6 +294,34 @@ class Trial(unittest.TestCase):
         changes = w.next("CHANGELOG.md").split("\n")
         self.assertEqual(sorted(l for l in changes if l.startswith("- ")), ["- An old line.", "- New: effects.", "- New: shots."])
 
+    def test_the_lines_of_a_branch_inside_another_are_there_once(self):
+        # As it happened: "first" went in, and "second" has both it and a later `next` in it. So the two have two commits in
+        # common, and git names the one without the line of "first".
+        for reworded in (False, True):
+            with self.subTest(reworded=reworded):
+                w = self.world()
+                first = w.branch("first", {"CHANGELOG.md": lambda t: t.replace("- An old line.\n", "- An old line.\n- Long films are quicker to work on.\n")})
+                # Which of the two git names goes by their dates.
+                with unittest.mock.patch.dict(os.environ, GIT_COMMITTER_DATE=f"{int(datetime.datetime.now().timestamp()) + 60} +0000"):
+                    w.hand({"later.txt": "x"})
+                later = w.git("rev-parse", "HEAD")
+                w.git("merge", "-q", "--no-ff", "-m", "both", first)
+                second = w.branch("second", {"CHANGELOG.md": lambda t: t + "- Each change is quicker.\n"}, ready=False, since=w.git("rev-parse", "HEAD"))
+                w.run()
+                if reworded:
+                    w.hand({"CHANGELOG.md": w.next("CHANGELOG.md").replace("quicker to work on", "faster to work on") + "\n"})
+                w.git("fetch", "-q", "origin")
+                self.assertEqual(w.git("merge-base", second, "origin/next"), later)
+                mq.ready(w.repo, "second", second, "next")
+                w.run()
+                lines = [l for l in w.next("CHANGELOG.md").split("\n") if l.startswith("- ")]
+                quicker, faster = "- Long films are quicker to work on.", "- Long films are faster to work on."
+                self.assertEqual(sorted(lines), sorted(["- An old line.", quicker, "- Each change is quicker.", *([faster] if reworded else [])]))
+                look = [s for s in w.said if "LOOK: second: CHANGELOG.md" in s]
+                self.assertEqual(len(look), 1 if reworded else 0, w.said)
+                if reworded:
+                    self.assertTrue(quicker in look[0] and faster in look[0], look)
+
     def test_a_line_from_before_a_release_is_not_in_it(self):
         w = self.world()
         new = lambda t: t.replace("## Unreleased\n\n", "## Unreleased\n\n- New.\n")
@@ -782,6 +810,31 @@ class Changelog(unittest.TestCase):
         # A line that was changed or taken away, while it is still there.
         self.assertEqual(mq.changelog(self.BASE, self.BASE.replace("Two", "2"), other), other.replace("Two", "2"))
         self.assertEqual(mq.changelog(self.BASE, self.BASE.replace("- One.\n", ""), new), new.replace("- One.\n", ""))
+
+    def test_an_entry_that_is_there_already_is_there_once(self):
+        both = self.BASE.replace("- Two.\n", "- Two.\n- Theirs.\n  See docs.\n- New.\n  See docs.\n")
+        there = self.BASE.replace("- One.\n", "- Theirs.\n  See docs.\n- One.\n")
+        # Wherever it is, and what came after it still does.
+        self.assertEqual(mq.changelog(self.BASE, both, there), there.replace("- Theirs.\n  See docs.\n", "- Theirs.\n  See docs.\n- New.\n  See docs.\n"))
+        # Also when the branch changed the line before it.
+        self.assertEqual(mq.changelog(self.BASE, both.replace("Two", "2"), there).count("- Theirs."), 1)
+        # Only a whole entry is the same: not one that goes on in another way.
+        other = there.replace("- Theirs.\n  See docs.", "- Theirs.\n  See more.")
+        self.assertEqual(mq.changelog(self.BASE, both, other).count("- Theirs."), 2)
+        # The same line under a released version is another section.
+        released = self.BASE.replace("- Eight.\n", "- Eight.\n- New.\n  See docs.\n")
+        self.assertEqual(mq.changelog(released, released.replace("- Two.\n", "- Two.\n- New.\n  See docs.\n"), released.replace("- One.\n", "- Zero.\n- One.\n")).count("- New."), 2)
+
+    def test_two_entries_that_read_alike_are_both_kept_and_told(self):
+        new = self.BASE.replace("- Two.\n", "- Two.\n- Long films are quicker to work on.\n")
+        other = self.BASE.replace("- Two.\n", "- Two.\n- Long films are much quicker to work on.\n")
+        said = []
+        made = mq.changelog(self.BASE, new, other, said.append)
+        self.assertEqual((made.count("- Long films are quicker"), made.count("- Long films are much quicker"), len(said)), (1, 1, 1))
+        # Not of what has nothing to do with it, nor of what was like that before the branch.
+        mq.changelog(self.BASE, new, self.BASE.replace("- Two.\n", "- Two.\n- A clip can be played backwards.\n"), said.append)
+        mq.changelog(other, other.replace("- One.\n", "- One.\n- Long films are quicker to work on.\n"), other.replace("- One.\n", "- Zero.\n- One.\n"), said.append)
+        self.assertEqual(len(said), 1)
 
     def test_a_line_like_another_stays_and_empty_lines_are_nothing(self):
         base = self.BASE.replace("- One.\n", "- One.\n  See docs.\n")

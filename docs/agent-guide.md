@@ -322,14 +322,14 @@ render_png {"project":"film.toma","frame":112}
 
 ## 3D
 
-- **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` takes a part away.
+- **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` removes a part.
 - **A part** is one of: `model` (hash of a .glb up to 16 MB from `asset_import`, `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
 - **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, the last three 0 to 1, `glow`. `round`, `corner`: a box's edges; `depth`: of a word or outline.
-- **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front: leave room round a logo. `wrap` true: all round a cup or ball. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
+- **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front: leave room round a logo. `wrap` true: all round a cup, can or ball. `side` `top`: a box's top alone. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
 - **`camera`:** `eye`, `at`, `fov`, `blur` for a soft background (0.02). Without `eye` and `at` all is in view. Over the top it ends upside down: key `camera.roll` 0 to 180.
-- **`ground`:** `kind` `none`, `shadow` or `table` (a white slab, `size`, `color`). **`light`:** `strength`, `color`, `turn`.
+- **`ground`:** `kind` `none`, `shadow` or `table` (white, `size`, `color`). **`light`:** `strength`, `color`, `turn`.
 - **Rain round it:** an effect file with `camera` in `inputs`, and `follow`: the scene's layer.
-- **A label at a place in it:** `set_layer` or `set_group` with `follow` `{"scene":"product","at":[0,1,0]}`. It goes with the camera, faces the viewer, and lies over the scene: no part hides it.
+- **A label in it:** `set_layer` or `set_group` with `follow` `{"scene":"product","at":[0,1,0]}`. It goes with the camera, faces the viewer and lies over all parts.
 - **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `light.turn`, `cup.turn`. `set_shutter` 180 blurs what is fast.
 
 `film.toma` is at revision 1 and lasts at least 6 s.
