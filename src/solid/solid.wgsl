@@ -52,7 +52,8 @@ struct Out {
 
 // How much of a look's share of a light comes to `at`, which faces `n`. One point of the light alone would draw an
 // edge, and a frame as many of them as it has looks. So six lines go to places in that share, and what is in the way of
-// one at some height is looked for where the line is at that height: the farther off it is, the softer.
+// one at some height is looked for where the line is at that height: the farther off it is, the softer. A line that was
+// under something's top and is over something else at the next height went through its side.
 // `most`: how much nearer to the light, in the map's depth, anything can be. `tilt`: how that depth goes on to the side
 // on a surface that faces the light.
 fn seen(map: texture_depth_2d, view: mat4x4f, at: vec3f, n: vec3f, to: vec3f, most: f32, tilt: f32, key: bool) -> f32 {
@@ -71,13 +72,17 @@ fn seen(map: texture_depth_2d, view: mat4x4f, at: vec3f, n: vec3f, to: vec3f, mo
         let shift = fract(f32(i) * 0.618 + look.sky_color.w);
         var low = 0.0;
         var free = 1.0;
+        var before = -1.0;
         for (var j = 0; j < 5; j++) {
             // Finer steps near what is lit, and other ones on every line.
             let up = (f32(j) + shift) * 0.25;
             let high = select(up * up * most, 2.0, j == 4);
             let o = way * (low + min(high, most)) * 0.5;
-            let d = p.z + dot(slope, o) - textureLoad(map, vec2i(clamp((uv + o) * size, vec2f(0.0), size - 1.0)), 0);
-            free = select(free, 0.0, d > low && d <= high);
+            let there = textureLoad(map, vec2i(clamp((uv + o) * size, vec2f(0.0), size - 1.0)), 0);
+            // Where the map is empty nothing is in the way.
+            let d = select(-1.0, p.z + dot(slope, o) - there, there < 1.0);
+            if d > 0.0 && d <= high && (d > low || (before > low && before <= high)) { free = 0.0; break; }
+            before = d;
             low = high;
         }
         s += free;
@@ -145,18 +150,19 @@ fn toned(light: vec3f) -> vec3f {
 }
 
 // Light that comes straight from the key box's point and the sky's direction, each with its shadow.
-fn lit(at: vec3f, n: vec3f) -> vec4f {
+// `flat_n`: how the surface itself lies, without what a picture of bumps makes of it, as the shadow maps have it.
+fn lit(at: vec3f, n: vec3f, flat_n: vec3f) -> vec4f {
     let to = look.key_at.xyz - at;
     let far = dot(to, to);
     let l = to / sqrt(far);
-    let off = at + n * 0.004 * look.ground.w;
+    let off = at + flat_n * 0.004 * look.ground.w;
     let key = max(dot(n, l), 0.0) * max(dot(-l, look.key_faces.xyz), 0.0) * look.key_at.w / far;
     // The key light's map has its depth as one over the distance, the sky's as the distance.
     let away = sqrt(far);
     let part = clamp(leaves(off, l) / away, 0.0, 0.9);
     let deep = dot(vec3f(look.key_view[0].w, look.key_view[1].w, look.key_view[2].w), off) + look.key_view[3].w;
-    let key_seen = seen(key_depth, look.key_view, off, n, l, look.depths.y / deep * part / (1.0 - part), look.depths.x / away, true);
-    let open = seen(sky_depth, look.sky_view, off, n, look.sky_dir.xyz, leaves(off, look.sky_dir.xyz) * look.depths.w, look.depths.z, false);
+    let key_seen = seen(key_depth, look.key_view, off, flat_n, l, look.depths.y / deep * part / (1.0 - part), look.depths.x / away, true);
+    let open = seen(sky_depth, look.sky_view, off, flat_n, look.sky_dir.xyz, leaves(off, look.sky_dir.xyz) * look.depths.w, look.depths.z, false);
     let from_sky = 2.0 * max(dot(n, look.sky_dir.xyz), 0.0) * open;
     return vec4f(look.key_color.rgb * key * key_seen / 3.14159 + look.sky_color.rgb * from_sky, 0.35 + 0.65 * mix(key_seen, open, 0.5));
 }
@@ -194,7 +200,7 @@ fn lit(at: vec3f, n: vec3f) -> vec4f {
     let rough = sqrt(sqrt(min(a * a + min(bends, 0.18), 1.0)));
 
     let nv = clamp(dot(n, v), 0.001, 1.0);
-    let light = lit(i.at, n);
+    let light = lit(i.at, n, smooth_n);
     let r = reflect(-v, n);
     // Some light comes back up from the table, more the nearer it is.
     let below = clamp(0.5 - 0.5 * n.y, 0.0, 1.0) * table(i.at, 0.05 * look.ground.y) * look.ground_color.rgb * look.ground.z * 0.75 / (1.0 + 1.5 * max(i.at.y, 0.0) / look.ground.w);
@@ -218,7 +224,7 @@ fn lit(at: vec3f, n: vec3f) -> vec4f {
 @fragment fn fs_table(i: Out) -> @location(0) vec4f {
     if length(i.at.xz) > look.ground.y { discard; }
     let v = normalize(look.eye.xyz - i.at);
-    let light = lit(i.at, vec3f(0.0, 1.0, 0.0));
+    let light = lit(i.at, vec3f(0.0, 1.0, 0.0), vec3f(0.0, 1.0, 0.0));
     let f = 0.05 + 0.6 * pow(1.0 - clamp(v.y, 0.0, 1.0), 4.0);
     let m = textureLoad(mirrored, vec2i(i.clip.xy), 0);
     let own = toned(look.ground_color.rgb * (0.62 * light.rgb + look.ground.z * 0.4));
@@ -235,7 +241,7 @@ fn lit(at: vec3f, n: vec3f) -> vec4f {
     let key = max(l.y, 0.0) * max(dot(-l, look.key_faces.xyz), 0.0) * look.key_at.w / far * dot(look.key_color.rgb, even) / 3.14159;
     let above = dot(look.sky_color.rgb, even);
     let open = key + above * 2.0 * look.sky_dir.y;
-    let kept = max(open - dot(lit(i.at, n).rgb, even), 0.0) / max(key + above, 1e-4);
+    let kept = max(open - dot(lit(i.at, n, n).rgb, even), 0.0) / max(key + above, 1e-4);
     let away = length(i.at.xz - look.middle.xz) / look.ground.w;
     return vec4f(0.0, 0.0, 0.0, clamp(kept * 0.75 * (1.0 - smoothstep(3.5, 5.5, away)), 0.0, 1.0));
 }

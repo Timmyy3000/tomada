@@ -205,6 +205,49 @@ fn a_soft_shadow_has_no_edges_in_it() {
 }
 
 #[test]
+fn a_soft_shadow_comes_through_no_wall_and_from_no_bump() {
+    let mut s = Studio::new("walls");
+    s.edit(json!([{ "op": "add_vector", "id": "wall", "path": "M0 0H192V108H0Z", "fill": "#e9e6df", "x": 0, "y": 0 }]));
+    // A floor between four thin walls, from above: little of the sky's light comes down there, and none through them.
+    let wall = |size: Value, at: Value| json!({ "shape": "box", "round": 0, "size": size, "at": at, "color": "#808080" });
+    s.edit(json!([{ "op": "set_scene", "layer": "yard", "scene": { "camera": { "eye": [0, 6, 0.01], "at": [0, 0, 0], "fov": 20 }, "ground": { "kind": "shadow" }, "parts": {
+        "a": wall(json!([0.04, 1, 0.88]), json!([-0.42, 0, 0])), "b": wall(json!([0.04, 1, 0.88]), json!([0.42, 0, 0])),
+        "c": wall(json!([0.8, 1, 0.04]), json!([0, 0, -0.42])), "d": wall(json!([0.8, 1, 0.04]), json!([0, 0, 0.42])) } } }]));
+    let px = s.frame(0).1;
+    let floor = (44..65).flat_map(|y| (86..107).map(move |x| (x, y))).map(|(x, y)| at(&px, x, y)[1] as usize).sum::<usize>() / 441;
+    assert!((55..83).contains(&floor), "the floor in the yard is at {floor}");
+    s.edit(json!([{ "op": "remove_layer", "id": "yard" }]));
+
+    // A level sheet whose picture of bumps leans all of it by 40 degrees: darker, as it takes the light at a slant, but
+    // nothing stands in its light.
+    let bumps = ffmpeg(&s.root, &["-f", "lavfi", "-i", "color=c=0xd280e1:s=4x4", "-frames:v", "1", "-pix_fmt", "rgb24", "-c:v", "png", "-f", "image2pipe", "-"]);
+    let floats = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
+    let mut bin = floats(&[-0.5, 0.0, -0.5, 0.5, 0.0, -0.5, 0.5, 0.0, 0.5, -0.5, 0.0, 0.5]);
+    bin.extend(floats(&[0.0, 1.0, 0.0].repeat(4)));
+    bin.extend(floats(&[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]));
+    bin.extend([0u16, 2, 1, 0, 3, 2].iter().flat_map(|i| i.to_le_bytes()));
+    bin.extend(&bumps);
+    bin.resize(bin.len().next_multiple_of(4), 0);
+    let view = |from: usize, len: usize| json!({ "buffer": 0, "byteOffset": from, "byteLength": len });
+    let mut text = json!({ "asset": { "version": "2.0" }, "scene": 0, "scenes": [{ "nodes": [0] }], "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 }, "indices": 3, "material": 0 }] }],
+        "materials": [{ "pbrMetallicRoughness": { "baseColorFactor": [0.6, 0.6, 0.6, 1], "metallicFactor": 0, "roughnessFactor": 0.9 }, "normalTexture": { "index": 0 } }],
+        "textures": [{ "source": 0 }], "images": [{ "bufferView": 4, "mimeType": "image/png" }], "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": [view(0, 48), view(48, 48), view(96, 32), view(128, 12), view(140, bumps.len())],
+        "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-0.5, 0, -0.5], "max": [0.5, 0, 0.5] }, { "bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3" },
+            { "bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2" }, { "bufferView": 3, "componentType": 5123, "count": 6, "type": "SCALAR" }] }).to_string().into_bytes();
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let mut file = b"glTF".to_vec();
+    [2, 28 + text.len() + bin.len(), text.len()].iter().for_each(|n| file.extend((*n as u32).to_le_bytes()));
+    file.extend([b"JSON", &text[..], &(bin.len() as u32).to_le_bytes(), b"BIN\0", &bin].concat());
+    std::fs::write(s.root.join("sheet.glb"), file).unwrap();
+    let sheet = s.call("asset_import", json!({ "path": "sheet.glb", "kind": "model" })).unwrap()["hash"].clone();
+    s.edit(json!([{ "op": "set_scene", "layer": "sheet", "scene": { "camera": { "eye": [0, 2, 1.5], "at": [0, 0.3, 0], "fov": 36 }, "parts": { "m": { "model": sheet, "at": [0, 0.3, 0] } } } }]));
+    let lit = at(&s.frame(0).1, W / 2, H / 2);
+    assert!((192..210).contains(&lit[1]), "a sheet with nothing above it is at {lit:?}");
+}
+
+#[test]
 fn a_picture_lies_right_on_what_is_round() {
     let mut s = Studio::new("print");
     // Red and blue above, yellow and nothing below.
