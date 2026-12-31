@@ -10,7 +10,7 @@ import { CaptionLane } from "../CaptionLane";
 configure({ reactStrictMode: true });
 
 // 30 fps, one pixel per frame: a 15 px drag is half a second.
-async function setup(locked = false) {
+async function setup(locked = false, ppf = 1) {
   const store = createEditorStore(new FixtureClient());
   await store.getState().openProject("p-walkthrough");
   const track = captionTrack([
@@ -19,7 +19,7 @@ async function setup(locked = false) {
     { id: "q3", start: 480, end: 600, text: "Let it steep for a minute." },
   ]);
   await act(() => store.getState().edit({ type: "setCaptions", captions: { ...track, locked } }, "x"));
-  const lane = () => <CaptionLane seq={store.getState().project!.sequence} top={26} ppf={1} width={960} headerWidth={76} />;
+  const lane = () => <CaptionLane seq={store.getState().project!.sequence} top={26} ppf={ppf} width={960} headerWidth={76} />;
   const view = render(<StoreContext.Provider value={store}>{lane()}</StoreContext.Provider>);
   store.subscribe(() => view.rerender(<StoreContext.Provider value={store}>{lane()}</StoreContext.Provider>));
   return { store, view, user: userEvent.setup({ delay: null }) };
@@ -35,6 +35,17 @@ describe("CC lane (18C, 18E)", () => {
     expect(store.getState().selectedCueId).toBe("q2");
     expect(store.getState().frame).toBe(360);
     expect(screen.getByRole("button", { name: "Caption 0:12, This is our first pour." })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("shows no words where only a letter would fit, and can still be chosen there", async () => {
+    // 120 frames each: 28 px wide at a quarter of a pixel, 34 px at 0.3.
+    const { store, view, user } = await setup(false, 0.25);
+    expect(view.container.querySelector("[data-cue]")).toHaveTextContent("");
+    expect(view.container).not.toHaveTextContent("This is our first pour.");
+    await user.click(screen.getByRole("button", { name: "Caption 0:12, This is our first pour." }));
+    expect(store.getState().selectedCueId).toBe("q2");
+    view.unmount();
+    expect((await setup(false, 0.3)).view.container).toHaveTextContent("This is our first pour.");
   });
 
   it("adds a caption, or all of them, to the agent's message while picking, and selects and moves nothing", async () => {

@@ -20,6 +20,9 @@ import cc from "./CaptionLane.module.css";
 /** The captions row's height. */
 export const CC_LANE = 24;
 
+/** Narrower than this a caption shows no words: a letter and three dots say nothing, and a long film would be full of them. */
+const WORDS_PX = 30;
+
 type EdgeDrag = { id: Id; edge: "start" | "end"; x0: number; from: Frames; at: Frames; x: number; y: number };
 
 /**
@@ -122,13 +125,14 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth, by = null }: { 
           const carried = by && by.path === part ? by.by : 0;
           const start = (drag?.id === c.id && drag.edge === "start" ? drag.at : c.start) + carried;
           const end = (drag?.id === c.id && drag.edge === "end" ? drag.at : c.end) + carried;
+          const width = Math.max(4, timeToX(end - start, ppf) - 2);
           const chosen = selected === c.id || (part !== undefined && part === selectedPart);
           const away = heldBy(seq.layerGroups, c.group, "hidden") || (openedPart !== null && part !== openedPart);
           return (
-            <div key={c.id} data-cue={c.id} className={cc.cue} style={{ left: timeToX(start, ppf), width: Math.max(4, timeToX(end - start, ppf) - 2) }} data-selected={chosen || undefined} data-part={part !== undefined || undefined} data-away={away || undefined}>
+            <div key={c.id} data-cue={c.id} className={cc.cue} style={{ left: timeToX(start, ppf), width }} data-selected={chosen || undefined} data-part={part !== undefined || undefined} data-away={away || undefined}>
               <button type="button" className={cc.body} aria-label={`${picking ? "Pick caption" : "Caption"} ${formatCompact(c.start, fps)}, ${c.text}`} aria-pressed={chosen} onClick={() => (closed !== null ? api.getState().selectPart(closed) : select(c))} onPointerDown={closed !== null ? (e) => hands.current.down(e, closed) : undefined} onDoubleClick={closed !== null ? () => hands.current.open(closed, () => select(c)) : undefined} onContextMenu={closed !== null ? (e) => (e.preventDefault(), hands.current.menu(e, closed)) : undefined}>
-                <CueLit id={c.id} width={Math.max(4, timeToX(end - start, ppf) - 2)} ppf={ppf} />
-                <span>{c.text}</span>
+                <CueLit id={c.id} width={width} ppf={ppf} />
+                {width >= WORDS_PX && <span>{c.text}</span>}
               </button>
               {!track.locked &&
                 !picking &&
