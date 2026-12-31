@@ -133,8 +133,8 @@ With `camera` in `inputs` the code has:
 | `seen(place)` | Where a place of the scene is: its `uv` in `x` and `y`, and in `z` how far in front of the camera, below 0 behind it. |
 
 - **`follow` names the scene,** by its layer, in `add_effect`, `add_vector` or `update_effect`. It takes one: an effect with `camera` is refused without it, and any other with it.
-- **It is the camera of that moment of the film,** keys, easings and a camera nobody placed included. Before the scene appears and after it is gone it is where its first and last keys have it. A hidden scene still lends its camera.
-- **`uv` runs over the picture the effect is on.** It and the scene fit exactly where that is the whole canvas, as with a generator on a layer of its own, and the scene's layer isn't moved or scaled by keys of its own.
+- **It is the camera of that moment of the film,** keys, easings and a camera nobody placed included. Before the scene appears it is where its first key has it, and after the scene is gone it goes on to its last key. A hidden scene still lends its camera.
+- **`uv` runs over the picture the effect is on.** It and the scene fit exactly where that is the whole canvas, as with a generator on a layer of its own, and the scene's layer isn't moved or scaled by keys of its own or of a group. An effect's own layer keeps the size the canvas had when it was added: after `set_canvas`, add it again.
 - **When the scene is taken away,** the edit is refused and names the effect. Remove the effect or have it follow another scene, in the same edit. A layer keeps its id for good, so a scene can't be renamed away from what follows it. Undo brings both back.
 - **The effect learns these numbers and nothing else** of the scene: no part, picture or name.
 - `effect_test` has no scene and uses a camera at `[0, 1, 5]` that looks at `[0, 1, 0]`, with `fov` 30.

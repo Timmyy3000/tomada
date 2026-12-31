@@ -3957,8 +3957,7 @@ impl Workspace {
     /// which has laid out those that show.
     fn cameras(&mut self, conn: &Connection, state: &State) -> Result<HashMap<String, look::Seen>> {
         let mut before = std::mem::take(&mut self.led);
-        let effects = state.layers.iter().filter_map(Layer::staging).flat_map(|s| &s.effects).chain(state.layer_groups.iter().flat_map(|g| &g.effects)).chain(state.timeline.iter().flat_map(|tl| &tl.clips).flat_map(|c| &c.effects));
-        let followed = crate::effects::stored::leaders(effects);
+        let followed = crate::effects::stored::all_leaders(state);
         let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
         let mut out = HashMap::new();
         for layer in state.layers.iter().filter(|l| followed.contains(l.id())) {
@@ -4482,7 +4481,7 @@ impl Workspace {
         // is not the one noted, make the keys again with the one that will draw the frames.
         let decodes = stacks.iter().zip(&expected).zip(&filmed).any(|((stack, expected), filmed)| (!stack.is_empty() || *filmed) && !expected);
         if decodes && !keyed_decoder.is_empty() && self.decoder_id()? != keyed_decoder {
-            return self.frames_held(conn, state, library, first, end, clean, one_by_one, these, told, sink);
+            return self.frames_held(conn, all, library, first, end, clean, one_by_one, these, told, sink);
         }
 
         let clock = timing::add("prepare: place the clips and make the keys", clock);
@@ -6926,7 +6925,12 @@ impl Workspace {
             let then = |tl: &Timeline| Time::int(k).over(tl.frame_rate).ok();
             then(tl_a).map(|t| whole::changing_at(&whole_a, t)) != then(tl_b).map(|t| whole::changing_at(&whole_b, t))
         };
-        let scene_differs = drawn(&state_a) != drawn(&state_b) || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
+        // A hidden scene shows in what follows its camera.
+        let lent = |state: &State| {
+            let followed = crate::effects::stored::all_leaders(&order::shown(state));
+            state.layers.iter().filter(|l| followed.contains(l.id())).map(order::pictured).collect::<Vec<_>>()
+        };
+        let scene_differs = drawn(&state_a) != drawn(&state_b) || lent(&state_a) != lent(&state_b) || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
         // The cue a frame shows, by its text and resolved style.
         type Shown = (i64, i64, (String, CaptionStyle, Vec<String>, Vec<i64>));
         let shown_cues = |tl: &Timeline| -> Result<Vec<Shown>> {

@@ -611,12 +611,18 @@ fn an_effect_sees_through_the_camera_of_the_scene_it_follows() {
         assert!((red.0 - blue.0).abs() < 2.0 && (red.1 - blue.1).abs() < 2.0, "frame {k}: red at {red:?}, blue at {blue:?}");
         hashes.push((k as usize, hash));
     }
-    let range = s.call("render_range", json!({ "start": 0, "end": 2, "output": "out.mkv", "frame_hashes": true, "overwrite": true })).unwrap();
+    let range = s.call("render_range", json!({ "start": 0, "end": 2, "output": "out.mkv", "frame_hashes": true, "overwrite": true, "clean": true })).unwrap();
     hashes.iter().for_each(|(k, hash)| assert_eq!(range["frame_hashes"][k], json!(hash), "frame {k}"));
     // Hidden, the scene still lends its camera, and so it does to its follower drawn alone.
-    let red = middle(&s.frame(12).1, 0);
+    let red = [12, 8].map(|k| middle(&s.frame(k).1, 0));
     s.edit(json!([{ "op": "set_layer", "layer": "room", "hidden": true }]));
-    assert_eq!(middle(&s.frame(12).1, 0), red);
+    assert_eq!([12, 8].map(|k| middle(&s.frame(k).1, 0)), red);
+    // What its camera does then is a change that was expected.
+    let hidden = s.head;
+    s.edit(json!([{ "op": "set_scene", "layer": "room", "scene": { "camera": { "fov": 50 } } }]));
+    let told = s.call("render_compare", json!({ "a": hidden, "b": s.head, "start": "1/2", "end": 1 })).unwrap();
+    assert!(told["unexpected_frames"] == json!([]) && told["affected_frames"] != json!([]), "{told}");
+    s.edit(json!([{ "op": "set_scene", "layer": "room", "scene": { "camera": { "fov": 40 } } }]));
     s.call("render_png", json!({ "frame": 12, "only": [{ "layer": "dot" }], "output": "alone.png" })).unwrap();
     // It cannot be taken away from under it, but with it, and undo brings both back.
     let said = refused(&mut s, json!([{ "op": "remove_layer", "id": "room" }]));
