@@ -66,3 +66,48 @@ jobs:
           name: out-${{ matrix.who }}
           path: C:/out/*
           retention-days: 5
+  # App design's trial (try/home.mjs): 61 projects nobody opened, their pictures, and every project file compared byte for byte.
+  home:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [new, old]
+    env:
+      PART: ${{ matrix.part }}
+      TOMADA_TELEMETRY: "0"
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The version, and no word to the real server
+        run: |
+          . .\try\common.ps1
+          New-Item -ItemType Directory -Force C:\in, C:\out | Out-Null; $run = if ($env:PART -eq 'old') { '52592243030' } else { Get-Content fixes\run.txt -TotalCount 1 }
+          Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n0.0.0.0 usage.tomada.video`n:: usage.tomada.video"; ipconfig /flushdns | Out-Null
+          if ((Resolve-DnsName usage.tomada.video -ea 0 | ? { $_.IPAddress -and $_.IPAddress -notin '0.0.0.0', '::' })) { throw 'usage.tomada.video can still be reached' }
+          Push-Location C:\in; npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1 | Out-Null
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f | Out-Null
+          gh run download $run -R $env:R -n tomada-windows-installer -D C:\in; $f = Get-ChildItem C:\in -Recurse -Filter *setup.exe | Select-Object -First 1
+          "NEW $env:PART $($f.Name) $((Get-FileHash $f.FullName).Hash.ToLower())"
+          Start-Process $f.FullName -ArgumentList '/S' -Wait; Pop-Location
+      - name: The start page
+        run: |
+          . .\try\common.ps1
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Set-DisplayResolution -Width 1920 -Height 1080 -Force; Start-Sleep 2
+          $T = "$env:USERPROFILE\Documents\Tomada"; New-Item -ItemType Directory -Force "$T\media" | Out-Null
+          Copy-Item try\film\*.mp*, try\film\*.wav "$T\media"; Copy-Item try\film\*.otf $T; Copy-Item 'try\film\By the sea.toma' $T
+          node try\home.mjs make; if ($LASTEXITCODE) { exit 1 }
+          node try\home.mjs look $env:PART; $code = $LASTEXITCODE
+          if (Test-Path C:\in\again) { New-Item -ItemType Directory C:\out\first | Out-Null; Move-Item C:\out\*.png C:\out\first; node try\home.mjs look old }
+          exit $code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: home-${{ matrix.part }}
+          path: C:/out
+          retention-days: 5
