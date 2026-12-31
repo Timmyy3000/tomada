@@ -171,19 +171,11 @@ export interface FrameParts {
 
 /** What another project would be as a scene of this one, read without opening it for changes. */
 export interface ProjectFit {
-  /** How long it is, in seconds, and its size and rate. */
+  /** How long it is. */
   seconds: number;
-  width: number;
-  height: number;
-  fps: number;
   layers: number;
   clips: number;
   sounds: number;
-  /** Pictures, models and fonts that come along, and how much they add to this project. */
-  files: number;
-  bytes: number;
-  /** Linked files of it that can't be read from here. */
-  missing: string[];
   /** Why it can't come in, in a sentence; null when it can. */
   why: string | null;
 }

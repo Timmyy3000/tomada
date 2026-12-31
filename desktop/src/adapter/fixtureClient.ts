@@ -136,13 +136,13 @@ export class FixtureClient implements TomadaClient {
   async projectFits(id: Id, file: string): Promise<ProjectFit> {
     await pause(0);
     const [film, from] = [this.require(id).sequence, this.at(file)];
-    const none = { seconds: 0, width: 0, height: 0, fps: 0, layers: 0, clips: 0, sounds: 0, files: 0, bytes: 0, missing: [] };
+    const none = { seconds: 0, layers: 0, clips: 0, sounds: 0 };
     if (!from) return { ...none, why: "It couldn’t be read." };
     const { sequence: s } = from;
     const heard = new Set(s.tracks.filter(isAudioTrack).map((t) => t.id));
     const sounds = s.clips.filter((c) => heard.has(c.trackId)).length;
     const why = s.fps !== film.fps ? `It has ${s.fps} frames a second, this film ${film.fps}.` : s.frame.width !== film.frame.width || s.frame.height !== film.frame.height ? `It is ${s.frame.width} × ${s.frame.height}, this film ${film.frame.width} × ${film.frame.height}.` : s.scenes?.length ? "It has scenes of its own, and a scene can’t hold others yet." : sequenceDuration(s) === 0 ? "Nothing is in it yet." : null;
-    return { seconds: sequenceDuration(s) / s.fps, width: s.frame.width, height: s.frame.height, fps: s.fps, layers: s.layers?.length ?? 0, clips: s.clips.length - sounds, sounds, files: 0, bytes: 0, missing: from.media.filter((m) => m.status === "missing").map((m) => m.name), why };
+    return { seconds: sequenceDuration(s) / s.fps, layers: s.layers?.length ?? 0, clips: s.clips.length - sounds, sounds, why };
   }
 
   private recents: RecentProject[];

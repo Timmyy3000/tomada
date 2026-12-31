@@ -207,6 +207,63 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
     expect(client.previewAudio(id)!.pin.sound!()).not.toBe(film.pin.sound!());
   });
 
+  it("brings several projects in as one step, and says of one that doesn't fit why, before", async () => {
+    const { client, id, open, mcp, media, root, text } = await setup();
+    const part = async (name: string, settings: object, seconds: string) => {
+      const project = `${name}.toma`;
+      await mcp.callTool("project_create", { project, width: 1920, height: 1080, frame_rate: "30", ...settings });
+      const { hash } = await mcp.callTool<{ hash: string }>("media_import", { project, path: "a.mp4" });
+      expect(hash).toBe(media);
+      const font = (await mcp.callTool<{ hash: string }>("asset_import", { project, path: "font.otf", kind: "font" })).hash;
+      const { head_revision } = await mcp.callTool<{ head_revision: number }>("project_status", { project });
+      await mcp.callTool("edit_apply", { project, expected_revision: head_revision, batch_id: name, ops: [{ ...text(`t-${name}`, "0", "1"), font }, { op: "add_clip", id: "v", media: hash, stream: "video", track: 0, start: "0", source_in: "0", duration: seconds }, { op: "add_clip", id: "v-sound", media: hash, stream: "audio", track: 0, start: "0", source_in: "0", duration: seconds }] });
+      return `${root}/${project}`;
+    };
+    const film = await open();
+    const { width, height } = film.sequence.frame;
+    const files = [await part("part 1", { width, height }, "2"), await part("part 2", { width, height }, "4")];
+    const fits = await Promise.all(files.map((f) => client.projectFits(id, f)));
+    expect(fits).toEqual([2, 4].map((seconds) => ({ seconds, layers: 1, clips: 1, sounds: 1, why: null })));
+    expect((await client.projectFits(id, await part("slow", { width, height, frame_rate: "25" }, "2"))).why).toBe("It has 25 frames a second, this film 30.");
+    expect((await client.projectFits(id, await part("small", { width: 640, height: 360 }, "2"))).why).toBe(`It is 640 × 360, this film ${width} × ${height}.`);
+    await expect(client.projectFits(id, "/tmp/elsewhere.toma")).rejects.toThrow(/^It lies outside the folder this film works in/);
+
+    const at = 90;
+    const r = await client.applyEdit(id, { type: "importScenes", at, scenes: files.map((file, i) => ({ id: `p${i + 1}`, clipId: `c${i + 1}`, name: `Part ${i + 1}`, file, duration: [60, 120][i]!, sound: true })) }, "Bring in 2 projects");
+    expect(scenesIn(r.sequence).map(({ n, scene, clip }) => [n, scene.name, scene.runs, scene.layers, clip.start, clip.duration])).toEqual([[1, "The first", 90, 1, 0, 90], [2, "Part 1", 60, 1, 90, 60], [3, "Part 2", 120, 1, 150, 120]]);
+    expect([start(r, "after"), start(r, "voice")]).toEqual([270, 60]);
+    // Each has its sound beside it.
+    expect(scenesIn(r.sequence).map((s) => unheard(r.sequence, s))).toEqual([false, false, false]);
+    expect((await open(sceneId(id, "p2"))).sequence.clips.map((c) => c.duration)).toEqual([120, 120]);
+    await open();
+    const back = await client.undo(id);
+    expect([scenesIn(back!.sequence).length, start(back!, "after")]).toEqual([1, 90]);
+  });
+
+  it("asks only for the scenes that are others now, and has all of them", async () => {
+    const { client, id, mcp, open, one, edit, agent, text } = await setup();
+    await agent(null, { op: "set_sequence", id: "two", name: "The second" });
+    await agent("two", text("other", "0", "2"));
+    await open();
+    const { mcp: line } = client as unknown as { mcp: McpClient };
+    const asked: unknown[] = [];
+    const call = line.callTool.bind(line);
+    line.callTool = ((name: string, args: { scenes?: string[] }, ...more: []) => (name === "project_status" && asked.push(args.scenes), call(name, args, ...more))) as typeof line.callTool;
+    await open(one);
+    asked.length = 0;
+    const r = await edit(one, { type: "removeLayers", ids: ["hello"] });
+    expect([asked, r.sequence.layers]).toEqual([[["one"]], undefined]);
+    // The other one was changed by an agent: found by its hash, and asked for by itself.
+    await agent("two", text("more", "0", "1"));
+    asked.length = 0;
+    const film = await open();
+    expect(asked).toEqual([[], ["two"]]);
+    expect(film.sequence.scenes!.map((s) => [s.id, s.layers])).toEqual([["one", 0], ["two", 2]]);
+    // As it would be asked for whole.
+    const { state } = await mcp.callTool<{ state: { sequences: object[] } }>("project_status", { project: id, detail: "full" });
+    expect((client as unknown as { whole: Map<string, { state: { sequences: object[] } }> }).whole.get(id)!.state.sequences).toEqual(state.sequences);
+  });
+
   it("refuses an edit in a scene that is locked in the film", async () => {
     const { client, id, open, one, edit } = await setup();
     await open();

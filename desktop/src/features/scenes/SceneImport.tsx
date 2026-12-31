@@ -94,7 +94,6 @@ function SceneImport() {
     return ready(fit) ? [{ file: c.file, name: c.name, fit }] : [];
   });
   const can = coming.length > 0 && from.length === coming.length;
-  const missing = [...new Set(from.flatMap((c) => c.fit.missing))];
   const several = coming.length > 1;
   const bring = async () => {
     if (!can || busy) return;
@@ -154,7 +153,6 @@ function SceneImport() {
           ))}
         </div>
       )}
-      {missing.length > 0 && <p className={css.lacks}>{missing.length === 1 ? `${missing[0]} can’t be read from here, so it will be missing in the scene.` : `${missing.length} files can’t be read from here, so they will be missing in the ${several ? "scenes" : "scene"}.`}</p>}
       {why && (
         <p className={css.lacks} role="alert">
           {why}

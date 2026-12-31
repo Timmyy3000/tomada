@@ -270,23 +270,27 @@ export interface EngineStatus {
   media: EngineMedia[];
   /** The graphs that are there, worked out as they are asked for. Absent from an older engine. */
   graphs?: EngineGraph[];
+  /** Every scene of the film by what names its content, also those that weren't asked for (`scenes` of the call) and so aren't in `state`. */
+  scenes?: { id: string; name: string; hash: string }[];
   /** Each branch with its undo and redo state (contract 0.12.0). */
   branches: EngineBranch[];
 }
 
 /** What another project would be as a scene of this one (project_fits). */
 export interface EngineFit {
-  duration: Time;
+  /** Absent, with the rates: it is a still picture. */
+  duration?: Time;
   width: number;
   height: number;
-  frame_rate: string;
+  frame_rate?: string;
+  audio_rate?: number;
   layers: number;
   clips: number;
   sounds: number;
-  files: number;
-  bytes: number;
-  missing?: string[];
-  why?: string | null;
+  /** Names of the files it plays that can't be read from here. */
+  missing: string[];
+  /** Why it can't be a scene, for an agent. Absent: it can. */
+  why?: string;
 }
 
 /** A scene of the film: what a state has, without what belongs to the film (its size, rates and master level). */

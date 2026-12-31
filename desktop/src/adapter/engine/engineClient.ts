@@ -190,6 +190,28 @@ function seenFrom(id: Id, status: EngineStatus): EngineStatus {
   return { ...status, state: { canvas: film.canvas, ...(film.name === undefined ? {} : { name: film.name }), ...(layers ? { layers } : {}), ...(layer_groups ? { layer_groups } : {}), ...(moments ? { moments } : {}), timeline }, ...own };
 }
 
+/** Why a project can't be a scene of the film, for a person; null when it can. The engine's own reason is for agents, and stands only for what this doesn't know. */
+export function whyNot(r: EngineFit, film: { canvas: { width: number; height: number }; timeline: EngineTimeline }): string | null {
+  if (r.why === undefined) return null;
+  const { canvas, timeline } = film;
+  const rate = (t: string | number) => String(Math.round(toNumber(parseTime(t)) * 1000) / 1000);
+  if (r.frame_rate === undefined) return "It is a still picture, and a scene has to run.";
+  if (r.width !== canvas.width || r.height !== canvas.height) return `It is ${r.width} × ${r.height}, this film ${canvas.width} × ${canvas.height}.`;
+  if (rate(r.frame_rate) !== rate(timeline.frame_rate)) return `It has ${rate(r.frame_rate)} frames a second, this film ${rate(timeline.frame_rate)}.`;
+  if (r.audio_rate !== timeline.audio_rate) return `Its sound has ${r.audio_rate} Hz, this film’s ${timeline.audio_rate}.`;
+  if (/scenes? of its own/.test(r.why)) return "It has scenes of its own, and a scene can’t hold others yet.";
+  if (/background picture/.test(r.why)) return "It has a background picture, which a scene can’t have yet.";
+  if (r.missing.length) return r.missing.length === 1 ? `${r.missing[0]} in it can’t be read from here.` : `${r.missing.length} files in it can’t be read from here: ${r.missing.slice(0, 2).join(", ")}${r.missing.length > 2 ? " …" : ""}.`;
+  return `It can’t be a scene here: ${r.why.replace(/\.$/, "")}.`;
+}
+
+const markOf = (m: { id: string; hash: string }) => `${m.hash} ${m.id}`;
+/** The scenes an answer has whole, by what names their content. */
+function sent(status: EngineStatus): [string, EngineSequence][] {
+  const marks = new Map(status.scenes?.map((m) => [m.id, markOf(m)]));
+  return (status.state.sequences ?? []).flatMap((s) => (marks.has(s.id) ? [[marks.get(s.id)!, s]] : []));
+}
+
 /** What names the content of a scene: worked out once for each answer that brought it. */
 const stamps = new WeakMap<EngineSequence, string>();
 function stampOf(s: EngineSequence): string {
@@ -541,8 +563,10 @@ export class EngineClient implements TomadaClient {
 
   async projectFits(projectId: Id, file: string): Promise<ProjectFit> {
     const p = await this.require(projectId);
-    const r = await this.mcp.callTool<EngineFit>("project_fits", { project: p.rel, file });
-    return { seconds: toNumber(parseTime(r.duration)), width: r.width, height: r.height, fps: toNumber(parseTime(r.frame_rate)), layers: r.layers, clips: r.clips, sounds: r.sounds, files: r.files, bytes: r.bytes, missing: r.missing ?? [], why: r.why ?? null };
+    const r = await this.mcp.callTool<EngineFit>("project_fits", { project: p.rel, file: relativeTo(this.root, file) ?? file }).catch((e: unknown) => {
+      throw e instanceof EngineError && e.code === "unsafe_path" ? EngineError.own(e.code, "It lies outside the folder this film works in, so it can’t be read from here. Copy it in beside the film first.") : e;
+    });
+    return { seconds: r.duration === undefined ? 0 : toNumber(parseTime(r.duration)), layers: r.layers, clips: r.clips, sounds: r.sounds, why: whyNot(r, p) };
   }
 
   /** A small picture of a scene as it is now, from a third into it: by then most have begun. Drawn once for each `stamp`, and kept. */
@@ -1010,7 +1034,7 @@ export class EngineClient implements TomadaClient {
     if (watch) Object.assign(watch, { reload: false, replaced: false, notice: undefined, media: [] });
     let status: EngineStatus;
     try {
-      status = known ?? (await this.mcp.callTool<EngineStatus>("project_status", { project: fileOf(id), detail: "full", ...onBranch(id) }));
+      status = known ?? (await this.ask(id));
     } catch (e) {
       // It may lack this version: whatever of it is shown instead is another film's.
       if (replaced) this.films.set(fileOf(id), this.filmsAt(id) + 1);
@@ -1510,7 +1534,7 @@ export class EngineClient implements TomadaClient {
       }
       return w.reload || (!this.linking && w.media.length > 0) || (w.notice !== undefined && w.notice.revision > p.head);
     }
-    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel, detail: "full", ...onBranch(p.id) });
+    const status = await this.ask(p.id);
     return status.head_revision !== p.head || status.state_hash !== p.hash;
   }
 
@@ -1764,9 +1788,40 @@ export class EngineClient implements TomadaClient {
 
   /** `moves`: the tracks this client knows moved since the last read (its own move, undo or redo). */
   private async refresh(projectId: Id, p: Open, moves?: Map<Id, Id>) {
-    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel, detail: "full", ...onBranch(p.id) });
+    const status = await this.ask(p.id);
     this.keep(p.id, status);
     this.apply(projectId, p, seenFrom(p.id, status), moves);
+  }
+
+  /**
+   * All there is of a film, now. Of a long one that is megabytes, nearly all of it in scenes that are as they were: with
+   * those at hand from the last answer only the open scene is asked for, and then what else has another hash. One that
+   * is listed and wasn't sent is still there.
+   */
+  private async ask(id: Id): Promise<EngineStatus> {
+    const call = (scenes?: Id[]) => this.mcp.callTool<EngineStatus>("project_status", { project: fileOf(id), detail: "full", ...onBranch(id), ...(scenes ? { scenes } : {}) });
+    const last = this.whole.get(filmOf(id));
+    if (!last?.scenes?.length) return call();
+    const here = last.scenes.filter((s) => s.id === sceneOf(id)).map((s) => s.id);
+    let now: EngineStatus;
+    try {
+      now = await call(here);
+    } catch (e) {
+      // The open scene is gone, or an older engine doesn't know the question: the whole answer says it as ever.
+      if (e instanceof EngineError) return call();
+      throw e;
+    }
+    const at = new Map([...sent(last), ...sent(now)]);
+    const lacks = (now.scenes ?? []).filter((m) => !at.has(markOf(m))).map((m) => m.id);
+    if (lacks.length) {
+      const more = await call(lacks);
+      // Something came in between the two: they are of different films.
+      if (more.state_hash !== now.state_hash) return call();
+      for (const [mark, s] of sent(more)) at.set(mark, s);
+    }
+    const sequences = (now.scenes ?? []).map((m) => at.get(markOf(m))!);
+    const { sequences: _some, ...state } = now.state;
+    return { ...now, state: { ...state, ...(sequences.length ? { sequences } : {}) } };
   }
 
   /** The newest whole answer about each film: what its scenes, and the film around them, are opened from. */
