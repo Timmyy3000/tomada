@@ -2,6 +2,8 @@
 import json, os, re, subprocess, sys, threading, time
 
 PART = sys.argv[1]
+# What the build is said to have (fixes/expect.txt): only that is asked of it.
+EXPECT = open(os.path.dirname(os.path.abspath(__file__)) + "/expect.txt").read().split()
 NEW, OLD, WORK = (os.path.abspath(p) for p in sys.argv[2:5])
 bad = 0
 
@@ -226,6 +228,50 @@ def captions():
         else:
             print(f"      0.9.6: {'SHOWS THE FAULT: ' + str(over) if over else 'does not show the fault with this speech'}; {cues}")
         e.close()
+
+
+def blotches(png, crop):
+    """How uneven a floor is once its broad shading is taken out, on a scale of 255."""
+    said = ff("-i", png, "-vf", f"crop={crop},format=gray,split[a][b];[b]gblur=sigma=40[c];[a][c]blend=all_mode=difference,signalstats,metadata=print", "-frames:v", "1", "-f", "null", "-")[1]
+    return float(re.findall(r"YAVG=([\d.]+)", said)[-1])
+
+
+def scenes():
+    """The faults that the film Thirteen Dots met, in small scenes: a camera that comes to look straight down, and soft shadows on a large floor."""
+    ball = lambda x, y, z: {"shape": "sphere", "size": 0.36, "at": [x, y, z], "color": "#f8f5ee"}
+    bars = {f"bar{i}": {"shape": "box", "size": [0.9, 0.02, 0.16], "at": [0, 0, i * 0.35 - 1.2], "color": "#f2ecff"} for i in range(6)}
+    people = {f"b{i}": ball((i % 5 - 2) * 0.7, 0.18 + (i // 5) * 0.62, (i % 3 - 1) * 0.3) for i in range(20)}
+    for who, programs in (("0.9.7", OLD), ("new", NEW)):
+        root = f"{WORK}/scenes-{who}"
+        os.makedirs(root)
+        e = Engine(programs, root)
+        e.call("project_create", width=960, height=540, frame_rate="24", duration=2)
+        ground = {"kind": "floor", "color": "#6a3fb0"}
+        for ops in ([{"op": "set_scene", "layer": "down", "scene": {"camera": {"eye": [0, 6, 2.4], "at": [0, 0, 0], "fov": 35}, "ground": ground, "parts": dict(bars, one=ball(-0.9, 0.18, 0.8))}}, {"op": "set_layer", "layer": "down", "start": 0, "duration": 1}],
+                    [{"op": "set_keyframes", "layer": "down", "property": "scene", "param": "camera.eye", "keys": [{"at": 0, "value": [0, 6, 2.4]}, {"at": "23/24", "value": [0, 6, 0], "ease": "linear"}]}],
+                    [{"op": "set_scene", "layer": "floor", "scene": {"camera": {"eye": [0, 1.1, 5.6], "at": [0, 0.8, 0], "fov": 28}, "ground": ground, "parts": people}}, {"op": "set_layer", "layer": "floor", "start": 1, "duration": 1}]):
+            got, why = e.edit(*ops)
+            if got is None:
+                say(False, f"{who}: the scene is made", why)
+                return
+        frames = range(8, 24)
+        for f in [*frames, 36]:
+            e.call("render_png", frame=f, output=f"{f}.png", overwrite=True)
+        e.close()
+        near = {f: float((re.findall(r"average:([\d.]+|inf)", ff("-i", f"{root}/{f - 1}.png", "-i", f"{root}/{f}.png", "-lavfi", "psnr", "-f", "null", "-")[1]) or ["0"])[0]) for f in frames if f > 8}
+        worst = min(near, key=near.get)
+        usual = sorted(near.values())[len(near) // 2]
+        print(f"      {who}: from frame to frame {usual:.1f} dB as a rule, at worst {near[worst]:.1f} dB at frame {worst}")
+        jumps = near[worst] < usual - 6
+        print(f"      {who}: unevenness of the floor {blotches(root + '/36.png', '900:130:30:400'):.2f}")
+        if who == "0.9.7":
+            print("      0.9.7:", "SHOWS THE FAULT, the picture jumps" if jumps else "does not show the jump with this scene")
+        elif "down" in EXPECT:
+            say(not jumps, "the new one looks straight down without a jump", near)
+        if os.path.isdir("C:/out"):
+            for f in (8, worst - 1, worst, 23, 36):
+                import shutil
+                shutil.copy(f"{root}/{f}.png", f"C:/out/{who}-{f}.png")
 
 
 def fast():

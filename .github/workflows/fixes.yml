@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [long, sound, groups, captions, fast]
+        part: [long, sound, groups, captions, fast, scenes]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -32,7 +32,13 @@ jobs:
           if ((Get-FileHash old\*setup.exe).Hash.ToLower() -ne "91b8d847fd14a430f3a9cc30fdafef37e2409264b1e5b1abd985909ff912198c") { throw "not 0.9.7" }
           "NEW $((Get-Item new\*setup.exe).Name) $((Get-FileHash new\*setup.exe).Hash.ToLower())"
           7z x -y -bso0 -bsp0 -oC:\new (Get-Item new\*setup.exe).FullName; 7z x -y -bso0 -bsp0 -oC:\old (Get-Item old\*setup.exe).FullName
-      - run: python fixes/fixes.py ${{ matrix.part }} C:\new C:\old C:\work
+      - run: New-Item -ItemType Directory -Force C:\out | Out-Null; python fixes/fixes.py ${{ matrix.part }} C:\new C:\old C:\work
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() && matrix.part == 'scenes' }}
+        with:
+          name: scenes
+          path: C:/out/*
+          retention-days: 5
   app:
     runs-on: windows-latest
     timeout-minutes: 40
