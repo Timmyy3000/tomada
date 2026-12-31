@@ -200,6 +200,7 @@ mod tests {
             scene_use
             screen
             seconds
+            sequences
             shade
             shadow
             shape
