@@ -152,7 +152,7 @@ def many_pictures(e, f):
     parts = {}
     for i in range(7):
         subprocess.run([NEW + "/ffmpeg.exe", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=black:s=1920x1920,format=rgb24,noise=alls=100:allf=t:all_seed={i + 1}", "-frames:v", "1", f"{WORK}/noise{i}.png"], check=True)
-        h = e.call("asset_import", f, path=f"noise{i}.png", kind="picture")["hash"]
+        h = e.call("asset_import", f, path=f"noise{i}.png", kind="image")["hash"]
         parts[f"p{i}"] = {"shape": "box", "size": [1, 1, 0.05], "at": [i - 3, 0, 0], "picture": h}
     e.edit(f, {"op": "set_scene", "layer": "wall", "scene": {"parts": parts}}, {"op": "set_layer", "layer": "wall", "start": 0, "duration": 5})
 
