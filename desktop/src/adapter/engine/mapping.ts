@@ -1225,7 +1225,10 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       if (id === undefined) throw invalid("That is no scene.");
       return [{ op: "remove_sequence", id, apart: true }];
     }
-    case "importScenes":
+    case "importScenes": {
+      const { format, ...rest } = op;
+      // Its times are counted in the frames it has then.
+      if (format) return [...opsFor({ type: "settings", patch: format }, ctx, plan), ...opsFor(rest, { ...ctx, fps: parseTime(format.rate) }, plan)];
       // Room for all of them once, then each in its place, as an empty scene goes in.
       return opsFor({ type: "addScene", id: "", clipId: "", name: "", at: op.at, duration: op.scenes.reduce((sum, s) => sum + s.duration, 0) }, ctx, plan).flatMap((o): EngineOp[] =>
         o.op === "shift_from" ? [o] : o.op !== "add_clip" ? [] : placesOf(op).flatMap((s): EngineOp[] => [
@@ -1234,6 +1237,7 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
           ...(s.sound && s.gainDb ? [{ op: "set_clip_gain" as const, clip: soundIdFor(s.clipId), gain_db: s.gainDb }] : []),
         ]),
       );
+    }
     case "sceneSound": {
       const c = clipOf(ctx, op.clipId);
       const id = soundIdFor(c.id);

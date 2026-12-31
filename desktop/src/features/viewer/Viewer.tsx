@@ -604,7 +604,8 @@ function ViewerBody({ project }: { project: Project }) {
   const pictureVideo = picture?.asset.kind === "video" ? picture.asset : undefined;
   const pictureProblem = useUnplayable(pictureVideo);
   // The engine draws files this computer can't play, so nothing is wrong where its picture shows or is on its way.
-  const notAllowed = !isSource && !!engine.missing && typeof engine.missing === "object" && engine.missing.code === "effect_not_allowed";
+  const asksNow = useEditor((s) => !!s.effectsAsk && s.effectsAsk.projectId === s.project?.id && s.effectsAsk.frame === s.frame);
+  const notAllowed = !isSource && (asksNow || (!!engine.missing && typeof engine.missing === "object" && engine.missing.code === "effect_not_allowed"));
   const drawn = notAllowed || !isSource && (engine.whole || engine.missing === "preparing" || engine.missing === "exporting" || engine.missing === "away");
   const cantShow = !drawn && pictureProblem && pictureProblem.part !== "sound" ? { asset: pictureVideo!, problem: pictureProblem } : null;
   const soundProblem = slots
@@ -773,7 +774,7 @@ function ViewerBody({ project }: { project: Project }) {
             trying={!isSource && trying}
             projectId={project.id}
             notAllowed={notAllowed}
-            onAllowed={() => (engine.retry(), live.retry())}
+            onAllowed={() => (api.setState({ effectsAsk: null }), engine.retry(), live.retry())}
             empty={empty}
             failedAsset={failedAsset}
             drawn={drawn}

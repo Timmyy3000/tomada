@@ -24,6 +24,7 @@ import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
 import type { FeedbackSent, Sharing } from "../../domain/sharing";
 import type { BranchNotice, EngineBranch, EngineClip, EngineCommit, EngineFit, EngineGraph, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineSequence, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
+import { formatOf, formatProblem, type FilmFormat } from "../../domain/sceneEdits";
 import { hash } from "../../domain/hash";
 import { sceneAsset, sceneIn, withScenes, type FilmPlace } from "../../domain/scenes";
 import { compareVersions, EXPECTED_ENGINE_CONTRACT, parseVersion } from "../host/engineVersion";
@@ -190,19 +191,23 @@ function seenFrom(id: Id, status: EngineStatus): EngineStatus {
   return { ...status, state: { canvas: film.canvas, ...(film.name === undefined ? {} : { name: film.name }), ...(layers ? { layers } : {}), ...(layer_groups ? { layer_groups } : {}), ...(moments ? { moments } : {}), timeline }, ...own };
 }
 
-/** Why a project can't be a scene of the film, for a person; null when it can. The engine's own reason is for agents, and stands only for what this doesn't know. */
-export function whyNot(r: EngineFit, film: { canvas: { width: number; height: number }; timeline: EngineTimeline }): string | null {
-  if (r.why === undefined) return null;
-  const { canvas, timeline } = film;
-  const rate = (t: string | number) => String(Math.round(toNumber(parseTime(t)) * 1000) / 1000);
-  if (r.frame_rate === undefined) return "It is a still picture, and a scene has to run.";
-  if (r.width !== canvas.width || r.height !== canvas.height) return `It is ${r.width} × ${r.height}, this film ${canvas.width} × ${canvas.height}.`;
-  if (rate(r.frame_rate) !== rate(timeline.frame_rate)) return `It has ${rate(r.frame_rate)} frames a second, this film ${rate(timeline.frame_rate)}.`;
-  if (r.audio_rate !== timeline.audio_rate) return `Its sound has ${r.audio_rate} Hz, this film’s ${timeline.audio_rate}.`;
-  if (/scenes? of its own/.test(r.why)) return "It has scenes of its own, and a scene can’t hold others yet.";
-  if (/background picture/.test(r.why)) return "It has a background picture, which a scene can’t have yet.";
-  if (r.missing.length) return r.missing.length === 1 ? `${r.missing[0]} in it can’t be read from here.` : `${r.missing.length} files in it can’t be read from here: ${r.missing.slice(0, 2).join(", ")}${r.missing.length > 2 ? " …" : ""}.`;
-  return `It can’t be a scene here: ${r.why.replace(/\.$/, "")}.`;
+/**
+ * Why a project can't be a scene of a film, for a person; null when it can. The engine's own reason is for agents, and
+ * stands only for what this doesn't know. `whyElse`: for a film with its size and rates. The engine says one reason at a
+ * time, so with another size what else is wrong can come out at the edit alone.
+ */
+export function whyNot(r: EngineFit, film: FilmFormat): Pick<ProjectFit, "format" | "why" | "whyElse"> {
+  const both = (why: string | null) => ({ why, whyElse: why });
+  if (r.frame_rate === undefined) return both("It is a still picture, and a scene has to run.");
+  const format: FilmFormat = { width: r.width, height: r.height, rate: String(r.frame_rate), audioRate: r.audio_rate ?? 48000 };
+  if (r.why === undefined) return { format, ...both(null) };
+  const { missing } = r;
+  const lacks = !missing.length ? null : missing.length === 1 ? `${missing[0]} in it can’t be read from here.` : `${missing.length} files in it can’t be read from here: ${missing.slice(0, 2).join(", ")}${missing.length > 2 ? " …" : ""}.`;
+  const other = formatProblem(format, film, "this film");
+  if (other) return { format, why: other, whyElse: lacks };
+  if (/scenes? of its own/.test(r.why)) return { format, ...both("It has scenes of its own, and a scene can’t hold others yet.") };
+  if (/background picture/.test(r.why)) return { format, ...both("It has a background picture, which a scene can’t have yet.") };
+  return { format, ...both(lacks ?? `It can’t be a scene here: ${r.why.replace(/\.$/, "")}.`) };
 }
 
 const markOf = (m: { id: string; hash: string }) => `${m.hash} ${m.id}`;
@@ -580,7 +585,10 @@ export class EngineClient implements TomadaClient {
       if (code === "unsafe_path") throw EngineError.own(code, "It lies outside the folder this film works in, so it can’t be read from here. Copy it in beside the film first.");
       throw code === "corrupt" ? EngineError.own(code, "It is no Tomada project, or it is damaged.") : e;
     });
-    return { seconds: r.duration === undefined ? 0 : toNumber(parseTime(r.duration)), layers: r.layers, clips: r.clips, sounds: r.sounds, ...(r.master_gain_db ? { gainDb: r.master_gain_db } : {}), why: whyNot(r, p) };
+    const [seconds, target] = [r.duration, r.target_duration].map((t) => (t === undefined ? 0 : toNumber(parseTime(t)))) as [number, number];
+    // Less than a frame past it is on it, as the engine counts.
+    const over = target && Math.round((seconds - target) * toNumber(parseTime(r.frame_rate ?? 1))) > 0 ? seconds - target : 0;
+    return { seconds, ...(over ? { over } : {}), ...(r.effects_not_allowed?.length ? { effects: r.effects_not_allowed } : {}), layers: r.layers, clips: r.clips, sounds: r.sounds, ...(r.master_gain_db ? { gainDb: r.master_gain_db } : {}), ...whyNot(r, formatOf(p.seq)) };
   }
 
   /** A small picture of a scene as it is now, from a third into it: by then most have begun. Drawn once for each `stamp`, and kept. */

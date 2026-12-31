@@ -1,5 +1,6 @@
 import type { FeedbackSent, Sharing } from "../domain/sharing";
 import type { EditOp, SettingsPatch } from "../domain/edits";
+import type { FilmFormat } from "../domain/sceneEdits";
 import type { TimedWord } from "../domain/captions";
 import type { HistoryPage } from "../domain/history";
 import type { LiveTransport } from "../live/engine";
@@ -179,8 +180,16 @@ export interface ProjectFit {
   sounds: number;
   /** The level of its whole mix in dB, when it has one: as a scene it plays at that. */
   gainDb?: number;
+  /** By how many seconds it runs past its target length, when it does. Nothing is cut. */
+  over?: number;
+  /** Its effects that this computer doesn't draw until the person allows them. */
+  effects?: string[];
+  /** Its size and rates. Absent: a still picture. */
+  format?: FilmFormat;
   /** Why it can't come in, in a sentence; null when it can. */
   why: string | null;
+  /** The same for a film that has its size and rates. */
+  whyElse: string | null;
 }
 
 /** A step made elsewhere, by its revision, and what its maker calls itself. */

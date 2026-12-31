@@ -141,7 +141,7 @@ describe("a project brought in as a scene", () => {
   it("says of each whether it fits, and comes in behind the scene under the playhead, with its files", async () => {
     const { now, seq, user, box } = await dialog();
     const slow = await within(box).findByRole("checkbox", { name: /Slow/ });
-    await waitFor(() => expect(slow).toHaveTextContent("It has 25 frames a second, this film 30."));
+    await waitFor(() => expect(slow).toHaveTextContent("It has 25 frames a second, this film has 30."));
     expect(slow).toHaveAttribute("aria-disabled", "true");
     await user.click(slow);
     expect(slow).toHaveAttribute("aria-checked", "false");
@@ -150,7 +150,7 @@ describe("a project brought in as a scene", () => {
     const other = within(box).getByRole("checkbox", { name: /First walkthrough/ });
     await waitFor(() => expect(other).toHaveTextContent(/\d:\d\d, /));
     await user.click(other);
-    expect(within(box).getByText(/^It goes in after scene 11,/)).toBeInTheDocument();
+    expect(within(box).getByText(/^It goes in after scene 11\./)).toBeInTheDocument();
     const [media, later] = [now().project!.media.length, seq().clips.find((c) => c.id === "c-12")!.start];
     await user.click(within(box).getByRole("button", { name: "Bring in" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -174,9 +174,9 @@ describe("a project brought in as a scene", () => {
     });
     const before = structuredClone(seq());
     await user.click(within(box).getByRole("button", { name: "Choose files…" }));
-    expect(await within(box).findByText("Part 3 stays out. It has 25 frames a second, this film 30.")).toBeInTheDocument();
+    expect(await within(box).findByText("Part 3 stays out: it has 25 frames a second, this film has 30.")).toBeInTheDocument();
     expect(within(box).getAllByRole("checkbox").slice(0, 4).map((c) => [c.title.slice(9, -5), c.getAttribute("aria-checked")])).toEqual([["Part 1", "true"], ["Part 2", "true"], ["Part 3", "false"], ["Part 10", "true"]]);
-    expect(within(box).getByText(/^They go in after scene 11, one after the other by their names,/)).toBeInTheDocument();
+    expect(within(box).getByText(/^They go in after scene 11, in order of name\./)).toBeInTheDocument();
     // Nothing goes in before it is said what stays out.
     expect(seq().scenes).toHaveLength(16);
     // One more from the list, and off again.
@@ -201,6 +201,57 @@ describe("a project brought in as a scene", () => {
     expect(seq()).toEqual(before);
   });
 
+  it("starts an empty film with them, in the size and rate of the first, as one step", async () => {
+    const client = new FixtureClient();
+    putSceneFilm(client);
+    const { projects } = client as unknown as { projects: Map<string, Project> };
+    const from = projects.get("p-launch")!;
+    const files = ["Part 1", "Part 2", "Part 3"].map((name) => `D:\\Parts\\${name}.toma`);
+    for (const [i, path] of files.entries()) projects.set(path, { ...structuredClone(from), id: path, path, sequence: { ...structuredClone(from.sequence), fps: 24, frame: { ...from.sequence.frame, width: i === 2 ? 640 : 1280, height: i === 2 ? 360 : 720 } } });
+    Object.assign(client, { pickProjectPaths: async () => files });
+    const store = createEditorStore(client);
+    const { id } = await client.createProject({ name: "Whole", folder: client.defaultFolder });
+    await store.getState().openProject(id);
+    render(
+      <StoreContext.Provider value={store}>
+        <Timeline />
+      </StoreContext.Provider>,
+    );
+    const user = userEvent.setup({ delay: null });
+    const seq = () => store.getState().project!.sequence;
+    const [fps, frame] = [seq().fps, seq().frame];
+    expect([fps, frame.width]).not.toEqual([24, 1280]);
+    await user.click(screen.getByRole("button", { name: "Scene from a project…" }));
+    const box = await screen.findByRole("dialog", { name: "Scene from a project" });
+    await user.click(within(box).getByRole("button", { name: "Choose files…" }));
+    expect(await within(box).findByText("Part 3 stays out: it is 640 × 360, Part 1 is 1280 × 720.")).toBeInTheDocument();
+    expect(within(box).getByText("The film gets the size of Part 1: 1280 × 720, 24 frames a second.")).toBeInTheDocument();
+    expect(within(box).getByText(/^They go in at the start, in order of name\./)).toBeInTheDocument();
+    await user.click(within(box).getByRole("button", { name: "Bring in 2" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect([seq().fps, seq().frame.width, seq().frame.height]).toEqual([24, 1280, 720]);
+    const made = scenesIn(seq());
+    expect(made.map(({ scene, clip }) => [scene.name, clip.start, clip.duration])).toEqual([["Part 1", 0, made[0]!.scene.runs], ["Part 2", made[0]!.scene.runs, made[1]!.scene.runs]]);
+    await act(async () => void (await store.getState().undo()));
+    expect([seq().fps, seq().frame, seq().clips]).toEqual([fps, frame, []]);
+  });
+
+  it("says of a project that runs past its target, and of effects that wait to be allowed, before and after", async () => {
+    const { now, user, box } = await dialog((client) => {
+      const fits = client.projectFits.bind(client);
+      Object.assign(client, { allowEffects: async () => {}, projectFits: async (id: string, file: string) => ({ ...(await fits(id, file)), ...(file.includes("Slow") ? {} : { over: 2, effects: ["ck_kitchen"] }) }) });
+    });
+    const other = within(box).getByRole("checkbox", { name: /First walkthrough/ });
+    await waitFor(() => expect(other).toHaveTextContent(/\d:\d\d, .*, 2 s past its target$/));
+    await user.click(other);
+    expect(within(box).getByText("First walkthrough runs 2 s past its target length. Nothing is cut.")).toBeInTheDocument();
+    expect(within(box).getByText("ck_kitchen is an effect from another computer. You’ll be asked about it afterwards.")).toBeInTheDocument();
+    await user.click(within(box).getByRole("button", { name: "Bring in" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // The viewer asks where the playhead is then, and lets one go on without an answer.
+    expect(now().effectsAsk).toEqual({ projectId: now().project!.id, frame: now().frame });
+  });
+
   it("waits until each chosen one was looked at, and says when none of them fits", async () => {
     let answer!: () => void;
     const { user, box } = await dialog((client) => {
@@ -211,7 +262,7 @@ describe("a project brought in as a scene", () => {
     await waitFor(() => expect(answer).toBeDefined());
     expect(within(box).getByRole("button", { name: "Bring in" })).toBeDisabled();
     await act(async () => answer());
-    expect(await within(box).findByText("Gone stays out. It couldn’t be read.")).toBeInTheDocument();
+    expect(await within(box).findByText("Gone stays out: it couldn’t be read.")).toBeInTheDocument();
     expect(within(box).getByRole("button", { name: "Bring in" })).toBeDisabled();
   });
 });

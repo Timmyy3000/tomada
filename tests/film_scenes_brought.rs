@@ -183,6 +183,38 @@ fn a_project_looks_and_sounds_as_a_scene_as_it_does_alone() {
 }
 
 #[test]
+fn a_part_past_its_target_and_effects_that_are_not_allowed_are_told() {
+    let mut d = Desk::new("told");
+    d.part();
+    let long = d.call(FILM, "project_fits", json!({ "file": PART })).unwrap();
+    assert!(long["target_duration"].is_null() && long["effects_not_allowed"].is_null(), "{long}");
+    let bring = json!([{ "op": "set_sequence", "id": "talk", "name": "p13", "file": PART }]);
+    let made = d.edit(FILM, bring.clone());
+    assert!(!made["notes"].to_string().contains("target length") && !made["notes"].to_string().contains("not allowed"), "{made}");
+    d.call(FILM, "edit_undo", json!({ "expected_revision": made["revision"] })).unwrap();
+
+    // The same folder on another computer, which has allowed nothing.
+    d.edit(PART, json!([{ "op": "set_target_duration", "duration": 4 }]));
+    d.ws = Workspace::without_cache(&d.root).unwrap();
+    d.ws.keep_allowed_effects_in(d.root.join("other"));
+    let fits = d.call(FILM, "project_fits", json!({ "file": PART })).unwrap();
+    assert_eq!((&fits["target_duration"], &fits["effects_not_allowed"], &fits["why"]), (&json!("4"), &json!(["tint"]), &Value::Null), "{fits}");
+    let by = fits["duration"].as_str().unwrap().parse::<i64>().unwrap() - 4;
+    let made = d.edit(FILM, bring.clone());
+    let notes = made["notes"].to_string();
+    assert!(notes.contains(&format!("runs {by} s past its target length of 4 s")) && notes.contains("not allowed on this computer") && notes.contains("tint") && notes.contains("p13"), "{notes}");
+    d.call(FILM, "edit_undo", json!({ "expected_revision": made["revision"] })).unwrap();
+
+    // Allowed, and just as long as it was to be.
+    d.call(PART, "effect_allow", json!({})).unwrap();
+    d.edit(PART, json!([{ "op": "set_target_duration", "duration": fits["duration"] }]));
+    let fits = d.call(FILM, "project_fits", json!({ "file": PART })).unwrap();
+    assert!(fits["effects_not_allowed"].is_null(), "{fits}");
+    let made = d.edit(FILM, bring);
+    assert!(!made["notes"].to_string().contains("target length") && !made["notes"].to_string().contains("not allowed"), "{made}");
+}
+
+#[test]
 fn it_is_one_edit_that_is_undone_and_sent_again_like_any_other() {
     let mut d = Desk::new("edit");
     d.part();
