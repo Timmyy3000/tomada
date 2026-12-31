@@ -788,6 +788,19 @@ pub(crate) fn largest(state: &State, path: Option<&str>) -> f64 {
     around(state, path).map(|g| staging::largest_of(&g.keyframes)).product()
 }
 
+/// Put `groups`, which somebody else made, on a state that has none.
+pub(crate) fn anew(state: &mut State, groups: &[LayerGroup], assets: &dyn AssetCheck) -> Result<()> {
+    for g in groups {
+        check(g)?;
+        stored::checked(&g.effects, &g.keyframes, assets)?;
+        put(&mut state.layer_groups, g.clone());
+    }
+    if state.layer_groups != groups {
+        return Err(invalid("its groups have to be in order, each once and with something set on it"));
+    }
+    few(&state.layer_groups)
+}
+
 /// Whether what a new edit made of a layer can still be drawn when its groups
 /// are at their largest: `op` is the edit as stored, and done.
 pub(crate) fn judge(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<()> {
@@ -820,6 +833,11 @@ pub(crate) fn judge(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<()
         Op::AddVector { id: Some(id), .. } | Op::AddText { id: Some(id), .. } | Op::UpdateVector { id, .. } => one(id),
         _ => return Ok(()),
     };
+    judge_layers(state, layers.into_iter(), check)
+}
+
+/// Whether these layers can still be drawn when the groups they are in are at their largest.
+pub(crate) fn judge_layers<'a>(state: &State, layers: impl Iterator<Item = &'a Layer>, check: &dyn AssetCheck) -> Result<()> {
     // Layers often share a drawing and a size: each is judged once.
     let mut judged = std::collections::HashSet::new();
     for layer in layers {

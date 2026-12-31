@@ -27,6 +27,7 @@ use crate::timeline::{Library, Media};
 use crate::{image, media, shape, svg, text, timing};
 
 pub mod effects;
+pub mod brought;
 mod left;
 pub mod transcripts;
 
@@ -1725,6 +1726,16 @@ fn committed(conn: &mut Connection, branch: &str, sequence: Option<&str>, expect
             }
             None => op,
         };
+        let scene;
+        let op = match brought::made(&tx, &state, op).map_err(refused)? {
+            Some((made, said)) => {
+                told |= !said.is_empty();
+                notes.extend(said.into_iter().map(|n| format!("ops[{i}]: {n}")));
+                scene = made;
+                &scene
+            }
+            None => op,
+        };
         let lettered;
         let op = match with_fonts(&tx, op).map_err(refused)? {
             Some(made) => {
@@ -2626,9 +2637,7 @@ fn never_placed(conn: &Connection) -> Result<Vec<AssetInfo>> {
         for column in 0..2 {
             // Whatever the operation, also of an engine that is newer: a hash stands in it as its 64 digits.
             let text = row.get_ref(column).map_err(db)?.as_bytes().map_err(|e| corrupt(format!("history is unreadable: {e}")))?;
-            for run in text.split(|b| !b.is_ascii_hexdigit()).filter(|run| run.len() >= 64) {
-                named.extend(run.windows(64).map(<[u8]>::to_vec));
-            }
+            brought::hashes_in(text, &mut named);
         }
     }
     let mut all = infos(conn, None, false)?;

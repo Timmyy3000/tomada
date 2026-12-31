@@ -40,6 +40,7 @@ use crate::sounds::shape::Chain;
 use crate::{cutout, groups, locks, mask, order, audio, export, image, media, limiter, listen, peaks, take::{Take, BLOCK}, resample, shape, stall, store, svg, text, timing, whole, yuv, yuv_pass};
 
 mod brief;
+mod bringing;
 mod effects;
 mod following;
 mod forecast;
@@ -8430,7 +8431,7 @@ impl Workspace {
                     Some(file) => crate::edits::read(&self.root, &file)?,
                     None => ops,
                 };
-                let ops = crate::keysheet::read(&self.root, ops)?;
+                let ops = self.with_projects(&project, crate::keysheet::read(&self.root, ops)?)?;
                 let (branch, (author, request)) = (branch.as_deref().unwrap_or(store::MAIN), self.by());
                 let sequence = self.sequence.clone();
                 let measured = self.followed(&project, branch, sequence.as_deref(), expected_revision, &ops, batch_id.as_deref())?;
@@ -8462,6 +8463,7 @@ impl Workspace {
             }
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, branch: _, start, end } => out(self.render_verify(&project, revision, start, end)?),
+            Request::ProjectFits { project, file } => out(self.project_fits(&project, &file)?),
             Request::FastCheck { project } => out(self.fast_check(&project)?),
             Request::CacheStatus {} => out(self.cache_status()),
             Request::Guide { topic } => out(crate::guide::read(topic.as_deref())?),

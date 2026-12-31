@@ -256,10 +256,11 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             let within = |edit| Op::Within { sequence: sequence.clone(), edit: Box::new(edit) };
             (within(stored), within(inverse))
         }
-        Op::SetSequence { id, name, made } => {
+        Op::SetSequence { file: Some(_), .. } => return Err(invalid("set_sequence with file is an edit of edit_apply, which reads the file")),
+        Op::SetSequence { id, name, file: None, made, holds, brought: _ } => {
             crate::timeline::of(state)?;
-            if new && *made {
-                return Err(invalid("made is set by the engine; leave it out"));
+            if holds.is_some() && !made {
+                return Err(invalid("holds is set by the engine; leave it out"));
             }
             if let Some(n) = name {
                 let count = n.chars().count();
@@ -268,6 +269,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                 }
             }
             match state.sequences.iter().position(|s| s.id == *id) {
+                Some(_) if holds.is_some() => return Err(invalid(format!("there is a sequence {id:?} already"))),
                 Some(i) => {
                     let name = name.clone().ok_or_else(|| invalid(format!("there is a sequence {id:?} already; give name to rename it, or another id for a new one")))?;
                     let mut now = Sequence::clone(&state.sequences[i]);
@@ -276,7 +278,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                     }
                     let was = std::mem::replace(&mut now.name, name.clone());
                     state.sequences[i] = Shared::new(now);
-                    let set = |name| Op::SetSequence { id: id.clone(), name: Some(name), made: false };
+                    let set = |name| Op::SetSequence { id: id.clone(), name: Some(name), file: None, made: false, holds: None, brought: None };
                     (set(name), set(was))
                 }
                 None => {
@@ -287,8 +289,14 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                         return Err(invalid(format!("a film has at most {MOST} scenes")));
                     }
                     let name = name.clone().unwrap_or_else(|| id.clone());
-                    state.sequences.push(Shared::new(Sequence { id: id.clone(), name: name.clone(), ..Default::default() }));
-                    (Op::SetSequence { id: id.clone(), name: Some(name), made: true }, Op::RemoveSequence { id: id.clone() })
+                    let made = match holds {
+                        // As stored: the id and the name are those of the op.
+                        Some(s) if s.id == *id && s.name == name => s.clone(),
+                        Some(_) => return Err(invalid("holds is another sequence than the op makes")),
+                        None => Shared::new(Sequence { id: id.clone(), name: name.clone(), ..Default::default() }),
+                    };
+                    state.sequences.push(made);
+                    (Op::SetSequence { id: id.clone(), name: Some(name), file: None, made: true, holds: holds.clone(), brought: None }, Op::RemoveSequence { id: id.clone() })
                 }
             }
         }

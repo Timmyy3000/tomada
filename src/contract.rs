@@ -2952,15 +2952,26 @@ pub enum Op {
     /// Makes a scene of the film, a timeline of its own that is empty, or
     /// gives the one with this `id` another `name`. `edit_apply` with
     /// `sequence` works inside it, and [`Op::AddClip`] with the media
-    /// `sequence:<id>` places it in the film.
+    /// `sequence:<id>` places it in the film. With `file` the new scene is
+    /// what another project is now: its layers, clips and captions, held to
+    /// all that an edit is held to.
     SetSequence {
         id: String,
-        /// What people call it. Default: its id.
+        /// What people call it. Default: its id, or the name of the project it is made of.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// A `.toma` project of the film's size and rates, which is only read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
         /// Set by the engine where it was new. Leave out.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         made: bool,
+        /// All that was in it from the start. Set by the engine. Leave out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        holds: Option<crate::sequence::Shared>,
+        /// What `file` is, once it was read.
+        #[serde(skip)]
+        brought: Option<std::sync::Arc<crate::store::brought::Brought>>,
     },
     /// Removes a scene and all that is in it. Refused while a clip shows it.
     RemoveSequence {
@@ -3456,6 +3467,12 @@ pub enum Request {
     FastCheck {
         project: String,
     },
+    /// Whether the project `file` can be a scene of this film, by `file` of [`Op::SetSequence`], and what is in it, for
+    /// an app that asks before it is brought in. Nothing is written, to either.
+    ProjectFits {
+        project: String,
+        file: String,
+    },
     CacheStatus {},
     /// How to use Tomada, a topic at a time; without one, the topics.
     Guide {
@@ -3781,7 +3798,7 @@ pub struct Guide {
 
 /// Tools an app calls by name and an agent has no use for: served like the
 /// others, and left out of `tools/list`.
-pub const FOR_APPS: &[&str] = &["render_pcm_window", "audio_prewarm", "effect_allow", "project_watch", "project_unwatch", "timeline_diff", "fast_check", "telemetry"];
+pub const FOR_APPS: &[&str] = &["render_pcm_window", "audio_prewarm", "effect_allow", "project_watch", "project_unwatch", "timeline_diff", "fast_check", "project_fits", "telemetry"];
 
 /// MCP tool names, one per [`Request`] variant. Those in `tools/list`, which
 /// are all but [`FOR_APPS`], are listed in this order.
@@ -3834,6 +3851,7 @@ pub const TOOLS: &[&str] = &[
     "project_unwatch",
     "timeline_diff",
     "fast_check",
+    "project_fits",
     "guide",
     "feedback",
     "telemetry",
@@ -3862,6 +3880,36 @@ pub struct AssetInfo {
     /// With `make_room`: the files that made room.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub taken_out: Vec<TakenOut>,
+}
+
+/// What a project is that may become a scene of a film, and why it can't.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ProjectFits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    /// Absent, with `audio_rate` and `duration`: it is a still picture, without a timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_rate: Option<Time>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_rate: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<Time>,
+    pub layers: usize,
+    /// Clips with a picture, and with sound.
+    pub clips: usize,
+    pub sounds: usize,
+    /// Media files it plays.
+    pub files: usize,
+    /// Of the pictures, models, fonts and drawings that are kept in a project.
+    pub bytes: u64,
+    /// Names of the media files that can't be read here.
+    #[serde(default)]
+    pub missing: Vec<String>,
+    /// Why it can't be brought in. Absent: it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// An asset that a project no longer holds.
