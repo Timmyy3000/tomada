@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::contract::{Animated, Code, Error, KeyValue, Keyframe, Keyframes, Op, Rect, Result, State, Time, Vector, MAX_LANE_KEYS, MAX_LAYER_KEYS, MAX_SCALE};
+use crate::ink::{self, Tint};
 use crate::motion::sin_turns;
 use crate::state::AssetCheck;
 use crate::svg::{self, compose, Affine, Doc, Placed, IDENTITY};
@@ -137,8 +138,8 @@ pub struct Held {
     pub shape: Option<KeyValue>,
 }
 
-/// What keys can set of a part. A pose holds all but the last.
-const OF_PART: [Animated; 7] = [Animated::Position, Animated::Scale, Animated::Rotation, Animated::Opacity, Animated::Trim, Animated::Shape, Animated::Pose];
+/// What keys can set of a part. A pose holds those before `pose`.
+const OF_PART: [Animated; 9] = [Animated::Position, Animated::Scale, Animated::Rotation, Animated::Opacity, Animated::Trim, Animated::Shape, Animated::Pose, Animated::Fill, Animated::Stroke];
 
 impl Held {
     fn get(&self, p: Animated) -> Option<KeyValue> {
@@ -340,6 +341,25 @@ pub fn judge(doc: &Doc, v: &Vector, outer: f64) -> Result<()> {
     Ok(())
 }
 
+/// Whether there is something for every lane of colours to colour. A drawing without a fill has none to key.
+pub fn coloured(doc: &Doc, v: &Vector) -> Result<()> {
+    let edited = |p: &svg::SvgPath| v.paths.iter().find(|e| e.path == p.id).and_then(|e| e.fill.as_deref());
+    let filled = |p: &svg::SvgPath| edited(p).map_or(p.fill.is_some(), |f| f != "none");
+    let inside = |p: &svg::SvgPath, part: &str| std::iter::successors(p.part, |i| doc.parts[*i].inside).any(|i| doc.parts[i].id == part);
+    let has = |property: Animated, part: Option<&str>| doc.paths.iter().filter(|p| part.is_none_or(|part| inside(p, part))).any(|p| if property == Animated::Fill { filled(p) } else { p.stroke.is_some() });
+    let own = v.staging.keyframes.iter().map(|l| (None, l));
+    let parts = v.figure.iter().flat_map(|f| &f.parts).flat_map(|(name, p)| p.keyframes.iter().map(move |l| (Some(name.as_str()), l)));
+    for (part, lane) in own.chain(parts).filter(|(_, l)| ink::colours(l.property)) {
+        if !has(lane.property, part) {
+            let what = part.map_or(format!("layer {:?}", v.id), |p| format!("part {p:?} of layer {:?}", v.id));
+            let (none, other) = if lane.property == Animated::Fill { ("fill", "stroke") } else { ("stroke", "fill") };
+            let hint = if has(if lane.property == Animated::Fill { Animated::Stroke } else { Animated::Fill }, part) { format!(": it has a {other}, which keys of property {other} colour") } else { String::new() };
+            return Err(invalid(format!("{what} has no {none} for keys of property {none} to colour{hint}")));
+        }
+    }
+    Ok(())
+}
+
 /// The keys of `keys`, `times` times one after another: each round begins where the one before ended.
 fn repeated(keys: Vec<Keyframe>, times: u32) -> Result<Vec<Keyframe>> {
     if times <= 1 || keys.len() < 2 {
@@ -435,7 +455,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
                 return Err(invalid(format!("{property:?} is a part's: name it with part").to_lowercase()));
             }
             if !OF_PART.contains(property) {
-                return Err(invalid(format!("a part has no {property:?}: position, scale, rotation, opacity, trim, shape or pose").to_lowercase()));
+                return Err(invalid(format!("a part has no {property:?}: position, scale, rotation, opacity, trim, shape, pose, fill or stroke").to_lowercase()));
             }
             let mut all = keys.iter().map(|k| Ok(Keyframe { value: valid(*property, k.value)?, ..k.clone() })).collect::<Result<Vec<_>>>()?;
             all.sort_by(|a, b| a.at.cmp(&b.at));
@@ -480,7 +500,8 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
 #[derive(Clone, Copy)]
 struct Mix(Option<KeyValue>, Option<KeyValue>, f64);
 
-fn between(keys: &[Keyframe], at: Time) -> Result<(KeyValue, KeyValue, f64)> {
+/// The two values a lane is between at `at`, and how far it is on the way.
+pub(crate) fn between(keys: &[Keyframe], at: Time) -> Result<(KeyValue, KeyValue, f64)> {
     let i = keys.partition_point(|k| k.at <= at);
     if i == 0 {
         return Ok((keys[0].value, keys[0].value, 0.0));
@@ -504,6 +525,8 @@ pub struct At {
     pub trim: f64,
     /// Its path instead of the one drawn.
     pub cmds: Option<Vec<Cmd>>,
+    /// Its colours instead of its own.
+    pub tint: Tint,
 }
 
 /// A drawing ready to be posed at any frame.
@@ -585,10 +608,14 @@ impl Rig {
         };
         let whole = self.figure.keyframes.first().map_or(Ok(None), |l| named(&l.keys))?;
         // What is round a part comes before it.
+        let mut tints: Vec<Tint> = Vec::with_capacity(self.parts.len());
         let mut done: Vec<(Posed, Affine, f64, f64, f64)> = Vec::with_capacity(self.parts.len());
         for (i, (name, inside, joint)) in self.parts.iter().enumerate() {
             let (outer, map, opacity, trim, size) = inside.map_or((whole, IDENTITY, 1.0, 1.0, 1.0), |n| done[n]);
-            let own = self.figure.parts.get(name).and_then(|p| p.keyframes.iter().find(|l| l.property == Animated::Pose));
+            let lanes = self.figure.parts.get(name).map_or(&[][..], |p| &p.keyframes);
+            // The colour nearest to a path is the one it has.
+            tints.push(ink::tint(lanes, at)?.or(inside.map_or(Tint::default(), |n| tints[n])));
+            let own = lanes.iter().find(|l| l.property == Animated::Pose);
             let posed = own.map_or(Ok(outer), |l| named(&l.keys))?;
             let number = |p, rest: f64| -> Result<f64> {
                 let Mix(a, b, w) = self.value(i, &posed, p, at)?;
@@ -622,7 +649,7 @@ impl Rig {
         for (of, shapes) in self.of.iter().zip(&self.shapes) {
             // One without a part stays where it is.
             let Some(n) = *of else {
-                out.push(At { map: IDENTITY, opacity: 1.0, trim: 1.0, cmds: None });
+                out.push(At { map: IDENTITY, opacity: 1.0, trim: 1.0, cmds: None, tint: Tint::default() });
                 continue;
             };
             let (posed, map, opacity, trim, _) = done[n];
@@ -633,7 +660,7 @@ impl Rig {
                 let (Some(a), Some(b)) = (of(a), of(b)) else { return Err(Error::new(Code::Corrupt, "a part has shapes and none is as drawn")) };
                 cmds = Some(if w == 0.0 || a == b { a.clone() } else if w == 1.0 { b.clone() } else { morph(a, b, w.clamp(-0.25, 1.25)) });
             }
-            out.push(At { map, opacity, trim, cmds });
+            out.push(At { map, opacity, trim, cmds, tint: tints[n] });
         }
         Ok(out)
     }

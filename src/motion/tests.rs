@@ -11,7 +11,7 @@ fn boxed(id: u64, text: &str) -> Anchor {
 }
 
 fn line(anchors: Vec<Anchor>, align: Align) -> Line {
-    Line { anchors, x: 500.0, baseline: 300.0, align }
+    Line { anchors, x: 500.0, baseline: 300.0, align, rows: Vec::new() }
 }
 
 fn still() -> LineMotion {

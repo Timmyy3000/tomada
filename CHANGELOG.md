@@ -2,7 +2,12 @@
 
 ## Unreleased
 
+- A new 3D scene or a graph no longer has to lie on top of everything: your agent can put it under the titles as it makes it, and move any layer up or down in one step.
+- Colours can change over time: your agent can set keys on the colour of a text, and on the fill and the outline of a graphic or one part of it. Between two colours the middle stays clean, so nothing has to fade into a copy of itself any more.
 - **Fast export**, if you have an NVIDIA graphics card: switch it on in the Export dialog, or ask your agent for it, and the card makes the video file. On one laptop two films in 1080p took 9 to 17 % less time that way, at about the same quality, and their files were 22 and 37 % smaller. It is for films up to 1080p, off unless you choose it, and offered only where it works on your computer. If the card gives up on the way, Tomada makes the file as usual and tells you. See [a fast export](docs/reference.md#a-fast-export).
+- Your agent can ask how wide a word will be before it places it, so words that stand side by side are spaced right the first time. See [measuring text](docs/editable-type.md#measuring-text).
+- A text layer can have several lines, with the space between them set and each aligned to the left, the middle or the right. Letters and words that come one by one go on from line to line. See [several lines](docs/editable-type.md#several-lines).
+- While a video is exported and you open another project, **Export** shows the video's own name and picture and says which project it is from. It used to show the name of the project you had just opened, and there a failed export could look like that project's. And if it fails while **Export** is open again in the first project, **Try again** uses the name and settings you had chosen.
 - A layer can hold a minute of motion capture and more: 131,072 keys instead of 4,096, 16,384 for one property. Your agent can hand them over as a table, a `.csv` in the project's folder. See [keys out of a table](docs/moving-graphics.md#keys-out-of-a-table).
 
 ## 0.9.7 (31 December 2026)

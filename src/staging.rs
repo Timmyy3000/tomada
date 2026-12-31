@@ -70,6 +70,7 @@ pub struct Staging {
     /// - `scale` 1 is the size the layer is placed at; a number, or `x` and `y`.
     /// - `rotation` is degrees clockwise.
     /// - `opacity` stands for the layer's `opacity`.
+    /// - `color` stands for a text's `color`; `fill` and `stroke` for those of a drawing.
     /// - `effect` is a parameter of one of the layer's effects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyframes: Vec<Keyframes>,
@@ -251,6 +252,8 @@ pub(crate) fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValu
         (Animated::Scene, _) => return Err(invalid("a scene key is a number, three of them as [x, y, z], or a colour")),
         // Its range is the effect's to say: see `stored::valid` and `stored::checked`.
         (Animated::Effect, _) => valid_key_value(property, None, value)?,
+        (Animated::Color | Animated::Fill | Animated::Stroke, KeyValue::Color(c)) => KeyValue::Color(c),
+        (Animated::Color | Animated::Fill | Animated::Stroke, _) => return Err(invalid(format!("a {} key is a colour, #rrggbb", format!("{property:?}").to_lowercase()))),
         (Animated::Trim | Animated::Shape | Animated::Pose, _) => return Err(invalid("trim, shape and pose are of the parts of a vector layer: set them with set_keyframes, which takes part")),
         (_, KeyValue::Point { .. } | KeyValue::Color(_) | KeyValue::Space(_) | KeyValue::Name(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
     })
@@ -403,6 +406,14 @@ pub(crate) fn check(layer: &Layer) -> Result<()> {
         }
     } else if s.keyframes.iter().any(|l| l.property == Animated::Scene) {
         return Err(invalid(format!("layer {id:?} is no 3D scene, and keys of property scene are for one")));
+    }
+    if s.keyframes.iter().any(|l| crate::ink::colours(l.property) && !matches!((layer, l.property), (Layer::Text(_), Animated::Color) | (Layer::Vector(_), Animated::Fill | Animated::Stroke))) {
+        let what = match layer {
+            Layer::Text(_) => "is text: its colour is property color",
+            Layer::Scene(_) => "is a 3D scene: its colours are property scene, with param such as cup.color",
+            _ => "is a drawing: its colours are property fill and property stroke, with part for one part of it",
+        };
+        return Err(invalid(format!("layer {id:?} {what}")));
     }
     if s.below_track.is_some_and(|t| t > crate::state::MAX_TRACK) {
         return Err(invalid(format!("below_track is a video track, 0 to {}", crate::state::MAX_TRACK)));
@@ -642,9 +653,38 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             group,
             blend,
             follow,
+            index,
         } => {
+            if let Some(to) = index {
+                let alone = Op::SetLayer { layer: id.clone(), start: None, start_on: None, duration: None, end_on: None, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: None, index: Some(*to) };
+                if *op != alone {
+                    return Err(invalid("the place in the order is stored as an op of its own"));
+                }
+                let from = crate::state::find(state, id)?;
+                if live && crate::groups::locked(state, &state.layers[from]) {
+                    // Locked with a group, it is the group that has to be unlocked.
+                    let own = state.layers[from].staging().is_some_and(|s| s.locked);
+                    return Err(invalid(match crate::groups::of(&state.layers[from]) {
+                        Some(group) if !own => format!("layer {id:?} is locked with its group {group:?}; unlock that first with set_group, or the group around it that is locked"),
+                        _ => format!("layer {id:?} is locked; unlock it first with set_layer, locked false"),
+                    }));
+                }
+                if *to >= state.layers.len() {
+                    return Err(invalid(format!("index {to} is past the top of {} layers; the top is {}", state.layers.len(), state.layers.len() - 1)));
+                }
+                if from == *to {
+                    return Err(invalid("set_layer changes nothing"));
+                }
+                let layer = state.layers.remove(from);
+                state.layers.insert(*to, layer);
+                let mut back = alone;
+                if let Op::SetLayer { index, .. } = &mut back {
+                    *index = Some(from);
+                }
+                return Ok(Some((op.clone(), back)));
+            }
             if start.is_none() && start_on.is_none() && duration.is_none() && end_on.is_none() && anchor.is_none() && below_track.is_none() && hidden.is_none() && locked.is_none() && group.is_none() && blend.is_none() && follow.is_none() {
-                return Err(invalid("set_layer needs start, duration, anchor, below_track, group, hidden or locked, or blend or follow"));
+                return Err(invalid("set_layer needs start, duration, anchor, below_track, group, hidden, locked, index, blend or follow"));
             }
             let i = crate::state::find(state, id)?;
             if start.is_some() || start_on.is_some() || duration.is_some() || end_on.is_some() || below_track.is_some() {

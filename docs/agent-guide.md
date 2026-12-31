@@ -243,12 +243,13 @@ timeline_inspect {"project":"film.toma"}
 
 ## Titles and motion
 
-- `add_text` is one line. `x`, `y` is a point on its baseline, in canvas pixels from the top left; `align` says which part of the line sits there. Fonts go by name: `DM Sans 700`, `Noto Sans 400`, or a font file you imported.
+- `add_text`: `x`, `y` is a point on its baseline, in canvas pixels from the top left; `align` says which part of the line sits there. Fonts go by name: `DM Sans 700`, `Noto Sans 400`, or a font file you imported.
 - **New wording:** `update_text` with `text`. `edit_text` only replaces characters `start` to `end`.
 - **Movement:** `set_keyframes`. `at` counts from the moment the layer appears. A `position` key is the layer's own `x` and `y`, not a step from there, so the last key usually repeats them. `ease` belongs to the key it leads to; `spring` and `back` overshoot, `hold` jumps there at its time.
 - **Movement from motion capture or a script:** `load_keys` reads a `.csv` such as `frame,x,y,arm.rotation`, a row for each frame, with `fps`. `arm` is a part of an SVG; see topic characters.
 - **Motion blur:** `set_shutter` with `shutter` 180, for a clip, a layer or a whole `group`. What its keys of position, scale and rotation move fast then looks filmed: a car driving past, a title flying in. Not `blur` in `set_motion`, which is softness, and not for letters that `set_motion` moves.
 - **A counter:** `number`, `{number}` in the text and keys of property `number`. `separator` `","` writes 12,500.
+- **What lies over what:** a new layer is on top, or at `index` from 0, the lowest: also `set_scene` and generators. `set_layer` with `index` moves one.
 - **Shapes:** `add_vector` with `path` and `fill`. **A logo or photo** is a clip: `media_import`, then `add_clip` on a higher track and `set_transform`. An SVG logo goes through `asset_import` and `add_vector`, sharp at any size: paths, shapes, gradients, clip paths. With text, soft masks or filters in it it is refused; ask for one with outlines, or use a PNG.
 - **Several layers as one:** give them the same `group`, then `set_group`. Its keys count in timeline seconds, not from a layer's start.
 
@@ -273,6 +274,9 @@ render_sheet {"project":"film.toma","of":"card"}
 
 How to place text and give it new wording is in topic titles. This is what a line can do besides.
 
+- **How wide a word will be,** before you place it: `layer_inspect` with `measure` `[{"text":"Tomada ","font":"DM Sans 700","size_px":96}]`. The next word starts `next` further on; a space at the end counts.
+- **Several lines:** `\n` in `text` breaks it. `y` is the first baseline, each line is aligned to `x`, and the next lies `line_height` times `size_px` lower (1.2). Nothing wraps by itself.
+- **Colour:** keys of property `color` for text, `fill` and `stroke` for a drawing or one `part` of it, as `"#ff8800"`. One layer is enough, not two that fade into each other.
 - **Words one by one:** `word_times`, one time for each word, in one layer. Not a layer for each word.
 - **Letters one by one, strokes that draw themselves, a zoom on a letter:** `set_motion`. `ease` there is `"linear"`, `{"in":3}`, `{"out":3}`, `{"in_out":3}` or `{"wobble":{"cycles":2}}`; `stagger` is the delay from letter to letter.
 
@@ -280,7 +284,8 @@ Here `film.toma` is at revision 1 and lasts at least 6 s.
 
 ```
 edit_apply {"project":"film.toma","expected_revision":1,"label":"A line as it is spoken","ops":[
-  {"op":"add_text","id":"line","text":"Cut the film","font":"DM Sans 700","size_px":120,"x":960,"y":560,"align":"center","start":1,"duration":4,"word_times":[0,"1/2",1]}]}
+  {"op":"add_text","id":"line","text":"Cut the film","font":"DM Sans 700","size_px":120,"x":960,"y":560,"align":"center","start":1,"duration":4,"word_times":[0,"1/2",1]},
+  {"op":"set_keyframes","layer":"line","property":"color","keys":[{"at":2,"value":"#ffffff"},{"at":"5/2","value":"#ffb020"}]}]}
 render_sheet {"project":"film.toma","of":"line"}
 ```
 

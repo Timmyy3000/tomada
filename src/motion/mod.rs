@@ -119,6 +119,10 @@ pub struct Line {
     pub x: f64,
     pub baseline: f64,
     pub align: Align,
+    /// Where more than one line is under another: the first anchor of each, and its baseline.
+    /// Empty: all anchors are in one, on `baseline`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<(usize, f64)>,
 }
 
 /// A measured path.

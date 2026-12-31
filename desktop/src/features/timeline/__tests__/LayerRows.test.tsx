@@ -782,6 +782,23 @@ describe("text and graphics on the timeline", () => {
       expect(field()).toHaveValue("lost");
     });
 
+    it("types a second line, and shows each as large as one line of the box", async () => {
+      const { store } = await pressed();
+      const user = userEvent.setup({ delay: null });
+      const field = () => screen.queryByLabelText("Words in the picture") as HTMLTextAreaElement | null;
+      const twice = async () => {
+        for (let i = 0; i < 2; i++) (click(500, 150), fireEvent.pointerUp(window));
+        await vi.waitFor(() => expect(field()).toHaveFocus());
+        return parseFloat(field()!.style.fontSize);
+      };
+      const one = await twice();
+      await user.keyboard("we{Shift>}{Enter}{/Shift}are{Enter}");
+      await vi.waitFor(() => expect(layer(store, "line-are-3").words).toBe("we\nare"));
+      await vi.waitFor(() => expect(shown()).toBeTruthy());
+      // The box here stays as large as it was.
+      expect(await twice()).toBeCloseTo(one / 2);
+    });
+
     it("closes the words typed over when they are cleared, and on another frame, where they don't come back", async () => {
       const { store } = await pressed();
       const user = userEvent.setup({ delay: null });

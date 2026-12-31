@@ -897,7 +897,7 @@ pub(crate) fn along(was: &State, before: &State, after: &State, done: &[Op], op:
                     continue;
                 }
                 let (start_on, end_on) = if *edge == Edge::Start { (Some(Some(new)), None) } else { (None, Some(Some(new))) };
-                out.push(Op::SetLayer { layer: l.id().into(), start: None, start_on, duration: None, end_on, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: None });
+                out.push(Op::SetLayer { layer: l.id().into(), start: None, start_on, duration: None, end_on, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: None, index: None });
             }
         }
         _ => {}

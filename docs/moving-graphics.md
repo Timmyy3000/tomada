@@ -84,7 +84,8 @@ Text and vector layers are drawn over every clip. `below_track` puts one lower: 
 With the background clip on track 0 and the other clip on track 1, the order is background, words, clip. `set_layer` changes it, and `"below_track": null` puts the layer back over everything.
 
 - A clip that fills the canvas hides what is below it, layers too. Give it a transform, or frame it `fit`, to let them show round it.
-- Layers in one place keep their paint order, `index`. Captions are over everything.
+- Layers in one place keep their paint order. Whatever makes a layer takes `index`, its place in that order from 0, the lowest: `add_text`, `add_vector` with a file, a path or a generator, `set_scene`, and `set_plot` for all of a graph. Left out, a new layer is on top. `set_plot` makes the layers of its graph anew each time, also when only `index` is given: what was changed on them by hand goes.
+- `set_layer` with `index` moves a layer that is there, and the others keep their order: `{ "op": "set_layer", "layer": "title", "index": 0 }` puts it under all of them. `project_status` lists the layers in this order. An engine older than contract 0.999.0 answers `newer_format` to a project where this was used. Captions are over everything.
 - `move_track` takes the layer along: it stays below the track it was put below. Moving a clip to another track does not.
 - `timeline_inspect` lists the drawing order as `order`, runs of frames with their clips and layers, lowest first. `layer_inspect` with `frame` gives the order in that frame. A layer that is missing there is off screen or hidden behind a clip that fills the canvas.
 
@@ -98,6 +99,8 @@ With the background clip on track 0 and the other clip on track 1, the order is 
 | `scale` | 0 to 100, or `{ "x", "y" }` for each direction. 1 is the size the layer is placed at | |
 | `rotation` | degrees clockwise, within ±36,000 | |
 | `opacity` | 0 to 1 | the layer's `opacity` is not used |
+| `color` | `"#rrggbb"`, of a text layer | its `color` is not used |
+| `fill`, `stroke` | `"#rrggbb"`, of a vector layer | everything filled, or every stroke, takes this colour |
 
 - For a vector layer, `scale` 1 is its own `scale`, not one pixel per viewBox unit.
 - For a fixed rotation or stretch, give the property one key.
@@ -127,6 +130,21 @@ frame,x,y,arm.rotation,hand.x,hand.y
 - It comes to one `set_keyframes` for each property and replaces the keys that were there. The project keeps the keys and not the file. One undo takes all of it back.
 - A file has at most 8 MB, 1,024 columns and 16,384 rows, and the files of one edit 32 MB together. One that does not fit is refused as a whole, with the line and the column and never with what stands there.
 - A reply writes out 400 keys. Of a lane beyond them it says how many there are, `"keys": "1440 keys"`; `project_status` with `detail` `full` has them all.
+
+### Colour
+
+```json
+[
+  { "op": "set_keyframes", "layer": "title", "property": "color", "keys": [{ "at": 0, "value": "#ffffff" }, { "at": 1, "value": "#ff8800", "ease": "smooth" }] },
+  { "op": "set_keyframes", "layer": "logo", "part": "leaf", "property": "fill", "keys": [{ "at": 0, "value": "#208040" }, { "at": 2, "value": "#c04020" }] }
+]
+```
+
+- With `part`, an element of the SVG with an `id`, only that part and what is inside it changes. Of several keys the ones nearest to a path count: its own, those of a group round it, those of the whole layer.
+- A gradient gives way to the colour while there are keys. A path without a fill has none to key, and the edit says so.
+- Between two keys the colour goes straight through [OKLab](https://bottosson.github.io/posts/oklab/), where equal steps look equal, so the middle is neither dark nor washed out. Colours of effects and of 3D scenes go through sRGB, as before.
+- Easings, `hold` and moments work as for every other key. One that runs past its key stops at the strongest colour there is.
+- A project with such keys answers `newer_format` in an engine older than contract 0.999.0.
 
 ### The anchor
 

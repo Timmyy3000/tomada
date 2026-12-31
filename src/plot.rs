@@ -754,7 +754,7 @@ fn fine(t: Time) -> Result<Time> {
 
 /// The ops that make the graph in `group` as `asked`. `read` gives the bytes of an SVG of the
 /// project, `embed` puts one into it. The ops with a font name it as a person does.
-pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&str) -> Result<Vec<u8>>, embed: impl Fn(&str) -> Result<String>) -> Result<Vec<Op>> {
+pub(crate) fn steps(state: &State, group: &str, asked: &Asked, index: Option<usize>, read: impl Fn(&str) -> Result<Vec<u8>>, embed: impl Fn(&str) -> Result<String>) -> Result<Vec<Op>> {
     let Some(timeline) = &state.timeline else {
         return Err(invalid("a graph that draws itself needs a timeline, and this project has none. Create the project with frame_rate"));
     };
@@ -973,7 +973,14 @@ pub(crate) fn steps(state: &State, group: &str, asked: &Asked, read: impl Fn(&st
     }
     let gone: Vec<&Layer> = state.layers.iter().filter(|l| mine(l)).collect();
     let mut order: Vec<&str> = state.layers.iter().map(|l| l.id()).filter(|id| new.iter().any(|n| n == id) || !gone.iter().any(|g| g.id() == *id)).collect();
-    let mut after = state.layers.iter().position(mine).map_or(order.len(), |i| state.layers[..i].iter().filter(|l| order.contains(&l.id())).count());
+    if let Some(index) = index {
+        // All of it goes there, and lies together.
+        order.retain(|id| !new.iter().any(|n| n == id));
+        if index > order.len() {
+            return Err(invalid(format!("index {index} is past the top of {} other layers", order.len())));
+        }
+    }
+    let mut after = index.unwrap_or(state.layers.iter().position(mine).map_or(order.len(), |i| state.layers[..i].iter().filter(|l| order.contains(&l.id())).count()));
     for id in &new {
         after = match order.iter().position(|o| o == id) {
             Some(i) => i + 1,

@@ -169,6 +169,9 @@ pub enum VectorKind {
     Vector,
 }
 
+/// The distance from one line of a text to the next, in times its size, when it says none.
+pub const LINE_HEIGHT: f64 = 1.2;
+
 /// One line of shaped text: bidirectional order, script runs, font fallback,
 /// OpenType substitution and positioning. `x`, `y` position the baseline in
 /// canvas pixels, origin top-left, y down.
@@ -196,6 +199,11 @@ pub struct Text {
     /// Extra space between clusters, in pixels. Any value other than 0 also
     /// turns optional ligatures off.
     pub tracking_px: f64,
+    /// From one baseline to the next where the text has more than one line, in times `size_px`.
+    /// Always there when it has more than one, and [`LINE_HEIGHT`] when none was given. `y` is the first
+    /// baseline, and each line is aligned to `x`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f64>,
     /// Named character ranges, sorted by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ranges: Vec<TextRange>,
@@ -691,6 +699,14 @@ pub enum Animated {
     Trim,
     Shape,
     Pose,
+    /// The colour of a text layer: what [`Text::color`] is without keys. Between
+    /// two keys it goes through OKLab, as `fill` and `stroke` do: see [`crate::ink`].
+    Color,
+    /// The colour everything filled in a vector layer, or in a part of it, is
+    /// filled with, in place of its own, a gradient included.
+    Fill,
+    /// The same of its strokes.
+    Stroke,
 }
 
 /// How a value changes on its way into a key, over the progress `p` from 0
@@ -798,6 +814,16 @@ pub struct Keyframes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub param: Option<EffectParam>,
     pub keys: Vec<Keyframe>,
+}
+
+impl Keyframes {
+    /// What it has at `at`, in the seconds of its keys.
+    pub fn value_at(&self, at: Time) -> Result<KeyValue> {
+        match crate::ink::colours(self.property) {
+            true => crate::ink::colour_at(&self.keys, at).map(KeyValue::Color),
+            false => crate::timeline::value_at(&self.keys, at),
+        }
+    }
 }
 
 /// Keys one clip or one group may hold in all its lanes.
@@ -1581,6 +1607,10 @@ pub enum Op {
         /// they came from; the keys stay. See [`Follow`].
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         follow: Option<Option<Follow>>,
+        /// Its new place in the paint order, a title's too: 0 is the lowest, and the
+        /// others keep their order. Stored as an op of its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
     },
     /// Hides or locks everything in a group, or moves it as one with
     /// keyframes. Only the fields given change. See [`LayerGroup`].
@@ -2594,6 +2624,9 @@ pub enum Op {
         opacity: f64,
         #[serde(default)]
         tracking_px: f64,
+        /// See [`Text::line_height`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line_height: Option<f64>,
         #[serde(default)]
         ranges: Vec<TextRange>,
         /// See [`Text::number`].
@@ -2652,6 +2685,8 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tracking_px: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        line_height: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         ranges: Option<Vec<TextRange>>,
         /// `null` takes it away.
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
@@ -2685,7 +2720,14 @@ pub enum Op {
     /// Makes a 3D scene as a layer named `layer`, or changes the one there is:
     /// `scene` is laid over what it is now, `null` takes a thing away, and what
     /// is not named stays. See [`crate::solid::Space`].
-    SetScene { layer: String, scene: serde_json::Value },
+    SetScene {
+        layer: String,
+        scene: serde_json::Value,
+        /// Position in paint order. Of a new scene the top when omitted; one there
+        /// is moves there, which is stored as [`Op::SetLayer`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
+    },
     /// Places an imported SVG. Its paths become selectable by id.
     AddVector {
         /// Assigned by the engine when omitted.
@@ -2817,6 +2859,10 @@ pub enum Op {
         color: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ink: Option<String>,
+        /// Position in paint order of the lowest of its layers; the others come
+        /// right over it. Of a new graph the top when omitted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
     },
     /// Gives a text or vector layer a motion, replaces the one it has, or
     /// with `null` removes it. The whole motion is replaced: read it from
@@ -3217,6 +3263,9 @@ pub enum Request {
         /// Measure the layer as its motion has it at this output frame.
         #[serde(default)]
         frame: Option<i64>,
+        /// Measure these texts, which are in no layer yet, as [`TextSizes`].
+        #[serde(default)]
+        measure: Option<Vec<TextAsked>>,
     },
     ProjectReplay { project: String },
     TimelineInspect {
@@ -4226,6 +4275,59 @@ pub struct GroupState {
     /// Absent: it stays to the end of the timeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<Time>,
+}
+
+/// Most texts one call measures.
+pub const MAX_ASKED: usize = 64;
+
+/// A text to measure before it is placed. Its fields are those of `add_text`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TextAsked {
+    pub text: String,
+    /// As in `add_text`: the hash or the name of a font of the project, or a bundled one.
+    pub font: String,
+    #[serde(default)]
+    pub fallback: Vec<String>,
+    pub size_px: f64,
+    #[serde(default)]
+    pub tracking_px: f64,
+    #[serde(default)]
+    pub direction: Direction,
+    /// Of a text with more than one line.
+    #[serde(default)]
+    pub line_height: Option<f64>,
+    /// Of a counter, which gives every digit the same room: measured as it stands at `value`.
+    #[serde(default)]
+    pub number: Option<TextNumber>,
+}
+
+/// How large texts are that no layer has yet.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TextSizes {
+    pub texts: Vec<TextSize>,
+}
+
+/// How large one text is, in canvas pixels. `width`, `ascent` and `height` are those of its
+/// `line_box` once it is a layer.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TextSize {
+    pub text: String,
+    /// The name of the font's file.
+    pub font: String,
+    /// How far the line runs, or the widest of them. Tracking lies between letters, so none is after the last.
+    pub width: f64,
+    /// How far from the start of this text the one that goes on from it starts: `width` and once the tracking.
+    pub next: f64,
+    /// From the top of the line to its foot, the same for every line of the font and size. Of more
+    /// lines, from the top of the first to the foot of the last.
+    pub height: f64,
+    /// From the top of the first line down to its baseline, which is the `y` of a text layer.
+    pub ascent: f64,
+    /// The box round its letters, counted from the left end of the baseline: `y0` is negative
+    /// above it. Absent when it shows nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ink: Option<Rect>,
 }
 
 /// Everything that shows in a frame and where it lies, topmost first.
