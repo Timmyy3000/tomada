@@ -94,6 +94,59 @@ describe("Export: a video (20)", () => {
     asked.mockRestore();
   });
 
+  it("offers a fast export only where the graphics card can, off until it is switched on, in Standard quality only", async () => {
+    class Card extends EngineLike {
+      asked: unknown[] = [];
+      byCard = true;
+      canExportFast = async () => true;
+      override async exportVideo(...args: Parameters<FixtureClient["exportVideo"]>) {
+        this.asked.push(args[1]);
+        return { ...(await super.exportVideo(...args)), fast: this.byCard };
+      }
+    }
+    const client = new Card({ exportTick: 5 });
+    const { store, user } = await setup(client);
+    const fast = await screen.findByRole("switch", { name: "Fast export" });
+    expect(fast).not.toBeChecked();
+    expect(dialog()).toHaveTextContent("Your graphics card makes the file, which is quicker.");
+    await user.click(fast);
+    await pick(user, "Quality", "High, for uploading");
+    expect(fast).toBeDisabled();
+    expect(fast).not.toBeChecked();
+    expect(dialog()).toHaveTextContent("Only in Standard quality.");
+    await pick(user, "Quality", "Standard");
+    expect(fast).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    expect(client.asked[0]).toMatchObject({ quality: "standard", fast: true });
+    await screen.findByRole("heading", { name: "Exported" }, SLOW);
+    expect(dialog()).not.toHaveTextContent("the usual way");
+
+    // The next one is as always, and one that the card gave up on says so.
+    client.byCard = false;
+    act(() => store.getState().openExport());
+    expect(await screen.findByRole("switch", { name: "Fast export" })).not.toBeChecked();
+    await user.click(screen.getByRole("switch", { name: "Fast export" }));
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    await screen.findByRole("heading", { name: "Exported" }, SLOW);
+    expect(dialog()).toHaveTextContent("Your graphics card couldn’t make it, so it was exported the usual way.");
+    act(() => store.getState().openExport());
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    expect(client.asked[2]).not.toHaveProperty("fast");
+    await waitFor(() => expect(store.getState().exporting).toBe(false), SLOW);
+  });
+
+  it("says nothing of a fast export where the graphics card can't, or the engine doesn't know", async () => {
+    class NoCard extends FixtureClient {
+      canExportFast = vi.fn(async () => false);
+    }
+    const client = new NoCard();
+    await setup(client);
+    await waitFor(() => expect(client.canExportFast).toHaveBeenCalledWith("p-walkthrough"));
+    await act(async () => {});
+    expect(screen.queryByRole("switch", { name: "Fast export" })).toBeNull();
+    expect(dialog()).not.toHaveTextContent("Fast export");
+  });
+
   it("marks a manual change Custom, and a preset puts its settings back", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("button", { name: /Settings/ }));

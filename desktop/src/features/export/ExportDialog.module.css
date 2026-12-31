@@ -25,6 +25,8 @@
 .place span:last-child:not(:first-child) { max-width: calc(100% - 3ch); }
 
 .quality { flex: none; }
+.fast { display: grid; flex: none; grid-template-columns: 1fr auto; align-items: center; gap: 2px var(--space-12); margin-top: var(--space-12); }
+.fast p { grid-column: 1 / -1; margin: 0; color: var(--color-text-dim); font-size: var(--type-small-size); line-height: var(--type-small-leading); }
 .presets { display: flex; flex-direction: column; gap: 2px; margin-top: var(--space-12); }
 .preset { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 var(--space-12) 0 10px; border-radius: 10px; cursor: pointer; }
 .preset:hover { background: var(--color-hover); }

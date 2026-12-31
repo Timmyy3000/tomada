@@ -15,7 +15,7 @@ import { formatCompact, SEP } from "../../domain/time";
 import type { Project } from "../../domain/types";
 import { SYSTEM } from "../../platform";
 import { MAIN, titleOf, versionOf } from "../../domain/versions";
-import { useEditor, useEditorApi } from "../../state/store";
+import { NOT_FAST, useEditor, useEditorApi } from "../../state/store";
 import { posterUrl } from "../media/posters";
 import { formatBytes, missingOriginals, presetOf, presets, QUALITIES, safeName, timeLeft, videoBytes, type PresetId } from "./exportMath";
 import styles from "./ExportDialog.module.css";
@@ -61,6 +61,10 @@ export function ExportDialog({ project }: { project: Project }) {
   const [folderName, setFolderName] = useState(safeName(project.name) || "Project");
   const [settings, setSettings] = useState<ExportSettings>(() => presets(project)[0]!.settings);
   const [quality, setQuality] = useState<ExportQuality>("standard");
+  /** Offered once the graphics card has shown that it can; never on by itself. */
+  const [fastWorks, setFastWorks] = useState(false);
+  const [wantsFast, setWantsFast] = useState(false);
+  const fast = fastWorks && wantsFast && quality === "standard";
   const [failed, setFailed] = useState<string | null>(null);
   const [copySize, setCopySize] = useState<number | null>(null);
   /** The written file or folder Windows couldn't open or show, when it was last asked to. */
@@ -137,6 +141,15 @@ export function ExportDialog({ project }: { project: Project }) {
       live = false;
     };
   }, [tab, copySize, projectBlocked, client, project.id]);
+  const empty = seconds === 0;
+  useEffect(() => {
+    if (empty || !client.canExportFast) return;
+    let live = true;
+    void client.canExportFast(project.id).then((works) => live && setFastWorks(works), () => {});
+    return () => {
+      live = false;
+    };
+  }, [empty, client, project.id]);
   // Time left counts from the first progress, never from the press (preparing isn't rendering).
   // Back on the form once a located original is found again.
   useEffect(() => {
@@ -166,7 +179,7 @@ export function ExportDialog({ project }: { project: Project }) {
     if (missing.length) return setView("missing");
     setFailed(null);
     setCancelledElsewhere(false);
-    await api.getState().exportVideo({ name: fileName, quality, ...(preset === "match" || settingsBlocked ? {} : { settings }) });
+    await api.getState().exportVideo({ name: fileName, quality, ...(fast ? { fast } : {}), ...(preset === "match" || settingsBlocked ? {} : { settings }) });
   };
   const createCopy = () => {
     if (missing.length) return setView("missing");
@@ -234,6 +247,7 @@ export function ExportDialog({ project }: { project: Project }) {
       { title: <span role="status">Exported</span>, sub: done.fileName, done: true },
       <>
         {demo && <p className={styles.note}>Demo mode writes no file.</p>}
+        {done.fast === false && <p className={styles.note}>{NOT_FAST}</p>}
         <div className={`${styles.cardRow} ${styles.results}`}>
           <Button variant="primary" aria-label="Play video" disabled={demo || !client.openPath} title={demo || !client.openPath ? noOpen : undefined} onClick={() => reach(client.openPath, done.path)}>
             <Play size={13} aria-hidden />
@@ -518,6 +532,13 @@ export function ExportDialog({ project }: { project: Project }) {
           <SaveTo parts={folders.video} path={folders.path} />
           <span className={styles.label}>Quality</span>
           <Select label="Quality" value={quality} options={QUALITIES} onChange={setQuality} className={styles.quality!} />
+          {fastWorks && (
+            <div className={styles.fast}>
+              <span>Fast export</span>
+              <Switch label="Fast export" checked={fast} disabled={quality !== "standard"} onChange={setWantsFast} />
+              <p>{quality === "standard" ? "Your graphics card makes the file, which is quicker." : "Only in Standard quality."}</p>
+            </div>
+          )}
           <div className={styles.presets} role="radiogroup" aria-label="Preset">
             {rows.map((p) => (
               <label key={p.id} className={styles.preset}>

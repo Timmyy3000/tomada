@@ -679,6 +679,8 @@ pub struct MixOptions {
     pub clean: bool,
     /// Of an `.mp4` from [`Workspace::render_range_as`]. Left out: `standard`.
     pub quality: Option<Quality>,
+    /// Of an `.mp4` in `standard` quality: encoded by an NVIDIA card, where that works.
+    pub fast: bool,
     /// Of a file with picture: below 1 a draft, so many times as wide and high.
     pub scale: Option<f64>,
     /// The most a file with picture should take: one that clearly would take longer is refused, with
@@ -6578,6 +6580,9 @@ impl Workspace {
         if format == Format::Mkv && options.quality.is_some() {
             return Err(Error::new(Code::InvalidRequest, "quality is for an .mp4, the file for YouTube and other sites; an .mkv is lossless, and very large"));
         }
+        if options.fast && !matches!(format, Format::Mp4(Quality::Standard)) {
+            return Err(Error::new(Code::InvalidRequest, "fast is for an .mp4 in standard quality: leave out quality, or fast"));
+        }
         if options.tracks.is_some() {
             return Err(Error::new(Code::InvalidRequest, "a render with picture has every heard track; mute the others with set_track"));
         }
@@ -6603,6 +6608,16 @@ impl Workspace {
         Self::programme(&state, options)?;
         let begun = Instant::now();
         let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(&conn, project)?)?;
+        let mut format = format;
+        // A larger film goes the usual way, and nothing is wrong with that.
+        let fast = options.fast && media::fast_is_for(width, height);
+        if fast {
+            match media::card_encodes(width, height, tl.frame_rate, &|| self.job.check()) {
+                Ok(()) => format = Format::Fast,
+                Err(e) => eprintln!("[tomada] the card's encoder does not work here, so FFmpeg's own is used: {e}"),
+            }
+            self.job.check()?;
+        }
         // Before anybody waits.
         let (estimated, long) = match options.minutes.filter(|m| *m > 0) {
             Some(minutes) => {
@@ -6623,26 +6638,62 @@ impl Workspace {
         let Mixed { spans: audio, silent_tracks, .. } = mixed;
         let (audio_sha256, ..) = sound.finish()?;
 
-        let encoder = Encoder::start(pending.tmp(), format, width, height, tl.frame_rate, pending.side(), tl.audio_rate)?;
-        let handing = Handing::new(encoder, frame_hashes)?;
-        self.job.stage(0.05, 0.97);
-        // A draft is made smaller on the card, as for a viewer, and neither reads nor fills the cache.
-        (self.view, self.coarse) = (scale.map(|_| (width, height)), scale.map(Coarse::Draft));
-        let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean || scale.is_some(), |_, pixels| {
-            handing.hand.send(packed(pixels, scale.is_some())).map_err(|_| Error::new(Code::Render, "the encoder stopped taking frames"))
-        });
-        (self.view, self.coarse) = (None, None);
-        // An encoder that failed first is why no more frames could be handed over. A render that failed or was
-        // cancelled ends here, and its encoder with it.
-        let Handed { encoder, all, each, .. } = handing.end()?;
-        let pass = pass?;
-        self.job.stage(0.97, 1.0);
-        self.job.progress(0.0, "finishing the file");
-        self.job.check()?;
-        let clock = timing::start();
-        encoder.finish()?;
-        timing::add("encode: wait for the encoder to finish", clock);
-        timing::report("file", end_frame - first_frame);
+        let (count, handed) = (end_frame - first_frame, std::cell::Cell::new(0i64));
+        // Drawn, encoded and finished. Outside is what no other encoder mends, inside what this one failed at.
+        let written = |ws: &mut Self, format: Format, from: f64| -> Result<Result<(Pass, Sha256, Option<Vec<String>>)>> {
+            let encoder = match Encoder::start(pending.tmp(), format, width, height, tl.frame_rate, pending.side(), tl.audio_rate) {
+                Ok(encoder) => encoder,
+                Err(e) => return Ok(Err(e)),
+            };
+            let handing = Handing::new(encoder, frame_hashes)?;
+            ws.job.stage(from, 0.97);
+            handed.set(0);
+            // A draft is made smaller on the card, as for a viewer, and neither reads nor fills the cache.
+            (ws.view, ws.coarse) = (scale.map(|_| (width, height)), scale.map(Coarse::Draft));
+            let pass = ws.frames(&conn, &state, &library, first_frame, end_frame, clean || scale.is_some(), |_, pixels| {
+                handed.set(handed.get() + 1);
+                handing.hand.send(packed(pixels, scale.is_some())).map_err(|_| Error::new(Code::Render, "the encoder stopped taking frames"))
+            });
+            (ws.view, ws.coarse) = (None, None);
+            // An encoder that failed first is why no more frames could be handed over. A render that failed or was
+            // cancelled ends here, and its encoder with it.
+            let Handed { encoder, all, each, .. } = match handing.end() {
+                Ok(handed) => handed,
+                Err(e) => return Ok(Err(e)),
+            };
+            let pass = pass?;
+            ws.job.stage(0.97, 1.0);
+            ws.job.progress(0.0, "finishing the file");
+            ws.job.check()?;
+            let clock = timing::start();
+            if let Err(e) = encoder.finish() {
+                return Ok(Err(e));
+            }
+            timing::add("encode: wait for the encoder to finish", clock);
+            timing::report("file", count);
+            Ok(Ok((pass, all, each)))
+        };
+        let mut done = written(self, format, 0.05)?;
+        if format == Format::Fast {
+            // A driver can lose frames and call it done.
+            done = done.and_then(|done| match media::frames_in(pending.tmp())? {
+                n if n == count => Ok(done),
+                n => Err(Error::new(Code::Media, format!("the file has {n} frames and not {count}"))),
+            });
+            if let Err(e) = &done {
+                // Another encoder needs the disk as well.
+                if e.code != Code::NoSpace {
+                    self.job.check()?;
+                    eprintln!("[tomada] the card's encoder failed after {} frames, so FFmpeg's own makes the file: {e}", handed.get());
+                    format = Format::Mp4(Quality::Standard);
+                    // Progress goes on from where it was.
+                    let from = 0.05 + 0.92 * handed.get() as f64 / count.max(1) as f64;
+                    done = written(self, format, from.min(0.96))?;
+                }
+            }
+        }
+        let (pass, all, each) = done?;
+        let unlike = (fast && format != Format::Fast).then(|| "fast: the graphics card's encoder did not work on this computer, so the file was made the usual way, which takes longer".to_string());
         let Pass { stacks, composited, how, .. } = pass;
         let file_sha256 = file_sha256(pending.tmp()).map_err(|e| Error::new(Code::Io, format!("reading the render back: {e}")))?;
         // Cancelled while the file was finished: it is removed, not published.
@@ -6663,6 +6714,7 @@ impl Workspace {
             lossless: format == Format::Mkv,
             width,
             height,
+            fast: options.fast.then_some(format == Format::Fast),
             draft: scale.map(|_| format!("a draft of {width}x{height}. The finished film is {}x{} and also draws 3D scenes finer; for that leave out scale", state.canvas.width, state.canvas.height)),
             frame_rate: tl.frame_rate,
             first_frame,
@@ -6676,12 +6728,25 @@ impl Workspace {
             file_sha256,
             normalization,
             silent_tracks,
-            warnings: timeline::warnings(tl, &library, &clips, &video, |a, b| through(&state, tl.frame_rate, a, b)).into_iter().chain(self.turns_spent()).chain(encoded).chain(long).chain(over).collect(),
+            warnings: timeline::warnings(tl, &library, &clips, &video, |a, b| through(&state, tl.frame_rate, a, b)).into_iter().chain(self.turns_spent()).chain(unlike).chain(encoded).chain(long).chain(over).collect(),
             video,
             audio,
             adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },
             reuse: reuse_of(self.mode(clean || scale.is_some()), first_frame, &how),
         })
+    }
+
+    /// Whether an export of this project can be `fast` on this computer.
+    pub fn fast_check(&mut self, project: &str) -> Result<FastCheck> {
+        let conn = self.open(project)?;
+        let (_, state, _) = store::replay(&conn, None)?;
+        let (width, height) = (state.canvas.width, state.canvas.height);
+        if !media::fast_is_for(width, height) {
+            return Ok(FastCheck { works: false, why: Some("fast is for films up to 1920x1080, or as many pixels".into()) });
+        }
+        let tried = media::card_encodes(width, height, timeline::of(&state)?.frame_rate, &|| self.job.check());
+        self.job.check()?;
+        Ok(FastCheck { works: tried.is_ok(), why: tried.err().map(|e| e.message) })
     }
 
     /// Render a range twice and compare: once the way `render_range` does,
@@ -7828,11 +7893,12 @@ impl Workspace {
             Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
             Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
             Request::TimelineInspect { project, revision, branch: _, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
-            Request::RenderRange { project, output, revision, branch: _, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, scale, minutes } => {
-                out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, scale, minutes: Some(minutes.unwrap_or(forecast::MINUTES)), ..MixOptions::default() })?)
+            Request::RenderRange { project, output, revision, branch: _, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, fast, scale, minutes } => {
+                out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, fast, scale, minutes: Some(minutes.unwrap_or(forecast::MINUTES)), ..MixOptions::default() })?)
             }
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, branch: _, start, end } => out(self.render_verify(&project, revision, start, end)?),
+            Request::FastCheck { project } => out(self.fast_check(&project)?),
             Request::CacheStatus {} => out(self.cache_status()),
             Request::Guide { topic } => out(crate::guide::read(topic.as_deref())?),
             Request::Feedback { kind, text, model } => match &mut self.telemetry {
@@ -7873,7 +7939,7 @@ impl Workspace {
             Request::LayerInspect { project, layer: Some(layer), revision, branch: _, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
             Request::RenderAudio { project, output, revision, branch: _, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
-                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, quality: None, scale: None, minutes: None })?)
+                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, ..MixOptions::default() })?)
             }
             Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean } => {
                 out(self.render_pcm_window(&project, revision, start_sample, n_samples, tracks.as_deref(), master_gain_db, clean)?)

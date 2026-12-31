@@ -116,6 +116,15 @@ describe.skipIf(!BIN)("export in a second engine (TOMADA_MCP)", { timeout: 240_0
     expect(new Set(sizes).size).toBe(3);
   });
 
+  it("offers a fast export where the graphics card can, and says whether it made the file", async () => {
+    const works = await a.canExportFast(project.id);
+    const fast = await a.exportVideo(project.id, { output: "exports/fast.mp4", quality: "standard", fast: true });
+    expect(fast.fast).toBe(works);
+    expect(fast.warnings.filter((w) => w.startsWith("fast: "))).toHaveLength(works ? 0 : 1);
+    // Without a card that can, it is the file it always was.
+    if (!works) expect(sha256(await fs.readFile(`${exportsDir()}/fast.mp4`))).toBe(sha256(await fs.readFile(`${exportsDir()}/standard.mp4`)));
+  });
+
   it("refuses to start when an original is missing, and names it", async () => {
     const t = await spawnEngine(BIN!, root);
     procs.push(t);
