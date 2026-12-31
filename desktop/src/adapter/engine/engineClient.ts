@@ -221,6 +221,8 @@ interface Watch {
   media: MediaNotice[];
   /** Read everything again (the tip moved before the watch began). */
   reload: boolean;
+  /** Another film has taken the file's place, and it is still to be read. */
+  replaced?: boolean;
 }
 
 type History = Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">;
@@ -452,9 +454,14 @@ export class EngineClient implements TomadaClient {
     return seq ? { fps: seq.fps, total: sequenceDuration(seq), ...(name ? { name } : {}) } : null;
   }
 
-  livePicture(projectId: Id): { project: string; revision: number } | null {
+  filmsAt(projectId: Id): number {
+    return this.films.get(fileOf(projectId)) ?? 0;
+  }
+
+  livePicture(projectId: Id): { project: string; revision: number; copy?: number } | null {
     const o = this.open.get(projectId);
-    return o && !this.held(o) ? { project: o.rel, revision: o.head } : null;
+    const copy = this.filmsAt(projectId);
+    return o && !this.held(o) ? { project: o.rel, revision: o.head, ...(copy ? { copy } : {}) } : null;
   }
 
   private previewStore: Promise<PreviewStore> | null = null;
@@ -812,12 +819,15 @@ export class EngineClient implements TomadaClient {
   async openProject(id: Id, options: { quick?: boolean } = {}): Promise<Project> {
     const was = this.open.get(id);
     const left = was && { head: was.head, hash: was.hash };
+    const films = this.filmsAt(id);
     const project = await this.read(id, options);
     const [w, head] = [this.watches.get(id), this.open.get(id)?.head ?? 0];
     const from = left?.head ?? head;
-    this.brought.set(id, this.madeBy(w, from, head) ?? (w?.live && head > from ? await this.toldBy(project, from, head) : undefined));
+    // Of a film that took the last one's place no step is news, and none of its past is this one's.
+    const other = films !== this.filmsAt(id);
+    this.brought.set(id, other ? undefined : (this.madeBy(w, from, head) ?? (w?.live && head > from ? await this.toldBy(project, from, head) : undefined)));
     if (w) w.seen = w.seen.filter((n) => n.revision > head);
-    if (id !== this.shown) this.opened(id, left);
+    if (id !== this.shown) this.opened(id, other ? undefined : left);
     return project;
   }
 
@@ -826,6 +836,22 @@ export class EngineClient implements TomadaClient {
    * when the engine is started again.
    */
   private readonly visits = new Map<Id, { floor: number; rows: Map<number, Row>; /** The head at which no undone step would change anything. */ idle?: number; /** Bring back was refused, and the way cleared since is for that. */ refused?: boolean }>();
+
+  /** How many films have taken the place of the one first read from each file: two of them can have the same revision number. */
+  private readonly films = new Map<string, number>();
+
+  /** Whether `status` is of another film than the one read before: a version only ever goes on from where it was. */
+  private otherFilm(id: Id, status: EngineStatus): boolean {
+    const was = this.open.get(id);
+    return !!was && (status.head_revision < was.head || (status.head_revision === was.head && status.state_hash !== was.hash));
+  }
+
+  /** Another film is in this file's place: what is known of any version of the last one goes. */
+  private forget(file: string): void {
+    this.films.set(file, (this.films.get(file) ?? 0) + 1);
+    for (const kept of [this.visits, this.open]) for (const id of [...kept.keys()]) if (fileOf(id) === file) kept.delete(id);
+    this.branches.delete(file);
+  }
 
   /** Opened, not read again: Undo starts from here, unless it is as this client last showed it (`left`). */
   private opened(id: Id, left: { head: number; hash: string } | undefined): void {
@@ -850,18 +876,23 @@ export class EngineClient implements TomadaClient {
       }
     }
     // Cleared before the read: a notice that arrives during it is newer and stays.
-    if (watch) Object.assign(watch, { reload: false, notice: undefined, media: [] });
+    const replaced = watch?.replaced ?? false;
+    if (watch) Object.assign(watch, { reload: false, replaced: false, notice: undefined, media: [] });
     let status: EngineStatus;
     try {
       status = await this.mcp.callTool<EngineStatus>("project_status", { project: fileOf(id), detail: "full", ...onBranch(id) });
     } catch (e) {
+      // It may lack this version: whatever of it is shown instead is another film's.
+      if (replaced) this.films.set(fileOf(id), this.filmsAt(id) + 1);
       // Pushed, nothing else would ask again: keep the change pending and wake the watcher in a second, as a poll would.
       if (watch && this.watches.get(id) === watch) {
         watch.reload = true;
+        watch.replaced ||= replaced;
         setTimeout(() => this.watches.get(id) === watch && watch.changed(), WATCH_RETRY_MS);
       }
       throw e;
     }
+    if (replaced || this.otherFilm(id, status)) this.forget(fileOf(id));
     const project = await this.load(id, status, quick);
     this.remember(project);
     return project;
@@ -1326,7 +1357,7 @@ export class EngineClient implements TomadaClient {
       return w.reload || (!this.linking && w.media.length > 0) || (w.notice !== undefined && w.notice.revision > p.head);
     }
     const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel, detail: "full", ...onBranch(p.id) });
-    return status.head_revision !== p.head;
+    return status.head_revision !== p.head || status.state_hash !== p.hash;
   }
 
   broughtBy(projectId: Id): BroughtStep[] | undefined {
@@ -1645,8 +1676,7 @@ export class EngineClient implements TomadaClient {
   /**
    * Be told when the project changes elsewhere (contract 0.17.0 project_watch): `changed` on each notice of another
    * client's commit or a media link, `ended` when the engine stops the watch by itself (poll instead). Then
-   * openProject catches up with timeline_diff. Returns stop, which unwatches: a watch keeps the file open, and on
-   * Windows an open file can't be renamed or moved.
+   * openProject catches up with timeline_diff. Returns stop, which unwatches.
    */
   watchChanges(projectId: Id, changed: () => void, ended: () => void): () => void {
     const w: Watch = { changed, ended, live: false, media: [], reload: false, seen: [] };
@@ -1654,11 +1684,11 @@ export class EngineClient implements TomadaClient {
     const mine = () => this.watches.get(projectId) === w;
     const p = this.open.get(projectId);
     const started = p
-      ? this.mcp.callTool<{ revision: number }>("project_watch", { project: p.rel, ...onBranch(p.id), branches: true }).then((r) => {
+      ? this.mcp.callTool<{ revision: number; state_hash?: string }>("project_watch", { project: p.rel, ...onBranch(p.id), branches: true }).then((r) => {
           if (!mine()) return true;
           w.live = true;
           // A commit between the last read and the watch has no notice of its own.
-          if (r.revision !== p.head) {
+          if (r.revision !== p.head || (r.state_hash && r.state_hash !== p.hash)) {
             w.reload = true;
             changed();
           }
@@ -1685,11 +1715,17 @@ export class EngineClient implements TomadaClient {
 
   private notified(method: string, params: unknown) {
     const { project, branch } = (params ?? {}) as { project?: unknown; branch?: unknown };
-    const id = typeof project === "string" ? this.watchedAt(project, branch) : undefined;
+    // Another film in its place need not have the version that is shown: its notice is for whichever is.
+    const id = typeof project === "string" ? this.watchedAt(project, (params as RevisionNotice).replaced ? undefined : branch) : undefined;
     const w = id === undefined ? undefined : this.watches.get(id);
     if (!w || id === undefined) return;
     if (method === "notifications/tomada/revision") {
       const n = params as RevisionNotice;
+      if (n.replaced) {
+        Object.assign(w, { reload: true, replaced: true, notice: undefined, media: [], seen: [] });
+        w.changed();
+        return;
+      }
       w.seen.push(n);
       if (n.own) return; // this app's own edit, applied when it was made
       w.notice = n;

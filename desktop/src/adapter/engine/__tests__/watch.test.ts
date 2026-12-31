@@ -22,14 +22,16 @@ function engine(diff: Partial<TimelineDiff> = {}, moments: EngineMoment[] = []) 
   const fail = { diff: 0, status: 0 };
   /** What history_list tells, the newest first. */
   const told: { steps?: object[] } = {};
+  /** What is at the path: another film once one was put there. */
+  const film = { head: 1, hash: "1", clips: [clip("a", "0"), clip("b", "1")] };
   const status = (): EngineStatus => ({
     contract: ENGINE_CONTRACT,
-    revision: 1,
-    head_revision: 1,
-    state_hash: "1",
-    state: { canvas: { width: 1920, height: 1080 }, ...(moments.length ? { moments } : {}), timeline: { frame_rate: "30", audio_rate: 48000, clips: [clip("a", "0"), clip("b", "1")] } },
+    revision: film.head,
+    head_revision: film.head,
+    state_hash: film.hash,
+    state: { canvas: { width: 1920, height: 1080 }, ...(moments.length ? { moments } : {}), timeline: { frame_rate: "30", audio_rate: 48000, clips: film.clips } },
     media: [media(M, "a.mp4")],
-    branches: [{ name: "main", tip: 1, can_undo: false, can_redo: false }],
+    branches: [{ name: "main", tip: film.head, can_undo: false, can_redo: false }],
   });
   t.responder = (msg) => {
     if (msg.method === "initialize") return initResult(msg.id!);
@@ -62,7 +64,11 @@ function engine(diff: Partial<TimelineDiff> = {}, moments: EngineMoment[] = []) 
       method: "notifications/tomada/revision",
       params: { project: "p.toma", branch: "main", revision, state_hash: String(revision), previous_revision: previous, can_undo: true, can_redo: false, undo_label: "Agent's", redo_label: null, ...(author === null ? {} : { author }), own },
     });
-  return { t, calls, fail, told, revision, setWatchRevision: (r: number) => (watchRevision = r) };
+  const replaced = (head: number) => {
+    Object.assign(film, { head, hash: `other ${head}`, clips: [clip("new", "0")] });
+    t.emit({ jsonrpc: "2.0", method: "notifications/tomada/revision", params: { project: "p.toma", branch: "main", revision: head, state_hash: film.hash, previous_revision: 1, can_undo: true, can_redo: false, own: false, replaced: true, author: "claude-code" } });
+  };
+  return { t, calls, fail, told, film, replaced, revision, setWatchRevision: (r: number) => (watchRevision = r) };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -144,6 +150,36 @@ describe("live refresh (project_watch)", () => {
     await reading;
     expect(client.broughtBy("p.toma")?.map((s) => s.author)).toEqual(["claude-code", "claude-code"]);
     expect(await client.changedElsewhere("p.toma")).toBe(true);
+  });
+
+  it("shows another film that took the file's place, whatever its number of steps, and knows nothing of the last one's", async () => {
+    for (const head of [1, 7]) {
+      const { client, calls, replaced, changed, told } = await watched();
+      expect(client.livePicture("p.toma")).toEqual({ project: "p.toma", revision: 1 });
+      told.steps = [{ revision: head, parent: 1, author: "claude-code" }];
+      replaced(head);
+      expect(changed).toHaveBeenCalledTimes(1);
+      expect(await client.changedElsewhere("p.toma")).toBe(true);
+      const project = await client.openProject("p.toma");
+      expect(calls).toEqual(["project_status"]);
+      expect(project.sequence.clips.map((c) => c.id)).toEqual(["new"]);
+      // The same place in it is another picture, no step in it is news of an agent's, and there is nothing of it to undo.
+      expect(client.livePicture("p.toma")).toEqual({ project: "p.toma", revision: head, copy: 1 });
+      expect(client.broughtBy("p.toma")).toBeUndefined();
+      expect(await client.undo("p.toma")).toBeNull();
+      expect(await client.changedElsewhere("p.toma")).toBe(false);
+    }
+  });
+
+  it("sees such a film without a watch too, by its state", async () => {
+    const { client, film, stop } = await watched();
+    stop();
+    expect(await client.changedElsewhere("p.toma")).toBe(false);
+    Object.assign(film, { hash: "other", clips: [clip("new", "0")] });
+    expect(await client.changedElsewhere("p.toma")).toBe(true);
+    await client.openProject("p.toma");
+    expect(client.livePicture("p.toma")).toMatchObject({ copy: 1 });
+    expect(await client.changedElsewhere("p.toma")).toBe(false);
   });
 
   it("skips its own commits and notices it has already applied", async () => {

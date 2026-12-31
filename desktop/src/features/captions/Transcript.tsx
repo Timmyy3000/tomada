@@ -198,9 +198,25 @@ const Line = memo(function Line({ cue: c, fps, selected, now, editing, locked, s
 
 /** One line's text in place. Timeline shortcuts never see these keys. */
 function CueEditor({ cue, label, onCommit, onCancel }: { cue: Cue; label: string; onCommit: (text: string) => void; onCancel: () => void }) {
+  const api = useEditorApi();
   const [text, setText] = useState(cue.text);
   const ref = useRef<HTMLTextAreaElement>(null);
   const done = useRef(false);
+  const now = useRef({ text, onCommit, onCancel });
+  now.current = { text, onCommit, onCancel };
+  // It is saved before the app closes or shows another version, and let go of when another film takes this one's place.
+  useEffect(() => {
+    const left = () => (done.current || now.current.text === cue.text ? null : now.current.text);
+    const end = (how: () => void) => {
+      done.current = true;
+      how();
+    };
+    return api.getState().holdDraft(
+      async () => void (left() !== null && end(() => now.current.onCommit(now.current.text))),
+      left,
+      () => end(() => now.current.onCancel()),
+    );
+  }, [api, cue.text]);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
