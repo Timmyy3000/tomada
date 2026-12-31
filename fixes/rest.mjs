@@ -45,5 +45,9 @@ const round = async (name, one, two) => { console.log("==", name);
 await step("open", async () => { spawn(A + "\\tomada-desktop.exe", [T + "\\film.toma"], { detached: true, stdio: "ignore" }).unref(); p = await attach(/^(?!.*preview\.html)/); await p.locator("[data-clip-id]").first().waitFor({ timeout: 60000 }); await comes("just opened", "Old", "first"); });
 await step("the film", () => round("film", "Old", "New"));
 await step("replaced", async () => { const m = await move("next.toma"); if (!check("the film can be replaced on disk", m.ok, m.why)) return; await comes("the new film shows", "Second", "swapped"); await round("next", "Second", "Third"); });
-const lines = fs.existsSync(process.env.LOCALAPPDATA + "\\dev.tomada.desktop\\logs") ? fs.readdirSync(process.env.LOCALAPPDATA + "\\dev.tomada.desktop\\logs").flatMap((f) => fs.readFileSync(process.env.LOCALAPPDATA + "\\dev.tomada.desktop\\logs\\" + f, "utf8").split("\n")).filter((l) => /leads out|unsafe_path/i.test(l)) : []; check("the log has no word of a file outside the project's folder", !lines.length, lines.slice(0, 3).join(" | "));
+// The app goes on in its slower way when the live preview gives up, so a picture alone proves little: its log says how often, and why.
+const L = process.env.LOCALAPPDATA + "\\dev.tomada.desktop\\logs", all = fs.existsSync(L) ? fs.readdirSync(L).flatMap((f) => fs.readFileSync(L + "\\" + f, "utf8").split("\n")) : []; check("there is a log to read", all.length > 0, all.length);
+const why = {}; for (const l of all) { const m = /live preview steps aside: ([^;]+)/.exec(l); if (m) why[m[1].trim()] = (why[m[1].trim()] ?? 0) + 1; } say("the live preview stepped aside:", JSON.stringify(why));
+const lines = all.filter((l) => /leads out|unsafe_path/i.test(l)); check("never because of a file outside the project's folder", !lines.length, `${lines.length} times; ${lines.slice(0, 2).join(" | ")}`);
+say("of the live preview:", all.filter((l) => /live preview/i.test(l)).slice(-4).join(" | ").slice(0, 700));
 console.log(bad, "failed"); process.exit(bad ? 1 : 0);
