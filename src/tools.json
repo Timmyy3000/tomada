@@ -251,6 +251,7 @@
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
         "branch": {"type": "string"},
+        "sequence": {"type": "string"},
         "clip": {"type": "string"},
         "download": {"type": ["string", "boolean"]},
         "end": {"type": ["string", "integer"], "description": "Source time, exclusive"},
@@ -277,6 +278,7 @@
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
         "branch": {"type": "string"},
+        "sequence": {"type": "string"},
         "clip": {"type": "string"},
         "download": {"type": "string"},
         "media": {"type": "string"},
@@ -362,6 +364,7 @@
     "inputSchema": { "type": "object", "required": ["project", "expected_revision"],
       "properties": {
         "branch": {"type": "string"},
+        "sequence": {"type": "string"},
         "clip": {"type": "string"},
         "end": {"type": ["string", "integer"]},
         "expected_revision": {"type": "integer"},
@@ -375,6 +378,7 @@
     "inputSchema": { "type": "object", "required": ["project", "expected_revision"],
       "properties": {
         "branch": {"type": "string"},
+        "sequence": {"type": "string"},
         "clip": {"type": "string"},
         "end": {"type": ["string", "integer"]},
         "expected_revision": {"type": "integer"},

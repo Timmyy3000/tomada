@@ -7703,12 +7703,13 @@ impl Workspace {
         let library = self.library(&conn)?;
         let (info, clip) = match (&order.clip, &order.media) {
             (Some(id), None) => {
-                let (_, state, _) = store::replay(&conn, order.revision)?;
+                let (_, state, _) = self.film(&conn, order.revision)?;
                 let tl = timeline::of(&state)?;
                 let clip = tl.clips.iter().find(|c| c.id == *id).ok_or_else(|| Error::new(Code::NotFound, format!("no clip {id:?} at this revision")))?;
                 if clip.stream != Stream::Video {
                     return Err(invalid(format!("clip {id:?} is sound; a matte is made from a video clip")));
                 }
+                crate::sequence::is_file(clip)?;
                 (Self::media_named(&library, &clip.media)?, Some((timeline::plays(tl, clip)?, timeline::source_range(tl, clip)?)))
             }
             (None, Some(media)) => (Self::media_named(&library, media)?, None),
@@ -8389,12 +8390,12 @@ impl Workspace {
             Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),
             Request::MediaPeaks { project, media, start_s, end_s, columns, format } => out(self.media_peaks(&project, &media, start_s, end_s, columns, format)?),
             Request::ShotMake { project, name, script, settings, seconds, quality, minutes, download } => out(self.shot_make(&project, &ShotOrder { name, script, settings, seconds, quality, minutes, download })?),
-            Request::MatteMake { project, clip, media, revision, branch: _, start, end, person, points, download } => out(self.matte_make(&project, &MatteOrder { clip, media, revision, start, end, person, points, download })?),
-            Request::Transcribe { project, media, clip, revision, branch: _, start, end, download } => out(self.transcribe(&project, &SpeechOrder { media, clip, revision, start, end, download })?),
-            Request::CaptionsMake { project, expected_revision, branch, clip, start, end, line, words, replace } => {
+            Request::MatteMake { project, sequence: _, clip, media, revision, branch: _, start, end, person, points, download } => out(self.matte_make(&project, &MatteOrder { clip, media, revision, start, end, person, points, download })?),
+            Request::Transcribe { project, sequence: _, media, clip, revision, branch: _, start, end, download } => out(self.transcribe(&project, &SpeechOrder { media, clip, revision, start, end, download })?),
+            Request::CaptionsMake { project, sequence: _, expected_revision, branch, clip, start, end, line, words, replace } => {
                 out(self.captions_make_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &CaptionOrder { clip, start, end, line, words, replace })?)
             }
-            Request::SpeechTighten { project, expected_revision, branch, clip, start, end, pause, fillers, words, keep, list } => {
+            Request::SpeechTighten { project, sequence: _, expected_revision, branch, clip, start, end, pause, fillers, words, keep, list } => {
                 out(self.speech_tighten_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &TightenOrder { clip, start, end, pause, fillers, words, keep, list })?)
             }
             Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
@@ -8484,10 +8485,10 @@ impl Workspace {
             Request::RenderAudio { project, output, revision, sequence: _, branch: _, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
                 out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, ..MixOptions::default() })?)
             }
-            Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean } => {
+            Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean, sequence: _ } => {
                 out(self.render_pcm_window(&project, revision, start_sample, n_samples, tracks.as_deref(), master_gain_db, clean)?)
             }
-            Request::AudioPrewarm { project, revision, start_sample, n_samples, tracks } => out(self.audio_prewarm(&project, revision, start_sample, n_samples, tracks.as_deref())?),
+            Request::AudioPrewarm { project, revision, start_sample, n_samples, tracks, sequence: _ } => out(self.audio_prewarm(&project, revision, start_sample, n_samples, tracks.as_deref())?),
             Request::EffectCreate { project, source, path } => out(self.effect_create(&project, source.as_deref(), path.as_deref())?),
             Request::EffectTest { project, effect, output, branch, clip, layer, overwrite } => out(self.effect_test_in(&project, branch.as_deref(), &effect, &output, clip.as_deref(), layer.as_deref(), overwrite)?),
             Request::EffectList { project } => out(self.effect_list(project.as_deref())?),

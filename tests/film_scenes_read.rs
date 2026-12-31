@@ -142,6 +142,17 @@ fn the_captions_file_has_those_of_the_scenes_as_the_film_shows_them() {
 
 /// A file for another editor can't hold scenes, and says so.
 #[test]
+fn a_graph_in_a_scene_is_listed_with_that_scene() {
+    let mut d = Desk::new("graphs");
+    let plot = |group: &str| json!([{ "op": "set_plot", "group": group, "y": "sin(x)", "duration": 5 }]);
+    d.edit(None, plot("wave"));
+    d.edit(Some("b"), plot("wave"));
+    let graphs = d.call("project_status", json!({ "detail": "full" })).unwrap()["graphs"].clone();
+    let of = |i: usize| (graphs[i]["sequence"].clone(), graphs[i]["group"].clone(), graphs[i]["curves"].clone());
+    assert_eq!((graphs.as_array().unwrap().len(), of(0), of(1)), (2, (Value::Null, json!("wave"), json!(["wave-curve"])), (json!("b"), json!("wave"), json!(["wave-curve"]))));
+}
+
+#[test]
 fn a_timeline_file_with_scenes_is_refused() {
     let mut d = Desk::new("otio");
     let e = d.call("timeline_export", json!({ "output": "film.otio" })).unwrap_err();

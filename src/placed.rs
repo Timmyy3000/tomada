@@ -8,10 +8,10 @@
 //!
 //! Only for drawing, mixing and writing files, never to be stored.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::contract::{Clip, Cue, Effect, Keyframes, Layer, Result, State, Stream, Time, Timeline, Transition, VideoTrack};
+use crate::contract::{Clip, Code, Cue, Error, Effect, Keyframes, Layer, Result, State, Stream, Time, Timeline, Transition, VideoTrack};
 use crate::footage;
 use crate::groups::LayerGroup;
 use crate::sequence;
@@ -20,6 +20,26 @@ use crate::timeline;
 /// Between the clip that shows a scene and the id of something in it. No id of
 /// the project has one.
 const IN: char = ':';
+
+/// Most that the scenes of a film come to where they are shown, in bytes as they are stored, each as often as a clip
+/// shows it. All of it is held at once, for a file or a preview.
+pub const MOST_BYTES: usize = 64 << 20;
+
+/// Refuse to put more in place than fits. `clips` show a scene each.
+fn fits<'a>(state: &State, clips: impl Iterator<Item = &'a Clip>) -> Result<()> {
+    let mut times: Vec<usize> = vec![0; state.sequences.len()];
+    let at: HashMap<&str, usize> = state.sequences.iter().enumerate().map(|(i, s)| (s.id.as_str(), i)).collect();
+    clips.filter_map(|c| at.get(c.sequence()?)).for_each(|i| times[*i] += 1);
+    let each = || state.sequences.iter().zip(&times).map(|(s, n)| (s.bytes().saturating_mul(*n), s, *n));
+    let all = each().fold(0usize, |sum, (bytes, ..)| sum.saturating_add(bytes));
+    match each().max_by_key(|e| e.0).filter(|_| all > MOST_BYTES) {
+        None => Ok(()),
+        Some((_, s, n)) => Err(Error::new(Code::InvalidRequest, format!(
+            "the scenes of this film are too much to be shown together: each as often as a clip shows it, they come to {} MB, and {} MB is the most. Sequence {:?} is most of it, with {} layers and {} clips, shown by {n} clips of the film. Show it with fewer clips, or render it to a file with sequence {:?} and use the file in its place",
+            all >> 20, MOST_BYTES >> 20, s.id, s.layers.len(), s.clips.len(), s.id
+        ))),
+    }
+}
 
 /// A scene where it lies in the film.
 #[derive(Debug, PartialEq)]
@@ -138,6 +158,13 @@ pub fn seen_in(state: State, within: Option<(i64, i64)>) -> Result<State> {
         let Some((first, end)) = within else { return Ok(true) };
         Ok(timeline::frame_at_or_after(tl, c.start)? < end && timeline::frame_at_or_after(tl, c.start.plus(c.duration)?)? > first)
     };
+    let mut here = Vec::new();
+    for c in tl.clips.iter().filter(|c| c.stream == Stream::Video && c.sequence().is_some()) {
+        if there(c)? {
+            here.push(c);
+        }
+    }
+    fits(&state, here.into_iter())?;
     let mut scenes: Vec<(String, Arc<State>)> = Vec::new();
     for c in &tl.clips {
         let Some(id) = c.sequence() else { continue };
@@ -197,23 +224,23 @@ pub fn seen_in(state: State, within: Option<(i64, i64)>) -> Result<State> {
         let at = |id: &str| named(&c.id, id);
         let inner = timeline::of(&own)?;
         let until = c.start.plus(c.duration)?;
+        let cut: HashSet<&str> = inner.transitions.iter().flat_map(|t| [t.from.as_str(), t.to.as_str()]).collect();
+        let mut held = HashSet::new();
         for clip in inner.clips.iter().filter(|c| c.stream == Stream::Video && footage::known(c.track)) {
-            let mut clip = clip.clone();
+            let (own, mut clip) = (clip.id.as_str(), clip.clone());
             (clip.id, clip.start, clip.track) = (at(&clip.id), clip.start.plus(by)?, clip.track + top);
             clip.group = clip.group.as_deref().map(at);
             clip.link = None;
             followed(&mut clip.effects, &c.id);
             // One of a cut that a transition reaches over is needed past its own end.
-            let joined = inner.transitions.iter().any(|t| at(&t.from) == clip.id || at(&t.to) == clip.id);
-            if joined || (clip.start < until && clip.start.plus(clip.duration)? > c.start) {
+            if cut.contains(own) || (clip.start < until && clip.start.plus(clip.duration)? > c.start) {
                 film.clips.push(clip);
+                held.insert(own);
             }
         }
-        let holds = |film: &Timeline, id: &str| film.clips.iter().any(|c| c.id == id);
         for t in &inner.transitions {
-            let t = Transition { id: at(&t.id), from: at(&t.from), to: at(&t.to), ..t.clone() };
-            if holds(film, &t.from) && holds(film, &t.to) {
-                film.transitions.push(t);
+            if held.contains(t.from.as_str()) && held.contains(t.to.as_str()) {
+                film.transitions.push(Transition { id: at(&t.id), from: at(&t.from), to: at(&t.to), ..t.clone() });
             }
         }
         film.video_tracks.extend(inner.video_tracks.iter().filter(|t| footage::known(t.track)).map(|t| VideoTrack { track: t.track + top, ..t.clone() }));

@@ -56,7 +56,7 @@ pub struct Sequence {
 /// A sequence as the states of a film share it: an edit of one copies and
 /// hashes that one, and no other.
 #[derive(Clone)]
-pub struct Shared(Arc<(Sequence, OnceLock<String>)>);
+pub struct Shared(Arc<(Sequence, OnceLock<(String, usize)>)>);
 
 impl Shared {
     pub fn new(sequence: Sequence) -> Shared {
@@ -65,7 +65,19 @@ impl Shared {
 
     /// SHA-256 of its canonical JSON.
     pub fn hash(&self) -> &str {
-        self.0.1.get_or_init(|| sha256_hex(&serde_json::to_vec(&self.0.0).expect("a sequence serialises")))
+        &self.written().0
+    }
+
+    /// How many bytes that is: how much there is in it.
+    pub fn bytes(&self) -> usize {
+        self.written().1
+    }
+
+    fn written(&self) -> &(String, usize) {
+        self.0.1.get_or_init(|| {
+            let json = serde_json::to_vec(&self.0.0).expect("a sequence serialises");
+            (sha256_hex(&json), json.len())
+        })
     }
 
     /// The very same one, and not only one like it.
@@ -124,6 +136,11 @@ pub fn as_media(media: &str) -> Option<MediaInfo> {
     let video = VideoInfo { width: 16, height: 16, frames: u64::MAX >> 1, frame_rate: Time::int(1), codec: "sequence".into(), start: Time::ZERO, end, still: None, clear: Some(true) };
     let audio = AudioInfo { sample_rate: 48000, channels: 2, samples: u64::MAX >> 1, codec: "sequence".into(), start: Time::ZERO, end };
     Some(MediaInfo { hash: media.into(), name: media.into(), path: String::new(), bytes: 0, video: Some(video), audio: Some(audio), warnings: Vec::new() })
+}
+
+/// Refuse a clip that shows or plays a scene where a file is needed.
+pub(crate) fn is_file(clip: &Clip) -> Result<()> {
+    clip.sequence().map_or(Ok(()), |id| Err(Error::new(Code::InvalidRequest, format!("clip {:?} is a scene of the film, not a file: call this with sequence {id:?}, for the clips in it", clip.id))))
 }
 
 pub fn find<'a>(film: &'a State, id: &str) -> Result<&'a Shared> {
@@ -301,6 +318,24 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
 
 fn clips(state: &State) -> impl Iterator<Item = &Clip> {
     state.timeline.iter().flat_map(|tl| &tl.clips)
+}
+
+/// What holds of the scenes of every film that an engine made, asked of each state that is read from a file: a file
+/// is anybody's, and its hashes say only that it is as somebody wrote it.
+pub(crate) fn sound(state: &State) -> Result<()> {
+    if state.sequences.len() > MOST {
+        return Err(invalid(format!("a film has at most {MOST} scenes")));
+    }
+    let mut known = BTreeSet::new();
+    for s in &state.sequences {
+        if !valid_id(&s.id) || !known.insert(s.id.as_str()) {
+            return Err(invalid(format!("two scenes have the id {:?}, or it is none", s.id)));
+        }
+        if let Some(c) = s.clips.iter().find(|c| c.sequence().is_some()) {
+            return Err(invalid(format!("a scene can't hold another scene, and {:?} does with clip {:?}", s.id, c.id)));
+        }
+    }
+    settled(state)
 }
 
 /// What holds of the clips that show a sequence, asked at the end of an edit.

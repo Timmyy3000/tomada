@@ -182,6 +182,7 @@ A player that schedules sound on its own clock asks for the mix a window at a ti
 
 - The reply holds samples `first_sample .. end_sample` as `pcm`: interleaved left, right 32-bit little-endian floats, 8 bytes a sample, in standard padded base64, with `audio_sha256` over the decoded bytes. `end_sample` is `start_sample + n_samples`, cut at the end of the timeline. The text form of the reply leaves `pcm` out, so the samples travel once.
 - They are exactly the samples `render_audio` writes for that range with the same `tracks` and `master_gain_db`: both mix through one function. Windows joined end to end are the mix of their whole range, bit for bit, wherever the cuts fall.
+- With `sequence`, the id of a [scene](film-scenes.md), it is the sound of that scene alone: `start_sample` counts from its start and `tracks` are its own. `audio_prewarm` takes it too.
 - `revision` is required. Pin one for a playback and ask every window of it from that revision; after an edit, start again from the new one.
 - A window holds 1 sample up to one second at the timeline's rate. A start before 0 or at or after the end of the timeline is refused.
 - Solo in a player is `tracks`; nothing is written. Decoded sound is kept as for `render_audio`, so the first window over a source that is not yet in the cache waits for it to be decoded. When a window needs several sources decoded, they are decoded side by side.

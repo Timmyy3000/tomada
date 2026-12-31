@@ -1099,7 +1099,7 @@ fn step<R: Borrow<Revision>>(state: &mut State, rev: &Revision, all: &[R]) -> Re
     if state_hash(state) != rev.state_hash {
         return Err(corrupt(format!("revision {} replays to a different state than was committed", rev.revision)));
     }
-    Ok(())
+    crate::sequence::sound(state).map_err(|e| corrupt(format!("the scenes of revision {} are not in order: {}", rev.revision, e.message)))
 }
 
 /// Revision ids count up from 0 and every parent is an earlier revision.
@@ -1161,7 +1161,7 @@ fn snapshots_on(conn: &Connection, chain: &[i64], sums: &[[u8; 32]]) -> Vec<usiz
 fn snapshot(conn: &Connection, rev: &Revision) -> Option<State> {
     let text: String = conn.query_row("SELECT state FROM snapshots WHERE revision = ?1", [rev.revision], |r| r.get(0)).ok()?;
     let state: State = serde_json::from_str(&text).ok()?;
-    (state_hash(&state) == rev.state_hash).then_some(state)
+    (state_hash(&state) == rev.state_hash && crate::sequence::sound(&state).is_ok()).then_some(state)
 }
 
 /// Store the state a new revision reached, if the nearest snapshot behind it
@@ -1619,8 +1619,8 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, sequence: Option<
 }
 
 /// What [`commit`] would say to these edits, refusals too. Nothing is written.
-pub(crate) fn rehearse(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op]) -> Result<Commit> {
-    Ok(committed(conn, branch, None, expected, ops, None, None, None, By::default(), false)?.0)
+pub(crate) fn rehearse(conn: &mut Connection, branch: &str, sequence: Option<&str>, expected: i64, ops: &[Op]) -> Result<Commit> {
+    Ok(committed(conn, branch, sequence, expected, ops, None, None, None, By::default(), false)?.0)
 }
 
 /// Read-only answers about what a project holds, for edits that are thought through before they are made.
@@ -1684,6 +1684,9 @@ fn committed(conn: &mut Connection, branch: &str, sequence: Option<&str>, expect
     let clock = timing::start();
     // Of an edit in a scene everything here but the hash sees that scene alone.
     let opened = sequence.map(|id| crate::sequence::inside(&whole.state, id)).transpose()?;
+    if let Some(id) = sequence {
+        crate::locks::scene_is_free(&whole.state, id).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
+    }
     let base = opened.as_ref().unwrap_or(&whole.state);
     let mut state = base.clone();
     let clock = timing::add("edit: copy the state", clock);
@@ -2214,6 +2217,7 @@ pub fn undo(conn: &mut Connection, branch: &str, sequence: Option<&str>, expecte
     let before = rebuild(&tx, Some(head), true)?;
     if let Some(id) = sequence {
         crate::sequence::find(&before.state, id)?;
+        crate::locks::scene_is_free(&before.state, id).map_err(|e| Error::new(e.code, format!("nothing was undone: {}", e.message)))?;
     }
     let (targets, mut notes) = asked_back(&tx, &steps, branch, sequence, head, from, by)?;
     if let (Some(id), Some(newest)) = (sequence, targets.first().filter(|id| moved_since(&tx, head, **id).unwrap_or(true))) {
@@ -2282,6 +2286,7 @@ fn undo_one(tx: &Connection, branch: &str, head: i64, target: i64, author: Optio
     for (i, op) in inverse.iter().enumerate() {
         state::apply(&mut state, op, revision, i, None).map_err(|e| corrupt(format!("revision {target} cannot be undone: {}", e.message)))?;
     }
+    crate::sequence::sound(&state).map_err(|e| corrupt(format!("revision {target} cannot be undone: {}", e.message)))?;
     let clock = timing::add("undo: make it", clock);
     let hash = state_hash(&state);
     let clock = timing::add("undo: hash the state", clock);
@@ -2342,6 +2347,9 @@ pub fn redo(conn: &mut Connection, branch: &str, sequence: Option<&str>, expecte
         }
     }
     let before = rebuild(&tx, Some(head), true)?;
+    if let Some(id) = sequence {
+        crate::locks::scene_is_free(&before.state, id).map_err(|e| Error::new(e.code, format!("nothing was made again: {}", e.message)))?;
+    }
     if let Some(id) = sequence.filter(|_| moved_since(&tx, head, undo).unwrap_or(true)) {
         let then = rebuild(&tx, steps[edit as usize].parent, true)?;
         if !crate::sequence::same(id, &then.state, &before.state) {
@@ -2370,6 +2378,7 @@ fn redo_one(tx: &Connection, branch: &str, head: i64, undo: i64, target: i64, au
     for (i, op) in again.ops.iter().enumerate() {
         state::apply(&mut state, op, revision, i, None).map_err(|e| corrupt(format!("revision {target} cannot be redone: {}", e.message)))?;
     }
+    crate::sequence::sound(&state).map_err(|e| corrupt(format!("revision {target} cannot be redone: {}", e.message)))?;
     let hash = state_hash(&state);
     // The undo put the project where it was before the edit, so the edit must lead where it led. Where the film has
     // scenes, others can have been changed or taken back meanwhile: then what it touches must.

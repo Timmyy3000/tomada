@@ -197,6 +197,45 @@ fn a_scene_sounds_in_the_film_as_it_does_alone() {
     assert!(off < 1e-6, "off by {off}");
 }
 
+/// Louder than a file can hold it, and turned down by its clip: nothing is cut off on the way.
+#[test]
+fn a_loud_scene_turned_down_in_the_film_is_whole() {
+    let mut s = Studio::new("loud");
+    s.edit(None, vec![json!({ "op": "set_sequence", "id": "a" })]);
+    let mut ops = sound(&s, 0);
+    ops[2] = json!({ "op": "set_clip_gain", "clip": "high", "gain_db": 12 });
+    ops.push(json!({ "op": "set_clip_gain", "clip": "low", "gain_db": 12 }));
+    s.edit(Some("a"), ops);
+    s.edit(None, vec![place("heard", "a", "audio", 0, 0, 0, 6), json!({ "op": "set_clip_gain", "clip": "heard", "gain_db": -20 })]);
+    let (film, alone) = (s.hear(None), s.hear(Some("a")));
+    let peak = |pcm: &[f32]| pcm.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!(peak(&alone) > 2.0, "{}", peak(&alone));
+    assert!((0.2..0.9).contains(&peak(&film)), "{}", peak(&film));
+    let off = film.iter().zip(&alone).map(|(a, b)| (a - b * 0.1).abs()).fold(0.0, f32::max);
+    assert!(film.len() == alone.len() && off < 1e-6, "off by {off}");
+}
+
+/// The windows of a player, alone and in the film.
+#[test]
+fn a_player_hears_a_scene_alone() {
+    let mut s = Studio::new("player");
+    s.edit(None, vec![json!({ "op": "set_sequence", "id": "a" })]);
+    let ops = sound(&s, 0);
+    s.edit(Some("a"), ops);
+    s.edit(None, vec![place("heard", "a", "audio", 0, 3, 1, 4)]);
+    let (film, alone) = (s.hear(None), s.hear(Some("a")));
+    let head = s.head;
+    let mut ask = |tool: &str, sequence: Option<&str>| {
+        let args = json!({ "project": P, "revision": head, "start_sample": 24000, "n_samples": 48000, "sequence": sequence });
+        s.ws.execute(serde_json::from_value(json!({ "tool": tool, "args": args })).unwrap()).unwrap()
+    };
+    for (sequence, all) in [(None, &film), (Some("a"), &alone)] {
+        ask("audio_prewarm", sequence);
+        let bytes: Vec<u8> = all[48000..144000].iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(ask("render_pcm_window", sequence)["audio_sha256"], json!(tomada::state::sha256_hex(&bytes)), "{sequence:?}");
+    }
+}
+
 #[test]
 fn what_a_scene_does_not_take_is_said() {
     let mut s = Studio::new("said");
