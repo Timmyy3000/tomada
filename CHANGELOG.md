@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Your agent finds words in a film at once.** Ask it to change a line, and it looks up where that line is, in titles, captions and 3D words, with no need to read the whole film first. In a long film that saves a lot of reading. See [finding words](docs/reference.md#finding-words).
+
 ## 0.9.9 (31 December 2026)
 
 Rain, dust or an endless floor can move with the camera of a 3D scene, and more pictures fit into a scene. On Windows, you can rename a video while its film is open.

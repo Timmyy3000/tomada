@@ -234,6 +234,7 @@ render_sheet {"project":"film.toma","of":"card"}
 === text | Text | words on the beat, letters one by one, and what else a line can do
 How to place text and give it new wording is in topic titles. This is what a line can do besides.
 
+- **Where a text is:** `timeline_inspect` with `find` `"every penny"` gives the id and the time of each layer, caption or 3D word that has it. No need to read the whole film.
 - **How wide a word will be,** before you place it: `layer_inspect` with `measure` `[{"text":"Tomada ","font":"DM Sans 700","size_px":96}]`. The next word starts `next` further on; a space at the end counts.
 - **Several lines:** `\n` in `text` breaks it. `y` is the first baseline, each line is aligned to `x`, and the next lies `line_height` times `size_px` lower (1.2). Nothing wraps by itself.
 - **Colour:** keys of property `color` for text, `fill` and `stroke` for a drawing or one `part` of it, as `"#ff8800"`. One layer is enough, not two that fade into each other.

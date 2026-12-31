@@ -25,7 +25,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `branch_title` | Give a version, `main` too, another title, or none. See [versions](#titles-of-versions). |
 | `branch_to_main` | Make `main` as another version is, as one edit. See [history](history.md#making-another-version-the-main-one). |
 | `history_list` | Every revision with its parent and stored operations, and every branch. With `limit`: a page of steps with who, when and how much, without the operations. See [history](history.md). |
-| `timeline_inspect` | Where each clip and caption cue lands on the output grid and which source frames and samples each run uses. No rendering. |
+| `timeline_inspect` | Where each clip and caption cue lands on the output grid and which source frames and samples each run uses. No rendering. With `find`, only where words are: see [finding words](#finding-words). |
 | `render_png` | See a revision in the reply, or with `output` write it to a PNG inside the workspace ([looking](looking.md)): the layers at rest, or with `frame` one output frame of the timeline, motion included. `clean` draws it without the cache. `only` draws some layers and clips on a transparent background and `without` leaves them out, for [editing by hand](engine-process.md#editing-by-hand). |
 | `render_sheet` | Many frames of the timeline on one sheet, each with its time, in the reply or a file. See [looking](looking.md). |
 | `render_range` | Render a time range with sound to `.mp4`, the file for YouTube, other sites and watching, or to `.mkv`, which is lossless and very large: for checking, not for uploading. `quality` of an `.mp4` is `draft`, `standard` (the default) or `high`: see [the quality of an export](#the-quality-of-an-export). `fast` has an NVIDIA card encode it: see [a fast export](#a-fast-export). Reports which frames were reused and which drawn. `clean` draws every frame. `branch` renders a branch's tip. `loudness_target`, `peak_ceiling` and `limiter` finish the sound as in `render_audio` (contract 0.50.0). With an MCP progress token it reports progress, and an MCP cancel stops it and removes the file ([docs/engine-process.md](engine-process.md)). |
@@ -73,6 +73,18 @@ A branch has a `name`, which tools take and which never changes, and may have a 
 A title is no edit: it has no undo and changes no hash. It is kept beside the history, so an older Tomada opens and edits the project and only does not show it. A title in a file from somebody else that breaks these rules is left out, and one that follows them is still only text somebody typed.
 
 Each branch in a list also has `changed` (`kind`, `at`, `author`, `label` of its newest step) and `created` (`at`, `author`), where the file says it. New in contract 0.82.0.
+
+## Finding words
+
+`timeline_inspect` with `find` (contract 0.97.0) answers where a text is, and with nothing else, so that a word in a long film can be changed without reading the film:
+
+```json
+{ "tool": "timeline_inspect", "args": { "project": "film.toma", "find": "every penny" } }
+```
+
+- **It looks through** text layers, captions and the words in 3D scenes. Small and capital letters, line breaks and the shape of a quotation mark make no difference. What is said may go on from one caption to the next: `id` is the first then, and `until` the last.
+- **Each of `found`** has its `kind` (`text`, `caption` or `word`), `id`, for a word in a 3D scene the `part`, the `text` (of a long one what is round the words), `start` and `end` in seconds, and `first_frame`, for `render_png`. Without `end` it shows until the film ends. `hidden` is true when it is hidden, by itself or with its group or track.
+- **In order of time,** 50 at most; `total` says how many there are. `start` and `end` in the call narrow it to what shows there.
 
 ## Timing
 

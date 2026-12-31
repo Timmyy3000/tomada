@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.96.0";
+pub const CONTRACT_VERSION: &str = "0.97.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -3299,6 +3299,10 @@ pub enum Request {
         start: Option<Time>,
         #[serde(default)]
         end: Option<Time>,
+        /// Give only the texts that hold these words: layers, captions and words in 3D scenes, with when they
+        /// show. Small and capital letters and line breaks make no difference. See [`FoundTexts`].
+        #[serde(default)]
+        find: Option<String>,
     },
     RenderRange {
         project: String,
@@ -5593,6 +5597,49 @@ pub struct AudioRender {
     pub sources: AudioReuse,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normalization: Option<Normalization>,
+}
+
+/// What `timeline_inspect` found with `find`, in place of a [`TimelineInspection`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FoundTexts {
+    /// By when they show first, 50 at most.
+    pub found: Vec<FoundText>,
+    /// How many there are.
+    pub total: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FoundText {
+    pub kind: FoundKind,
+    /// Of the layer or the caption.
+    pub id: String,
+    /// The part of a 3D scene that is the word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// The last caption, where the words go on past the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// The text, or of a long one what is round the words.
+    pub text: String,
+    /// When it shows, in timeline seconds.
+    pub start: Time,
+    /// Absent: until the film ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<Time>,
+    /// The first output frame it shows on.
+    pub first_frame: i64,
+    /// Hidden, by itself or with its group or track.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FoundKind {
+    Text,
+    Caption,
+    /// A word in a 3D scene.
+    Word,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

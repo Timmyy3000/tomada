@@ -6589,6 +6589,14 @@ impl Workspace {
         Ok(Prewarm { revision, state_hash, audio_rate: tl.audio_rate, first_sample: start_sample, end_sample: at, cached: self.cache.is_some(), sources, exact, yielded })
     }
 
+    /// The texts of a project that hold `find`, and when they show: with a range, those that show in it.
+    pub fn find_texts(&mut self, project: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, find: &str) -> Result<FoundTexts> {
+        let conn = self.open(project)?;
+        let (_, state, _) = store::replay(&conn, revision)?;
+        let range = if start.is_none() && end.is_none() { None } else { Some(timeline::frame_range(&state, start, end)?) };
+        crate::finding::find(&state, find, range)
+    }
+
     /// Resolve a revision's timeline without rendering: where every clip
     /// lands on the output grid, which source frames and samples each run of
     /// output uses, and what deserves a look.
@@ -8041,7 +8049,8 @@ impl Workspace {
             Request::EditRedo { project, expected_revision, branch } => out(self.edit_redo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
             Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
             Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
-            Request::TimelineInspect { project, revision, branch: _, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
+            Request::TimelineInspect { project, revision, branch: _, start, end, find: Some(find) } => out(self.find_texts(&project, revision, start, end, &find)?),
+            Request::TimelineInspect { project, revision, branch: _, start, end, find: None } => out(self.timeline_inspect(&project, revision, start, end)?),
             Request::RenderRange { project, output, revision, branch: _, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, fast, scale, minutes } => {
                 out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, fast, scale, minutes: Some(minutes.unwrap_or(forecast::MINUTES)), ..MixOptions::default() })?)
             }
