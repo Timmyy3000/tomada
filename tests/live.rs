@@ -1020,3 +1020,44 @@ fn a_film_can_be_replaced_while_its_picture_is_shown() {
     }
     assert_eq!(live.hear(), json!({ "id": 3, "ended": {} }));
 }
+
+/// What a live preview has read and checked of a project it does not read again for each picture it is asked for, also
+/// where it goes on from a copy of the file in memory.
+#[test]
+fn the_history_is_not_gone_through_again_for_each_picture() {
+    let root = Root::new("again");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, 160, 90, Time::int(10), None).unwrap();
+    let mut head = 0;
+    let mut edit = |ws: &mut Workspace, ops: Value| {
+        let ops: Vec<Op> = serde_json::from_value(ops).unwrap();
+        head = ws.edit_apply(P, head, &ops, None, None).unwrap().revision;
+        head
+    };
+    edit(&mut ws, json!([{ "op": "add_text", "id": "t", "text": "A film", "font": "DM Sans", "size_px": 20, "x": 9, "y": 40, "start": 0, "duration": 9 }]));
+    let last = (0..40).map(|k| edit(&mut ws, json!([{ "op": "update_text", "id": "t", "text": format!("A film {k}") }]))).last().unwrap();
+
+    ws.watch_live();
+    ws.live_limit(1 << 30);
+    let mut film = ws.live_film(P, Some(last)).unwrap();
+    let seen = ws.live_frame(&film, 3, (160, 90)).unwrap();
+    // It rests, and Windows has it in memory from then on. Then asked for again and again.
+    film.let_go(|| false);
+    assert_eq!(film.holds_file(), !cfg!(windows));
+    if film.holds_file() {
+        film.let_go_anyway();
+    }
+    ws.live_keep(film);
+    let (steps, rows) = (tomada::store::steps(), tomada::store::rows_read());
+    for _ in 0..5 {
+        let film = ws.live_film(P, Some(last)).unwrap();
+        assert!(!film.holds_file());
+        assert!(ws.live_frame(&film, 3, (160, 90)).unwrap() == seen);
+        ws.live_keep(film);
+    }
+    assert_eq!((tomada::store::steps() - steps, tomada::store::rows_read() - rows), (0, 0), "steps made again, rows parsed again");
+    // One more step in the file: that one is read, and it is seen.
+    let last = edit(&mut ws, json!([{ "op": "update_text", "id": "t", "text": "Another" }]));
+    let film = ws.live_film(P, Some(last)).unwrap();
+    assert!(film.holds_file() && ws.live_frame(&film, 3, (160, 90)).unwrap() != seen);
+}
