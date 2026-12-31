@@ -1,0 +1,171 @@
+import { afterAll, describe, expect, it } from "vitest";
+import { scenesIn, unheard } from "../../../domain/scenes";
+import type { EditOp } from "../../../domain/edits";
+import { sceneId, sceneOf } from "../../../domain/versions";
+import type { Project } from "../../../domain/types";
+import { EngineClient } from "../engineClient";
+import { compareVersions, EXPECTED_ENGINE_CONTRACT } from "../../host/engineVersion";
+import { McpClient } from "../mcp";
+import { env, nodeModule, spawnEngine, type NodeTransport } from "./nodeTransport";
+
+/* Scenes of a film as the engine keeps them (docs/film-scenes.md): read, opened, edited, undone and made room for. */
+const BIN = env("TOMADA_MCP");
+
+interface Fs {
+  mkdtemp(prefix: string): Promise<string>;
+  copyFile(from: string, to: string): Promise<void>;
+  realpath(p: string): Promise<string>;
+}
+type Spawn = (c: string, a: string[], o: object) => { status: number | null; stderr: string };
+
+describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0)("scenes of a film in the engine (TOMADA_MCP)", { timeout: 60_000 }, () => {
+  const procs: NodeTransport[] = [];
+  afterAll(() => procs.forEach((p) => p.kill()));
+
+  /** Three seconds of the scene "one", then two of a film's own picture, with a voice and a caption from 4 s on. */
+  async function setup() {
+    const fs = await nodeModule<Fs>("node:fs/promises");
+    const os = await nodeModule<{ tmpdir(): string }>("node:os");
+    const cp = await nodeModule<{ spawnSync: Spawn }>("node:child_process");
+    const root = await fs.realpath(await fs.mkdtemp(`${os.tmpdir()}/tomada-scenes-`));
+    await fs.copyFile("../fixtures/fonts/Inter-Bold.otf", `${root}/font.otf`);
+    const made = cp.spawnSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=320x180:d=8:r=30", "-f", "lavfi", "-i", "sine=d=8", "-shortest", "-pix_fmt", "yuv420p", `${root}/a.mp4`], { encoding: "utf8" });
+    expect(made.status).toBe(0);
+    const spawn = async () => {
+      const t = await spawnEngine(BIN!, root);
+      procs.push(t);
+      return t;
+    };
+    const client = new EngineClient(await spawn(), root, { mediaPresent: async () => true, now: () => 1 });
+    await client.connect();
+    const { id } = await client.createProject({ name: "Scenes", folder: client.defaultFolder });
+    const mcp = new McpClient(await spawn(), { clientName: "claude-code" });
+    await mcp.initialize();
+    const [media, font] = [(await mcp.callTool<{ hash: string }>("media_import", { project: id, path: "a.mp4" })).hash, (await mcp.callTool<{ hash: string }>("asset_import", { project: id, path: "font.otf", kind: "font" })).hash];
+    let batch = 0;
+    const agent = async (sequence: string | null, ...ops: object[]) => {
+      const { head_revision } = await mcp.callTool<{ head_revision: number }>("project_status", { project: id });
+      return mcp.callTool<{ revision: number }>("edit_apply", { project: id, ...(sequence === null ? {} : { sequence }), expected_revision: head_revision, batch_id: `s${++batch}`, label: "By the agent", ops });
+    };
+    const text = (name: string, start: string, duration: string) => ({ op: "add_text", id: name, text: name, font, size_px: 60, color: "#ffffff", x: 200, y: 200, start, duration });
+    await agent(null, { op: "set_sequence", id: "one", name: "The first" });
+    await agent("one", text("hello", "0", "2"), { op: "add_clip", id: "in", media, stream: "video", track: 0, start: "0", source_in: "0", duration: "3" }, { op: "add_clip", id: "in-sound", media, stream: "audio", track: 0, start: "0", source_in: "0", duration: "3" });
+    await agent(
+      null,
+      { op: "add_clip", id: "shown", media: "sequence:one", stream: "video", track: 0, start: "0", source_in: "0", duration: "3", sound: true },
+      { op: "add_clip", id: "after", media, stream: "video", track: 0, start: "3", source_in: "0", duration: "2" },
+      { op: "add_clip", id: "voice", media, stream: "audio", track: 1, start: "2", source_in: "0", duration: "3" },
+    );
+    // As the app does: what is opened is shown.
+    const open = async (of: string = id): Promise<Project> => {
+      const p = await client.openProject(of, { quick: true });
+      client.showing(of);
+      return p;
+    };
+    const edit = (of: string, op: EditOp, label = "By hand") => client.applyEdit(of, op, label);
+    return { client, id, mcp, media, font, agent, text, open, edit, one: sceneId(id, "one") };
+  }
+  const start = (p: Pick<Project, "sequence">, clip: string) => p.sequence.clips.find((c) => c.id === clip)?.start;
+
+  it("reads each with what is in it, and opens one with the film around it", async () => {
+    const { client, id, open, one, media } = await setup();
+    const film = await open();
+    expect(client.unsupported("addScene")).toBeNull();
+    const [s] = scenesIn(film.sequence);
+    expect(s).toMatchObject({ n: 1, scene: { id: "one", name: "The first", runs: 90, layers: 1, clips: 1, sounds: 1 }, clip: { id: "shown", scene: { id: "one", asset: { name: "The first", duration: 90 } } } });
+    expect(unheard(film.sequence, s!)).toBe(false);
+    expect(film.media.map((m) => m.id)).toEqual([media]);
+    const inside = await open(one);
+    expect([inside.id, sceneOf(inside.id), inside.name]).toEqual([one, "one", film.name]);
+    expect(inside.sequence.layers!.map((l) => [l.id, l.start, l.end])).toEqual([["hello", 0, 60]]);
+    expect(inside.sequence.clips.map((c) => c.id).sort()).toEqual(["in", "in-sound"]);
+    expect([inside.sequence.fps, inside.sequence.scenes, scenesIn(inside.film).length]).toEqual([film.sequence.fps, undefined, 1]);
+    // What is asked of the preview names it.
+    expect(client.livePicture(one)).toMatchObject({ sequence: "one" });
+    expect(client.livePicture(id)).not.toHaveProperty("sequence");
+  });
+
+  it("keeps an edit in the scene it was made in, with an Undo of its own, and the film knows of it", async () => {
+    const { client, id, open, one, edit, agent } = await setup();
+    await open();
+    await open(one);
+    const r = await edit(one, { type: "removeLayers", ids: ["hello"] }, "Remove hello");
+    expect([r.sequence.layers, r.canUndo, r.undoLabel]).toEqual([undefined, true, "Remove hello"]);
+    expect(scenesIn((await open()).sequence)[0]!.scene).toMatchObject({ layers: 0, runs: 90 });
+    // Something else in the film since: it is no matter to the scene.
+    await edit(id, { type: "track", trackId: "A2", patch: { muted: true } }, "Mute A2");
+    await open(one);
+    expect(await client.historyState(one)).toMatchObject({ canUndo: true, undoLabel: "Remove hello" });
+    const back = await client.undo(one);
+    expect([back!.sequence.layers!.length, back!.canUndo, back!.canRedo]).toEqual([1, false, true]);
+    expect((await open()).sequence.tracks.find((t) => t.id === "A2")!.muted).toBe(true);
+    await open(one);
+    expect((await client.redo(one))!.sequence.layers).toBeUndefined();
+    // An agent in the same scene meanwhile: nothing is put on top of that unseen.
+    await agent("one", { op: "remove_clip", id: "in" });
+    await expect(edit(one, { type: "delete", clipIds: ["in-sound"] })).rejects.toMatchObject({ code: "stale_revision" });
+  });
+
+  it("makes one, fits it with room for what comes after, and takes it away with its clip", async () => {
+    const { client, id, open, edit, media } = await setup();
+    const film = await open();
+    const at = 90;
+    let r = await edit(id, { type: "addScene", id: "two", clipId: "c-two", name: "The second", at, duration: 150 }, "New scene");
+    expect([start(r, "after"), start(r, "voice"), start(r, "c-two")]).toEqual([90 + 150, start(film, "voice"), 90]);
+    const two = sceneId(id, "two");
+    expect((await open(two)).sequence.clips).toEqual([]);
+    await edit(two, { type: "batch", ops: [{ type: "insert", id: "v", clip: { trackId: "V1", assetId: media, start: 0, sourceIn: 0, duration: 60, linkId: "l" } }, { type: "insert", id: "a", clip: { trackId: "A1", assetId: media, start: 0, sourceIn: 0, duration: 60, linkId: "l" } }] });
+    const back = await open();
+    const [, s] = scenesIn(back.sequence);
+    expect([s!.scene.runs, unheard(back.sequence, s!)]).toEqual([60, true]);
+    r = await edit(id, { type: "batch", ops: [{ type: "sceneSound", clipId: "c-two", track: 0 }, { type: "fitScene", clipId: "c-two" }] }, "Fit scene 2");
+    const [picture, sound] = ["c-two", "c-two-sound"].map((c) => r.sequence.clips.find((x) => x.id === c)!);
+    expect([picture!.duration, sound!.duration, sound!.start, sound!.linkId === picture!.linkId, start(r, "after")]).toEqual([60, 60, 90, true, 150]);
+    // One step: all of it goes back.
+    const undone = await client.undo(id);
+    expect([undone!.sequence.clips.find((c) => c.id === "c-two")!.duration, start(undone!, "after")]).toEqual([150, 240]);
+    await client.redo(id);
+    r = await edit(id, { type: "nameScene", id: "two", name: "Another name" }, "Rename scene");
+    expect(scenesIn(r.sequence)[1]!.scene.name).toBe("Another name");
+    r = await edit(id, { type: "delete", clipIds: ["c-two", "c-two-sound"] }, "Delete scene 2");
+    expect(r.sequence.scenes!.map((x) => x.id)).toEqual(["one"]);
+    expect(scenesIn((await client.undo(id))!.sequence)).toHaveLength(2);
+  });
+
+  it("hears of an agent in another scene, and in which", async () => {
+    const { client, id, open, one, agent, text } = await setup();
+    await agent(null, { op: "set_sequence", id: "two" });
+    await agent("two", text("other", "0", "1"));
+    await open(one);
+    let news = 0;
+    const stop = client.watchChanges(one, () => news++, () => {});
+    await expect.poll(() => client.changedElsewhere(one)).toBe(false);
+    await agent("two", text("more", "1", "1"));
+    await expect.poll(() => news).toBeGreaterThan(0);
+    expect(await client.changedElsewhere(one)).toBe(true);
+    const now = await open(one);
+    expect(now.sequence.layers!.map((l) => l.id)).toEqual(["hello"]);
+    expect(now.film!.scenes!.find((s) => s.id === "two")!.layers).toBe(2);
+    expect(client.broughtBy(one)).toMatchObject([{ author: "claude-code", scene: "two" }]);
+    // Gone while it is open: that is said, and the film is still there.
+    await agent(null, { op: "remove_clip", id: "shown" }, { op: "remove_sequence", id: "one" });
+    await expect.poll(() => client.changedElsewhere(one)).toBe(true);
+    await expect(open(one)).rejects.toMatchObject({ code: "not_found" });
+    stop();
+    expect((await open(id)).sequence.scenes!.map((s) => s.id)).toEqual(["two"]);
+  });
+
+  it("goes in and back without asking the engine, while nothing changed", async () => {
+    const { client, id, open, one } = await setup();
+    await open();
+    const stop = client.watchChanges(id, () => {}, () => {});
+    await expect.poll(async () => (await client.changedElsewhere(id)) === false).toBe(true);
+    const asked: string[] = [];
+    const mcp = (client as unknown as { mcp: McpClient }).mcp;
+    const call = mcp.callTool.bind(mcp);
+    mcp.callTool = ((name: string, ...rest: unknown[]) => (asked.push(name), (call as (...a: unknown[]) => unknown)(name, ...rest))) as typeof mcp.callTool;
+    expect((await open(one)).sequence.layers).toHaveLength(1);
+    expect(asked).toEqual([]);
+    stop();
+  });
+});

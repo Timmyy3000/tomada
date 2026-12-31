@@ -1,3 +1,4 @@
+import { fitOf, roomAt, sceneAsset, sceneFacts, sceneIn } from "../../domain/scenes";
 import type { EditOp } from "../../domain/edits";
 import { UNKNOWN_LENGTH } from "../../domain/clips";
 import type { Made, CaptionStyle, CaptionTrack, Clip, Cue, FrameSettings, Id, KeyTarget, KeyTrack, KeyValue, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
@@ -17,7 +18,7 @@ import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
 import { filmEnd } from "./filmEnd";
 import { add, eq, formatTime, frameAt, framesIn, framesToTime, frameTime, mul, parseTime, rational, spanFrames, sub, toNumber, type Rational } from "./time";
-import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineGraph, EngineLayerGroup, EngineMoment, EngineTie, EngineMedia, EngineNumber, EngineOp, EngineTimeline, Time } from "./wire";
+import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineGraph, EngineLayerGroup, EngineMoment, EngineTie, EngineMedia, EngineNumber, EngineOp, EngineSequence, EngineTimeline, Time } from "./wire";
 
 /*
  * Engine state <-> UI types. Pure functions; the engine stays the authority.
@@ -99,6 +100,20 @@ export function deriveLinks(all: EngineClip[]): Map<string, Id> {
  * The end of the last layer that has a duration of its own (docs/moving-graphics.md): one without, or with one only in
  * its motion, doesn't make the timeline longer. 0 when there is none.
  */
+/** What the film tells of a scene, from what the engine says is in it. Read raw, for a film can have thousands of layers. */
+export function factsOf(s: EngineSequence, fps: Rational) {
+  const clips = (s.clips ?? []).map((c) => ({ ...spanFrames(parseTime(c.start), parseTime(c.duration), fps), sound: c.stream === "audio" }));
+  const end = clips.reduce((most, c) => Math.max(most, c.start + c.duration), graphicsEnd(s.layers, fps));
+  type Raw = { kind?: string | null; start?: Time | null; duration?: Time | null; motion?: { start?: Time | null; duration?: Time | null } | null };
+  const layers = ((s.layers ?? []) as Raw[]).map((l) => {
+    const timed = l.start != null || l.duration != null ? l : (l.motion ?? {});
+    const start = parseTime(timed.start ?? 0);
+    const from = frameAt(start, fps);
+    return { start: from, end: timed.duration == null ? Math.max(from + 1, end) : from + spanFrames(start, parseTime(timed.duration), fps).duration, text: ["text", "title"].includes(l.kind ?? "text") };
+  });
+  return sceneFacts({ fps: toNumber(fps), clips, layers });
+}
+
 export function graphicsEnd(layers: unknown, fps: Rational): number {
   if (!Array.isArray(layers)) return 0;
   return (layers as { start?: Time; duration?: Time }[]).reduce((end, l) => {
@@ -411,6 +426,7 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       ...(c.effects?.length ? { effects: c.effects.map(({ id, effect, radius, bypass }) => ({ id, effect, radius: radius ?? 0, ...(bypass ? { bypass: true as const } : {}) })) } : {}),
       ...(keyTracks(c, fps).length ? { keyframes: keyTracks(c, fps) } : {}),
       ...(c.sound ? { made: madeSound(c, c.sound, toNumber(fps)) } : {}),
+      ...(sceneIn(c.media) === undefined ? {} : { scene: { id: sceneIn(c.media)! } }),
       ...withStart(tiedKeys(c.keyframes, (t) => keyFrame(c.start, t, fps)), c.sound?.start_on),
       ...(c.stream === "audio" ? { levels: levelsOf(c) } : {}),
     };
@@ -824,15 +840,9 @@ export const HELD_KEYS = "This Tomada’s engine is too old for keys that hold. 
 
 export const CLIP_GROUPS = "This Tomada’s engine is too old for groups with clips in them. Update Tomada.";
 
-const NO_SCENES = "This Tomada’s engine has no scenes yet.";
-
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
   props: "The engine has no per-clip sound or text settings yet.",
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
-  // Until it has them, none of them shows in the app.
-  addScene: NO_SCENES,
-  fitScene: NO_SCENES,
-  nameScene: NO_SCENES,
 };
 
 /**
@@ -1176,8 +1186,41 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       clipOf(ctx, op.clipId);
       return op.delta === 0 ? [] : [{ op: "trim_clip", id: op.clipId, edge: op.edge, delta_frames: op.delta }];
 
-    case "delete":
-      return op.clipIds.map((id) => ({ op: "remove_clip" as const, id: clipOf(ctx, id).id }));
+    case "delete": {
+      // A scene whose last clip goes, goes with it: nothing in the app would show it any more. Undo brings back both.
+      const gone = new Set(op.clipIds);
+      const shows = (goes: boolean) => new Set([...ctx.clips.values()].filter((c) => gone.has(c.id) === goes).flatMap((c) => sceneIn(c.media) ?? []));
+      const still = shows(false);
+      return [...op.clipIds.map((id) => ({ op: "remove_clip" as const, id: clipOf(ctx, id).id })), ...[...shows(true)].filter((id) => !still.has(id)).map((id) => ({ op: "remove_sequence" as const, id }))];
+    }
+
+    case "nameScene":
+      return [{ op: "set_sequence", id: op.id, name: op.name }];
+    case "addScene": {
+      const track = Math.min(...ctx.seq.tracks.map((t) => parseTrackId(t.id)).flatMap((r) => (r?.stream === "video" ? [r.track] : [])));
+      return [
+        ...(roomAt(ctx.seq, op.at).goes.size ? [{ op: "shift_from" as const, at: at(op.at), by: at(op.duration) }] : []),
+        { op: "set_sequence", id: op.id, name: op.name },
+        { op: "add_clip", id: op.clipId, media: sceneAsset(op.id), stream: "video", track: Number.isFinite(track) ? track : 0, start: at(op.at), source_in: "0", duration: at(op.duration) },
+      ];
+    }
+    case "fitScene": {
+      const { by, pair, end, moves } = fitOf(ctx.seq, op.clipId);
+      if (!by) return [];
+      // Linked, they are trimmed as one.
+      const trim = pair.slice(0, 1).map((id) => ({ op: "trim_clip" as const, id, edge: "end" as const, delta_frames: by }));
+      const shift = moves ? [{ op: "shift_from" as const, at: at(end), by: framesToTime(by, ctx.fps) }] : [];
+      // Room is made before it is needed, and closed once it is free.
+      return by > 0 ? [...shift, ...trim] : [...trim, ...shift];
+    }
+    case "sceneSound": {
+      const c = clipOf(ctx, op.clipId);
+      const id = soundIdFor(c.id);
+      return [
+        { op: "add_clip", id, media: c.media, stream: "audio", track: op.track, start: c.start, source_in: c.source_in, duration: c.duration },
+        { op: "link_clips", clips: [c.id, id] },
+      ];
+    }
 
     case "split": {
       // One split_clip per clip (contract 0.11.0): the engine keeps fades and
@@ -1432,9 +1475,6 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
     }
     case "props":
     case "frame":
-    case "addScene":
-    case "fitScene":
-    case "nameScene":
       throw unsupported(reason ?? "Not supported by the engine.");
   }
 }

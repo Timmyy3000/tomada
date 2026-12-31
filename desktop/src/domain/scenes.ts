@@ -3,12 +3,15 @@ import { heldBy } from "./layers";
 import { momentsOn } from "./moments";
 import { shifted } from "./parts";
 import { filmOf, sceneOf } from "./versions";
-import type { Clip, Cue, FilmScene, Frames, Id, Project, SceneName, Sequence, Track } from "./types";
+import type { Clip, Cue, FilmScene, Frames, Id, MediaAsset, Project, SceneName, Sequence, Track } from "./types";
 
 /*
  * Scenes: named timelines inside a film, each placed in it like a clip (the engine calls one a sequence). Not to be mixed
  * up with a 3D scene, which is a layer. A scene knows nothing of the film, and the film only how long it is.
  */
+
+/** Before the id of a scene, where the engine has the hash of a file. */
+const SCENE_MEDIA = "sequence:";
 
 /** A scene where it lies in the film: `n` is its place in the order, so it changes when scenes change places. */
 export interface PlacedScene {
@@ -40,16 +43,38 @@ function line(all: readonly { start: Frames; end: Frames }[], near: Frames): [Fr
   return out;
 }
 
+/** As much of a scene as the film tells of. */
+interface Inside {
+  fps: number;
+  clips: readonly { start: Frames; duration: Frames; sound: boolean }[];
+  layers: readonly { start: Frames; end: Frames; text: boolean }[];
+}
+
 /** What the film tells of a scene, out of what is in it. */
-export function sceneFacts(seq: Sequence): Pick<FilmScene, "runs" | "layers" | "clips" | "sounds"> & { inside: [Frames, Frames][][] } {
-  const heard = new Set(seq.tracks.filter((t) => t.ref.startsWith("A")).map((t) => t.id));
-  const placed = seq.clips.map((c) => ({ start: c.start, end: end(c), sound: heard.has(c.trackId) }));
-  const layers = seq.layers ?? [];
-  const rows = [layers.filter((l) => l.kind === "text"), layers.filter((l) => l.kind !== "text"), placed.filter((c) => !c.sound), placed.filter((c) => c.sound)];
+export function sceneFacts({ fps, clips, layers }: Inside): Pick<FilmScene, "runs" | "layers" | "clips" | "sounds"> & { inside: [Frames, Frames][][] } {
+  const placed = clips.map((c) => ({ start: c.start, end: end(c), sound: c.sound }));
+  const rows = [layers.filter((l) => l.text), layers.filter((l) => !l.text), placed.filter((c) => !c.sound), placed.filter((c) => c.sound)];
   const sounds = rows[3]!.length;
   // A picture is cut from the next one: pictures that only touch stay apart.
-  const near = Math.round(seq.fps / 3);
-  return { runs: Math.max(0, seq.graphicsEnd ?? 0, ...rows.flat().map((o) => o.end)), layers: layers.length, clips: placed.length - sounds, sounds, inside: rows.map((r, i) => line(r, i === 2 ? -1 : near)) };
+  const near = Math.round(fps / 3);
+  const runs = rows.flat().reduce((most, o) => Math.max(most, o.end), 0);
+  return { runs, layers: layers.length, clips: placed.length - sounds, sounds, inside: rows.map((r, i) => line(r, i === 2 ? -1 : near)) };
+}
+
+/** The film with its scenes, and in each clip of one what stands for a file: how long it is and what it looks like. */
+export function withScenes(film: Sequence, scenes: FilmScene[]): Sequence {
+  if (!scenes.length) return film;
+  const known = new Map(scenes.map((s) => [s.id, s]));
+  const audio = new Set(film.tracks.filter((t) => t.ref.startsWith("A")).map((t) => t.id));
+  const clips = film.clips.map((c): Clip => {
+    const s = c.scene && known.get(c.scene.id);
+    if (!s) return c;
+    const sound = audio.has(c.trackId);
+    // Its place can be longer than there is of it, and is trimmed from there: there is nothing to see in the rest.
+    const asset: MediaAsset = { id: c.assetId, name: s.name, kind: sound ? "audio" : "image", duration: Math.max(s.runs, c.sourceIn + c.duration), hasAudio: sound, status: "ready", addedAt: 0, ...(s.picture && !sound ? { url: s.picture, thumbnailUrl: s.picture, width: film.frame.width, height: film.frame.height } : {}) };
+    return { ...c, scene: { id: s.id, asset } };
+  });
+  return { ...film, clips, scenes };
 }
 
 /** How much more there is of it than its place shows: below 0 the film shows nothing for so long. */
@@ -199,7 +224,9 @@ export type SceneOp =
   | { type: "fitScene"; clipId: Id }
   /** An empty one, at `at`, with room made for it. */
   | { type: "addScene"; id: Id; clipId: Id; name: string; at: Frames; duration: Frames }
-  | { type: "nameScene"; id: Id; name: string };
+  | { type: "nameScene"; id: Id; name: string }
+  /** The sound of a scene beside its picture, on the row for sound with this place among them, linked to it. */
+  | { type: "sceneSound"; clipId: Id; track: number };
 
 /** How long an empty scene is in the film. */
 export const EMPTY_SECONDS = 5;
@@ -220,17 +247,44 @@ export function planScene(film: Sequence, op: SceneOp, name: (clip: Clip) => str
     const after = { ...made, clips: [...made.clips, clip], scenes: [...(made.scenes ?? []), scene] };
     return { film: after, by: op.duration, across: room.across, problem: roomProblem(film, room, after, named) };
   }
-  const placed = scenesIn(film).find((s) => s.clip.id === op.clipId);
-  if (!placed) throw new Error("That scene isn’t in the film any more.");
-  const by = beyond(placed);
-  const { clip } = placed;
-  if (clip.duration + by <= 0) throw new Error("There is nothing in this part of the scene. Remove it, or show another part of it.");
-  const pair = film.clips.filter((c) => c.id === clip.id || (clip.linkId !== undefined && c.linkId === clip.linkId && end(c) === end(clip))).map((c) => c.id);
-  const room = roomAt(film, end(clip), pair);
+  if (op.type === "sceneSound") {
+    const c = film.clips.find((x) => x.id === op.clipId);
+    if (!c) throw new Error("That scene isn’t in the film any more.");
+    const ref = `A${op.track + 1}`;
+    const there = film.tracks.filter((t) => t.ref.startsWith("A"))[op.track];
+    const track: Track = there ?? { id: `t-${ref.toLowerCase()}`, ref, role: "audio", initialRole: "audio", hidden: false, muted: false, locked: false, soloed: false, color: null };
+    const link = c.linkId ?? `link-${c.id}`;
+    const { linkId: _was, ...rest } = c;
+    return { film: { ...film, tracks: there ? film.tracks : [...film.tracks, track], clips: [...film.clips.map((x) => (x.id === c.id ? { ...x, linkId: link } : x)), { ...rest, id: `${c.id}-sound`, trackId: track.id, linkId: link }] }, by: 0, across: [], problem: null };
+  }
+  const { by, pair, end: at } = fitOf(film, op.clipId);
+  const room = roomAt(film, at, pair);
   const moved = withRoom(film, room, by);
   const after = { ...moved, clips: moved.clips.map((c) => (pair.includes(c.id) ? { ...c, duration: c.duration + by } : c)) };
   return { film: after, by, across: room.across, problem: roomProblem(film, room, after, named) };
 }
+
+/** What fitting a scene's place comes to: how much longer it gets, with which clips, where it ends now, and whether anything comes after. Throws, for a person, why it can't be. */
+export function fitOf(film: Sequence, clipId: Id): { by: Frames; pair: Id[]; end: Frames; moves: boolean } {
+  const placed = scenesIn(film).find((s) => s.clip.id === clipId);
+  if (!placed) throw new Error("That scene isn’t in the film any more.");
+  const by = beyond(placed);
+  const { clip } = placed;
+  if (clip.duration + by <= 0) throw new Error("There is nothing in this part of the scene. Remove it, or show another part of it.");
+  const pair = [clip, ...film.clips.filter((c) => c.id !== clip.id && clip.linkId !== undefined && c.linkId === clip.linkId && end(c) === end(clip))].map((c) => c.id);
+  const room = roomAt(film, end(clip), pair);
+  return { by, pair, end: end(clip), moves: room.goes.size + room.moments.size > 0 };
+}
+
+/** The first row for sound that is free where a scene lies, by its place among them; a new one below them all when none is. */
+export function soundRowFor(film: Sequence, clip: Clip): number {
+  const rows = film.tracks.filter((t) => t.ref.startsWith("A"));
+  const free = rows.findIndex((t) => !t.locked && t.role !== "music" && !film.clips.some((c) => c.trackId === t.id && c.start < end(clip) && end(c) > clip.start));
+  return free < 0 ? rows.length : free;
+}
+
+/** Whether a scene has sound that the film doesn't play: it was placed before there was any. */
+export const unheard = (film: Sequence, { scene, clip }: Pick<PlacedScene, "scene" | "clip">): boolean => scene.sounds > 0 && !film.clips.some((c) => c.scene?.id === scene.id && film.tracks.find((t) => t.id === c.trackId)?.ref.startsWith("A") && c.start < end(clip) && end(c) > clip.start);
 
 /** Where a new scene goes: behind the one at `frame` (`after` is its number), else to the next cut from there on. */
 export function newSceneAt(film: Sequence, frame: Frames): { at: Frames; after?: number } {
@@ -258,7 +312,9 @@ export function sceneName(project: Project, clipId?: Id): SceneName | undefined 
 }
 
 /** What stands in a clip of a scene for the file it doesn't have. */
-export const sceneAsset = (id: Id): Id => `scene:${id}`;
+export const sceneAsset = (id: Id): Id => `${SCENE_MEDIA}${id}`;
+/** Its id, from there; undefined for a file. */
+export const sceneIn = (asset: Id): Id | undefined => (asset.startsWith(SCENE_MEDIA) ? asset.slice(SCENE_MEDIA.length) : undefined);
 
 /** "Scene 5 is 77.0 s long in the film now. 2 clips run across its end and stayed." */
 export function roomSays(what: string, across: readonly Clip[]): string {

@@ -16,7 +16,7 @@ import type { Capability, EditResult, ExportProgress, ExportQuality, ExportResul
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
 import { assetOf } from "../domain/clips";
 import { clipName } from "../domain/clips";
-import { beyond, EMPTY_SECONDS, filmProject, newSceneAt, planScene, roomSays, sceneName, scenesIn, wholeFilm, type SceneOp } from "../domain/scenes";
+import { beyond, EMPTY_SECONDS, filmProject, soundRowFor, unheard, type PlacedScene, newSceneAt, planScene, roomSays, sceneName, scenesIn, wholeFilm, type SceneOp } from "../domain/scenes";
 import { fileOf, filmOf, MAIN, sceneId, sceneOf, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
 import { whoName, whoOf } from "../domain/history";
 import { handsOff } from "./handsOff";
@@ -391,7 +391,11 @@ export interface EditorActions {
    * Go into a scene of the film (domain/scenes.ts), or with null back to the film, to the same picture. The film is as it
    * was left: its zoom and what was selected.
    */
-  openScene(scene: Id | null): Promise<boolean>;
+  openScene(scene: Id | null, clipId?: Id): Promise<boolean>;
+  /** The clip the open scene was entered by: a film can show the same scene in several places. */
+  sceneClip: Id | null;
+  /** Let the film play the sound of a scene that it only shows. */
+  addSceneSound(clipId: Id): Promise<boolean>;
   /** An empty scene behind the one under the playhead, or at the next cut, and into it. */
   newScene(): Promise<boolean>;
   /** Make a scene's place in the film as long as the scene: what comes after moves along. */
@@ -1347,6 +1351,24 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       return get().edit(op, roomSays(says, plan.across), undo, p.id);
     };
 
+    /** A scene that was made and filled gets the length it needs in the film, and its sound beside it: one step. */
+    const giveRoom = async (s: PlacedScene) => {
+      const p = get().project!;
+      const by = beyond(s);
+      const fit = by === 0 ? null : ({ type: "fitScene", clipId: s.clip.id } as const);
+      if (!unheard(p.sequence, s)) return void (fit && (await get().fitScene(s.clip.id)));
+      try {
+        const plan = fit && planScene(p.sequence, fit, (c) => clipName(p.media, c));
+        if (plan?.problem) return get().notify(plan.problem);
+        const film = plan?.film ?? p.sequence;
+        const sound = { type: "sceneSound", clipId: s.clip.id, track: soundRowFor(film, film.clips.find((c) => c.id === s.clip.id)!) } as const;
+        await get().edit({ type: "batch", ops: [sound, ...(fit ? [fit] : [])] }, roomSays(fitSaid(s, p.sequence.fps), plan?.across ?? []), `Fit scene ${s.n}`, p.id);
+      } catch (e) {
+        get().notify(plainError(e).text);
+      }
+    };
+    const fitSaid = (s: PlacedScene, fps: number) => `Scene ${s.n} is ${((s.scene.runs - s.clip.sourceIn) / fps).toFixed(1)} s long in the film now.`;
+
     const enterProject = async (project: Project, lastImport: ImportResult | null = null, created = false, inPlace = false, place: Partial<Pick<EditorState, "frame" | "zoom" | "selectedClipIds">> = {}) => {
       const mine = ++session;
       films = filmsAt(project.id);
@@ -1634,6 +1656,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         try {
           let lost: string | null = null;
           const project = await client.openProject(p.id, { quick: true }).catch((e: unknown) => {
+            // The film is there still, if not this scene of it.
+            if (sceneOf(p.id) !== null) return client.openProject(filmOf(p.id), { quick: true });
             if (versionOf(p.id) === MAIN) throw e;
             // The film is there still, if not this version of it.
             lost = plainError(e).text;
@@ -1649,7 +1673,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }
       },
       namingScene: false,
-      openScene: async (scene) => {
+      sceneClip: null,
+      openScene: async (scene, clipId) => {
         const from = get().project;
         if (!from || sceneOf(from.id) === scene) return false;
         if (get().picking) {
@@ -1670,16 +1695,21 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             const next = await client.openProject(to, { quick: true });
             const { frame, zoom, selectedClipIds } = get();
             const film = wholeFilm(next);
-            const placed = (id: Id | null) => (id === null ? undefined : scenesIn(film).find((s) => s.scene.id === id));
-            const [was, is] = [placed(sceneOf(now.id)), placed(scene)];
+            // Shown in several places it is the one it was opened by, else the one under the playhead.
+            const placed = (id: Id | null, by: Id | null | undefined, at: Frames | null) => {
+              const all = id === null ? [] : scenesIn(film).filter((s) => s.scene.id === id);
+              return all.find((s) => s.clip.id === by) ?? all.find((s) => at !== null && s.clip.start <= at && at < s.clip.start + s.clip.duration) ?? all[0];
+            };
+            const was = placed(sceneOf(now.id), get().sceneClip, null);
             if (!was) filmLeft = { id: now.id, zoom, selectedClipIds };
-            // Another length than an empty one gets was given to it by somebody, and stays.
-            if (is && is.scene.runs === 0 && is.clip.sourceIn === 0 && is.clip.duration === Math.round(EMPTY_SECONDS * film.fps)) begun.set(to, { clipId: is.clip.id, duration: is.clip.duration });
             // The same picture: from its place in the film to its own time, and back.
             const at = was ? was.clip.start + Math.min(Math.max(0, frame - was.clip.sourceIn), was.clip.duration - 1) : frame;
+            const is = placed(scene, clipId, sceneOf(now.id) === null ? frame : null);
+            if (is && is.scene.runs === 0 && is.clip.sourceIn === 0 && is.clip.duration === Math.round(EMPTY_SECONDS * film.fps)) begun.set(to, { clipId: is.clip.id, duration: is.clip.duration });
             const into = is && at >= is.clip.start && at < is.clip.start + is.clip.duration ? is.clip.sourceIn + at - is.clip.start : 0;
             const back = filmLeft?.id === to ? filmLeft : null;
             await enterProject(next, null, false, false, scene === null ? { frame: Math.min(at, sequenceDuration(film)), ...(back ? { zoom: back.zoom, selectedClipIds: back.selectedClipIds.filter((id) => film.clips.some((c) => c.id === id)) } : {}) } : { frame: Math.min(into, sequenceDuration(next.sequence)), zoom: 1 });
+            set({ sceneClip: is?.clip.id ?? null });
             void get().lookAgain();
             return get().project?.id === to;
           } catch (e) {
@@ -1694,7 +1724,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             if (!first || s.scene.runs === 0) continue;
             begun.delete(id);
             // Trimmed since by hand, or by an agent: then it is as long as they want it.
-            if (s.clip.id === first.clipId && s.clip.duration === first.duration && s.clip.sourceIn === 0 && beyond(s) !== 0) await get().fitScene(s.clip.id);
+            if (s.clip.id === first.clipId && s.clip.duration === first.duration && s.clip.sourceIn === 0) await giveRoom(s);
           }
         return opened;
       },
@@ -1702,7 +1732,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const seq = get().project?.sequence;
         const s = scenesIn(seq).find((x) => x.clip.id === clipId);
         if (!seq || !s) return false;
-        return changeScene({ type: "fitScene", clipId }, `Scene ${s.n} is ${((s.scene.runs - s.clip.sourceIn) / seq.fps).toFixed(1)} s long in the film now.`, `Fit scene ${s.n}`);
+        return changeScene({ type: "fitScene", clipId }, fitSaid(s, seq.fps), `Fit scene ${s.n}`);
+      },
+      addSceneSound: async (clipId) => {
+        const seq = get().project?.sequence;
+        const s = scenesIn(seq).find((x) => x.clip.id === clipId);
+        return !!seq && !!s && changeScene({ type: "sceneSound", clipId, track: soundRowFor(seq, s.clip) }, `The film plays the sound of scene ${s.n} now.`, `Add the sound of scene ${s.n}`);
       },
       renameScene: async (id, name) => {
         const p = get().project;
@@ -2022,7 +2057,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           const mine = session;
           let r: EditResult;
           try {
-            r = await client.applyEdit(p.id, { type: "settings", patch }, "Change project settings");
+            // They are the film's, also while one of its scenes is open.
+            r = await client.applyEdit(filmOf(p.id), { type: "settings", patch }, "Change project settings");
           } catch (e) {
             const err = e as { code?: string; message?: string };
             if (err.code === "stale_revision") {
@@ -2034,6 +2070,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           if (!sameSession(mine, p.id)) return;
           // Nothing changed (a trailing space, 1:30 for 01:30): no step, so no toast whose Undo would take back another edit.
           if (r.changed === false) return;
+          if (sceneOf(p.id) !== null) {
+            // Undo is of the scene here, so none is offered beside this.
+            if (await reload(p.id)) get().notify("Project settings changed");
+            return;
+          }
           applyResult(r, {
             saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
             toast: { id: ++toastId, text: "Project settings changed", undoable: true, projectId: p.id },
@@ -2276,6 +2317,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       unsupported: (cap) => client.unsupported(cap),
       unsupportedEdit: (op) => {
         const p = get().project;
+        // One level for the whole mix: it is the film's.
+        if (p && op.type === "master" && sceneOf(p.id) !== null) return "The level of the whole mix belongs to the film. Go back to the film to change it.";
         return (p && client.unsupportedEdit?.(op, p.sequence)) ?? null;
       },
       notify: (text, keep) => set({ toast: { id: ++toastId, text, undoable: false, ...(keep ? { keep } : {}) } }),

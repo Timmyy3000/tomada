@@ -156,7 +156,7 @@ export class Scheduler {
     const old = this.pin;
     if (!old) return false;
     const turn = ++this.turn;
-    const alike = pin.project === old.project && pin.rate === old.rate && pin.total === old.total && pin.fps.n * old.fps.d === old.fps.n * pin.fps.d && String(pin.tracks) === String(old.tracks);
+    const alike = pin.project === old.project && pin.sequence === old.sequence && pin.rate === old.rate && pin.total === old.total && pin.fps.n * old.fps.d === old.fps.n * pin.fps.d && String(pin.tracks) === String(old.tracks);
     if (alike && this.sound !== undefined && pin.sound?.() === this.sound) return false;
     // Nothing placed yet, or another clock: from the same frame anew.
     if (!this.runs.length || pin.rate !== old.rate || pin.fps.n * old.fps.d !== old.fps.n * pin.fps.d) {

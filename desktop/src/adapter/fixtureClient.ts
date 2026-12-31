@@ -1,7 +1,7 @@
 import { DEFAULT_FRAME } from "../domain/properties";
 import { applyEdit } from "../domain/edits";
 import { effectProblem } from "../domain/effects";
-import { sceneAsset, sceneFacts } from "../domain/scenes";
+import { sceneFacts, withScenes } from "../domain/scenes";
 import { fileOf, filmOf, MAIN, nameFor, sceneId, sceneOf, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
 import { PERSON, type HistoryRow } from "../domain/history";
 import type { Id, MediaAsset, Project, RecentProject } from "../domain/types";
@@ -66,7 +66,7 @@ export class FixtureClient implements TomadaClient {
   readonly defaultFolder = "~/Tomada";
 
   unsupported(cap: Capability): string | null {
-    if ((cap === "addScene" || cap === "fitScene" || cap === "nameScene") && !this.scenes) return "Demo mode has no scenes.";
+    if ((cap === "addScene" || cap === "fitScene" || cap === "nameScene" || cap === "sceneSound") && !this.scenes) return "Demo mode has no scenes.";
     if (cap === "sharing") return "Demo mode sends nothing.";
     if (cap === "importPaths") return "Demo mode imports files chosen in the browser.";
     return null;
@@ -85,15 +85,11 @@ export class FixtureClient implements TomadaClient {
     if (!film.scenes) return film;
     const scenes = film.scenes.map((s) => {
       const has = this.projects.get(sceneId(id, s.id))?.sequence;
-      return has ? { ...s, ...sceneFacts(has) } : s;
+      if (!has) return s;
+      const sounds = new Set(has.tracks.filter(isAudioTrack).map((t) => t.id));
+      return { ...s, ...sceneFacts({ fps: has.fps, clips: has.clips.map((c) => ({ start: c.start, duration: c.duration, sound: sounds.has(c.trackId) })), layers: (has.layers ?? []).map((l) => ({ start: l.start, end: l.end, text: l.kind === "text" })) }) };
     });
-    const audio = new Set(film.tracks.filter(isAudioTrack).map((t) => t.id));
-    const assets = new Map(scenes.flatMap((s) => [true, false].map((sound) => [`${s.id}/${sound}`, { id: sceneAsset(s.id), name: s.name, kind: sound ? "audio" : "image", duration: s.runs, hasAudio: sound, status: "ready", addedAt: 0, ...(s.picture && !sound ? { url: s.picture, thumbnailUrl: s.picture, width: 1920, height: 1080 } : {}) } satisfies MediaAsset])));
-    return { ...film, scenes, clips: film.clips.map((c) => {
-      const asset = c.scene && assets.get(`${c.scene.id}/${audio.has(c.trackId)}`);
-      // Its place can be longer than there is of it, and is trimmed from there: there is nothing to see in the rest.
-      return asset ? { ...c, scene: { id: c.scene!.id, asset: { ...asset, duration: Math.max(asset.duration, c.sourceIn + c.duration) } } } : c;
-    }) };
+    return withScenes(film, scenes);
   }
   private recents: RecentProject[];
   private projects = new Map<Id, Project>();

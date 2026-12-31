@@ -318,7 +318,8 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
       return applyPartOp(seq, op);
     case "fitScene":
     case "addScene":
-    case "nameScene": {
+    case "nameScene":
+    case "sceneSound": {
       const { film, problem } = planScene(seq, op);
       if (problem) throw new Error(problem);
       return film;

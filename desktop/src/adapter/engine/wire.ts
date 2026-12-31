@@ -74,6 +74,8 @@ export interface EngineTie {
 }
 /** A graph from a formula, as project_status lists it (docs/plots.md): the ids of its layers that are there. */
 export interface EngineGraph {
+  /** The scene it is in; absent: in the film. */
+  sequence?: string;
   group?: string;
   y?: string;
   /** Where its axes lie now, in canvas pixels; absent when it has no one place. */
@@ -260,6 +262,8 @@ export interface EngineStatus {
     /** What is set on groups of them (0.44.0); a layer names its group by path. */
     layer_groups?: EngineLayerGroup[];
     moments?: EngineMoment[];
+    /** The scenes of the film with all that is in them (0.999.0, docs/film-scenes.md), in the order they were made. */
+    sequences?: EngineSequence[];
     /** Absent on projects created without a frame rate (stills and motion only). */
     timeline?: EngineTimeline;
   };
@@ -268,6 +272,20 @@ export interface EngineStatus {
   graphs?: EngineGraph[];
   /** Each branch with its undo and redo state (contract 0.12.0). */
   branches: EngineBranch[];
+}
+
+/** A scene of the film: what a state has, without what belongs to the film (its size, rates and master level). */
+export interface EngineSequence {
+  id: string;
+  name: string;
+  layers?: { id: string }[];
+  clips?: EngineClip[];
+  audio_tracks?: EngineAudioTrack[];
+  video_tracks?: EngineVideoTrack[];
+  transitions?: EngineTransition[];
+  captions?: EngineCaptions;
+  layer_groups?: EngineLayerGroup[];
+  moments?: EngineMoment[];
 }
 
 export interface EngineLayerGroup {
@@ -338,7 +356,12 @@ export interface EngineRedo {
 
 /** Engine edit ops this client emits. */
 export type EngineOp =
-  | { op: "add_clip"; id: string; media: string; stream: "video" | "audio"; track: number; start: Time; source_in: Time; duration: Time }
+  /** `sound`: with the sound of the same file or scene, as a second clip linked to it. */
+  | { op: "add_clip"; id: string; media: string; stream: "video" | "audio"; track: number; start: Time; source_in: Time; duration: Time; sound?: true }
+  /** Scenes of the film (0.999.0): made or named, removed, and room made in the film or closed. */
+  | { op: "set_sequence"; id: string; name?: string }
+  | { op: "remove_sequence"; id: string }
+  | { op: "shift_from"; at: Time; by: Time }
   | { op: "move_clip"; id: string; delta_frames?: number; track?: number; alone?: true }
   | { op: "trim_clip"; id: string; edge: "start" | "end"; delta_frames?: number; to?: Time; alone?: true }
   | { op: "remove_clip"; id: string; alone?: true }
@@ -485,4 +508,6 @@ export interface TimelineDiff {
   tracks: { video_top?: number; audio_top?: number };
   /** Other parts that differ (canvas, background, layers, timeline): read project_status again. */
   sections: string[];
+  /** Scenes that were made, removed or changed (0.999.0): read again too. */
+  sequences?: string[];
 }

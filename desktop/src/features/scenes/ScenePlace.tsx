@@ -9,6 +9,8 @@ import { sceneOf } from "../../domain/versions";
 import { keyLabel } from "../../platform";
 import { useEditor, useEditorApi } from "../../state/store";
 import { shortName, useAgentWork } from "../timeline/agentWork";
+import type { FilmScene } from "../../domain/types";
+import { useScenePicture } from "./useScenePicture";
 import css from "./Scenes.module.css";
 
 /**
@@ -22,16 +24,18 @@ export function ScenePlace() {
   const [open, setOpen] = useState(false);
   const busy = useAgentWork((s) => (s.quiet || !s.by ? undefined : s.steps[0]?.scene));
   const by = useAgentWork((s) => s.by);
+  /** The clip it was entered by. */
+  const entered = useEditor((s) => s.sceneClip);
   if (!project) return null;
   const film = wholeFilm(project);
   const scenes = scenesIn(film);
   const here = sceneOf(project.id);
   if (!scenes.length && here === null) return null;
-  const at = scenes.find((s) => s.scene.id === here);
+  const at = scenes.find((s) => s.scene.id === here && s.clip.id === entered) ?? scenes.find((s) => s.scene.id === here);
   const name = at?.scene.name ?? film.scenes?.find((s) => s.id === here)?.name ?? "Scene";
-  const go = (scene: string | null) => () => {
+  const go = (scene: string | null, clip?: string) => () => {
     setOpen(false);
-    void api.getState().openScene(scene);
+    void api.getState().openScene(scene, clip);
   };
   return (
     <span className={css.place}>
@@ -64,9 +68,9 @@ export function ScenePlace() {
               </button>
             )}
             {scenes.map(({ n, scene, clip }) => (
-              <button key={clip.id} type="button" role="menuitemradio" aria-checked={scene.id === here} aria-label={`Scene ${n}, ${scene.name}, at ${formatCompact(clip.start, film.fps)}`} className={css.row} onClick={go(scene.id)}>
+              <button key={clip.id} type="button" role="menuitemradio" aria-checked={clip.id === at?.clip.id} aria-label={`Scene ${n}, ${scene.name}, at ${formatCompact(clip.start, film.fps)}`} className={css.row} onClick={go(scene.id, clip.id)}>
                 <b>{n}</b>
-                <i style={scene.picture ? { backgroundImage: `url("${scene.picture}")` } : undefined} />
+                <Shot of={scene} />
                 <span>{scene.name}</span>
                 {by && busy === scene.id ? <em data-at-work>{shortName(by)}</em> : <em>{formatCompact(clip.start, film.fps)}</em>}
               </button>
@@ -77,6 +81,11 @@ export function ScenePlace() {
       <span className={css.rule} />
     </span>
   );
+}
+
+function Shot({ of }: { of: FilmScene }) {
+  const shot = useScenePicture(of);
+  return <i style={shot ? { backgroundImage: `url("${shot}")` } : undefined} />;
 }
 
 /** One that was just made waits for its name, and keeps the one it has when none is typed. */

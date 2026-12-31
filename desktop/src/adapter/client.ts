@@ -245,7 +245,9 @@ export interface TomadaClient {
   /** How many films have taken the place of the one that was first in this project's file, as far as was read. */
   filmsAt?(projectId: Id): number;
   /** What that engine is to open and draw: the project's file from its root, and the revision shown. Null when the project isn't open, or its files aren't all allowed. */
-  livePicture?(projectId: Id): { project: string; revision: number; /** Goes up when another film takes the file's place. */ copy?: number } | null;
+  /** A small picture of a scene of the film, as `stamp` names what is in it (FilmScene). Null when there is none to have. */
+  scenePicture?(projectId: Id, scene: Id, stamp: string, signal?: AbortSignal): Promise<string | null>;
+  livePicture?(projectId: Id): { /** The scene that is shown alone; absent for the film. */ sequence?: string; project: string; revision: number; /** Goes up when another film takes the file's place. */ copy?: number } | null;
 
   /** Where a text or graphics layer's ink is in a timeline frame, in canvas pixels; null when it draws nothing there. */
   layerBox?(projectId: Id, layerId: Id, frame: number): Promise<{ x0: number; y0: number; x1: number; y1: number; mid?: { x: number; y: number } } | null>;
