@@ -3,6 +3,14 @@
 ## Unreleased
 
 - **Fast export**, if you have an NVIDIA graphics card: switch it on in the Export dialog, or ask your agent for it, and the card makes the video file. On one laptop that took about 20 % less time at 1080p and about 27 % less at 4K, where the files got about 15 % larger. It is off unless you choose it, and offered only where it works on your computer. If the card gives up on the way, Tomada makes the file as usual and tells you. See [a fast export](docs/reference.md#a-fast-export).
+- Importing a file with damaged sound no longer makes Tomada hang.
+- Ungrouping no longer drops a group's motion blur without a word. Your agent is told to turn it off first.
+- Automatic captions no longer join words with a long pause between them.
+- A download of the cutout's files that can't be read back starts over, and doesn't go on behind damaged bytes.
+- `npx tomada` says why a download couldn't be written, and leaves nothing half done.
+- Closing a project while its sound is starting leaves no engine running.
+- An export that is done no longer shows as failed when you have another project open.
+- The chat goes on when Codex stops just as it is written to.
 
 ## 0.9.6 (29 December 2026)
 

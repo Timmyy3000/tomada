@@ -317,6 +317,20 @@ describe("Export: the card", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("another project's export that is done isn't shown as failed", async () => {
+    const { store, user } = await setup(new FixtureClient({ exportTick: 100 }));
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    const other = store.getState().recents.find((p) => p.id !== "p-walkthrough")?.id ?? "p-launch";
+    await act(() => store.getState().openProject(other));
+    expect(store.getState().project?.id).toBe(other);
+    act(() => store.getState().openExport());
+    expect(store.getState().exporting).toBe(true);
+    await waitFor(() => expect(store.getState().exporting).toBe(false), SLOW);
+    expect(screen.queryByText(/Couldn’t export/)).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(store.getState().toast?.outcome).toBe("ok");
+  });
+
   it("an export that ends leaves the focus in another open dialog", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("button", { name: "Export video" }));

@@ -109,6 +109,7 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   { re: /^(?:Clip|Caption) "[^"]*"(?: would come into what)? is locked with its group "([^"]*)"/i, say: ([group]) => `The group “${group}” is locked. Unlock it first.` },
   { re: /^(?:A transition of a clip|Transition "[^"]*" is on clip "[^"]*", which) is locked with its group "([^"]*)"/i, say: ([group]) => `The group “${group}” is locked. Unlock it first.` },
   { re: /^Group "([^"]*)" has captions in it(?: or behind it)?, and the caption track is locked/i, say: ([group]) => `“${group}” has captions in it, and the captions are locked. Unlock them first.` },
+  { re: /^Group "([^"]*)" is drawn with a shutter of its own/i, say: ([group]) => `“${group}” has motion blur of its own. Ask the chat to remove it, then ungroup.` },
   // Groups drawn as one picture (0.54.0).
   { re: /^Group "([^"]*)" has .*drawn as one picture, .*: transition /i, say: ([group]) => `“${group}” is shown as one picture, and a transition joins a clip in it to one outside. Remove the transition, or put both clips in the group.` },
   { re: /^Group "([^"]*)" has .*drawn as one picture, /i, say: ([group]) => `“${group}” is shown as one picture, so nothing else can lie between its parts. Put it in the group too, or above or below all of it.` },

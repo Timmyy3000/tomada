@@ -229,6 +229,11 @@ fn a_group_blurs_the_layers_in_it() {
     assert!(s.frame(15) == sharp);
     s.edit(json!([{ "op": "set_shutter", "group": "logo", "shutter": 180 }, { "op": "set_group", "group": "logo", "locked": true }]));
     s.refused(json!({ "op": "set_shutter", "group": "logo", "shutter": 90 }), "locked");
+    s.undo();
+    // Taken apart, the layers would lose the blur without a word: it has to be cleared first.
+    s.edit(json!([{ "op": "set_group", "group": "logo", "keyframes": [{ "property": "position", "keys": [] }] }, { "op": "set_shutter", "group": "logo", "shutter": 180 }]));
+    s.refused(json!({ "op": "rename_group", "group": "logo", "to": null }), "a shutter of its own");
+    s.edit(json!([{ "op": "set_shutter", "group": "logo", "shutter": 0 }, { "op": "rename_group", "group": "logo", "to": null }]));
 }
 
 fn near(a: &[u8], b: &[u8], by: u8) -> bool {
@@ -423,4 +428,30 @@ fn it_is_kept_undone_split_joined_and_refused_like_any_setting() {
     let compared = s.edit(json!([{ "op": "set_shutter", "clip": "car", "shutter": 180 }]))["revision"].as_i64().unwrap();
     let compared = s.ws.render_compare(P, compared - 1, compared, None, None).unwrap();
     assert!(compared.unexpected_frames.is_empty() && !compared.differing_frames.is_empty(), "{compared:?}");
+}
+
+/// Before, a group's shutter went with its name. A film with such an edit opens, and is undone and redone, as it was.
+#[test]
+fn a_film_whose_group_was_taken_apart_with_its_shutter_still_opens() {
+    let mut s = Studio::new("apart");
+    s.edit(json!([{ "op": "set_layer", "layer": "box", "group": "logo" }]));
+    let grouped = s.ws.project_status(P, None).unwrap().state_hash;
+    s.edit(json!([{ "op": "rename_group", "group": "logo", "to": null }]));
+    let apart = s.ws.project_status(P, None).unwrap().state_hash;
+    // The same edit as it was stored where the group blurred: it ends the same, as the shutter is gone.
+    let db = rusqlite::Connection::open(s.root.0.join(P)).unwrap();
+    let ops: String = db.query_row("SELECT ops FROM revisions WHERE id = ?1", [s.head], |r| r.get(0)).unwrap();
+    let mut ops: Vec<Value> = serde_json::from_str(&ops).unwrap();
+    ops.insert(0, json!({ "op": "set_shutter", "group": "logo", "shutter": 180 }));
+    assert_eq!(db.execute("UPDATE revisions SET ops = ?1 WHERE id = ?2", rusqlite::params![json!(ops).to_string(), s.head]).unwrap(), 1);
+    let _ = db.execute("DELETE FROM snapshots", []);
+    drop(db);
+    s.ws = Workspace::without_cache(&s.root.0).unwrap();
+    let replayed = s.ws.project_replay(P).unwrap();
+    assert_eq!((replayed.head_revision, s.ws.project_status(P, None).unwrap().state_hash), (s.head, apart.clone()));
+    s.undo();
+    assert_eq!(s.ws.project_status(P, None).unwrap().state_hash, grouped);
+    s.head = s.call("edit_redo", json!({ "expected_revision": s.head })).unwrap()["revision"].as_i64().unwrap();
+    assert_eq!(s.ws.project_status(P, None).unwrap().state_hash, apart);
+    s.ws.project_replay(P).unwrap();
 }

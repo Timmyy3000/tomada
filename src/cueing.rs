@@ -70,7 +70,7 @@ fn broken_after(words: &[Word], i: usize) -> f64 {
     if ends(&word.text) {
         return 0.0;
     }
-    let pause = words.get(i + 1).map_or(i64::MAX, |n| n.start - word.end);
+    let pause = words.get(i + 1).map_or(i64::MAX, |n| n.start - spoken(word));
     let mut cost = match pause {
         _ if word.text.ends_with([',', ';', ':', '–', '—']) => 3.0,
         300.. => 5.0,
@@ -146,7 +146,7 @@ pub fn make(words: &[Word], taken: &[(i64, i64)], rules: &Rules, measure: &mut d
         let mut until = first + 1;
         while until < words.len() {
             let (a, b) = (&words[until - 1], &words[until]);
-            if b.start - a.end >= pause || a.place != b.place || !free(b) || taken.iter().any(|t| t.0 >= (a.start + a.end) / 2 && t.0 < b.end) {
+            if b.start - spoken(a) >= pause || a.place != b.place || !free(b) || taken.iter().any(|t| t.0 >= (a.start + a.end) / 2 && t.0 < b.end) {
                 break;
             }
             until += 1;
@@ -240,6 +240,29 @@ fn times(cues: &mut Vec<Made>, words: &[Word], taken: &[(i64, i64)], rules: &Rul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Over music the end of a word can be put where the next one begins.
+    #[test]
+    fn a_word_that_ends_late_hides_no_pause() {
+        let word = |text: &str, start, end| Word { text: text.into(), start, end, place: 0 };
+        let words = [word("Hold", 1000, 1300), word("on", 1350, 5000), word("we", 5050, 5350), word("go", 5400, 5700)];
+        let texts: Vec<String> = cut(&words, &[], &rules(40)).into_iter().map(|c| c.text).collect();
+        assert_eq!(texts, ["Hold on", "we go"]);
+    }
+
+    /// A pause too short to end a cue still says where its lines break, also behind a word that ends late.
+    #[test]
+    fn a_line_breaks_at_a_pause_behind_a_word_that_ends_late() {
+        let mut words = said("blue cars pass slow near home");
+        assert_eq!(cut(&words, &[], &rules(20))[0].text, "blue cars pass\nslow near home");
+        // Said from 1350 on: it ends by 2850 at the latest, so 450 ms are quiet and not 50.
+        words[1].end = 3250;
+        for w in &mut words[2..] {
+            (w.start, w.end) = (w.start + 1600, w.end + 1600);
+        }
+        assert_eq!(words[2].start, 3300);
+        assert_eq!(cut(&words, &[], &rules(20))[0].text, "blue cars\npass slow near home");
+    }
 
     /// Words of a text, 300 ms each and 50 ms apart; `|` is a pause of half a second, `||` one of two.
     fn said(text: &str) -> Vec<Word> {

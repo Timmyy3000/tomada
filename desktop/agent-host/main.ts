@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeProvider } from "./claude";
 import { CodexProvider, type CodexProcess } from "./codex";
+import { codexProcess } from "./codexProcess";
 import { McpBridge } from "./bridge";
 import { folderSettings } from "./folder";
 import { AgentHost, type HostCommand, type HostOutput } from "./host";
@@ -65,30 +66,7 @@ function startCodex(): CodexProcess {
   // An npm install is a .cmd shim, which only a shell runs: quoted, for a path with spaces. The arguments are fixed.
   const shim = windows && exe.toLowerCase().endsWith(".cmd");
   const child = spawn(shim ? `"${exe}"` : exe, ["app-server"], { stdio: ["pipe", "pipe", "pipe"], shell: shim, windowsHide: true });
-  const closers: ((reason: string) => void)[] = [];
-  let closed = false;
-  const close = (reason: string) => {
-    if (closed) return;
-    closed = true;
-    closers.forEach((f) => f(reason));
-  };
-  child.on("error", (e) => close(`Codex couldn't start: ${e.message}`));
-  // The last thing Codex said on stderr says why it stopped.
-  let lastErr = "";
-  createInterface({ input: child.stderr }).on("line", (l) => {
-    if (l.trim()) lastErr = l.trim();
-  });
-  child.on("exit", (code) => close(`Codex stopped (exit ${code ?? "signal"})${lastErr ? `: ${lastErr}` : "."}`));
-  const lines = createInterface({ input: child.stdout });
-  return {
-    write: (line) => {
-      if (!closed) child.stdin.write(`${line}\n`);
-    },
-    onLine: (f) => lines.on("line", f),
-    onClose: (f) => closers.push(f),
-    // Windows ends one program and leaves what it started, Codex itself among them behind npm's script.
-    kill: () => void (windows && child.pid ? spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => child.kill()) : child.kill()),
-  };
+  return codexProcess(child, windows);
 }
 
 const out = (o: HostOutput) => process.stdout.write(`${JSON.stringify(o)}\n`);

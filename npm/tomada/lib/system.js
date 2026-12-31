@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { createWriteStream, lstatSync, readdirSync, readFileSync, realpathSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -124,6 +125,9 @@ export async function download(url, file, { sha256, bytes }) {
   if (!answer.ok || !answer.body) throw new Error(`${url} answered ${answer.status}`);
   const hash = createHash("sha256");
   const to = createWriteStream(file, { flags: "wx" });
+  // Without a listener an error here, such as a full disk, would end the program. It is thrown below instead.
+  let made = false;
+  to.on("open", () => (made = true)).on("error", () => {});
   let done = 0;
   let shown = -1;
   try {
@@ -131,7 +135,8 @@ export async function download(url, file, { sha256, bytes }) {
       done += part.length;
       if (done > bytes) throw new Error("the download is larger than it should be");
       hash.update(part);
-      if (!to.write(part)) await new Promise((go) => to.once("drain", go));
+      if (to.errored) throw to.errored;
+      if (!to.write(part)) await once(to, "drain");
       const percent = Math.floor((100 * done) / bytes);
       if (process.stderr.isTTY && percent !== shown) process.stderr.write(`\r${(shown = percent)}% of ${megabytes(bytes)}`);
     }
@@ -141,7 +146,9 @@ export async function download(url, file, { sha256, bytes }) {
     if (done !== bytes || got !== sha256) throw new Error(`the download isn't the expected file (SHA-256 ${got}, expected ${sha256}). Nothing of it was kept`);
   } catch (e) {
     to.destroy();
-    remove(file);
+    if (!to.closed) await new Promise((go) => to.once("close", go));
+    // Only what this call made: a file that was there already isn't its own.
+    if (made) remove(file);
     throw e;
   }
 }

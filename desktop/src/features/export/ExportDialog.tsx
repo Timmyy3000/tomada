@@ -105,7 +105,7 @@ export function ExportDialog({ project }: { project: Project }) {
   const inside = !!(document.activeElement?.closest("[data-export]") || ownDialog()?.contains(document.activeElement));
   // A job can end by itself, also in a card opened after it began: what it ended with is taken up here.
   const [wasExporting, setWasExporting] = useState(exporting);
-  /** A job cancelled while its card is up: the card goes, and the status line says it. */
+  /** A job cancelled while its card is up, or done for another project: the card goes, and the status line says it. */
   const [cancelledElsewhere, setCancelledElsewhere] = useState(false);
   const [copyWas, setCopyWas] = useState(copy?.status);
   /** A copy refused while the focus was elsewhere stays a card: no dialog comes up over someone at work. */
@@ -113,8 +113,8 @@ export function ExportDialog({ project }: { project: Project }) {
   if (wasExporting !== exporting) {
     setWasExporting(exporting);
     if (!exporting && !done) {
-      // A cancel says so in the status bar; anything else is why it failed.
-      if (toast?.text.startsWith("Export cancelled")) setCancelledElsewhere(true);
+      // A cancel says so in the status bar, and so does a video of another project that is done; anything else is why it failed.
+      if (toast?.outcome === "ok") setCancelledElsewhere(true);
       else setFailed(toast?.text ?? "Couldn’t export.");
     }
   }

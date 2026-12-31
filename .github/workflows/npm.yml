@@ -192,6 +192,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: bash npm/test/publish.sh
       - run: node --version && npm --version && bash npm/test/registry.sh tgz
+      - run: node npm/test/download.mjs
       - run: npx -y "$TOMADA" --version
       - name: Archives made to do harm
         if: runner.os == 'Linux'
