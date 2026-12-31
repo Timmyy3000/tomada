@@ -16,7 +16,9 @@ use wgpu::TextureFormat as F;
 use super::copies::{moved_by, Crowd, ALONE, ROW};
 use super::glb::Pic;
 use super::math::{across, add, beside, cosine, dot, facing, flat, looking, mirror, moved, mul, perspective, point, scaled, seen_by, sine, sub, times, turned, unit, M4, V3};
+use super::shelf::{self, Leaf};
 use super::{GroundKind, Shape};
+use crate::contract::Result;
 use crate::svg::Affine;
 
 /// How many looks a frame is the mean of.
@@ -169,6 +171,8 @@ struct Targets {
     sum: wgpu::TextureView,
 }
 
+/// Most bytes of pictures unpacked and handed to the card in one go.
+const AT_ONCE: usize = 64 << 20;
 /// Most bytes of shapes and pictures kept for later, and of those that the last drawings used: a frame may
 /// show several scenes, and none of them may throw out what the next frame needs of the others.
 const KEEP: u64 = 256 << 20;
@@ -203,7 +207,7 @@ pub struct Gpu {
     shapes: Vec<Held>,
     targets: Option<Targets>,
     /// The pictures of the shapes above: many shapes may share one, and it goes with the last of them.
-    pics: Vec<(std::sync::Weak<Pic>, bool, std::sync::Weak<OnCard>)>,
+    pics: Vec<(std::sync::Weak<Leaf>, bool, std::sync::Weak<OnCard>)>,
     /// How many scenes have been drawn.
     drawn: u64,
     look_bgl: wgpu::BindGroupLayout,
@@ -325,22 +329,55 @@ impl Gpu {
         self.pics.clear();
     }
 
-    fn held(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, shape: &Shape) -> Held {
-        let buffer = |contents: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("3D shape"), contents, usage });
+    /// The view of a picture that is on the card, for colours as they are `encoded` or for plain numbers.
+    fn view(&self, sheet: &Arc<Leaf>, encoded: bool) -> Option<Arc<OnCard>> {
+        self.pics.iter().find(|(there, e, _)| *e == encoded && std::ptr::eq(there.as_ptr(), Arc::as_ptr(sheet))).and_then(|(.., view)| view.upgrade())
+    }
+
+    /// Give the card the pictures of `shapes` that it does not have: a few at a time, so that they need not all be
+    /// unpacked at once, nor wait in memory for the card at once.
+    fn hand_over(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, shapes: &[&Shape]) -> Result<Vec<Arc<OnCard>>> {
         self.pics.retain(|(pic, _, view)| pic.strong_count() > 0 && view.strong_count() > 0);
+        let mut there = Vec::new();
+        let mut wanted: Vec<(Arc<Leaf>, bool)> = Vec::new();
+        for (i, sheet) in shapes.iter().flat_map(|s| s.pics.iter().enumerate()).filter_map(|(i, p)| Some((i, p.as_ref()?))) {
+            match self.view(sheet, i % 3 == 0) {
+                Some(view) => there.push(view),
+                None if wanted.iter().any(|(w, e)| *e == (i % 3 == 0) && Arc::ptr_eq(w, sheet)) => {}
+                None => wanted.push((sheet.clone(), i % 3 == 0)),
+            }
+        }
+        let _now = (!wanted.is_empty()).then(shelf::now);
+        let mut from = 0;
+        while from < wanted.len() {
+            let mut bytes = 0;
+            let count = wanted[from..].iter().take_while(|(s, _)| { bytes += s.bytes(); bytes <= AT_ONCE }).count().max(1);
+            let some = &wanted[from..from + count];
+            let sheets: Vec<Arc<Leaf>> = some.iter().map(|(s, _)| s.clone()).collect();
+            for ((sheet, encoded), pic) in some.iter().zip(shelf::unpacked(&sheets)?) {
+                let view = Arc::new(OnCard { view: texture(device, queue, &pic, *encoded), bytes: pic.data.len() as u64 / 3 * 4 });
+                self.pics.push((Arc::downgrade(sheet), *encoded, Arc::downgrade(&view)));
+                there.push(view);
+            }
+            from += count;
+            if from < wanted.len() {
+                // What lies ready for the card is let go once it has it.
+                queue.submit([]);
+                idle(device);
+            }
+        }
+        Ok(there)
+    }
+
+    /// Its pictures are on the card.
+    fn held(&mut self, device: &wgpu::Device, shape: &Shape) -> Held {
+        let buffer = |contents: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("3D shape"), contents, usage });
         let mut views: Vec<Arc<OnCard>> = Vec::new();
         for i in 0..4 {
             let encoded = i % 3 == 0;
             views.push(match &shape.pics[i] {
                 None => Arc::new(OnCard { view: self.blank[i].clone(), bytes: 0 }),
-                Some(p) => match self.pics.iter().find(|(there, e, _)| *e == encoded && std::ptr::eq(there.as_ptr(), Arc::as_ptr(p))).and_then(|(.., view)| view.upgrade()) {
-                    Some(view) => view,
-                    None => {
-                        let view = Arc::new(OnCard { view: texture(device, queue, p, encoded), bytes: p.data.len() as u64 / 3 * 4 });
-                        self.pics.push((Arc::downgrade(p), encoded, Arc::downgrade(&view)));
-                        view
-                    }
-                },
+                Some(sheet) => self.view(sheet, encoded).expect("handed over before"),
             });
         }
         let (repeat, linear) = (wgpu::AddressMode::Repeat, wgpu::FilterMode::Linear);
@@ -363,7 +400,7 @@ impl Gpu {
     }
 
     /// The picture of a frame, as large as the canvas: colours times alpha.
-    pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, full: (u32, u32)) -> wgpu::Texture {
+    pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, full: (u32, u32)) -> Result<wgpu::Texture> {
         let (looks, (w, h)) = match frame.coarse {
             None => (LOOKS, full),
             Some(Coarse::Taste) => (2, full),
@@ -378,11 +415,14 @@ impl Gpu {
         // A model may have a thousand pieces: each is found at once and not by going through all.
         let there: HashMap<&str, usize> = self.shapes.iter().enumerate().map(|(i, s)| (s.key.as_str(), i)).collect();
         let found: Vec<Option<usize>> = wanted.iter().map(|s| there.get(s.key.as_str()).copied()).collect();
+        let new: Vec<&Shape> = wanted.iter().zip(&found).filter(|(_, at)| at.is_none()).map(|(s, _)| &***s).collect();
+        // Held until the shapes have them.
+        let _there = self.hand_over(device, queue, &new)?;
         for (shape, at) in wanted.into_iter().zip(found) {
             match at {
                 Some(at) => self.shapes[at].used = self.drawn,
                 None => {
-                    let made = self.held(device, queue, shape);
+                    let made = self.held(device, shape);
                     self.shapes.push(made);
                 }
             }
@@ -539,7 +579,7 @@ impl Gpu {
             let seconds = clock.map_or(0.0, |c| c.elapsed().as_secs_f64());
             (0..looks).for_each(|_| crate::timing::put("card: one look at a 3D scene", seconds / looks as f64));
         }
-        picture
+        Ok(picture)
     }
 }
 

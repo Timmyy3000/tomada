@@ -129,7 +129,17 @@ impl Film {
         }
         let mut memory = Connection::open_in_memory()?;
         memory.deserialize(rusqlite::DatabaseName::Main, bytes, true)?;
+        // Beside it, as it can't be written to: where the pictures of 3D scenes are read again.
+        memory.execute_batch("PRAGMA temp_store = MEMORY; CREATE TEMP TABLE came_from (path TEXT)")?;
+        memory.execute("INSERT INTO temp.came_from VALUES (?1)", [self.conn.path().unwrap_or_default()])?;
         Ok(Some(memory))
+    }
+
+    /// [`Film::let_go`] wherever this runs, and however much room there is. For tests.
+    #[doc(hidden)]
+    pub fn let_go_anyway(&mut self) {
+        self.conn = self.in_memory(|| false).unwrap().unwrap();
+        self.held = false;
     }
 
     /// Whether the project's file is still open for it.
@@ -187,6 +197,8 @@ impl Workspace {
         let shares = budget::shares(limit);
         (self.warm.most, self.warm.threads) = (shares.decoders, budget::THREADS[0]);
         self.live_shares = (shares.decoders, shares.pictures, shares.copies);
+        self.live_scenes = (shares.scenes, shares.scenes);
+        crate::solid::shelf::limit(shares.scenes);
         self.pictures.limit(shares.pictures);
         self.sources.limit(shares.frames);
         self.painted.limit(shares.copies / 2);
@@ -406,7 +418,15 @@ impl Workspace {
         let copy = stamp.map(|(bytes, _)| bytes).filter(|bytes| self.warm.live && *bytes <= budget::project(decoders)).unwrap_or(0);
         if self.warm.live {
             let some = timeline::of(&state)?.clips.iter().any(|c| c.still);
-            self.warm.most = decoders - copy - if some { pictures as u64 } else { 0 };
+            let scenes = state.layers.iter().any(|l| matches!(l, crate::contract::Layer::Scene(_)));
+            let left = decoders - copy - if some { pictures as u64 } else { 0 };
+            // On a small computer one clip still has its decoder, and the scenes what that leaves.
+            let spare = left.saturating_sub(budget::decoder(1920 * 1080, 1));
+            self.live_scenes.1 = if scenes { self.live_scenes.0.min(spare as usize) } else { 0 };
+            self.warm.most = left - self.live_scenes.1 as u64;
+            // At once: what a film opened before had unpacked is the decoders' now.
+            crate::solid::shelf::limit(self.live_scenes.1);
+            self.scenes_counted = None;
         }
         let (full, whole) = ((state.canvas.width, state.canvas.height), self.live_part >= 1.0);
         let small = u64::from(full.0) * u64::from(full.1) > FULL_HD || !whole;
@@ -449,9 +469,55 @@ impl Workspace {
             self.small.limit(self.live_shares.2 - self.painted.bytes());
         }
         done?;
+        if self.warm.live {
+            self.scenes_ahead(film, frame)?;
+        }
         // From the first sharp frame on.
         self.warm.arriving &= soft;
         out.ok_or_else(|| Error::new(Code::Render, "the frame was not rendered"))
+    }
+
+    /// Have the pictures of the 3D scenes that come in next, within two seconds, unpacked beside this, and let the
+    /// triangles and pictures of the film's scenes together take no more than their share.
+    fn scenes_ahead(&mut self, film: &Film, frame: i64) -> Result<()> {
+        use crate::contract::Layer;
+        let until = frame + film.frame_rate.num().div_euclid(film.frame_rate.den()).max(1) * 2;
+        let (mut some, mut next, mut ids) = (false, i64::MAX, Vec::new());
+        for layer in film.state.layers.iter().filter(|l| matches!(l, Layer::Scene(_))) {
+            some = true;
+            let Some(first) = pose::span(layer, film.frame_rate)?.map(|s| s.first).filter(|first| *first > frame && *first <= until && *first <= next) else { continue };
+            if first < next {
+                (next, ids) = (first, Vec::new());
+            }
+            ids.push(layer.id());
+        }
+        if !some {
+            return Ok(());
+        }
+        let laid = |id: &str| self.laid.values().find(|d| d.id == id).and_then(|d| match &d.laid {
+            Laid::Scene(laid, _) => Some(laid),
+            _ => None,
+        });
+        let counted = Some((film.project.clone(), film.revision));
+        if self.scenes_counted != counted {
+            let mut seen = HashSet::new();
+            let triangles: usize = self.laid.values().filter_map(|d| match &d.laid {
+                Laid::Scene(laid, _) => Some(laid.shapes(&mut seen)),
+                _ => None,
+            }).sum();
+            // However many there are, what is on screen is not unpacked anew for each frame.
+            crate::solid::shelf::limit(self.live_scenes.1.saturating_sub(triangles).max(self.live_scenes.1 / 4));
+            self.scenes_counted = counted;
+        }
+        let comes = Some((film.project.clone(), film.revision, next)).filter(|_| !ids.is_empty());
+        if comes.is_some() && self.scene_ahead != comes {
+            let leaves = ids.into_iter().filter_map(laid).flat_map(|l| l.leaves()).collect();
+            if !crate::solid::shelf::ahead(leaves) {
+                return Ok(());
+            }
+        }
+        self.scene_ahead = comes;
+        Ok(())
     }
 
     /// Every clip that shows in frames `first .. end`, and the matte it reads,
@@ -1012,6 +1078,8 @@ impl Workspace {
         self.pictures.clear();
         self.painted.clear();
         self.cues.clear();
+        crate::solid::shelf::clear();
+        self.scene_ahead = None;
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.release();
         }
@@ -1023,6 +1091,17 @@ impl Workspace {
     pub fn live_memory(&self) -> (u64, u32, usize, usize) {
         let kept = self.warm.kept.lock().unwrap_or_else(|e| e.into_inner());
         (kept.iter().filter_map(|(k, _)| k.takes()).sum(), self.warm.threads, self.sources.held().0, self.small.held().1 + self.painted.bytes())
+    }
+
+    /// Bytes of the pictures of 3D scenes that are unpacked, and how many may be. For tests.
+    #[doc(hidden)]
+    pub fn scene_pictures_held(&self) -> usize {
+        crate::solid::shelf::kept()
+    }
+
+    #[doc(hidden)]
+    pub fn scene_pictures_share(&self) -> usize {
+        self.live_scenes.1
     }
 
     /// Bytes and pictures held of clips that hold still, and files read for them. For tests.

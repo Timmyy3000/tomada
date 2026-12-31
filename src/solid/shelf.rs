@@ -1,0 +1,403 @@
+//! The pictures of 3D scenes, unpacked only for as long as they are of use.
+//!
+//! A picture of 2048 pixels a side is 16 MB unpacked and a tenth of that in its file, and a film can have hundreds in
+//! its scenes, of which one is on screen. So a scene holds what it takes to get each of them again: the file of the
+//! project it is in, and where in it. Unpacked, the ones used last stay on a shelf with a limit, for the card to be
+//! given them again. The same picture in several files and scenes is one, here and on the card.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+use super::glb::{self, Pic};
+use crate::contract::{Code, Error, Result};
+
+/// Where the files of a project are read from again.
+pub struct Files {
+    /// The project: what one of them holds is no other's, which may be gone by then.
+    pub whose: String,
+    pub read: Box<dyn Fn(&str) -> Result<Arc<Vec<u8>>> + Send + Sync>,
+}
+
+impl Files {
+    /// For a scene that is only looked at and never drawn.
+    pub fn nowhere() -> Arc<Files> {
+        Arc::new(Files { whose: String::new(), read: Box::new(|_| Err(Error::new(Code::Render, "this scene was laid out only to be checked"))) })
+    }
+}
+
+/// How a picture is made of its bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum How {
+    /// One in a model's file.
+    Model,
+    /// A file of its own, laid on a part.
+    Alone,
+    /// One of many cells, in so many columns and rows.
+    Cells(u32, u32),
+}
+
+impl How {
+    /// The size it is used at, of one that is `whole` in its file.
+    pub fn size(self, whole: (u32, u32)) -> (u32, u32) {
+        match self {
+            How::Model => glb::smaller(whole, glb::USED_SIDE),
+            How::Alone => glb::smaller(whole, ALONE_SIDE),
+            How::Cells(columns, rows) => glb::cells(whole, columns, rows).0,
+        }
+    }
+
+    pub fn unpacked(self, bytes: &[u8]) -> Option<Pic> {
+        let pic = glb::picture(bytes, u64::MAX)?;
+        Some(match self {
+            How::Model => glb::small(pic, glb::USED_SIDE),
+            How::Alone => glb::small(glb::filled(pic), ALONE_SIDE),
+            How::Cells(columns, rows) => glb::tiled(glb::filled(pic), columns, rows).0,
+        })
+    }
+}
+
+/// Longest side of one that is a file of its own.
+const ALONE_SIDE: u32 = 4096;
+
+/// A file of a project that a picture is in, and where in it.
+#[derive(Clone)]
+struct Home {
+    files: Arc<Files>,
+    file: String,
+    at: Range<usize>,
+}
+
+impl Home {
+    fn same_file(&self, other: &Home) -> bool {
+        self.files.whose == other.files.whose && self.file == other.file
+    }
+}
+
+/// One picture of a scene.
+pub struct Leaf {
+    pub width: u32,
+    pub height: u32,
+    from: From,
+}
+
+enum From {
+    There(Arc<Pic>),
+    Packed {
+        /// Where it can be had, the newest last: a project may be gone by now, or be another one of that name.
+        homes: Mutex<Vec<Home>>,
+        how: How,
+        /// Bytes it takes while it is unpacked, before it is made smaller.
+        work: usize,
+        pic: Mutex<Weak<Pic>>,
+    },
+}
+
+fn held<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Leaf {
+    /// One that is unpacked and stays so, as a frame of a video does.
+    pub fn there(pic: Arc<Pic>) -> Arc<Leaf> {
+        Arc::new(Leaf { width: pic.width, height: pic.height, from: From::There(pic) })
+    }
+
+    /// The picture that the bytes `at` of a file of the project are: `whole` as it lies there, and made as
+    /// large as it is used. One that is known by what is in it is that one, whichever file it was in.
+    pub fn packed(files: &Arc<Files>, file: &str, bytes: &[u8], at: Range<usize>, how: How, whole: (u32, u32)) -> Arc<Leaf> {
+        type Known = HashMap<(How, [u8; 32]), Weak<Leaf>>;
+        static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+        use sha2::{Digest, Sha256};
+        let name = (how, Sha256::digest(&bytes[at.clone()]).into());
+        let home = Home { files: files.clone(), file: file.to_string(), at };
+        let mut known = held(&KNOWN);
+        let known = known.get_or_insert_default();
+        if let Some(there) = known.get(&name).and_then(Weak::upgrade) {
+            if let From::Packed { homes, .. } = &there.from {
+                let mut homes = held(homes);
+                homes.retain(|h| !h.same_file(&home));
+                homes.push(home);
+            }
+            return there;
+        }
+        known.retain(|_, leaf| leaf.strong_count() > 0);
+        let (width, height) = how.size(whole);
+        // A picture without transparency is there twice while it gets some, and one of cells while they are parted.
+        let pixels = whole.0 as usize * whole.1 as usize;
+        let work = (pixels * 7).max((pixels + width as usize * height as usize) * 4);
+        let new = Arc::new(Leaf { width, height, from: From::Packed { homes: Mutex::new(vec![home]), how, work, pic: Mutex::default() } });
+        known.insert(name, Arc::downgrade(&new));
+        new
+    }
+
+    /// Bytes it takes unpacked.
+    pub fn bytes(&self) -> usize {
+        self.width as usize * self.height as usize * 4
+    }
+
+    fn now(&self) -> Option<Arc<Pic>> {
+        match &self.from {
+            From::There(pic) => Some(pic.clone()),
+            From::Packed { pic, .. } => held(pic).upgrade(),
+        }
+    }
+}
+
+/// Unpacked, the ones used last at the end.
+struct Shelf {
+    most: usize,
+    pics: Vec<Arc<Pic>>,
+    /// Goes up whenever it is cleared: what was begun before that is not put there after it.
+    cleared: u64,
+}
+
+/// What an engine keeps when nobody said how much.
+const MOST: usize = 128 << 20;
+/// What may be unpacked side by side, in bytes, and how much of a file in one go.
+const AT_WORK: usize = 256 << 20;
+const AT_ONCE: usize = 64 << 20;
+static SHELF: Mutex<Shelf> = Mutex::new(Shelf { most: MOST, pics: Vec::new(), cleared: 0 });
+
+impl Shelf {
+    fn put(&mut self, pic: &Arc<Pic>) {
+        self.pics.retain(|there| !Arc::ptr_eq(there, pic));
+        self.pics.push(pic.clone());
+        self.fit();
+    }
+
+    fn fit(&mut self) {
+        let mut bytes: usize = self.pics.iter().map(|p| p.data.len()).sum();
+        let mut gone = 0;
+        while bytes > self.most && gone < self.pics.len() {
+            bytes -= self.pics[gone].data.len();
+            gone += 1;
+        }
+        self.pics.drain(..gone);
+    }
+}
+
+/// How much stays unpacked from now on.
+pub fn limit(bytes: usize) {
+    let mut shelf = held(&SHELF);
+    shelf.most = bytes;
+    shelf.fit();
+}
+
+pub fn clear() {
+    let mut shelf = held(&SHELF);
+    shelf.pics.clear();
+    shelf.cleared += 1;
+}
+
+/// Bytes unpacked and kept.
+pub fn kept() -> usize {
+    held(&SHELF).pics.iter().map(|p| p.data.len()).sum()
+}
+
+/// These, unpacked. Those of a file that are not there are made side by side, a few at a time.
+pub fn unpacked(leaves: &[Arc<Leaf>]) -> Result<Vec<Arc<Pic>>> {
+    let cleared = held(&SHELF).cleared;
+    made(leaves, cleared, &mut None)
+}
+
+/// How many drawings wait for pictures: what is unpacked ahead stands back until there is none.
+static WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// For as long as this is there, a drawing needs pictures now.
+pub struct Now(());
+
+pub fn now() -> Now {
+    WAITING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Now(())
+}
+
+impl Drop for Now {
+    fn drop(&mut self) {
+        WAITING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn unreadable() -> Error {
+    Error::new(Code::Corrupt, "a picture of a 3D scene cannot be read: import its model or picture again")
+}
+
+/// `open`: the file read last, as more of it may be wanted next.
+fn made(leaves: &[Arc<Leaf>], cleared: u64, open: &mut Option<(Home, Arc<Vec<u8>>)>) -> Result<Vec<Arc<Pic>>> {
+    // Some of one file at a time, so that a picture that is needed waits for no more than those being made ahead.
+    static OPENING: Mutex<()> = Mutex::new(());
+    let mut out: Vec<Option<Arc<Pic>>> = leaves.iter().map(|s| s.now()).collect();
+    while let Some(first) = out.iter().position(Option::is_none) {
+        let _alone = held(&OPENING);
+        // Made meanwhile, some of them perhaps.
+        for (o, leaf) in out.iter_mut().zip(leaves).filter(|(o, _)| o.is_none()) {
+            *o = leaf.now();
+        }
+        if out[first].is_some() {
+            continue;
+        }
+        let homes = |i: usize| match &leaves[i].from {
+            From::Packed { homes, .. } => held(homes).clone(),
+            From::There(_) => Vec::new(),
+        };
+        let mut wrong = unreadable();
+        let mut found = None;
+        for home in homes(first).into_iter().rev() {
+            let there = open.as_ref().filter(|(h, _)| h.same_file(&home)).map(|(_, bytes)| Ok(bytes.clone()));
+            match there.unwrap_or_else(|| (home.files.read)(&home.file)) {
+                Ok(bytes) => {
+                    found = Some((home, bytes));
+                    break;
+                }
+                Err(e) => wrong = e,
+            }
+        }
+        let (home, bytes) = found.ok_or(wrong)?;
+        // The first and those that are in the same file, each once, for as long as they are not many.
+        let mut some: Vec<(usize, Range<usize>, How, usize)> = Vec::new();
+        let mut room = AT_ONCE;
+        for i in (first..leaves.len()).filter(|i| out[*i].is_none()) {
+            let From::Packed { how, work, .. } = &leaves[i].from else { continue };
+            if some.iter().any(|(s, ..)| Arc::ptr_eq(&leaves[*s], &leaves[i])) {
+                continue;
+            }
+            let Some(here) = homes(i).into_iter().find(|h| h.same_file(&home)) else { continue };
+            if !some.is_empty() && leaves[i].bytes() > room {
+                break;
+            }
+            room = room.saturating_sub(leaves[i].bytes());
+            some.push((i, here.at, *how, *work));
+        }
+        let largest = some.iter().map(|(.., work)| *work).max().unwrap_or(1).max(1);
+        let threads = (std::thread::available_parallelism().map_or(2, |n| n.get()) / 2).min(4).min(some.len()).min(AT_WORK / largest).max(1);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || -> Vec<(usize, Option<Arc<Pic>>)> {
+            let mut made = Vec::new();
+            while let Some((i, at, how, _)) = some.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                made.push((*i, bytes.get(at.clone()).and_then(|b| how.unpacked(b)).map(Arc::new)));
+            }
+            made
+        };
+        let pics: Vec<_> = std::thread::scope(|scope| {
+            // Without a thread this one does it all.
+            let others: Vec<_> = (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok()).collect();
+            work().into_iter().chain(others.into_iter().flat_map(|t| t.join().unwrap_or_default())).collect()
+        });
+        for (i, pic) in pics {
+            let leaf = &leaves[i];
+            let pic = pic.filter(|p| (p.width, p.height) == (leaf.width, leaf.height)).ok_or_else(unreadable)?;
+            if let From::Packed { pic: kept, .. } = &leaf.from {
+                *held(kept) = Arc::downgrade(&pic);
+            }
+            out[i] = Some(pic);
+        }
+        // One whose thread fell over.
+        if out[first].is_none() {
+            return Err(unreadable());
+        }
+        *open = Some((home, bytes));
+    }
+    let out: Vec<Arc<Pic>> = out.into_iter().flatten().collect();
+    let mut shelf = held(&SHELF);
+    if shelf.cleared == cleared {
+        for (leaf, pic) in leaves.iter().zip(&out) {
+            if matches!(leaf.from, From::Packed { .. }) {
+                shelf.put(pic);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A few at a time, each lot on the shelf before the next is begun: what lay there goes meanwhile, and both are never
+/// there in full.
+fn some_by_some(mut leaves: &[Arc<Leaf>], cleared: u64) -> Result<()> {
+    let mut open = None;
+    while !leaves.is_empty() {
+        while WAITING.load(std::sync::atomic::Ordering::SeqCst) > 0 && held(&SHELF).cleared == cleared {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        if held(&SHELF).cleared != cleared {
+            return Ok(());
+        }
+        let mut bytes = 0;
+        let count = leaves.iter().take_while(|l| { bytes += l.bytes(); bytes <= AT_ONCE }).count().max(1);
+        made(&leaves[..count], cleared, &mut open)?;
+        leaves = &leaves[count..];
+    }
+    Ok(())
+}
+
+/// Unpack these on a thread of their own, for a scene that comes soon. Whether that needs no more asking: it began, or
+/// they are there, or they are more than stay. False while others are being unpacked so.
+pub fn ahead(leaves: Vec<Arc<Leaf>>) -> bool {
+    static AT_IT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering::SeqCst;
+    let (most, cleared) = {
+        let shelf = held(&SHELF);
+        (shelf.most, shelf.cleared)
+    };
+    if leaves.iter().map(|s| s.bytes()).sum::<usize>() > most || leaves.iter().all(|s| s.now().is_some()) {
+        return true;
+    }
+    if AT_IT.swap(true, SeqCst) {
+        return false;
+    }
+    let begun = std::thread::Builder::new().name("tomada-scene-pictures".into()).spawn(move || {
+        // What is wrong with one is said where it is drawn.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| some_by_some(&leaves, cleared)));
+        AT_IT.store(false, SeqCst);
+    });
+    if begun.is_err() {
+        AT_IT.store(false, SeqCst);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(width: u32, height: u32) -> Arc<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        let pixels: Vec<u8> = (0..width * height).flat_map(|i| [(i % width) as u8, (i / width) as u8, 90]).collect();
+        encoder.write_header().unwrap().write_image_data(&pixels).unwrap();
+        Arc::new(out)
+    }
+
+    fn one(name: &str, bytes: &Arc<Vec<u8>>, how: How) -> Arc<Leaf> {
+        let there = bytes.clone();
+        let files = Arc::new(Files { whose: name.into(), read: Box::new(move |_| Ok(there.clone())) });
+        Leaf::packed(&files, "f", bytes, 0..bytes.len(), how, glb::measured(bytes).unwrap())
+    }
+
+    /// What a picture is said to be before it is unpacked is what it then is, for the room of a scene and the card.
+    #[test]
+    fn a_picture_is_as_large_as_was_said_before_it_was_unpacked() {
+        for (width, height) in [(1, 1), (61, 34), (640, 366), (2050, 3), (4099, 5), (8192, 2)] {
+            let bytes = picture(width, height);
+            for how in [How::Model, How::Alone, How::Cells(1, 1), How::Cells(10, 2), How::Cells(7, 3), How::Cells(100, 100)] {
+                let leaf = one("sizes", &bytes, how);
+                let pic = unpacked(&[leaf.clone()]).unwrap().remove(0);
+                assert_eq!((pic.width, pic.height, pic.data.len()), (leaf.width, leaf.height, leaf.bytes()), "{width}x{height} {how:?}");
+                assert_eq!(how.size((width, height)), (leaf.width, leaf.height));
+            }
+        }
+        // Whole and as cells it is two on the card.
+        let bytes = picture(640, 366);
+        let (whole, cells) = (one("sizes", &bytes, How::Alone), one("sizes", &bytes, How::Cells(10, 2)));
+        assert!(!Arc::ptr_eq(&whole, &cells) && Arc::ptr_eq(&cells, &one("another project", &bytes, How::Cells(10, 2))));
+    }
+
+    /// What was begun before a rest and is done after it is not kept.
+    #[test]
+    fn a_rest_is_not_undone_by_what_was_begun_before_it() {
+        let leaf = one("rest", &picture(33, 21), How::Alone);
+        let begun = held(&SHELF).cleared;
+        clear();
+        assert_eq!(made(&[leaf.clone()], begun, &mut None).unwrap().len(), 1);
+        assert!(leaf.now().is_none());
+    }
+}

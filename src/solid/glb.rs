@@ -10,6 +10,7 @@ use super::math::{add, cross, moved, mul, point, scaled, sub, times, M4, ONE};
 use super::mesh::Mesh;
 
 /// What a scene may still take, all its parts together.
+#[derive(Clone)]
 pub struct Room {
     pub triangles: usize,
     /// Corners of models, whether or not a triangle uses them.
@@ -52,7 +53,7 @@ const MAX_NODES: usize = 10_000;
 const MAX_DEPTH: usize = 64;
 /// Longest side of a picture in the file, and the longest one is used at.
 const MAX_SIDE: u32 = 8192;
-const USED_SIDE: u32 = 2048;
+pub const USED_SIDE: u32 = 2048;
 /// Longest name of a material, in characters.
 pub const MAX_NAME: usize = 100;
 /// Farthest from the middle a corner may be, in the file's units.
@@ -218,6 +219,28 @@ impl File<'_> {
     }
 }
 
+/// How large a picture is, by what its file says first.
+pub fn measured(bytes: &[u8]) -> Option<(u32, u32)> {
+    let (width, height) = if bytes.starts_with(&[0xff, 0xd8]) {
+        let mut d = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
+        d.decode_headers().ok()?;
+        let (width, height) = d.dimensions()?;
+        (u32::try_from(width).ok()?, u32::try_from(height).ok()?)
+    } else {
+        let r = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().ok()?;
+        (r.info().width, r.info().height)
+    };
+    (width > 0 && height > 0 && width <= MAX_SIDE && height <= MAX_SIDE).then_some((width, height))
+}
+
+/// How large one of that size is once it is [`small`].
+pub fn smaller((mut width, mut height): (u32, u32), side: u32) -> (u32, u32) {
+    while width.max(height) > side {
+        (width, height) = ((width / 2).max(1), (height / 2).max(1));
+    }
+    (width, height)
+}
+
 /// `most`: the pixels it may have. Its size is known before room is made for it.
 pub fn picture(bytes: &[u8], most: u64) -> Option<Pic> {
     if bytes.starts_with(&[0xff, 0xd8]) {
@@ -292,17 +315,32 @@ pub fn filled(mut p: Pic) -> Pic {
 }
 
 impl Room {
-    pub fn keep(&mut self, pic: &Pic) -> Result<(), String> {
-        self.kept = self.kept.checked_sub(pic.pixels()).ok_or("the scene has more pictures than fit on a graphics card: use fewer or smaller ones")?;
+    /// Take off what a model that is known takes. False, and nothing is taken, when there is not that much.
+    pub fn takes(&mut self, what: &Room) -> bool {
+        let left = (|| {
+            Some(Room {
+                triangles: self.triangles.checked_sub(what.triangles)?,
+                corners: self.corners.checked_sub(what.corners)?,
+                pieces: self.pieces.checked_sub(what.pieces)?,
+                unpacked: self.unpacked.checked_sub(what.unpacked)?,
+                kept: self.kept.checked_sub(what.kept)?,
+            })
+        })();
+        left.map(|left| *self = left).is_some()
+    }
+
+    /// What was taken since it was this.
+    pub fn less(&self, now: &Room) -> Room {
+        Room { triangles: self.triangles - now.triangles, corners: self.corners - now.corners, pieces: self.pieces - now.pieces, unpacked: self.unpacked - now.unpacked, kept: self.kept - now.kept }
+    }
+
+    pub fn keep(&mut self, (width, height): (u32, u32)) -> Result<(), String> {
+        self.kept = self.kept.checked_sub(width as u64 * height as u64).ok_or("the scene has more pictures than fit on a graphics card: use fewer or smaller ones")?;
         Ok(())
     }
 }
 
 impl Pic {
-    fn pixels(&self) -> u64 {
-        self.width as u64 * self.height as u64
-    }
-
     /// Half as wide and high, each pixel the mean of four.
     pub fn half(&self) -> Pic {
         let (width, height) = ((self.width / 2).max(1), (self.height / 2).max(1));
@@ -328,6 +366,30 @@ type Read = (Vec<Part>, Vec<Option<Arc<Pic>>>);
 
 /// The parts of the scene in the file, and its pictures. What they take is taken off `room`.
 pub fn read(bytes: &[u8], room: &mut Room) -> Result<Read, String> {
+    let (parts, images) = open(bytes, room)?;
+    let mut pics = Vec::new();
+    for image in images {
+        pics.push(match image {
+            None => None,
+            Some(i) => {
+                let pic = picture(&bytes[i.at], u64::MAX).map(|p| small(p, USED_SIDE)).filter(|p| (p.width, p.height) == smaller(i.whole, USED_SIDE));
+                Some(Arc::new(pic.ok_or(UNUSABLE)?))
+            }
+        });
+    }
+    Ok((parts, pics))
+}
+
+const UNUSABLE: &str = "a picture in it is not a PNG or JPEG that can be used, or the pictures of the scene are too large together";
+
+/// A picture in a file: where, and how large it is there.
+pub struct Image {
+    pub at: std::ops::Range<usize>,
+    pub whole: (u32, u32),
+}
+
+/// [`read`], with the pictures only found and measured.
+pub fn open(bytes: &[u8], room: &mut Room) -> Result<(Vec<Part>, Vec<Option<Image>>), String> {
     let word = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
     if bytes.get(..4) != Some(b"glTF") || word(4) != Some(2) { return Err("it is not a .glb of version 2; save the model as one binary glTF file".into()); }
     let long = word(12).ok_or("it is cut off")?;
@@ -355,15 +417,15 @@ pub fn read(bytes: &[u8], room: &mut Room) -> Result<Read, String> {
     let mut pics = Vec::new();
     for (i, image) in file.json["images"].as_array().into_iter().flatten().enumerate().take(256) {
         let used = parts.iter().any(|p| p.pics.contains(&Some(i)));
-        let bytes = num(image, "bufferView").and_then(|v| file.view(v)).filter(|_| used);
-        pics.push(match bytes {
+        let found = num(image, "bufferView").and_then(|v| file.view(v)).filter(|_| used);
+        pics.push(match found {
             None => None,
-            Some(bytes) => {
-                let pic = picture(bytes, room.unpacked).ok_or("a picture in it is not a PNG or JPEG that can be used, or the pictures of the scene are too large together")?;
-                room.unpacked -= pic.pixels();
-                let pic = small(pic, USED_SIDE);
-                room.keep(&pic)?;
-                Some(Arc::new(pic))
+            Some(found) => {
+                let whole = measured(found).ok_or(UNUSABLE)?;
+                room.unpacked = room.unpacked.checked_sub(whole.0 as u64 * whole.1 as u64).ok_or(UNUSABLE)?;
+                room.keep(smaller(whole, USED_SIDE))?;
+                let from = found.as_ptr() as usize - bytes.as_ptr() as usize;
+                Some(Image { at: from..from + found.len(), whole })
             }
         });
     }
@@ -377,14 +439,12 @@ pub type Cells = [f64; 3];
 /// Longest side of a picture on the card.
 const CARD_SIDE: u32 = 8192;
 
-/// The cells of a sheet with a little room between them where their size asks for it, filled with what is at
-/// their edge. So each has pixels of its own in the smaller sizes too, down to four or so a side: smaller
-/// than that it is never read, as the looks at a scene are the mean of it.
-pub fn tiled(pic: Pic, columns: u32, rows: u32) -> (Pic, Cells) {
-    let (w, h) = (pic.width / columns, pic.height / rows);
+/// The size of a sheet whose cells have a little room between them, and how they lie in it: see [`tiled`].
+pub fn cells(whole: (u32, u32), columns: u32, rows: u32) -> ((u32, u32), Cells) {
+    let (w, h) = (whole.0 / columns, whole.1 / rows);
     // More cells than it has pixels: there is nothing to keep apart.
     if w == 0 || h == 0 {
-        return (pic, [1.0, 1.0, 0.0]);
+        return (whole, [1.0, 1.0, 0.0]);
     }
     let mut levels = (w.min(h) / 4).max(1).ilog2();
     let place = |levels: u32| (w.next_multiple_of(1 << levels), h.next_multiple_of(1 << levels));
@@ -392,10 +452,19 @@ pub fn tiled(pic: Pic, columns: u32, rows: u32) -> (Pic, Cells) {
         levels -= 1;
     }
     let (wide, high) = place(levels);
-    let cells = [w as f64 / wide as f64, h as f64 / high as f64, levels as f64];
-    if (wide * columns, high * rows) == (pic.width, pic.height) {
+    ((wide * columns, high * rows), [w as f64 / wide as f64, h as f64 / high as f64, levels as f64])
+}
+
+/// The cells of a sheet with a little room between them where their size asks for it, filled with what is at
+/// their edge. So each has pixels of its own in the smaller sizes too, down to four or so a side: smaller
+/// than that it is never read, as the looks at a scene are the mean of it.
+pub fn tiled(pic: Pic, columns: u32, rows: u32) -> (Pic, Cells) {
+    let (size, cells) = cells((pic.width, pic.height), columns, rows);
+    if size == (pic.width, pic.height) {
         return (pic, cells);
     }
+    let (w, h) = (pic.width / columns, pic.height / rows);
+    let (wide, high) = (size.0 / columns, size.1 / rows);
     let long = pic.width as usize * 4;
     let mut data = Vec::with_capacity((wide * columns) as usize * (high * rows) as usize * 4);
     for y in 0..high * rows {

@@ -13,6 +13,7 @@ pub mod glb;
 pub mod math;
 pub mod mesh;
 mod path;
+pub mod shelf;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,6 +28,7 @@ use crate::timeline::value_at;
 use copies::{Copies, Crowd, Sheet, MAX_COPIES, MAX_DRAWN};
 use math::{add, dot, point, sub, times, unit, M4, V3};
 use mesh::Mesh;
+use shelf::{Files, How, Leaf};
 
 /// Most things in a scene.
 pub const MAX_PARTS: usize = 64;
@@ -612,11 +614,18 @@ pub struct Shape {
     /// What it was made from: two of the same are one on the card.
     pub key: String,
     pub mesh: Arc<Mesh>,
-    pub pics: [Option<Arc<glb::Pic>>; 4],
+    pub pics: [Option<Arc<Leaf>>; 4],
     /// It shows one frame of a video, and the next frame of the film another.
     pub passing: bool,
     /// How the cells lie in it, if it is a sheet.
     pub cells: glb::Cells,
+}
+
+/// A model of the project as scenes show it: one, however many of them do.
+struct Model {
+    pieces: Vec<Piece>,
+    /// What it takes of a scene's room.
+    takes: glb::Room,
 }
 
 /// Of a picture that is no sheet.
@@ -651,6 +660,8 @@ pub struct Laid {
     /// Round everything, wherever keys take it: the light and its shadows are laid out for this.
     middle: V3,
     radius: f64,
+    /// Those it shows are known for as long as it is there.
+    _models: Vec<Arc<Model>>,
 }
 
 /// From when on, in seconds of its layer, the camera of a scene shows it upside down, as it went over the top and
@@ -662,7 +673,7 @@ pub fn upside_down(scene: &Space, keyframes: &[Keyframes], lasts: Option<Time>, 
         return None;
     }
     // Only a camera that nobody pointed looks at the middle of what is there.
-    let middle = if scene.camera.at.is_some() || at.is_some() { [0.0; 3] } else { Laid::new(scene, keyframes, read).ok()?.middle };
+    let middle = if scene.camera.at.is_some() || at.is_some() { [0.0; 3] } else { Laid::with(scene, keyframes, read, Some(&Files::nowhere())).ok()?.middle };
     let last = [eye, at, roll].into_iter().flatten().flat_map(|l| &l.keys).map(|k| k.at).max()?;
     let turned = |t: Time| match roll.map(|l| crate::timeline::value_at(&l.keys, t)) {
         Some(Ok(KeyValue::Number(v))) => v,
@@ -681,13 +692,18 @@ fn stood(mesh: &Mesh, longest: bool) -> (M4, V3, V3) {
 }
 
 impl Laid {
-    /// `read` gives the bytes of a file of the project.
-    pub fn new(scene: &Space, keyframes: &[Keyframes], mut read: impl FnMut(&str) -> Result<Arc<Vec<u8>>>) -> Result<Laid> {
+    /// `read` gives the bytes of a file of the project. With its pictures unpacked for good.
+    pub fn new(scene: &Space, keyframes: &[Keyframes], read: impl FnMut(&str) -> Result<Arc<Vec<u8>>>) -> Result<Laid> {
+        Laid::with(scene, keyframes, read, None)
+    }
+
+    /// [`Laid::new`], with pictures that are unpacked when they are drawn, and read from `files` again for that.
+    pub fn with(scene: &Space, keyframes: &[Keyframes], mut read: impl FnMut(&str) -> Result<Arc<Vec<u8>>>, files: Option<&Arc<Files>>) -> Result<Laid> {
         // Also what a stored project says of itself: an edit has checked it, a stranger's file has not.
         scene.valid_with(keyframes)?;
         let mut pieces: BTreeMap<String, Vec<Piece>> = BTreeMap::new();
         let mut room = glb::Room::default();
-        let mut pictures: Pictures = BTreeMap::new();
+        let (mut pictures, mut models): (Pictures, Vec<Arc<Model>>) = Default::default();
         for (name, p) in &scene.parts {
             // A model that several parts show is read once, and is there once.
             let same = scene.parts.iter().take_while(|(n, _)| *n != name).find(|(_, o)| p.model.is_some() && o.model == p.model);
@@ -698,7 +714,7 @@ impl Laid {
                     (room.triangles, room.pieces) = left.ok_or_else(|| invalid(format!("the scene has more than {MAX_TRIANGLES} triangles or 1000 pieces with part {name:?}")))?;
                     there.clone()
                 }
-                None => p.pieces(&mut read, &mut room, &mut pictures).map_err(|e| Error::new(e.code, format!("part {name:?}: {}", e.message)))?,
+                None => p.pieces(&mut read, &mut room, &mut pictures, files, &mut models).map_err(|e| Error::new(e.code, format!("part {name:?}: {}", e.message)))?,
             };
             if let Some(unknown) = p.materials.keys().find(|n| !made.iter().any(|q| q.material == **n)) {
                 let mut names: Vec<&str> = made.iter().map(|q| q.material.as_str()).collect();
@@ -724,7 +740,18 @@ impl Laid {
         let (middle, radius) = ball_round(scene, &lanes, &pieces, &crowds);
         let made = crate::state::sha256_hex(&serde_json::to_vec(scene).expect("a scene serialises"));
         let path = path::Path::new(scene, &lanes, middle);
-        Ok(Laid { scene: scene.light(), made, lanes, path, pieces, crowds, slab, middle, radius })
+        Ok(Laid { scene: scene.light(), made, lanes, path, pieces, crowds, slab, middle, radius, _models: models })
+    }
+
+    /// Its pictures, each once.
+    pub fn leaves(&self) -> Vec<Arc<Leaf>> {
+        let mut seen = std::collections::HashSet::new();
+        self.pieces.values().flatten().flat_map(|p| p.shape.pics.iter().flatten()).filter(|s| seen.insert(Arc::as_ptr(s))).cloned().collect()
+    }
+
+    /// Bytes of its triangles, but for shapes that are among those `seen`, as another scene has them too.
+    pub fn shapes(&self, seen: &mut std::collections::HashSet<*const Shape>) -> usize {
+        self.pieces.values().flatten().filter(|p| seen.insert(Arc::as_ptr(&p.shape))).map(|p| p.shape.mesh.bytes()).sum()
     }
 
     /// Whether anything in it changes with time.
@@ -934,7 +961,7 @@ fn on_front(shape: &Shape, shown: &Shown, part: &Part) -> Shape {
             (Arc::new(picture), cells)
         }
     };
-    let picture = Some(picture);
+    let picture = Some(Leaf::there(picture));
     Shape { key: format!("{} video {} {} {columns} {rows} {}", shape.key, shown.media, shown.frame, part.wrap), mesh: mesh.into(), pics: [picture, None, None, None], passing: true, cells }
 }
 
@@ -993,27 +1020,63 @@ fn ball_round(scene: &Space, lanes: &[Keyframes], pieces: &BTreeMap<String, Vec<
 }
 
 /// Those of the parts, each unpacked once: by its file and how it is divided.
-type Pictures = BTreeMap<(String, Option<(u32, u32)>), (Arc<glb::Pic>, glb::Cells)>;
+type Pictures = BTreeMap<(String, Option<(u32, u32)>), (Arc<Leaf>, glb::Cells)>;
+
+type Models = std::collections::HashMap<(String, String), std::sync::Weak<Model>>;
+static MODELS: std::sync::Mutex<Option<Models>> = std::sync::Mutex::new(None);
+
+impl Model {
+    /// The model of that hash, if a scene has it.
+    fn known(files: &Files, hash: &str) -> Option<Arc<Model>> {
+        let models = MODELS.lock().unwrap_or_else(|e| e.into_inner());
+        models.as_ref()?.get(&(files.whose.clone(), hash.to_string()))?.upgrade()
+    }
+
+    /// It is known from now on, for as long as a scene has it.
+    fn keep(files: &Files, hash: &str, pieces: &[Piece], takes: glb::Room) -> Arc<Model> {
+        let model = Arc::new(Model { pieces: pieces.to_vec(), takes });
+        let mut models = MODELS.lock().unwrap_or_else(|e| e.into_inner());
+        let models = models.get_or_insert_default();
+        models.retain(|_, m| m.strong_count() > 0);
+        models.insert((files.whose.clone(), hash.to_string()), Arc::downgrade(&model));
+        model
+    }
+}
 
 impl Part {
-    fn pieces(&self, read: &mut impl FnMut(&str) -> Result<Arc<Vec<u8>>>, room: &mut glb::Room, pictures: &mut Pictures) -> Result<Vec<Piece>> {
+    fn pieces(&self, read: &mut impl FnMut(&str) -> Result<Arc<Vec<u8>>>, room: &mut glb::Room, pictures: &mut Pictures, files: Option<&Arc<Files>>, models: &mut Vec<Arc<Model>>) -> Result<Vec<Piece>> {
         if let Some(hash) = &self.model {
+            let known = files.and_then(|f| Model::known(f, hash));
+            if let Some(model) = known.filter(|m| room.takes(&m.takes)) {
+                models.push(model.clone());
+                return Ok(model.pieces.clone());
+            }
+            let before = room.clone();
             let bytes = read(hash)?;
-            let (parts, pics) = glb::read(&bytes, room).map_err(|e| invalid(format!("the model cannot be used: {e}")))?;
+            let wrong = |e: String| invalid(format!("the model cannot be used: {e}"));
+            let (parts, pics) = match files {
+                None => glb::read(&bytes, room).map(|(parts, pics)| (parts, pics.into_iter().map(|p| p.map(Leaf::there)).collect::<Vec<_>>())),
+                Some(files) => glb::open(&bytes, room).map(|(parts, images)| (parts, images.into_iter().map(|i| i.map(|i| Leaf::packed(files, hash, &bytes, i.at, How::Model, i.whole))).collect())),
+            }
+            .map_err(wrong)?;
             let mut whole = Mesh::default();
             // The box of all of it, as eight corners.
             for (lo, hi) in parts.iter().map(|p| p.mesh.bounds()) {
                 [lo, hi].iter().for_each(|c| whole.verts.push([c[0] as f32, c[1] as f32, c[2] as f32, 0.0, 0.0, 0.0, 0.0, 0.0]));
             }
             let (place, ..) = stood(&whole, true);
-            return Ok(parts
+            let pieces: Vec<Piece> = parts
                 .into_iter()
                 .enumerate()
                 .map(|(i, p)| {
                     let (low, high) = p.mesh.bounds();
                     Piece { material: p.material, shape: Arc::new(Shape { key: format!("model {hash} {i}"), pics: p.pics.map(|k| pics.get(k?)?.clone()), mesh: p.mesh.into(), passing: false, cells: WHOLE }), place, base: p.base, metal: p.metal, rough: p.rough, glow: p.glow, low, high }
                 })
-                .collect());
+                .collect();
+            if let Some(files) = files {
+                models.push(Model::keep(files, hash, &pieces, before.less(room)));
+            }
+            return Ok(pieces);
         }
         let (w, h, d) = (self.size[0], self.size[1], self.size[2]);
         // An edge is never rounder than the shape is thick.
@@ -1072,17 +1135,21 @@ impl Part {
             Some(hash) => match pictures.get(&(hash.clone(), sheet)) {
                 Some((there, cells)) => (Some(there.clone()), *cells),
                 None => {
-                    let pic = glb::picture(&read(hash)?, u64::MAX).ok_or_else(|| invalid("its picture is not a usable PNG image of at most 8192 pixels a side"))?;
+                    let unusable = || invalid("its picture is not a usable PNG image of at most 8192 pixels a side");
+                    let bytes = read(hash)?;
+                    let whole = glb::measured(&bytes).ok_or_else(unusable)?;
                     // A sheet is many pictures, each of them small.
-                    let pic = glb::filled(pic);
-                    let (pic, cells) = match sheet {
-                        Some((columns, rows)) => glb::tiled(pic, columns, rows),
-                        None => (glb::small(pic, 4096), WHOLE),
+                    let (how, cells) = match sheet {
+                        Some((columns, rows)) => (How::Cells(columns, rows), glb::cells(whole, columns, rows).1),
+                        None => (How::Alone, WHOLE),
                     };
-                    room.keep(&pic).map_err(invalid)?;
-                    let pic = Arc::new(pic);
-                    pictures.insert((hash.clone(), sheet), (pic.clone(), cells));
-                    (Some(pic), cells)
+                    room.keep(how.size(whole)).map_err(invalid)?;
+                    let leaf = match files {
+                        Some(files) => Leaf::packed(files, hash, &bytes, 0..bytes.len(), how, whole),
+                        None => Leaf::there(Arc::new(how.unpacked(&bytes).ok_or_else(unusable)?)),
+                    };
+                    pictures.insert((hash.clone(), sheet), (leaf.clone(), cells));
+                    (Some(leaf), cells)
                 }
             },
         };
