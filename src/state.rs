@@ -1599,7 +1599,6 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 line_height: set!(line_height, |v: &f64| Some(*v)).map(|was| was.unwrap_or(LINE_HEIGHT)),
                 ranges: None,
             };
-            new.line_height = lines_apart(&new.text, new.line_height);
             let mut stored = op.clone();
             if let Some(text) = text {
                 new.text = text.clone();
@@ -1624,6 +1623,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 *inverse_text = text.as_ref().map(|_| old.text.clone());
                 *inverse_ranges = (new.ranges != old.ranges).then(|| old.ranges.clone());
             }
+            new.line_height = lines_apart(&new.text, new.line_height);
             if new == old {
                 return Err(invalid("update_text changes nothing"));
             }
