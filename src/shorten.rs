@@ -375,7 +375,7 @@ fn layer(l: &Layer, gone: &Gone, rate: Time, check: &dyn AssetCheck, out: &mut V
     let id = l.id().to_string();
     let retimed = (start, duration) != (from, lasts);
     if retimed {
-        out.push(Op::SetLayer { layer: id.clone(), start: Some(start), start_on: None, duration: lasts.map(|_| duration), end_on: None, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: None });
+        out.push(Op::SetLayer { layer: id.clone(), start: Some(start), start_on: None, duration: lasts.map(|_| duration), end_on: None, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: None, index: None });
     }
     if let Some(s) = l.staging() {
         for lane in &s.keyframes {
@@ -389,10 +389,10 @@ fn layer(l: &Layer, gone: &Gone, rate: Time, check: &dyn AssetCheck, out: &mut V
         for (part, lane) in f.lanes() {
             let new = match lane.property {
                 Animated::Pose | Animated::Shape => by_name(&lane.keys, from, gone)?,
-                _ => whole_colours(keys(&lane, from, gone, rate, &|v| held(&[], &lane, v, check))?).keys,
+                _ => whole_colours(keys(lane, from, gone, rate, &|v| held(&[], lane, v, check))?).keys,
             };
             if new != lane.keys {
-                out.push(Op::SetKeyframes { clip: None, layer: Some(id.clone()), property: lane.property, effect: None, param: None, keys: new, part, repeat: None });
+                out.push(Op::SetKeyframes { clip: None, layer: Some(id.clone()), property: lane.property, effect: None, param: None, keys: new, part: part.cloned(), repeat: None });
             }
         }
     }

@@ -7981,6 +7981,7 @@ impl Workspace {
                     Some(file) => crate::edits::read(&self.root, &file)?,
                     None => ops,
                 };
+                let ops = crate::keysheet::read(&self.root, ops)?;
                 let (branch, (author, request)) = (branch.as_deref().unwrap_or(store::MAIN), self.by());
                 let measured = self.followed(&project, branch, expected_revision, &ops, batch_id.as_deref())?;
                 let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &ops, measured.as_ref(), batch_id.as_deref(), label.as_deref(), store::By { author: author.as_deref(), request: request.as_deref() });
@@ -8042,10 +8043,12 @@ impl Workspace {
                     None => out(self.render_still(&project, output, look, revision, overwrite, frame, &without, clean)?),
                 }
             }
+            Request::LayerInspect { project, measure: Some(texts), layer: None, range: None, path: None, frame: None, .. } => out(self.text_sizes(&project, &texts)?),
+            Request::LayerInspect { measure: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "measure is for texts that are in no layer yet: leave out layer, range, path and frame")),
             Request::LayerInspect { layer: None, range, path, .. } if range.is_some() || path.is_some() => Err(Error::new(Code::InvalidRequest, "range and path are parts of one layer: name it with layer")),
             Request::LayerInspect { project, layer: None, revision, frame, .. } => out(self.boxes(&project, revision, frame)?),
             Request::AssetRead { project, asset } => out(self.asset_read(&project, &asset)?),
-            Request::LayerInspect { project, layer: Some(layer), revision, branch: _, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
+            Request::LayerInspect { project, layer: Some(layer), revision, branch: _, range, path, frame, measure: None } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
             Request::RenderAudio { project, output, revision, branch: _, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
                 out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, ..MixOptions::default() })?)

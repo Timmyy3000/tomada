@@ -1792,10 +1792,14 @@ fn with_file(tx: &Connection, state: &State, op: &Op) -> Result<Option<Op>> {
 
 /// The edits a graph comes to, with its drawings in the project. `None`: the op is something else.
 fn plotted(tx: &Connection, state: &State, op: &Op) -> Result<Option<Vec<crate::links::Step>>> {
-    let Op::SetPlot { group, y, x, range, frame, start, draw, duration, color, ink } = op else { return Ok(None) };
+    if let Op::LoadKeys { .. } = op {
+        let steps = crate::keysheet::steps(state, op, &Check(tx))?;
+        return Ok(Some(steps.into_iter().map(|op| crate::links::Step { op, partner: None }).collect()));
+    }
+    let Op::SetPlot { group, y, x, range, frame, start, draw, duration, color, ink, index } = op else { return Ok(None) };
     let asked = crate::plot::Asked { y: y.clone(), x: x.clone(), range: range.clone(), frame: *frame, start: *start, draw: *draw, duration: *duration, color: color.clone(), ink: ink.clone() };
     let embed = |file: &str| Ok(embed(tx, "graph.svg", AssetKind::Svg, file.as_bytes())?.hash);
-    let ops = crate::plot::steps(state, group, &asked, |hash| asset_bytes(tx, hash), embed)?;
+    let ops = crate::plot::steps(state, group, &asked, *index, |hash| asset_bytes(tx, hash), embed)?;
     let steps = ops.into_iter().map(|op| {
         let op = with_file(tx, state, &op)?.unwrap_or(op);
         Ok(crate::links::Step { op: with_fonts(tx, &op)?.unwrap_or(op), partner: None })
@@ -1834,8 +1838,32 @@ fn with_fonts(tx: &Connection, op: &Op) -> Result<Option<Op>> {
 }
 
 /// The hash of the font a person calls `asked`: one of the project by the name
-/// of its file, or a bundled one.
+/// of its file, or a bundled one, which comes into the project with it.
 fn font_named(tx: &Connection, asked: &str) -> Result<String> {
+    match font_meant(tx, asked)? {
+        FontMeant::Kept { hash, .. } => Ok(hash),
+        FontMeant::Bundled { name, bytes } => Ok(embed(tx, &name, AssetKind::Font, bytes)?.hash),
+    }
+}
+
+/// The font somebody means by a hash or a name.
+pub enum FontMeant {
+    /// One the project has.
+    Kept { hash: String, name: String },
+    /// One that comes with the engine and is not in the project.
+    Bundled { name: String, bytes: &'static [u8] },
+}
+
+/// The font an edit would take for `asked`. Nothing is written.
+pub fn font_asked(conn: &Connection, asked: &str) -> Result<FontMeant> {
+    if Check(conn).kind(asked)? == Some(AssetKind::Font) {
+        let name = conn.query_row("SELECT name FROM assets WHERE hash = ?1", [asked], |r| r.get(0)).map_err(db)?;
+        return Ok(FontMeant::Kept { hash: asked.to_string(), name });
+    }
+    font_meant(conn, asked)
+}
+
+fn font_meant(tx: &Connection, asked: &str) -> Result<FontMeant> {
     let mut q = tx.prepare("SELECT hash, name FROM assets WHERE kind = 'font' ORDER BY name, hash").map_err(db)?;
     let fonts: Vec<(String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db)?.collect::<rusqlite::Result<_>>().map_err(db)?;
     let (family, weight) = crate::captions::font_name(asked);
@@ -1852,8 +1880,8 @@ fn font_named(tx: &Connection, asked: &str) -> Result<String> {
     let found = if same.is_empty() && weight.is_none() && bundled.is_none() { of_family.iter().map(|(f, _)| *f).collect() } else { same };
     let shown = |of: &[&(String, String)]| of.iter().map(|(hash, name)| format!("{name} ({hash})")).collect::<Vec<_>>().join(", ");
     match (found.as_slice(), bundled) {
-        ([one], _) => Ok(one.0.clone()),
-        ([], Some((name, bytes))) => Ok(embed(tx, &name, AssetKind::Font, bytes)?.hash),
+        ([one], _) => Ok(FontMeant::Kept { hash: one.0.clone(), name: one.1.clone() }),
+        ([], Some((name, bytes))) => Ok(FontMeant::Bundled { name, bytes }),
         ([], None) => {
             let here = if fonts.is_empty() { "The project has no font yet".to_string() } else { format!("The project has {}", fonts.iter().map(|f| f.1.as_str()).collect::<Vec<_>>().join(", ")) };
             Err(Error::new(Code::InvalidOp, format!("font {asked:?} is not an imported font asset; call asset_import first, or name one there is. {here}. {}", crate::captions::BUNDLED)))

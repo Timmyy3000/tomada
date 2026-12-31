@@ -14,7 +14,7 @@
 ]
 ```
 
-`set_scene` is laid over what the scene is now: what it does not name stays, and `null` takes a part or a value away. `{ "parts": { "cup": { "color": "#1d4ed8" } } }` makes the cup blue. The keys of a part that is taken away go with it. One undo brings back both.
+`set_scene` is laid over what the scene is now: what it does not name stays, and `null` takes a part or a value away. `{ "parts": { "cup": { "color": "#1d4ed8" } } }` makes the cup blue. The keys of a part that is taken away go with it. One undo brings back both. `index` beside `layer` is the scene's place in the paint order, from 0, the lowest; a new scene without it is on top.
 
 ## What a scene holds
 

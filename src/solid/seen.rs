@@ -6,7 +6,7 @@ use crate::contract::{Animated, Keyframes, KeyValue, Time};
 use crate::timeline::value_at;
 
 use super::math::{dot, sine, cosine, sub, V3};
-use super::Space;
+use super::{Camera, Space};
 
 /// A curve is made of straight pieces that stay this near to it, in pixels.
 const OFF: f64 = 0.15;
@@ -74,59 +74,83 @@ impl Canvas {
     pub const LARGE: Canvas = Canvas { high: 2160.0, wide: 16.0 / 9.0 };
 }
 
-/// Where the camera is at each time that is looked at: its place, and pixels for a length of 1 at 1 away.
+/// Where the camera is all along its keys, and what there is to know how large a part is seen from there.
 pub struct Seen<'a> {
-    lanes: &'a [Keyframes],
-    times: Vec<Time>,
-    camera: Vec<(V3, f64)>,
+    lanes: Vec<&'a Keyframes>,
+    camera: [Option<&'a Keyframes>; 3],
+    scene: Camera,
+    canvas: Canvas,
+    middle: V3,
+    /// See [`super::stands`].
+    radius: f64,
+    /// Its place, and pixels for a length of 1 at 1 away, at each time its own keys make worth a look.
+    path: Vec<(V3, f64)>,
 }
 
-fn of(lanes: &[Keyframes], param: &str, t: Time) -> Option<KeyValue> {
-    let lane = lanes.iter().find(|l| l.param.as_ref().is_some_and(|p| p.as_str() == param))?;
-    value_at(&lane.keys, t).ok()
+/// The value a lane has then. `None`: there is no lane, or none with keys.
+fn of(lane: Option<&Keyframes>, t: Time) -> Option<KeyValue> {
+    value_at(&lane?.keys, t).ok()
+}
+
+fn three(v: Option<KeyValue>) -> Option<V3> {
+    if let Some(KeyValue::Space(v)) = v { Some(v) } else { None }
+}
+
+/// The times worth a look for these lanes: their keys, and some between each two while there are few.
+fn times(lanes: &[Option<&Keyframes>]) -> Vec<Time> {
+    let mut keys: Vec<Time> = lanes.iter().flatten().flat_map(|l| &l.keys).map(|k| k.at).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let between = (TIMES / keys.len().max(1)).clamp(1, BETWEEN as usize) as i64;
+    let mut times = Vec::new();
+    for w in keys.windows(2) {
+        times.push(w[0]);
+        let long = w[1].minus(w[0]);
+        times.extend((1..between).filter_map(|k| w[0].plus(long.clone().ok()?.times(Time::new(k, between)?).ok()?).ok()));
+    }
+    times.push(keys.last().copied().unwrap_or(Time::ZERO));
+    times
 }
 
 impl<'a> Seen<'a> {
-    /// `stands`: where a camera that nobody placed stands, for its angle.
-    pub fn new(scene: &Space, lanes: &'a [Keyframes], canvas: Canvas, stands: impl Fn(V3, f64) -> V3, middle: V3) -> Seen<'a> {
-        let mut keys: Vec<Time> = lanes.iter().filter(|l| l.property == Animated::Scene).flat_map(|l| &l.keys).map(|k| k.at).collect();
-        keys.sort_unstable();
-        keys.dedup();
-        let between = (TIMES / keys.len().max(1)).clamp(1, BETWEEN as usize) as i64;
-        let mut times = Vec::new();
-        for w in keys.windows(2) {
-            times.push(w[0]);
-            let long = w[1].minus(w[0]);
-            times.extend((1..between).filter_map(|k| w[0].plus(long.clone().ok()?.times(Time::new(k, between)?).ok()?).ok()));
-        }
-        times.push(keys.last().copied().unwrap_or(Time::ZERO));
-        let three = |v: Option<KeyValue>| if let Some(KeyValue::Space(v)) = v { Some(v) } else { None };
-        let camera = times.iter().map(|t| {
-            let c = &scene.camera;
-            let fov = match of(lanes, "camera.fov", *t) { Some(KeyValue::Number(v)) => v, _ => c.fov }.clamp(1.0, 120.0);
-            let at = three(of(lanes, "camera.at", *t)).or(c.at).unwrap_or(middle);
-            let eye = three(of(lanes, "camera.eye", *t)).or(c.eye).unwrap_or_else(|| stands(at, fov));
-            let slope = sine(fov / 2.0) / cosine(fov / 2.0);
-            // Towards the corners of the picture things are drawn longer than in its middle.
-            let corner = 1.0 + slope * slope * (1.0 + canvas.wide * canvas.wide);
-            (eye, canvas.high * SPARE * corner / (2.0 * slope))
-        });
-        Seen { lanes, camera: camera.collect(), times }
+    pub fn new(scene: &Space, lanes: &'a [Keyframes], canvas: Canvas, middle: V3, radius: f64) -> Seen<'a> {
+        let lanes: Vec<&Keyframes> = lanes.iter().filter(|l| l.property == Animated::Scene && !l.keys.is_empty()).collect();
+        let named = |param: &str| lanes.iter().find(|l| l.param.as_ref().is_some_and(|p| p.as_str() == param)).copied();
+        let camera = ["camera.eye", "camera.at", "camera.fov"].map(named);
+        let mut seen = Seen { lanes, camera, scene: scene.camera.clone(), canvas, middle, radius, path: Vec::new() };
+        seen.path = times(&camera).into_iter().map(|t| seen.camera(t)).collect();
+        seen
+    }
+
+    fn camera(&self, t: Time) -> (V3, f64) {
+        let [eye, at, fov] = self.camera.map(|lane| of(lane, t));
+        let fov = match fov { Some(KeyValue::Number(v)) => v, _ => self.scene.fov }.clamp(1.0, 120.0);
+        let at = three(at).or(self.scene.at).unwrap_or(self.middle);
+        let eye = three(eye).or(self.scene.eye).unwrap_or_else(|| super::stands(at, self.radius, fov));
+        let slope = sine(fov / 2.0) / cosine(fov / 2.0);
+        // Towards the corners of the picture things are drawn longer than in its middle.
+        let corner = 1.0 + slope * slope * (1.0 + self.canvas.wide * self.canvas.wide);
+        (eye, self.canvas.high * SPARE * corner / (2.0 * slope))
     }
 
     /// Pixels that a length of 1 of the part `name` has at most, where it is nearest. `reach`: how far from
     /// where it turns any of it is, and `larger` how much larger its largest copy is than itself.
     pub fn most(&self, scene: &Space, name: &str, reach: f64, larger: f64) -> f64 {
         let p = &scene.parts[name];
-        let (at, scale) = (format!("{name}.at"), format!("{name}.scale"));
-        let keyed = |param: &str| self.lanes.iter().any(|l| l.param.as_ref().is_some_and(|p| p.as_str() == param));
-        let (moves, grows) = (keyed(&at), keyed(&scale));
-        // From the part to the camera, how large it is, and the lens.
-        let looks: Vec<(V3, f64, f64)> = self.times.iter().zip(&self.camera).map(|(t, (eye, lens))| {
-            let at = match moves.then(|| of(self.lanes, &at, *t)).flatten() { Some(KeyValue::Space(v)) => v, _ => p.at };
-            let size = match grows.then(|| of(self.lanes, &scale, *t)).flatten() { Some(KeyValue::Number(v)) => v, _ => p.scale }.max(0.0);
-            (sub(*eye, at), size, *lens)
-        }).collect();
+        let lane = |what: &str| self.lanes.iter().find(|l| l.param.as_ref().and_then(|q| q.as_str().split_once('.')) == Some((name, what))).copied();
+        let (places, sizes) = (lane("at"), lane("scale"));
+        // From the part to the camera, how large it is, and the lens. A layer may have a hundred thousand keys: only
+        // its own and the camera's are gone through for a part.
+        let looks: Vec<(V3, f64, f64)> = if places.is_none() && sizes.is_none() {
+            self.path.iter().map(|(eye, lens)| (sub(*eye, p.at), p.scale.max(0.0), *lens)).collect()
+        } else {
+            let [eye, at, fov] = self.camera;
+            times(&[eye, at, fov, places, sizes]).into_iter().map(|t| {
+                let (eye, lens) = self.camera(t);
+                let size = if let Some(KeyValue::Number(v)) = of(sizes, t) { v } else { p.scale };
+                (sub(eye, three(of(places, t)).unwrap_or(p.at)), size.max(0.0), lens)
+            }).collect()
+        };
         // Between two of them it is as near as the way from the one to the other comes: a camera may fly past.
         let ways = looks.windows(2).map(|w| (w[0], w[1])).chain(looks.last().map(|l| (*l, *l)));
         ways.map(|((a, small, near), (b, large, wide))| {

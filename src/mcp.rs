@@ -25,7 +25,7 @@ CUTS: add_clip with sound true places a file's picture and its sound, linked: an
 add_transition dissolves over a cut. media_silences finds pauses, transcribe words, speech_tighten ums.\n\
 PICTURE: the video clip on the highest track is on top; set_transform scales, moves, turns or fades it. A photo or logo is a clip. \
 set_mask shows part of a clip by a shape or a matte; matte_make cuts people out and gives the matte.\n\
-TEXT: add_text needs a font: with none given, \"DM Sans 700\" or another bundled one by name. It is one line; change its words with update_text, and name parts with set_range. Words that come one by one stay one layer, with word_times; a number that counts is number with keys of property number.\n\
+TEXT: add_text needs a font: with none given, \"DM Sans 700\" or another bundled one by name. \\n breaks the line; change its words with update_text, and name parts with set_range. Words that come one by one stay one layer, with word_times; a number that counts is number with keys of property number.\n\
 SHAPES: add_vector takes path data with a fill for a bar, panel or circle, or places an imported SVG.\n\
 MOTION: give a layer start and duration, then set_keyframes for position, scale, rotation or opacity; ease spring or back overshoots and settles. \
 set_motion moves letters one by one (stagger), draws strokes (trim) and zooms on a letter (camera).\n\
@@ -63,7 +63,7 @@ fn op_summary(ops: &Value) -> String {
 }
 
 /// Fields that several operations have, by the name they go by in [`op_summary`].
-const SHARED: [(&str, &str); 3] = [("SPAN", "below_track?,duration?,end?,group?,start?"), ("KEY", "clip?,effect?,layer?,param?,property"), ("TEXT", "align?,color?,direction?,fallback?,number?,opacity?,ranges?,tracking_px?,word_times?")];
+const SHARED: [(&str, &str); 3] = [("SPAN", "below_track?,duration?,end?,group?,start?"), ("KEY", "clip?,effect?,layer?,param?,property"), ("TEXT", "align?,color?,direction?,fallback?,line_height?,number?,opacity?,ranges?,tracking_px?,word_times?")];
 
 /// What an agent is told of each tool, in as few words as fresh agents were found to need: it is
 /// read into the context of every one of them. The words are in `tools.json`, one operation a
@@ -636,6 +636,7 @@ mod tests {
                     (_, "ops") => json!([{ "op": "remove_clip", "id": "x" }]),
                     (_, "person") => json!({ "at": "1/2", "x": 1, "y": 2.5 }),
                     (_, "points") => json!([{ "at": 1, "x": 1, "y": 2.5, "belongs": true }]),
+                    (_, "measure") => json!([{ "text": "a", "font": "f", "size_px": 20 }]),
                     (Some("integer"), _) => json!(1),
                     (Some("number"), _) => json!(-1.5),
                     (Some("array"), _) if schema["items"]["type"] == "string" => json!(["1"]),

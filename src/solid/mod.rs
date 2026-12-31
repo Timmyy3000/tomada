@@ -22,7 +22,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::contract::{Animated, Canvas, Code, Error, KeyValue, Keyframes, Rect, Result, Time};
+use crate::contract::{Animated, Canvas, Code, Error, KeyValue, Keyframe, Keyframes, Rect, Result, Time};
 use crate::effects::types::Rgb;
 use crate::svg::Affine;
 use crate::timeline::value_at;
@@ -455,17 +455,28 @@ impl Space {
     pub fn valid_with(&self, lanes: &[Keyframes]) -> Result<()> {
         self.valid()?;
         let count: usize = lanes.iter().map(|l| l.keys.len().max(1)).sum();
-        if count > crate::contract::MAX_KEYS {
-            return Err(invalid(format!("a layer holds at most {} keys", crate::contract::MAX_KEYS)));
+        if count > crate::contract::MAX_LAYER_KEYS {
+            return Err(invalid(format!("a layer holds at most {} keys", crate::contract::MAX_LAYER_KEYS)));
         }
         let small = self.light();
         for lane in lanes.iter().filter(|l| l.property == Animated::Scene) {
             let param = lane.param.as_ref().ok_or_else(|| invalid("keys of a scene need param"))?;
-            for k in &lane.keys {
-                let mut then = small.clone();
-                then.set(param.as_str(), k.value)?;
-                then.valid().map_err(|e| invalid(format!("the key of {:?} at {} s: {}", param.as_str(), k.at, e.message)))?;
+            small.takes(param.as_str(), &lane.keys).map_err(|(i, e)| invalid(format!("the key of {:?} at {} s: {}", param.as_str(), lane.keys[i].at, e.message)))?;
+        }
+        Ok(())
+    }
+
+    /// Whether each of the keys of `param` leaves a scene that can be: else the first that doesn't, and why.
+    pub(crate) fn takes(&self, param: &str, keys: &[Keyframe]) -> std::result::Result<(), (usize, Error)> {
+        // All that a key changes is one value of one thing, so that is what is looked at anew:
+        // there can be a key for each frame of every joint.
+        let mut then = self.clone();
+        for (i, k) in keys.iter().enumerate() {
+            then.set(param, k.value).map_err(|e| (i, e))?;
+            if i == 0 {
+                then.parts.retain(|name, _| param.split_once('.').is_some_and(|(thing, _)| thing == name));
             }
+            then.valid().map_err(|e| (i, e))?;
         }
         Ok(())
     }
@@ -476,7 +487,7 @@ impl Space {
     }
 
     /// The same but for what its shapes are made from, which can be long and which no key changes.
-    fn light(&self) -> Space {
+    pub(crate) fn light(&self) -> Space {
         let mut small = self.clone();
         for p in small.parts.values_mut() {
             p.outline = p.outline.as_ref().map(|_| String::new());
@@ -829,7 +840,7 @@ impl Laid {
             Some((name.clone(), Arc::new(copies.laid(p.sheet.as_ref(), made.first()?.place, boxed(made).1[1]))))
         }).collect();
         let (middle, radius) = ball_round(scene, &lanes, &pieces, &crowds);
-        let seen = Seen::new(scene, &lanes, canvas, |at, fov| stands(at, radius, fov), middle);
+        let seen = Seen::new(scene, &lanes, canvas, middle, radius);
         // Pixels that a length of 1 of each part has where it is seen largest.
         let pixels: BTreeMap<&String, f64> = pieces.iter().map(|(name, made)| {
             let one = reach(made);
