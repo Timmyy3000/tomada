@@ -147,6 +147,16 @@ def version(e, f, main=False, own=True):
         e.call("branch_to_main", f, name="shorter", expected_revision=head())
 
 
+def many_pictures(e, f):
+    """Seven pictures of noise, about 11 MB each, on one scene."""
+    parts = {}
+    for i in range(7):
+        subprocess.run([NEW + "/ffmpeg.exe", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=black:s=1920x1920,format=rgb24,noise=alls=100:allf=t:all_seed={i + 1}", "-frames:v", "1", f"{WORK}/noise{i}.png"], check=True)
+        h = e.call("asset_import", f, path=f"noise{i}.png", kind="picture")["hash"]
+        parts[f"p{i}"] = {"shape": "box", "size": [1, 1, 0.05], "at": [i - 3, 0, 0], "picture": h}
+    e.edit(f, {"op": "set_scene", "layer": "wall", "scene": {"parts": parts}}, {"op": "set_layer", "layer": "wall", "start": 0, "duration": 5})
+
+
 # name: what is done to a film that has the clip `one`. What is expected of the older Tomada: False, it refuses.
 CASES = {
     "nothing new": (True, lambda e, f: e.edit(f, LABEL)),
@@ -182,6 +192,9 @@ CASES = {
     "edits from a file": (True, from_file),
     "another version, with a title and an edit": (True, version),
     "another version used as the main one": (True, lambda e, f: version(e, f, main=True)),
+    # For 0.9.8. Left out, and said so, where the new engine doesn't have it yet.
+    "LATER more than 4,096 keys in a layer": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "set_keyframes", "layer": "label", "property": "position", "keys": [{"at": f"{i}/1200", "value": {"x": 10 + i % 300, "y": 100}} for i in range(5000)]}))),
+    "LATER more than 64 MB of pictures": (False, lambda e, f: many_pictures(e, f)),
     "a version without changes of its own used as the main one": (True, lambda e, f: version(e, f, main=True, own=False)),
 }
 new, old = Engine(NEW, "new"), Engine(OLD, "old")
@@ -204,6 +217,9 @@ for n, (opens, make) in enumerate(CASES.values()):
                 maker.call("render_png", f, frame=60, output=f + "-new.png", overwrite=True)
             maker.close()
         except (RuntimeError, SystemExit) as e:
+            if what.startswith("LATER"):
+                print("      not in this build:", what[6:], "-", str(e)[:260].replace("\n", " "))
+                continue
             bad += 1
             print("WRONG", what, "- not made:", e)
             continue
