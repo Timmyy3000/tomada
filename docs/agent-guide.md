@@ -301,7 +301,7 @@ render_png {"project":"film.toma","frame":112}
 A 3D scene is a layer: camera, light and parts, over the footage.
 
 - **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` takes a part away. A blue cup: `{"parts":{"cup":{"color":"#1d4ed8"}}}`.
-- **A part** is one of: `model` (hash of a .glb from `asset_import` with `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
+- **A part** is one of: `model` (hash of a .glb up to 16 MB from `asset_import`, `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
 - **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, these three 0 to 1, and `glow`. `round`, `corner`: edges of a box; `depth`: of a word or outline.
 - **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front, as wide and high as the part: leave room round a logo. `wrap` true: all round a cup, can or ball. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
 - **`camera`:** `eye`, `at`, `fov`, and `blur` for a soft background (0.02). Without `eye` and `at` all is in view.
@@ -328,7 +328,6 @@ render_sheet {"project":"film.toma","of":"product"}
 **Usual mistakes**
 - `color` colours all of a model. For one: `materials` `{"<name>":{"color":"#1d4ed8"}}`; `layer_inspect` has the names.
 - Parts turn round their own middle: turn the camera.
-- Large pictures in models: a file has at most 16 MB, a project 1 GB, every try in its history counted. `asset_import` says what is left.
 - People, liquid, glass: topic shots.
 
 ## Characters
@@ -673,6 +672,7 @@ Say what a protection does and let the person decide. Never advise switching one
 **`not_found` for media.** The file was moved or changed. Ask where it is and `media_import` it from there; same content, same clips.
 **`gpu_lost`, `gpu_memory`.** The graphics card stopped or was full. Call again; if it comes back, update the driver.
 **`out_of_memory`.** The computer's memory was full. Close other programs, or render a part at a time. If the engine ended with it, connect it again.
+**The project is full (1 GB).** Old tries count. The refusal says what helps; `asset_import` what is left.
 **`unsafe_path`.** The file is outside the folders Tomada may use. Copy it into the workspace.
 
 **Report a problem:** github.com/Timmyy3000/tomada/issues, with the version (**Settings > About**, or `npx tomada --version`) and the steps. The log is under **Settings > About > Open log folder**; it holds no file names or words from projects. Leave out private footage. Show the person the text before you send anything.
