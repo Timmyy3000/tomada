@@ -51,7 +51,7 @@ fn effect(uv: vec2f) -> vec4f {
 | `description`, `use_when`, `fails_when` | What it does, when to reach for it and when not to. 1 to 600 characters each. |
 | `derived_from` | Optional: what it was made from. |
 | `kind` | `filter`, `generator`: see [Generators](#generators), or `transition`: see [Transitions](#transitions). |
-| `inputs` | `picture`, and `time` or `seed` if the code reads them. Only what is listed is there. |
+| `inputs` | `picture`, and `time`, `seed` or [`camera`](#the-camera-of-a-3d-scene) if the code reads them. Only what is listed is there. |
 | `params` | Up to 16. See below. |
 | `reach` | Optional: how far from the ink the effect draws, so that only that much of a frame is worked out. See [Reach](#reach). |
 | `soft` | Optional: the radius of a blurred copy of the picture, 0 to 192, or the name of a `number` param that stays within that. The code reads it with `soft(uv)`. |
@@ -96,6 +96,51 @@ Alpha below 1 lets the tracks below show, also under a clip that would otherwise
 **Not allowed**: `@size` and `@align` that change a struct's layout, bindings, storage, workgroup memory, entry points, overrides, any one variable over 16 KB, more than 64 KB of variables held at once, and an expression or blocks more than 256 deep in each other: give parts of a very long sum names with `let`. The file is at most 64 KB.
 
 An error names the line in your file: ``line 14: no definition in scope for identifier: `smaple` ``.
+
+## The camera of a 3D scene
+
+**Contract 0.95.0.** An effect can see through the camera of a [3D scene](scenes.md): rain that falls round a product, a floor without end below it, dust in the same room. The camera is keyed once, on the scene, and one move moves both.
+
+```wgsl
+/* tomada effect
+{ "name": "endless_floor", "version": "1.0.0", "description": "A floor of squares at y = 0 that goes on for ever.",
+  "use_when": "Below a 3D scene, in its space.", "fails_when": "Alone, without a scene to follow.",
+  "kind": "generator", "inputs": ["camera"] }
+*/
+fn effect(uv: vec2f) -> vec4f {
+    let way = ray(uv);
+    if (way.y > -0.001) { return vec4f(0.0); }
+    let there = camera.eye - way * camera.eye.y / way.y;
+    let cell = floor(there.xz);
+    let light = 0.35 + 0.2 * abs((cell.x + cell.y) % 2.0);
+    return vec4f(vec3f(light), exp(-0.05 * length(there.xz)));
+}
+```
+
+```jsonc
+{ "op": "add_vector", "id": "floor", "effect": "endless_floor", "follow": "product", "index": 0 }
+{ "op": "set_keyframes", "layer": "product", "property": "scene", "param": "camera.eye", "keys": [ … ] }   // moves both
+```
+
+With `camera` in `inputs` the code has:
+
+| | |
+| --- | --- |
+| `camera.eye`, `camera.at` | Where the camera is and what it looks at, in the scene's own units, y up. |
+| `camera.right`, `camera.up`, `camera.forward` | Its three directions, each one long, with its `roll`. |
+| `camera.fov` | Degrees from the top of the picture to the bottom. |
+| `ray(uv)` | The direction, one long, from `camera.eye` to what lies at `uv`. |
+| `seen(place)` | Where a place of the scene is: its `uv` in `x` and `y`, and in `z` how far in front of the camera, below 0 behind it. |
+
+- **`follow` names the scene,** by its layer, in `add_effect`, `add_vector` or `update_effect`. It takes one: an effect with `camera` is refused without it, and any other with it.
+- **It is the camera of that moment of the film,** keys, easings and a camera nobody placed included. Before the scene appears it is where its first key has it, and after the scene is gone it goes on to its last key. A hidden scene still lends its camera.
+- **`uv` runs over the picture the effect is on.** It and the scene fit exactly where that is the whole canvas, as with a generator on a layer of its own, and the scene's layer isn't moved or scaled by keys of its own or of a group. An effect's own layer keeps the size the canvas had when it was added: after `set_canvas`, add it again.
+- **When the scene is taken away,** the edit is refused and names the effect. Remove the effect or have it follow another scene, in the same edit. A layer keeps its id for good, so a scene can't be renamed away from what follows it. Undo brings both back.
+- **The effect learns these numbers and nothing else** of the scene: no part, picture or name.
+- `effect_test` has no scene and uses a camera at `[0, 1, 5]` that looks at `[0, 1, 0]`, with `fov` 30.
+- `blur` of the scene's lens and its shutter don't reach the effect. A transition can't follow a camera.
+
+An engine before 0.95.0 answers `newer_format` to a project in which an effect follows a scene.
 
 ## On words and graphics
 

@@ -1281,6 +1281,8 @@ pub struct Workspace {
     /// The layers of the last scene laid out, by all that decides how: the
     /// next one, most often the same project after an edit, needs few new.
     laid: HashMap<Vec<u8>, Arc<Drawn>>,
+    /// The 3D scenes whose cameras effects followed in the last frame, in the same way.
+    led: HashMap<Vec<u8>, Arc<Drawn>>,
     /// Caption cues laid out, by all that decides how they lie.
     cues: HashMap<Vec<u8>, Arc<crate::captions::Laid>>,
     fonts: Fonts,
@@ -2038,7 +2040,8 @@ impl Drawn {
             return Ok(None);
         }
         // Seconds since the layer appeared: moving it in time changes no picture.
-        let steps = look::stack(&stack.effects, &stack.lanes, at, at.map_or(0.0, |t| t.as_f64()), files)?;
+        let now = frame.zip(self.poser.as_ref()).map(|(k, poser)| poser.now(k)).transpose()?;
+        let steps = look::stack(&stack.effects, &stack.lanes, at, at.map_or(0.0, |t| t.as_f64()), files, now)?;
         let place = look::Place::layer(stack.bounds, pose.map_or(svg::IDENTITY, |p| p.map()));
         Ok(Some(Looks { steps, place, fade: pose.map_or(stack.opacity, |p| p.opacity as f32), blend: stack.blend }))
     }
@@ -2623,7 +2626,7 @@ impl Workspace {
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
         let root = Root::new(root.as_ref())?;
         OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, scenes_counted: None, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, scenes_counted: None, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -4054,6 +4057,31 @@ impl Workspace {
         Ok(drawn)
     }
 
+    /// The cameras of the 3D scenes that effects follow, also of a hidden one. Asked after [`Workspace::scene`],
+    /// which has laid out those that show.
+    fn cameras(&mut self, conn: &Connection, state: &State) -> Result<HashMap<String, look::Seen>> {
+        let mut before = std::mem::take(&mut self.led);
+        let followed = crate::effects::stored::all_leaders(state);
+        let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
+        let mut out = HashMap::new();
+        for layer in state.layers.iter().filter(|l| followed.contains(l.id())) {
+            let Layer::Scene(s) = layer else { continue };
+            let key = Self::laid_key(conn, layer, state, rate);
+            let drawn = match self.laid.get(&key).cloned().or_else(|| before.remove(&key)) {
+                Some(drawn) => drawn,
+                None => Arc::new(Self::lay_with(&mut Assets::new(conn, &mut self.fonts), layer, state, rate)?),
+            };
+            self.led.insert(key, drawn.clone());
+            let start = s.staging.start;
+            let seen: look::Seen = Arc::new(move |now| match &drawn.laid {
+                Laid::Scene(laid, _) => laid.seen(now.map_or(Ok(Time::ZERO), |now| now.minus(start))?),
+                _ => Err(Error::new(Code::Corrupt, "a camera of what is no 3D scene")),
+            });
+            out.insert(layer.id().to_string(), seen);
+        }
+        Ok(out)
+    }
+
     fn scene(&mut self, conn: &Connection, state: &State) -> Result<Scene> {
         let background = match &state.background {
             Some(hash) => Some(match parts::still(hash) {
@@ -4168,9 +4196,11 @@ impl Workspace {
 
     fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
         self.effects.spent.clear();
+        let all = state;
         let state = &*order::shown(state);
         let mut scene = self.scene(conn, state)?;
         scene.files = self.effect_files(conn, state, &[], None, None)?;
+        scene.files.cameras = self.cameras(conn, all)?;
         let seats = vec![Some(0); scene.layers.len()];
         let plan = scene.plan(&[], &seats, None)?;
         self.composite(&scene, None, &[], &seats, None, &plan)
@@ -4309,6 +4339,7 @@ impl Workspace {
     #[allow(clippy::too_many_arguments, unused_assignments)]
     fn frames_held(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, one_by_one: bool, these: Option<&HashSet<i64>>, told: &mut Told, mut sink: impl FnMut(i64, &Arc<Vec<u8>>) -> Result<()>) -> Result<(Vec<Stack>, bool)> {
         // Hidden layers are not even laid out.
+        let all = state;
         let state = &*order::shown(state);
         let clock = timing::start();
         stall::stage("laying the frame out");
@@ -4355,7 +4386,8 @@ impl Workspace {
         }
         let clock = timing::add("prepare: check the media files", clock);
         stall::stage("reading the effect files");
-        let effect_files = self.effect_files(conn, state, &stacks, Some((first, end)), these)?;
+        let mut effect_files = self.effect_files(conn, state, &stacks, Some((first, end)), these)?;
+        effect_files.cameras = self.cameras(conn, all)?;
         scene.files = effect_files.clone();
         stall::stage("placing the clips");
         // The matte each masked clip reads, a file like any other.
@@ -4553,7 +4585,7 @@ impl Workspace {
         // is not the one noted, make the keys again with the one that will draw the frames.
         let decodes = stacks.iter().zip(&expected).zip(&filmed).any(|((stack, expected), filmed)| (!stack.is_empty() || *filmed) && !expected);
         if decodes && !keyed_decoder.is_empty() && self.decoder_id()? != keyed_decoder {
-            return self.frames_held(conn, state, library, first, end, clean, one_by_one, these, told, sink);
+            return self.frames_held(conn, all, library, first, end, clean, one_by_one, these, told, sink);
         }
 
         let clock = timing::add("prepare: place the clips and make the keys", clock);
@@ -7004,7 +7036,10 @@ impl Workspace {
             let then = |tl: &Timeline| Time::int(k).over(tl.frame_rate).ok();
             then(tl_a).map(|t| whole::changing_at(&whole_a, t)) != then(tl_b).map(|t| whole::changing_at(&whole_b, t))
         };
-        let scene_differs = drawn(&state_a) != drawn(&state_b) || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
+        // A hidden scene shows in what follows its camera. Where only one side follows it, the effect itself differs, and only where that is.
+        let (follows_a, follows_b) = (crate::effects::stored::all_leaders(&order::shown(&state_a)), crate::effects::stored::all_leaders(&order::shown(&state_b)));
+        let lent = |state: &State| state.layers.iter().filter(|l| follows_a.contains(l.id()) && follows_b.contains(l.id())).map(order::pictured).collect::<Vec<_>>();
+        let scene_differs = drawn(&state_a) != drawn(&state_b) || lent(&state_a) != lent(&state_b) || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
         // The cue a frame shows, by its text and resolved style.
         type Shown = (i64, i64, (String, CaptionStyle, Vec<String>, Vec<i64>));
         let shown_cues = |tl: &Timeline| -> Result<Vec<Shown>> {

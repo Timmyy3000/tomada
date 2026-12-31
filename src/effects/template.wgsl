@@ -63,6 +63,9 @@ fn light(distance: f32) -> f32 {
 // "kind": "transition" draws one picture from the two at a cut: before(uv) and
 // after(uv) take the place of sample(uv), and progress runs from 0 to 1. Return
 // before(uv) at 0 and after(uv) at 1. It has no time, reach or soft.
+// "camera" in inputs: the effect sees through the camera of a 3D scene, which
+// add_effect names with follow. ray(uv) is the direction of a pixel from
+// camera.eye, and seen(place) the uv of a place in the scene.
 // Not allowed: bindings, storage, entry points and overrides.
 // Loops count with constants: for (var i = 0; i < 16; i++) { … }. Leave one
 // early with if (…) { break; }.

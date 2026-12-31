@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **An effect can follow the camera of a 3D scene.** Rain, dust or an endless floor that your agent writes as an effect then moves with the scene: one camera move moves both. See [the camera of a 3D scene](docs/effect-files.md#the-camera-of-a-3d-scene).
+
 ## 0.9.8 (31 December 2026)
 
 Your agent can make bigger 3D scenes. Colours of texts and graphics can change over time. With an NVIDIA graphics card, films with footage can export faster. And the preview needs less memory.

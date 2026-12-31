@@ -106,6 +106,8 @@ export interface EngineEffect {
   hash?: string;
   params?: Record<string, unknown>;
   bypass?: boolean;
+  /** The 3D scene, a layer, whose camera it is given. */
+  follow?: string;
 }
 
 /** Canvas pixels from the centre (y down), scale 1 = the framing's size, degrees clockwise, opacity 0..1. */
