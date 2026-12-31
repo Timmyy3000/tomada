@@ -471,7 +471,7 @@
       "properties": {
  } } },
   { "name": "guide",
-    "description": "How-tos and trouble. Topics: first film, style, cutting, zoom, speed, moments, parts, titles, text, effects, 3d, characters, maths, captions, cutouts, shots, sound, sounds, checking, watching, going back, trouble",
+    "description": "How-tos and trouble. Topics: first film, style, cutting, zoom, speed, moments, parts, titles, text, effects, 3d, 3d copies, characters, maths, captions, cutouts, shots, sound, sounds, checking, watching, going back, trouble",
     "inputSchema": { "type": "object", "properties": {
         "topic": {"type": "string"} } } },
   { "name": "feedback",

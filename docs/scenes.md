@@ -25,7 +25,7 @@ Lengths are in units of the scene's own: y is up, z comes towards the viewer. Mo
 | `camera` | `eye` and `at`, points; left out, everything is in view. `fov`, 1 to 120 degrees from top to bottom, 30 by default. `blur`, how wide the lens is open: 0 keeps all sharp, 0.02 is a soft background for things about 1 high. `at` is what is sharp. `roll` (contract 0.85.0), degrees the picture is turned to the right: see [straight down](#straight-down-and-over-the-top). |
 | `light` | A photo studio: `strength` (1), `color`, and `turn`, degrees it is turned round the scene. A large light up on the left casts the shadows. |
 | `ground` | `kind`: `none`, `shadow` (the shadow alone, on what is below the layer) or `table`, a round slab that glows and mirrors a little, with `size`, from its middle to its edge, and `color`. |
-| `parts` | Up to 64, each by a name of its own. |
+| `parts` | Up to 64, each by a name of its own. [One part can be at thousands of places](#one-part-at-many-places). |
 
 A part is exactly one of these:
 
@@ -54,9 +54,43 @@ A `color` on a model stands for all of the model's own colours and is multiplied
 
 Each takes `color`, `metal`, `rough` and `glow`, and goes before what the part says of itself. A material without a name is `material-0`, `material-1` and so on, by its place in the file; `none` is what has no material. An unknown name is refused, with those there are. They take no keys.
 
+## One part at many places
+
+**Contract 0.999.0.** `copies` draws a part at many places instead of one: a wall of pictures, a wheel of thousands, a crowd of dots. The graphics card keeps the part once and is told the places, so 4,000 copies are one thing to draw, not 4,000. The part's own `at`, `turn`, `scale` and their keys move all of them together. Exactly one of these says where they are:
+
+| | |
+| --- | --- |
+| `grid` | `count` `[to the right, up, to the back]` and `step` `[x, y, z]`, from the middle of one to the middle of the next. The lowest row stands at the part's `at`. The first is at the top left, the next to its right, then the next row below. |
+| `ring` | `count` copies round an axis through `at`, `radius` away from it. `axis` `y`, a carousel (the default), `x`, a wheel that rolls towards the viewer, or `z`, a clock. `along` beside each other along the axis at each place, `step` apart: a wheel of rows. `arc`, 360 by default: less goes only so far round, with its middle in front. `face`: `out` (the default), `in`, or `same`, all as the part is. Round `z` it is their top that points out or in. |
+| `places` | A list of up to 5,000, each with `at` and, as needed, `turn`, `scale`, `color` and `cell`. |
+
+`colors`, up to 256, are taken in turn, one for each copy. A place's own `color` goes before them, and both before the part's.
+
+```json
+{ "op": "set_scene", "layer": "wheel", "scene": {
+    "camera": { "eye": [0.6, 0.8, 8.2], "at": [0, 0, 0], "fov": 38 },
+    "parts": { "wheel": {
+      "shape": "box", "size": [0.09, 0.44, 0.002], "round": 0,
+      "picture": "<hash of sheet.png>", "sheet": { "columns": 60, "rows": 65 },
+      "copies": { "ring": { "axis": "x", "count": 39, "along": 100, "radius": 3, "step": 0.1 } } } } } }
+```
+
+These are 3,900 pictures. Keys on `wheel.turn` from `[0, 0, 0]` to `[360, 0, 0]` turn the wheel once.
+
+**A picture of its own for each.** `sheet` says that the part's `picture` or `video` is many small ones of the same size, `columns` beside each other and `rows` below each other. Copy after copy shows the next one, counted from 0 at the top left, to the right and then down, and from the first again when they are used up.
+
+- **`cell`** is how many cells all copies have gone on, and takes keys: `wheel.cell` from 0 to 30 in one second goes on 30 times. Its whole part counts, so let its keys go evenly.
+- **`frames`** is how many cells one after the other belong to one copy, for pictures that move: with 12 the first copy shows cells 0 to 11 over and over, the second 12 to 23.
+- Without `copies` one part goes through the cells, as a flip book does.
+- With a video as the sheet every copy plays its own part of it: one file of 8 by 8 small films is a wall of 64 screens, and counts as one video.
+- Nothing of a neighbour shows at a cell's edge.
+- A picture that is a sheet is used at up to 8192 pixels a side, other pictures at up to 4096, a video at up to 2048. Cells are laid a few pixels apart for that, so a sheet takes a little more than its own pixels; one that is nearly 8192 pixels wide and has cells of an uneven size may shimmer from afar. Make it as fine as it is seen: 3,900 pictures of 64 by 36 are 9 million pixels.
+
+A scene holds 20,000 copies, those of all its parts together, and draws 4,000,000 triangles, each as often as it has copies. Against the 1,000,000 of the scene a part counts once. For small flat pictures take a `box` with `round` 0.
+
 ## Keys
 
-`property` is `scene`, and `param` names the thing and its value: `camera.eye`, `camera.at`, `camera.fov`, `camera.blur`, `camera.roll`, `light.strength`, `light.turn`, `light.color`, `ground.color`, and of a part `at`, `turn`, `scale`, `color`, `metal`, `rough`, `coat` and `glow`. Points and turns are three numbers, `[x, y, z]`. Times and easings are those of every key, [moments](moments.md) too.
+`property` is `scene`, and `param` names the thing and its value: `camera.eye`, `camera.at`, `camera.fov`, `camera.blur`, `camera.roll`, `light.strength`, `light.turn`, `light.color`, `ground.color`, and of a part `at`, `turn`, `scale`, `color`, `metal`, `rough`, `coat`, `glow` and, with a `sheet`, `cell`. Points and turns are three numbers, `[x, y, z]`. Times and easings are those of every key, [moments](moments.md) too.
 
 The layer's own keys of position, scale, rotation and opacity move the finished picture on the canvas. It is drawn at the size it then has, so it stays sharp. [`set_shutter`](effects-keyframes-transitions.md#motion-blur) on the layer blurs what moves in the scene; what the layer's own keys move is not blurred with it.
 
@@ -113,6 +147,7 @@ A frame is the mean of 32 simple looks at the scene. Each is taken from another 
 - **Preview and export are one picture.** While playing, frames are left out when the card can't keep up, as with other heavy frames; none is drawn with fewer looks.
 - **Each look is a piece of work of its own** for the graphics card, so other programs get their turn in between.
 - A scene that stands still is drawn once.
+- **Pictures and triangles stay on the graphics card** from frame to frame, also when a frame shows several scenes: up to 1.5 GB of what the last frames used, and 256 MB of what was used before. On a card that has once had too little memory it is 256 MB in all, until Tomada is started again.
 
 **Speed.** With `TOMADA_TIMING=1` the engine says how long one look takes, as `card: one look at a 3D scene`; a frame takes 32 of them. It hasn't been measured on a graphics card yet. Without one, a look at 1080p takes between a tenth and a third of a second with Mesa's software renderer on Linux. With the one of Windows, on four processor cores, it takes about a quarter of a second, and two thirds with a table: 8 and 21 seconds a frame. Another program that draws at the same time can double that.
 
@@ -120,7 +155,7 @@ A frame is the mean of 32 simple looks at the scene. Each is taken from another 
 
 A `.glb` of glTF 2.0: triangles with their materials' colour, metal, roughness, bumps and glow, and PNG or JPEG pictures inside the file. The model is stored in the project, so it goes where the project goes.
 
-- At most 16 MB a file. A scene, all its parts together: 1,000,000 triangles and 3,000,000 corners in 1,000 pieces, and pictures of 80 million pixels, as they are used. Those in a model may have 8192 pixels a side and are used at up to 2048, a `picture` of your own at up to 4096.
+- At most 16 MB a file. A scene, all its parts together: 1,000,000 triangles and 3,000,000 corners in 1,000 pieces, and pictures of 80 million pixels, as they are used. Those in a model may have 8192 pixels a side and are used at up to 2048, a `picture` of your own at up to 4096, a sheet at up to 8192.
 - One model in several places is read and kept once.
 - Refused: compressed geometry (Draco, meshopt), KTX2 pictures, sparse accessors.
 - Not shown: animation, skins and morphs, lights and cameras in the file, clear materials.
@@ -131,4 +166,4 @@ A `.glb` of glTF 2.0: triangles with their materials' colour, metal, roughness, 
 
 Another layer on a part, animation inside models, lights of your own, glass, and one part held by another. Render people, liquids and full realism in a 3D program such as Blender, and import the clip.
 
-An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.85.0 to one with a `roll`. One that has none is stored as before.
+An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.85.0 to one with a `roll`, and one before 0.999.0 to one with copies or a sheet. One that has none is stored as before.

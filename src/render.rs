@@ -476,7 +476,10 @@ impl Fault {
 
     fn error(self) -> Error {
         match self {
-            Fault::Memory => Error::new(Code::GpuMemory, "There isn't enough graphics memory. Close other apps that use the graphics card, then try again."),
+            Fault::Memory => {
+                crate::solid::draw::memory_was_short();
+                Error::new(Code::GpuMemory, "There isn't enough graphics memory. Close other apps that use the graphics card, then try again.")
+            }
             Fault::Lost => Error::new(Code::GpuLost, "The graphics card stopped responding. Try again; if it keeps happening, restart the computer or update the graphics driver."),
             Fault::Refused(words) => err(format!("the graphics card could not draw this: {words}")),
         }
