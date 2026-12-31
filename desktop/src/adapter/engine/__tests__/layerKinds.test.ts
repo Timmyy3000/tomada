@@ -81,7 +81,13 @@ it("keeps the colour keys of a text whatever a hand changes in it", () => {
   expect(byHand(text, { do: "color", color: "#00ff00" })).toEqual([]);
   expect(layerOps({ id: "t", patch: { color: "#00ff00" } }, text as RawLayer, FPS)).toEqual([]);
   // Trimmed, they go along; the values stay as they are.
-  expect(byHand(text, { do: "trim", edge: "end", by: -90 }).at(-1)).toMatchObject({ op: "set_keyframes", layer: "t", property: "color", keys: [{ value: "#ff0000" }, { value: "#0000FF" }] });
+  expect(byHand(text, { do: "trim", edge: "end", by: -90 }).at(-1)).toMatchObject({ op: "set_keyframes", layer: "t", property: "color", keys: [{ at: "0", value: "#ff0000" }, { at: "1", value: "#0000FF", on: { moment: "boom", offset: "-1" } }] });
+  // Of a word in two states, the first with keys: it begins red, and is blue when the white one follows.
+  const later = { ...text, id: "hi-2", start: "5", duration: "2", keyframes: [] };
+  expect(groupsOf([one({ ...text, id: "hi-1" }), one(later)], 30)[0]!.colors).toEqual([{ at: 30, color: "#ff0000", until: "#0000FF" }, { at: 150, color: "#ffffff" }]);
+  // New colours in the keys are a change of those, not of all of it.
+  const other = { ...text, keyframes: [{ property: "color", keys: [keys[0]!, { ...keys[1]!, value: "#00ff00" }] }] };
+  expect(workOf(film([text]), film([other]), [])?.marks.get("t")).toEqual({ keys: [0, 60] });
   // One key is a colour like any other: it is what a new one is put in.
   const fixed = { ...text, keyframes: [{ property: "color", keys: keys.slice(0, 1) }] };
   expect(one(fixed)).toMatchObject({ color: "#ff0000" });

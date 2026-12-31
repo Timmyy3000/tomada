@@ -36,16 +36,16 @@ export function colourName(hex: string): string {
   return COLOURS.reduce((best, c) => (far(c) < far(best) ? c : best))[0];
 }
 
-/** The colours keys go through, in words: "Red, then blue", or the first and last of many. */
+/** The colours keys go through, in words: "Red, then blue", or the first and last of many keys. */
 function throughColours(colors: readonly string[]): string {
   const names = colors.map(colourName).filter((n, i, all) => n !== all[i - 1]);
-  if (names.length === 1) return `Shades of ${names[0]!.toLowerCase()}`;
-  return names.length > 3 ? `${names[0]} to ${names.at(-1)!.toLowerCase()}, ${colors.length} colours` : names.map((n, i) => (i ? n.toLowerCase() : n)).join(", then ");
+  if (names.length === 1) return new Set(colors.map((c) => c.toLowerCase())).size === 1 ? names[0]! : `Shades of ${names[0]!.toLowerCase()}`;
+  return names.length > 3 ? `${colors.length} keyframes, ${names[0]!.toLowerCase()} to ${names.at(-1)!.toLowerCase()}` : names.map((n, i) => (i ? n.toLowerCase() : n)).join(", then ");
 }
 
 /** What happens to one thing and when: its layers' motion, and a word's change of colour. */
 function animationOf(bar: LayerBar): { at: number; what: string }[] {
-  const colors = (bar.colors ?? []).slice(1).map((c, i) => ({ at: c.at, what: `${colourName(bar.colors![i]!.color)}, then ${colourName(c.color).toLowerCase()}` }));
+  const colors = (bar.colors ?? []).slice(1).map((c, i) => ({ at: c.at, what: `${colourName(bar.colors![i]!.until ?? bar.colors![i]!.color)}, then ${colourName(c.color).toLowerCase()}` }));
   const all = [...bar.layers.flatMap((l) => l.animation ?? []), ...colors].sort((a, b) => a.at - b.at);
   // Each state of a word carries the whole word's motion: said once, unless it happens again after the word's change.
   const changes = (bar.colors ?? []).slice(1).map((c) => c.at);
@@ -174,7 +174,6 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
   const noScale = keyedReason(bar, "scale");
   const noOpacity = keyedReason(bar, "opacity");
   const noTurn = keyedReason(bar, "rotation");
-  const noColor = last.colors ? keyedReason(bar, "color") : null;
   const ids = bar.layers.map((l) => l.id);
   const act = (what: LayerAct, done: string, undo: string, { project }: { project: string | undefined }) => api.getState().tryEdit({ type: "layers", ids, group: bar.group, act: what }, done, undo, project);
   // Where nothing was typed, the status says why.
@@ -190,6 +189,7 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
   );
   const animation = one ? animationOf(bar) : [];
   const text = one && last.kind === "text";
+  const noColor = text && last.colors ? keyedReason(bar, "color") : null;
   const count = text ? last.count : undefined;
   const setCount = (set: Partial<Count>, what: string, { project }: { project?: string | undefined } = {}) => act({ do: "count", set }, `${what} on ${name}`, `Change ${name}`, { project });
   const turn = said(last.turn ?? 0);

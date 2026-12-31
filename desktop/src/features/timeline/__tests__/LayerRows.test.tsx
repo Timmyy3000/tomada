@@ -435,7 +435,7 @@ describe("text and graphics on the timeline", () => {
     expect(store.getState().project!.sequence.layers![0]).toMatchObject({ words: "Sold", colors: ["#ff0000", "#0000ff"], keys: { color: [0, 30] } });
     expect(colour()).toHaveTextContent("Red, then blue");
     select("Many");
-    expect(colour()).toHaveTextContent("Red to blue, 4 colours");
+    expect(colour()).toHaveTextContent("4 keyframes, red to blue");
     select("Plain");
     expect(screen.getByLabelText("Pick a colour")).toBeEnabled();
   });

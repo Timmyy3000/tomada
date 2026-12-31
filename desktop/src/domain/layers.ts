@@ -230,8 +230,8 @@ export interface LayerBar {
   group?: string;
   /** One thing drawn anew at each step, as a message that moves: in the picture all of it is picked. */
   steps?: true;
-  /** Where a word that is two layers changes colour. */
-  colors?: { at: Frames; color: string }[];
+  /** Where a word that is two layers changes colour. `until`: the one it has by then, when keys change it on the way. */
+  colors?: { at: Frames; color: string; until?: string }[];
 }
 
 export interface LayerRow {
@@ -359,7 +359,11 @@ function workOut(layers: readonly Layer[], fps: number): LayerBar[] {
     const words = groupBy(of.filter((l) => l.words?.trim()), (l) => `${l.words!.trim()}|${Math.round(l.x)}|${Math.round(l.y)}`)
       .flatMap((same) => runs(same, (end, next) => next.start <= end))
       .map((states) => {
-        const colors = states.filter((l, i) => l.color && l.color !== states[i - 1]?.color).map((l) => ({ at: l.start, color: l.color! }));
+        // One with colour keys begins with the first of them, and ends with its `color`.
+        const colors = states.flatMap((l, i) => {
+          const color = l.colors?.[0] ?? l.color;
+          return color && color !== states[i - 1]?.color ? [{ at: l.start, color, ...(l.colors ? { until: l.color! } : {}) }] : [];
+        });
         return barOf("item", states[0]!.words!.trim(), inOrder(states), colors.length > 1 ? { colors } : {});
       });
     const drawings = of.filter((l) => !l.words?.trim()).map((l) => barOf("item", say(rest(l)) || say(nameOf(l.id)) || whatIs(l), [l]));
