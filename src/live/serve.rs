@@ -586,7 +586,7 @@ impl Answered {
 #[allow(clippy::too_many_arguments)]
 fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32, revision: i64, view: Asks, heard: f64) -> Result<()> {
     opened.played = None;
-    let to = Answered::new(ws, &opened.project, id, revision, view, heard)?;
+    let mut to = Answered::new(ws, &opened.project, id, revision, view, heard)?;
     ws.live_arrive(&to.film, i64::from(frame))?;
     if desk.past(id) {
         return Ok(());
@@ -601,6 +601,7 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i
         return Ok(());
     }
     to.time(frame, soft_at);
+    to.film.let_go();
     // With the frame on the screen: what playing on from here will need.
     if desk.rests(id, RESTED) {
         ws.live_ahead(&to.film, i64::from(frame), || desk.past(id))?;
@@ -621,7 +622,8 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i
 /// The frames from `frame` on, until something else is asked. True when the film has ended.
 #[allow(clippy::too_many_arguments)]
 fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32, revision: i64, view: Asks, heard: f64) -> Result<bool> {
-    let to = Answered::new(ws, &opened.project, id, revision, view, heard)?;
+    let mut to = Answered::new(ws, &opened.project, id, revision, view, heard)?;
+    to.film.let_go();
     let second = to.film.frame_rate.as_f64().ceil().max(1.0) as i32;
     // It played here just now, and is asked for at another size or quality.
     let on = opened.played.take().filter(|(of, _, when)| *of == revision && when.elapsed() < Duration::from_secs(1)).and_then(|(_, at, _)| goes_on_at(at, frame, second));

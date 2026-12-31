@@ -58,7 +58,26 @@ pub struct Film {
     pub frame_rate: Time,
 }
 
+/// A project file larger than this is not taken into memory to play it, in bytes.
+const MOST_IN_MEMORY: i64 = 64 << 20;
+
 impl Film {
+    /// Go on from memory, so that nothing holds the project's file while the film plays or rests: on Windows an open
+    /// file can't be replaced. A very large one stays open until the next request.
+    pub fn let_go(&mut self) {
+        let count = |what: &str| self.conn.query_row(&format!("PRAGMA {what}"), [], |r| r.get::<_, i64>(0)).unwrap_or(i64::MAX);
+        if count("page_count").saturating_mul(count("page_size")) > MOST_IN_MEMORY {
+            return;
+        }
+        let copied = Connection::open_in_memory().and_then(|mut memory| {
+            rusqlite::backup::Backup::new(&self.conn, &mut memory)?.run_to_completion(i32::MAX, std::time::Duration::ZERO, None)?;
+            Ok(memory)
+        });
+        if let Ok(memory) = copied {
+            self.conn = memory;
+        }
+    }
+
     pub fn revision(&self) -> i64 {
         self.revision
     }

@@ -2822,6 +2822,9 @@ impl Workspace {
         let branches = read.branches()?;
         let assets = store::assets(conn)?;
         let graphs = crate::plot::graphs(&state, |hash, most| store::svg_head(conn, hash, most));
+        if let Ok(path) = self.root.existing(project, "toma") {
+            self.watches.lock().read(&path);
+        }
         Ok(ProjectStatus {
             contract: CONTRACT_VERSION.into(),
             revision,
@@ -3602,6 +3605,7 @@ impl Workspace {
         let mut conn = store::open(&path)?;
         let watches = self.watches.clone();
         let mut list = watches.lock();
+        list.same_film(&path, &conn)?;
         let done = commit(&mut conn)?;
         if list.own(&path, revision(&done)) {
             drop(list);
@@ -3750,6 +3754,7 @@ impl Workspace {
         // As in `committing`: marked before any watch can see it.
         let watches = self.watches.clone();
         let mut list = watches.lock();
+        list.same_film(&path, &conn)?;
         let branch = write(&mut conn)?;
         if list.made(&path, name) {
             drop(list);
