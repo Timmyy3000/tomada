@@ -135,6 +135,8 @@ fn clear(folder: &Path, young: Duration) {
 fn ours(file: &Path) -> bool {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    // The journal of one that is a project: see `store::left`.
+    let name = name.strip_suffix("-journal").unwrap_or(name);
     let stem = name.strip_prefix('.').and_then(|n| n.strip_suffix(".tmp"));
     let numbers = stem.and_then(|s| s.strip_suffix(".side").unwrap_or(s).rsplit_once('.')).and_then(|(_, n)| n.split_once('-'));
     file.is_absolute() && numbers.is_some_and(|(process, number)| digits(process) && digits(number))

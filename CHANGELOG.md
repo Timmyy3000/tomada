@@ -2,7 +2,9 @@
 
 ## Unreleased
 
+- A film you put in the place of another is safe when that one crashed in the middle of a save. The crash leaves a file beside the film (`.toma-journal`). Until now that file could turn the new film into the old one, or damage it, without a word. Now Tomada checks whose it is. It mends the film that crashed, as before, and leaves another as it is. Where it can't tell, it changes nothing and says what to do.
 - **An effect can follow the camera of a 3D scene.** Rain, dust or an endless floor that your agent writes as an effect then moves with the scene: one camera move moves both. See [the camera of a 3D scene](docs/effect-files.md#the-camera-of-a-3d-scene).
+- In a long film the captions on the timeline no longer show a letter and three dots each: a caption shows its words once there is room for them.
 - On Windows you can rename, move or delete a video while a film that uses it is open. Until now Windows refused that until you closed the film. For a moment it may still say the file is in use, while Tomada makes a preview of it: try again then. Programs that swap a file for a new one in a single step may still be refused, and so may changes to MP3, WAV, FLAC, AAC and OGG files that are being read.
 
 ## 0.9.8 (31 December 2026)
