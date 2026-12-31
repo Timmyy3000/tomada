@@ -145,10 +145,12 @@ describe("a project brought in as a scene", () => {
     expect(slow).toHaveAttribute("aria-disabled", "true");
     await user.click(slow);
     expect(slow).toHaveAttribute("aria-checked", "false");
-    expect(within(box).getByText(/^It goes in after scene 11,/)).toBeInTheDocument();
+    // Where it goes is said of something that was chosen.
+    expect(within(box).queryByText(/goes? in after scene/)).toBeNull();
     const other = within(box).getByRole("checkbox", { name: /First walkthrough/ });
     await waitFor(() => expect(other).toHaveTextContent(/\d:\d\d, /));
     await user.click(other);
+    expect(within(box).getByText(/^It goes in after scene 11,/)).toBeInTheDocument();
     const [media, later] = [now().project!.media.length, seq().clips.find((c) => c.id === "c-12")!.start];
     await user.click(within(box).getByRole("button", { name: "Bring in" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

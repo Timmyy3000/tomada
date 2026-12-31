@@ -15,6 +15,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use super::{asset_bytes, beside, corrupt, db, effects, embed, embedded, infos, media_row, only_tables, replay, tip, Check, APPLICATION_ID, FORMAT, MAIN, MAX_ASSET_BYTES, MAX_EMBEDDED_BYTES, UPDATE};
 use crate::contract::{AssetInfo, AssetKind, Code, Error, MediaInfo, Op, Result, State};
 use crate::effects::{File, MAX_FILES};
+use crate::placed::MOST_BYTES;
 use crate::sequence::{Sequence, Shared};
 use crate::sounds::Sound;
 use crate::state::AssetCheck;
@@ -27,6 +28,8 @@ pub struct Brought {
     at: PathBuf,
     /// The newest state of its `main`.
     pub(crate) state: State,
+    /// How many bytes that is as it would be stored.
+    size: usize,
     /// The media files it plays, with their frame indexes as stored.
     pub(crate) media: Vec<(MediaInfo, String)>,
     /// Of those, the ones that can't be read here.
@@ -77,7 +80,8 @@ pub(crate) fn read(path: &Path, asked: &str) -> Result<Brought> {
     let conn = open_to_read(path)?;
     let (_, state, _) = replay(&conn, Some(tip(&conn, MAIN)?))?;
     let mut named = HashSet::new();
-    hashes_in(&serde_json::to_vec(&state).expect("a state serialises"), &mut named);
+    let written = serde_json::to_vec(&state).expect("a state serialises");
+    hashes_in(&written, &mut named);
     let is_named = |hash: &str| named.contains(hash.as_bytes());
 
     let mut texts = Vec::new();
@@ -99,7 +103,7 @@ pub(crate) fn read(path: &Path, asked: &str) -> Result<Brought> {
         let (info, index) = row.ok_or_else(|| corrupt(format!("a clip plays the media {hash:?}, and the project doesn't know it")))?;
         media.push((media_row(&hash, &info, &index)?.info, index));
     }
-    Ok(Brought { asked: asked.into(), at: path.into(), state, media, missing: Vec::new(), effects: texts, assets })
+    Ok(Brought { asked: asked.into(), at: path.into(), state, size: written.len(), media, missing: Vec::new(), effects: texts, assets })
 }
 
 impl Brought {
@@ -123,6 +127,10 @@ impl Brought {
         };
         if !self.state.sequences.is_empty() {
             return Err(refused(format!("it has {} scenes of its own, and a scene can't hold another scene", self.state.sequences.len())));
+        }
+        // More could be kept and never shown.
+        if self.size > MOST_BYTES {
+            return Err(refused(format!("what it is made of comes to {:.1} MB without its files, and a scene can be {} MB at most: make it into several projects, or render it to a file and add that as a clip", self.size as f64 / (1 << 20) as f64, MOST_BYTES >> 20)));
         }
         let size = |s: &State| format!("{} × {}", s.canvas.width, s.canvas.height);
         if self.state.canvas != film.canvas {
@@ -164,17 +172,22 @@ impl Brought {
         for (info, index) in &self.media {
             conn.execute("INSERT OR IGNORE INTO media VALUES (?1, ?2, ?3)", params![info.hash, serde_json::to_string(info).expect("a record serialises"), index]).map_err(db)?;
         }
-        let theirs = if self.assets.is_empty() { None } else { Some(open_to_read(&self.at)?) };
+        // Opened only for what the film has not: a film brought into itself is being saved just now.
+        let mut theirs = None;
         for a in &self.assets {
-            match (Check(conn).kind(&a.hash)?, &theirs) {
-                (Some(kind), _) if kind == a.kind => {}
-                (None, Some(theirs)) => {
-                    let bytes = asset_bytes(theirs, &a.hash)?;
+            match Check(conn).kind(&a.hash)? {
+                Some(kind) if kind == a.kind => {}
+                None => {
+                    let from = match &mut theirs {
+                        Some(open) => open,
+                        shut => shut.insert(open_to_read(&self.at)?),
+                    };
+                    let bytes = asset_bytes(from, &a.hash)?;
                     let name = if a.kind == AssetKind::Font { self.font_beside(conn, a, &mut notes)? } else { a.name.clone() };
                     let name: String = name.chars().filter(|c| !c.is_control()).take(200).collect();
                     embed(conn, &name, a.kind, &bytes).map_err(|e| Error::new(e.code, format!("{name:?}: {}", e.message)))?;
                 }
-                _ => return Err(refused(format!("{:?} in it is embedded in the film as something else", a.name))),
+                Some(_) => return Err(refused(format!("{:?} in it is embedded in the film as something else", a.name))),
             }
         }
         for t in &self.effects {

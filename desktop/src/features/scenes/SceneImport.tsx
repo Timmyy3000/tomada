@@ -158,11 +158,13 @@ function SceneImport() {
           {why}
         </p>
       )}
-      <p className={css.note}>
-        {several
-          ? `They go in ${at.after ? `after scene ${at.after}` : "at the next cut"}, one after the other by their names, with their media, fonts and effects. The projects themselves stay as they are, and their history stays there.`
-          : `It goes in ${at.after ? `after scene ${at.after}` : "at the next cut"}, with its media, fonts and effects. The project itself stays as it is, and its history stays there.`}
-      </p>
+      {coming.length > 0 && (
+        <p className={css.note}>
+          {several
+            ? `They go in ${at.after ? `after scene ${at.after}` : "at the next cut"}, one after the other by their names, with their media, fonts and effects. The projects themselves stay as they are, and their history stays there.`
+            : `It goes in ${at.after ? `after scene ${at.after}` : "at the next cut"}, with its media, fonts and effects. The project itself stays as it is, and its history stays there.`}
+        </p>
+      )}
     </DialogFrame>
   );
 }
