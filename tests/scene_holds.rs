@@ -426,7 +426,7 @@ fn in_a_scene_of_a_film_it_holds_on_as_alone() {
         { "op": "set_layer", "layer": "room", "start": "1/2", "duration": 2 },
         way(10.0, 5.0),
         square("a"), hold("a", [1.0, 0.5, 0.0]),
-        square("b"), { "op": "set_layer", "layer": "b", "group": "sign" }, { "op": "set_group", "group": "sign", "follow": { "scene": "room", "at": [-1, -0.5, 0] } }
+        square("b"), { "op": "set_layer", "layer": "b", "group": "sign" }, { "op": "set_group", "group": "sign", "follow": { "scene": "room", "at": [2, -0.5, 0] } }
     ])).unwrap();
     // From 2.3 s on, and once more without its first 0.4 s.
     s.edit(json!([
