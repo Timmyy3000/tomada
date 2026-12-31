@@ -22,7 +22,7 @@ Lengths are in units of the scene's own: y is up, z comes towards the viewer. Mo
 
 | | |
 | --- | --- |
-| `camera` | `eye` and `at`, points; left out, everything is in view. `fov`, 1 to 120 degrees from top to bottom, 30 by default. `blur`, how wide the lens is open: 0 keeps all sharp, 0.02 is a soft background for things about 1 high. `at` is what is sharp. `roll` (contract 0.999.0), degrees the picture is turned to the right: see [straight down](#straight-down-and-over-the-top). |
+| `camera` | `eye` and `at`, points; left out, everything is in view. `fov`, 1 to 120 degrees from top to bottom, 30 by default. `blur`, how wide the lens is open: 0 keeps all sharp, 0.02 is a soft background for things about 1 high. `at` is what is sharp. `roll` (contract 0.85.0), degrees the picture is turned to the right: see [straight down](#straight-down-and-over-the-top). |
 | `light` | A photo studio: `strength` (1), `color`, and `turn`, degrees it is turned round the scene. A large light up on the left casts the shadows. |
 | `ground` | `kind`: `none`, `shadow` (the shadow alone, on what is below the layer) or `table`, a round slab that glows and mirrors a little, with `size`, from its middle to its edge, and `color`. |
 | `parts` | Up to 64, each by a name of its own. |
@@ -131,4 +131,4 @@ A `.glb` of glTF 2.0: triangles with their materials' colour, metal, roughness, 
 
 Another layer on a part, animation inside models, lights of your own, glass, and one part held by another. Render people, liquids and full realism in a 3D program such as Blender, and import the clip.
 
-An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.999.0 to one with a `roll`. One that has none is stored as before.
+An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.85.0 to one with a `roll`. One that has none is stored as before.

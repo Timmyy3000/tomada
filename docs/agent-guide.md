@@ -13,7 +13,8 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Speed](#speed): faster, slower, backwards, a held frame
 - [Moments](#moments): keep titles, shakes and level dips on a word, also after a new take
 - [Parts of a film](#parts-of-a-film): move, hide, trim or remove a whole stretch with everything in it
-- [Titles and motion](#titles-and-motion): text, keyframes, words on the beat, counters, shapes, groups
+- [Titles and motion](#titles-and-motion): text, keyframes, counters, shapes, groups
+- [Text](#text): words on the beat, letters one by one, and what else a line can do
 - [Effects and looks](#effects-and-looks): green screens, sparks, light, one look over a film
 - [3D](#3d): a product, a model, a logo, a word with depth or a cup, over footage
 - [Characters](#characters): a figure with joints, poses, walking, waving, blinking, a mouth that speaks
@@ -24,7 +25,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Sound and loudness](#sound-and-loudness): music under a voice, levels, fades, -14 LUFS
 - [Sounds and effects on sound](#sounds-and-effects-on-sound): impacts, whooshes, rises, a heartbeat, a voice on the phone, a room
 - [Checking your work](#checking-your-work): what to look at before you say it's done
-- [Watching along](#watching-along): the film in a small window over the chat, for the person, while you edit
+- [Watching along](#watching-along): the film in a small window over the chat, for the person, while you edit; and how to put a new file in its place
 - [Going back](#going-back): undo, redo, earlier steps, trying another version
 - [Trouble](#trouble): what people run into, and what to tell them
 
@@ -246,9 +247,7 @@ timeline_inspect {"project":"film.toma"}
 - **New wording:** `update_text` with `text`. `edit_text` only replaces characters `start` to `end`.
 - **Movement:** `set_keyframes`. `at` counts from the moment the layer appears. A `position` key is the layer's own `x` and `y`, not a step from there, so the last key usually repeats them. `ease` belongs to the key it leads to; `spring` and `back` overshoot, `hold` jumps there at its time.
 - **Motion blur:** `set_shutter` with `shutter` 180, for a clip, a layer or a whole `group`. What its keys of position, scale and rotation move fast then looks filmed: a car driving past, a title flying in. Not `blur` in `set_motion`, which is softness, and not for letters that `set_motion` moves.
-- **Words one by one:** `word_times`, one time for each word, in one layer. Not a layer for each word.
 - **A counter:** `number`, `{number}` in the text and keys of property `number`. `separator` `","` writes 12,500.
-- **Letters one by one, strokes that draw themselves, a zoom on a letter:** `set_motion`. `ease` there is `"linear"`, `{"in":3}`, `{"out":3}`, `{"in_out":3}` or `{"wobble":{"cycles":2}}`; `stagger` is the delay from letter to letter.
 - **Shapes:** `add_vector` with `path` and `fill`. **A logo or photo** is a clip: `media_import`, then `add_clip` on a higher track and `set_transform`. An SVG logo goes through `asset_import` and `add_vector`, sharp at any size: paths, shapes, gradients, clip paths. With text, soft masks or filters in it it is refused; ask for one with outlines, or use a PNG.
 - **Several layers as one:** give them the same `group`, then `set_group`. Its keys count in timeline seconds, not from a layer's start.
 
@@ -268,6 +267,25 @@ render_sheet {"project":"film.toma","of":"card"}
 **Usual mistakes**
 - A group faded to 0 stays at 0: a later layer in it is never seen. The reply notes it.
 - Too short to read: allow about a second and a third of a second for each word.
+
+## Text
+
+How to place text and give it new wording is in topic titles. This is what a line can do besides.
+
+- **Colour:** keys of property `color` for text, `fill` and `stroke` for a drawing or one `part` of it, as `"#ff8800"`. One layer is enough, not two that fade into each other.
+- **Words one by one:** `word_times`, one time for each word, in one layer. Not a layer for each word.
+- **Letters one by one, strokes that draw themselves, a zoom on a letter:** `set_motion`. `ease` there is `"linear"`, `{"in":3}`, `{"out":3}`, `{"in_out":3}` or `{"wobble":{"cycles":2}}`; `stagger` is the delay from letter to letter.
+
+Here `film.toma` is at revision 1 and lasts at least 6 s.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"A line as it is spoken","ops":[
+  {"op":"add_text","id":"line","text":"Cut the film","font":"DM Sans 700","size_px":120,"x":960,"y":560,"align":"center","start":1,"duration":4,"word_times":[0,"1/2",1]},
+  {"op":"set_keyframes","layer":"line","property":"color","keys":[{"at":2,"value":"#ffffff"},{"at":"5/2","value":"#ffb020"}]}]}
+render_sheet {"project":"film.toma","of":"line"}
+```
+
+**Check:** a sheet with `of` shows the moments of that layer. Every word has to stand long enough to be read.
 
 ## Effects and looks
 
@@ -607,6 +625,8 @@ It's a command for your terminal, not a tool. Give the film's whole path:
 - The window follows each `edit_apply` by itself and stays where it is. To show what you changed somewhere else, give the command again with that place.
 - Nothing plays until the person presses Play. Its **Open editor** button opens the whole app at the same place.
 
+**You made the film anew, as another file:** rename it over the one that's shown. The window and the editor show the new one by themselves; nobody has to close anything. Rename, don't copy: a copy is half a film for a moment. If Windows says the file is in use, a picture or an export of it is just being made: try again after a few seconds. The old film and its history are gone then, so keep a copy first. Never rename a film while something still writes it: no `.toma-journal` may lie beside either.
+
 **It answers in one sentence.** Pass on what it says when the film didn't open:
 - **Another film is open.** Tomada shows one at a time. The person closes that one, then you try again.
 - **Closed in.** If your commands run in a sandbox, a window can't come up from there. The answer has a line that the person can run in their own terminal.
@@ -670,6 +690,7 @@ Say what a protection does and let the person decide. Never advise switching one
 **`not_found` for media.** The file was moved or changed. Ask where it is and `media_import` it from there; same content, same clips.
 **`gpu_lost`, `gpu_memory`.** The graphics card stopped or was full. Call again; if it comes back, update the driver.
 **`out_of_memory`.** The computer's memory was full. Close other programs, or render a part at a time. If the engine ended with it, connect it again.
+**Windows won't let you replace a film's file.** The topic `watching` says how.
 **`unsafe_path`.** The file is outside the folders Tomada may use. Copy it into the workspace.
 
 **Report a problem:** github.com/Timmyy3000/tomada/issues, with the version (**Settings > About**, or `npx tomada --version`) and the steps. The log is under **Settings > About > Open log folder**; it holds no file names or words from projects. Leave out private footage. Show the person the text before you send anything.

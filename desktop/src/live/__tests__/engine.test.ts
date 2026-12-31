@@ -77,6 +77,23 @@ describe("the live preview's engine", () => {
     expect(next.lines[0]!.id).toBeGreaterThan(e.last().id);
   });
 
+  it("asks again for the same place when another film took the file's place, and shows nothing of the last one meanwhile", async () => {
+    const e = await open();
+    e.draw(10);
+    e.live.tick(10);
+    expect(e.live.covers).toBe(true);
+    const asked = e.last().id;
+    e.live.show({ ...place });
+    expect(e.last().id).toBe(asked);
+    e.live.show({ ...place, copy: 1 });
+    expect(e.live.covers).toBe(false);
+    expect(e.last()).toMatchObject({ do: "show", frame: 10, revision: 4 });
+    expect(e.last().id).toBeGreaterThan(asked);
+    e.draw(10);
+    e.live.tick(10);
+    expect(e.live.covers).toBe(true);
+  });
+
   it("never passes on one that had a fault, also when a picture came after it", async () => {
     const e = await open();
     e.say({ id: e.last().id, failed: { code: "gpu_lost", message: "" } });

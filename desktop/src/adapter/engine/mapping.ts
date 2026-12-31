@@ -204,8 +204,11 @@ function scenePart(id: string, p: RawPart | null, moves: boolean): ScenePart {
   };
 }
 
-/** Whether a drawing is a character: it has poses, joints or shapes to change into. A line that only draws itself, as the curve of a graph, is none. */
-const jointed = ({ poses, parts }: RawFigure): boolean => Object.keys(poses ?? {}).length > 0 || Object.values(parts ?? {}).some((p) => !!p?.pivot || Object.keys(p?.shapes ?? {}).length > 0 || (p?.keyframes ?? []).some((k) => k.property !== "trim"));
+/** Keys of these properties set a colour of a layer or of a part of a drawing. */
+const PAINTS = ["color", "fill", "stroke"];
+
+/** Whether a drawing is a character: it has poses, joints or shapes to change into. A line that only draws itself, as the curve of a graph, or changes its colour, is none. */
+const jointed = ({ poses, parts }: RawFigure): boolean => Object.keys(poses ?? {}).length > 0 || Object.values(parts ?? {}).some((p) => !!p?.pivot || Object.keys(p?.shapes ?? {}).length > 0 || (p?.keyframes ?? []).some((k) => !["trim", ...PAINTS].includes(k.property)));
 
 /** What a layer is besides text or a drawing, and what is in it. */
 function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; scene?: RawScene; figure?: RawFigure | null; effects?: { id: string; effect: string; bypass?: boolean; params?: unknown }[]; blend?: string; paths?: unknown[]; motion?: unknown }): Partial<Layer> & Pick<Layer, "kind"> {
@@ -215,10 +218,13 @@ function madeOf(l: { id?: string; kind?: string | null; keyframes?: RawLane[]; s
     ...(l.effects?.length ? { effects: l.effects.map((e) => ({ name: spoken(e.effect), ...(e.bypass ? { off: true as const } : {}) })) } : {}),
     ...(l.blend && l.blend !== "normal" ? { blend: l.blend } : {}),
   };
-  // Keys of an effect or of what is in a scene, which nothing else here shows.
-  const lanes = l.keyframes?.filter((k) => laneKey(k) !== k.property || k.property === "pose") ?? [];
-  const params = l.effects?.length || l.figure ? { inside: JSON.stringify([l.effects, l.figure, lanes]) } : {};
-  if (kind === "text" || kind === "title") return { kind: "text", ...shared, ...params };
+  // Keys of an effect, of a colour or of what is in a scene, which nothing else here shows.
+  const lanes = l.keyframes?.filter((k) => laneKey(k) !== k.property || ["pose", ...PAINTS].includes(k.property)) ?? [];
+  const text = kind === "text" || kind === "title";
+  // A text's colour keys are told by themselves: see `colors`.
+  const inside = text ? lanes.filter((k) => k.property !== "color") : lanes;
+  const params = l.effects?.length || l.figure || inside.length ? { inside: JSON.stringify([l.effects, l.figure, inside]) } : {};
+  if (text) return { kind: "text", ...shared, ...params };
   if (kind === "vector") {
     // ponytail: the state doesn't say that a layer is empty but for its effect. add_vector with an effect gives that the
     // layer's id; a shape given a filter of the project's own that way is called an effect too.
@@ -299,7 +305,10 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
     const turn = lane("rotation").length === 1 ? (lane("rotation")[0]!.value as number) : 0;
     const count = l.number ? countOf(l.text ?? "", l.number, lane("number"), fps) : undefined;
     const path = lane("position").map((k) => k.value as { x: number; y: number });
-    const keys = Object.fromEntries((["position", "scale", "rotation", "opacity"] as const).filter((p) => lane(p).length > (p === "opacity" && own ? 0 : 1)).map((p) => [p, lane(p).map((k) => frameAt(add(start, parseTime(k.at)), fps))]));
+    // While it has keys its own colour isn't used; one is a fixed colour.
+    const colors = lane("color").map((k) => k.value).filter((v): v is string => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v));
+    const color = colors.at(-1) ?? l.color;
+    const keys = Object.fromEntries((["position", "scale", "rotation", "opacity", "color"] as const).filter((p) => lane(p).length > (p === "opacity" && own ? 0 : 1)).map((p) => [p, lane(p).map((k) => frameAt(add(start, parseTime(k.at)), fps))]));
     const duration = timed.duration == null ? null : parseTime(timed.duration);
     const moves = movesOf(l, duration, fps).map(({ from: a, to: b }): [number, number] => [from + a, from + b]);
     return {
@@ -314,7 +323,8 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
       ...(count ? { count } : {}),
       ...(l.word_times?.length ? { arrives: l.word_times.map((t) => toNumber(parseTime(t)) * toNumber(fps)) } : {}),
       ...(l.size_px !== undefined ? { size: l.size_px } : {}),
-      ...(l.color !== undefined ? { color: l.color } : {}),
+      ...(color !== undefined ? { color } : {}),
+      ...(colors.length > 1 ? { colors } : {}),
       ...(l.below_track != null ? { belowTrack: l.below_track } : {}),
       ...(l.group ? { group: l.group } : {}),
       ...(l.hidden ? { hidden: true } : {}),

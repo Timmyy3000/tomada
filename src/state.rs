@@ -687,6 +687,7 @@ pub(crate) fn valid_key_value(property: Animated, param: Option<EffectParam>, va
         (Animated::Effect, KeyValue::Number(v)) => KeyValue::Number(within("effect", v, f64::MIN, f64::MAX)?),
         (Animated::Effect, KeyValue::Point { x, y }) => KeyValue::Point { x: within("effect x", x, f64::MIN, f64::MAX)?, y: within("effect y", y, f64::MIN, f64::MAX)? },
         (Animated::Effect, KeyValue::Color(c)) => KeyValue::Color(c),
+        (Animated::Color | Animated::Fill | Animated::Stroke, _) => return Err(invalid("a clip has no colour of its own: keys of property color are for a text layer, of fill and stroke for a drawing")),
         (Animated::Trim | Animated::Shape | Animated::Pose, _) | (_, KeyValue::Name(_)) => return Err(invalid("trim, shape and pose are of a part of a vector layer: name layer and part")),
         (_, KeyValue::Point { .. } | KeyValue::Color(_) | KeyValue::Space(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
         (Animated::Scale, KeyValue::Number(v)) => KeyValue::Number(within("scale", v, MIN_SCALE, MAX_SCALE)?),
@@ -709,7 +710,7 @@ pub(crate) fn held_key_value(c: &Clip, lane: &Keyframes, value: KeyValue, check:
         (Animated::Rotation, _) => (-MAX_ROTATION, MAX_ROTATION),
         (Animated::Opacity, _) => (0.0, 1.0),
         (Animated::Gain, _) => GAIN_DB,
-        (Animated::Mask, None) | (Animated::Number | Animated::Scene | Animated::Trim | Animated::Shape | Animated::Pose, _) => return Ok(value),
+        (Animated::Mask, None) | (Animated::Number | Animated::Scene | Animated::Trim | Animated::Shape | Animated::Pose | Animated::Color | Animated::Fill | Animated::Stroke, _) => return Ok(value),
     };
     Ok(match value {
         KeyValue::Number(v) => KeyValue::Number(v.clamp(lo, hi) + 0.0),

@@ -15,12 +15,86 @@ it("does a change to a text again on top of an agent's that came first", async (
     if (tries.mock.calls.length > 1) return real(...a);
     // The agent has moved it, which this app hasn't heard of.
     kept(client).sequence.layers![0]!.x = 500;
-    throw Object.assign(new Error("the head is another"), { code: "stale_revision" });
+    throw Object.assign(new Error("the head is another"), { code: "stale_revision", headRevision: 2 });
   });
   client.applyEdit = tries;
   expect(await store.getState().tryEdit({ type: "layers", ids: ["title-1"], act: { do: "move", dx: 5, dy: 0 } }, "Moved")).toBeNull();
   expect(tries).toHaveBeenCalledTimes(2);
   expect(store.getState().project!.sequence.layers![0]!.x).toBe(505);
+});
+
+it("never does it in another film that took the file's place", async () => {
+  const client = new FixtureClient();
+  kept(client).sequence.layers = [{ id: "title-1", kind: "text", words: "Hi", start: 0, end: 90, x: 10, y: 20, opacity: 100 }];
+  const store = createEditorStore(client);
+  await store.getState().openProject("p-walkthrough");
+  const tries = vi.fn(async () => {
+    kept(client).sequence.layers![0]!.x = 500;
+    // The engine knows no head to plan the next one against: see watch.rs, same_film.
+    throw Object.assign(new Error("another film"), { code: "stale_revision" });
+  });
+  client.applyEdit = tries;
+  expect(await store.getState().tryEdit({ type: "layers", ids: ["title-1"], act: { do: "move", dx: 5, dy: 0 } }, "Moved")).toMatch(/wasn’t applied/);
+  expect(tries).toHaveBeenCalledTimes(1);
+  expect(store.getState().project!.sequence.layers![0]!.x).toBe(500);
+});
+
+it("lets nothing that was begun in the last film end in the one that took its place", async () => {
+  const client = new FixtureClient();
+  let films = 0;
+  Object.assign(client, { filmsAt: () => films, changedElsewhere: async () => films > 0 });
+  const store = createEditorStore(client);
+  await store.getState().openProject("p-walkthrough");
+  store.setState({ frame: 40, zoom: 3 });
+  const made = vi.spyOn(client, "applyEdit");
+  let typed: string | null = "Half a w";
+  store.getState().holdDraft(async () => {}, () => typed, () => void (typed = null));
+  // It is read; what is pressed meanwhile waits behind that, and was meant for the film on screen.
+  films = 1;
+  const synced = store.getState().syncExternal();
+  const waits = [
+    store.getState().tryEdit({ type: "delete", clipIds: ["c-street"] }, "Deleted"),
+    store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted"),
+    store.getState().insertAtPlayhead(store.getState().project!.media[0]!.id),
+  ];
+  expect(await synced).toBe(true);
+  expect(await Promise.all(waits)).toEqual([expect.stringMatching(/wasn’t made/), false, false]);
+  expect(made).not.toHaveBeenCalled();
+  expect(typed).toBeNull();
+  expect(store.getState().toast?.text).toBe("Another film was put in this one’s place. It’s the one you see now. What you were typing (“Half a w”) wasn’t saved.");
+  // One stays where one was in it, and goes on editing.
+  expect([store.getState().frame, store.getState().zoom, store.getState().landed]).toEqual([40, 3, null]);
+  expect(await store.getState().tryEdit({ type: "delete", clipIds: ["c-street"] }, "Deleted")).toBeNull();
+});
+
+it("stays on Home when the person goes there while another film is read", async () => {
+  const client = new FixtureClient();
+  let films = 0;
+  Object.assign(client, { filmsAt: () => films, changedElsewhere: async () => films > 0 });
+  const store = createEditorStore(client);
+  await store.getState().openProject("p-walkthrough");
+  films = 1;
+  const synced = store.getState().syncExternal();
+  store.getState().goHome();
+  expect(await synced).toBe(false);
+  expect(store.getState().screen).toBe("home");
+  expect(store.getState().toast).toBeNull();
+});
+
+it("doesn't do a change to a text again when the newest state is another film's", async () => {
+  const client = new FixtureClient();
+  let films = 0;
+  Object.assign(client, { filmsAt: () => films });
+  kept(client).sequence.layers = [{ id: "title-1", kind: "text", words: "Hi", start: 0, end: 90, x: 10, y: 20, opacity: 100 }];
+  const store = createEditorStore(client);
+  await store.getState().openProject("p-walkthrough");
+  const tries = vi.fn(async () => {
+    films = 1;
+    throw Object.assign(new Error("the head is another"), { code: "stale_revision", headRevision: 9 });
+  });
+  client.applyEdit = tries;
+  await store.getState().tryEdit({ type: "layers", ids: ["title-1"], act: { do: "move", dx: 5, dy: 0 } }, "Moved");
+  expect(tries).toHaveBeenCalledTimes(1);
 });
 
 it("keeps what was found of the media though some of it changed meanwhile", async () => {
