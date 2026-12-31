@@ -1591,6 +1591,7 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
             (None, None) => field(&mut h, "layer", &layer.stored),
         }
         if let Laid::Scene(laid, _) = &layer.laid {
+            field(&mut h, "its shapes", laid.made().as_bytes());
             if laid.moves() {
                 if let Some(solid) = layer.solid(Some(frame), &plan.lifted, &BTreeMap::new(), scene.coarse)? {
                     field(&mut h, "scene at that time", &solid.key);
@@ -3980,7 +3981,7 @@ impl Workspace {
                 Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, figure, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json }
             }
             Layer::Scene(s) => {
-                let laid = crate::solid::Laid::new(&s.scene, &s.staging.keyframes, |hash| assets.bytes(hash))?;
+                let laid = crate::solid::Laid::sized(&s.scene, &s.staging.keyframes, crate::solid::canvas(state, s), |hash| assets.bytes(hash))?;
                 Drawn { id, laid: Laid::Scene(laid, canvas), color: [0.0, 0.0, 0.0, 1.0], rig: None, figure: None, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json }
             }
         };
@@ -7606,6 +7607,7 @@ impl Workspace {
             ranges: Vec::new(),
             paths: Vec::new(),
             parts: Vec::new(),
+            scene_use: None,
             adapter: self.renderer()?.adapter().clone(),
             motion: None,
             pose: None,
@@ -7736,6 +7738,7 @@ impl Workspace {
                     seen.outline_bounds = laid.bounds(t, through.unwrap_or(svg::IDENTITY), canvas)?;
                 }
                 let library = self.library(&conn)?;
+                seen.scene_use = Some(laid.used.told());
                 seen.parts = laid.parts(|media| Some(library.get(media)?.info.video.as_ref()?.end));
             }
             (Laid::Vector(doc, paths), Layer::Vector(v)) => {

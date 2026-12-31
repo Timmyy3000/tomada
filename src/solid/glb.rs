@@ -19,11 +19,13 @@ pub struct Room {
     /// Pixels to unpack from files, and to keep as they are used.
     pub unpacked: u64,
     pub kept: u64,
+    /// Pictures are only counted, by the size their files say, and not unpacked.
+    pub counted: bool,
 }
 
 impl Default for Room {
     fn default() -> Room {
-        Room { triangles: super::MAX_TRIANGLES, corners: 3 * super::MAX_TRIANGLES, pieces: 1_000, unpacked: 400_000_000, kept: 80_000_000 }
+        Room { triangles: super::MAX_TRIANGLES, corners: 3 * super::MAX_TRIANGLES, pieces: 1_000, unpacked: 400_000_000, kept: 80_000_000, counted: false }
     }
 }
 
@@ -218,6 +220,19 @@ impl File<'_> {
     }
 }
 
+/// As large as its file says it is, with nothing in it.
+pub fn size(bytes: &[u8]) -> Option<Pic> {
+    let (width, height) = if bytes.starts_with(&[0xff, 0xd8]) {
+        let mut d = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
+        d.decode_headers().ok()?;
+        d.dimensions().map(|(w, h)| (w as u32, h as u32))?
+    } else {
+        let word = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+        word(16).zip(word(20)).filter(|_| bytes.starts_with(b"\x89PNG"))?
+    };
+    (width > 0 && height > 0 && width <= MAX_SIDE && height <= MAX_SIDE).then_some(Pic { width, height, data: Vec::new() })
+}
+
 /// `most`: the pixels it may have. Its size is known before room is made for it.
 pub fn picture(bytes: &[u8], most: u64) -> Option<Pic> {
     if bytes.starts_with(&[0xff, 0xd8]) {
@@ -293,12 +308,19 @@ pub fn filled(mut p: Pic) -> Pic {
 
 impl Room {
     pub fn keep(&mut self, pic: &Pic) -> Result<(), String> {
-        self.kept = self.kept.checked_sub(pic.pixels()).ok_or("the scene has more pictures than fit on a graphics card: use fewer or smaller ones")?;
+        let most = Room::default().kept;
+        self.kept = self.kept.checked_sub(pic.pixels()).ok_or_else(|| format!("the scene has no room for its pictures: with this one of {:.1} million pixels they are {:.1} million, and {} million fit, as large as they are used. Save them no larger than they are seen, or put many small ones into one sheet: see sheet and copies", pic.pixels() as f64 / 1e6, (most - self.kept + pic.pixels()) as f64 / 1e6, most / 1_000_000))?;
         Ok(())
     }
 }
 
 impl Pic {
+    /// Of one that isn't unpacked, as large as [`small`] would make it.
+    pub fn smaller(self, side: u32) -> Pic {
+        let by = (0..32).find(|k| (self.width.max(self.height) >> k) <= side).unwrap_or(0);
+        Pic { width: (self.width >> by).max(1), height: (self.height >> by).max(1), ..self }
+    }
+
     fn pixels(&self) -> u64 {
         self.width as u64 * self.height as u64
     }
@@ -359,9 +381,9 @@ pub fn read(bytes: &[u8], room: &mut Room) -> Result<Read, String> {
         pics.push(match bytes {
             None => None,
             Some(bytes) => {
-                let pic = picture(bytes, room.unpacked).ok_or("a picture in it is not a PNG or JPEG that can be used, or the pictures of the scene are too large together")?;
+                let pic = if room.counted { size(bytes).filter(|p| p.pixels() <= room.unpacked) } else { picture(bytes, room.unpacked) }.ok_or("a picture in it is not a PNG or JPEG that can be used, or the pictures of the scene are too large together")?;
                 room.unpacked -= pic.pixels();
-                let pic = small(pic, USED_SIDE);
+                let pic = if room.counted { pic.smaller(USED_SIDE) } else { small(pic, USED_SIDE) };
                 room.keep(&pic)?;
                 Some(Arc::new(pic))
             }
@@ -395,6 +417,10 @@ pub fn tiled(pic: Pic, columns: u32, rows: u32) -> (Pic, Cells) {
     let cells = [w as f64 / wide as f64, h as f64 / high as f64, levels as f64];
     if (wide * columns, high * rows) == (pic.width, pic.height) {
         return (pic, cells);
+    }
+    // One that is only counted.
+    if pic.data.is_empty() {
+        return (Pic { width: wide * columns, height: high * rows, ..pic }, cells);
     }
     let long = pic.width as usize * 4;
     let mut data = Vec::with_capacity((wide * columns) as usize * (high * rows) as usize * 4);

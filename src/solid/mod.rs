@@ -13,6 +13,7 @@ pub mod glb;
 pub mod math;
 pub mod mesh;
 mod path;
+pub mod seen;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,13 +28,24 @@ use crate::timeline::value_at;
 use copies::{Copies, Crowd, Sheet, MAX_COPIES, MAX_DRAWN};
 use math::{add, dot, point, sub, times, unit, M4, V3};
 use mesh::Mesh;
+use seen::{Fine, Seen};
 
 /// Most things in a scene.
 pub const MAX_PARTS: usize = 64;
 /// Most triangles in a scene, all its things together.
 pub const MAX_TRIANGLES: usize = 1_000_000;
+/// What a scene had room for before 0.999.0: see [`Space::large`].
+const OLD_TRIANGLES: usize = 1_000_000;
+const OLD_VIDEOS: usize = 4;
+/// Triangles of all parts at their finest, before any is made coarser.
+const MOST_MADE: usize = 16_000_000;
+/// What it takes to fill all outlines once, from when on they aren't made at many levels to see what fits.
+const MUCH_WORK: usize = 60_000_000;
 /// Farthest anything is from the middle of the world.
 const FAR: f64 = 1_000.0;
+
+/// Triangles of a box without a round edge before 0.999.0: nothing was made of fewer.
+const SHARP: usize = 2_796;
 
 fn invalid(msg: impl Into<String>) -> Error {
     Error::new(Code::InvalidOp, msg)
@@ -47,6 +59,10 @@ pub struct Space {
     pub light: Light,
     pub ground: Ground,
     pub parts: BTreeMap<String, Part>,
+    /// More than an engine before 0.999.0 has room for. It is said by the engine and for the older ones, which
+    /// know no such field: they refuse the project at once, and don't fail when they draw it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub large: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -611,11 +627,54 @@ pub struct Shape {
 /// Of a picture that is no sheet.
 const WHOLE: glb::Cells = [1.0, 1.0, 0.0];
 
+/// The picture of the film as large as `layer` is seen on it: times the most that keys enlarge it.
+pub fn canvas(state: &crate::contract::State, layer: &crate::contract::Scene) -> seen::Canvas {
+    let high = state.canvas.height as f64 * crate::staging::largest_scale(&layer.staging) * crate::groups::largest(state, layer.staging.group.as_deref());
+    seen::Canvas { high, wide: state.canvas.width as f64 / state.canvas.height as f64 }
+}
+
+impl Used {
+    fn full(&self) -> Option<String> {
+        self.coarser.then(|| "its triangles fill what there is for them, so round things are coarser than they are seen. Take the largest away, or show many alike as copies of one".into())
+    }
+
+    pub fn told(&self) -> crate::contract::SceneUse {
+        crate::contract::SceneUse {
+            triangles: self.triangles,
+            triangles_left: MAX_TRIANGLES.saturating_sub(self.triangles),
+            triangles_drawn: self.drawn,
+            triangles_drawn_left: MAX_DRAWN.saturating_sub(self.drawn),
+            copies: self.copies,
+            copies_left: MAX_COPIES.saturating_sub(self.copies),
+            picture_pixels: self.pixels,
+            picture_pixels_left: glb::Room::default().kept.saturating_sub(self.pixels),
+            full: self.full(),
+        }
+    }
+
+    /// Said with an edit as soon as half of anything is used.
+    pub fn note(&self, id: &str) -> Option<String> {
+        if let Some(full) = self.full() {
+            return Some(format!("3D scene {id:?}: {full}"));
+        }
+        let pixels = glb::Room::default().kept;
+        let much = 2 * self.triangles > MAX_TRIANGLES || 2 * self.drawn > MAX_DRAWN || 2 * self.copies > MAX_COPIES || 2 * self.pixels > pixels;
+        much.then(|| {
+            let copies = if self.copies > 0 { format!(", {} of {MAX_COPIES} copies with {} of {MAX_DRAWN} triangles drawn", self.copies, self.drawn) } else { String::new() };
+            format!("3D scene {id:?} uses {:.0} of {} million pixels of pictures and {} of {MAX_TRIANGLES} triangles{copies}", self.pixels as f64 / 1e6, pixels / 1_000_000, self.triangles)
+        })
+    }
+}
+
 /// One shape of a part, and what its file says of its surface.
 #[derive(Clone)]
 struct Piece {
     material: String,
     shape: Arc<Shape>,
+    /// Triangles of what is made here, as fine as it can be.
+    full: usize,
+    /// What it took to fill its outline.
+    work: usize,
     /// Within the part.
     place: M4,
     base: [f64; 4],
@@ -640,6 +699,22 @@ pub struct Laid {
     /// Round everything, wherever keys take it: the light and its shadows are laid out for this.
     middle: V3,
     radius: f64,
+    pub used: Used,
+    /// See [`Space::large`].
+    pub large: bool,
+}
+
+/// What a scene takes of what there is for one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Used {
+    pub triangles: usize,
+    /// Each as often as it has copies.
+    pub drawn: usize,
+    pub copies: usize,
+    /// Of its pictures, as large as they are used.
+    pub pixels: u64,
+    /// Shapes are coarser than they are seen: there was no room for more.
+    pub coarser: bool,
 }
 
 /// From when on, in seconds of its layer, the camera of a scene shows it upside down, as it went over the top and
@@ -670,13 +745,29 @@ fn stood(mesh: &Mesh, longest: bool) -> (M4, V3, V3) {
 }
 
 impl Laid {
-    /// `read` gives the bytes of a file of the project.
-    pub fn new(scene: &Space, keyframes: &[Keyframes], mut read: impl FnMut(&str) -> Result<Arc<Vec<u8>>>) -> Result<Laid> {
+    /// For a picture of 2160 lines. `read` gives the bytes of a file of the project.
+    pub fn new(scene: &Space, keyframes: &[Keyframes], read: impl FnMut(&str) -> Result<Arc<Vec<u8>>>) -> Result<Laid> {
+        Laid::sized(scene, keyframes, seen::Canvas { high: 2160.0, wide: 16.0 / 9.0 }, read)
+    }
+
+    /// What is made here is as fine as it is seen on `canvas`.
+    pub fn sized(scene: &Space, keyframes: &[Keyframes], canvas: seen::Canvas, read: impl FnMut(&str) -> Result<Arc<Vec<u8>>>) -> Result<Laid> {
+        Laid::within(scene, keyframes, canvas, glb::Room::default(), read)
+    }
+
+    /// What it takes, without unpacking a picture.
+    pub fn measured(scene: &Space, keyframes: &[Keyframes], canvas: seen::Canvas, read: impl FnMut(&str) -> Result<Arc<Vec<u8>>>) -> Result<Used> {
+        Laid::within(scene, keyframes, canvas, glb::Room { counted: true, ..Default::default() }, read).map(|laid| laid.used)
+    }
+
+    fn within(scene: &Space, keyframes: &[Keyframes], canvas: seen::Canvas, mut room: glb::Room, mut read: impl FnMut(&str) -> Result<Arc<Vec<u8>>>) -> Result<Laid> {
         // Also what a stored project says of itself: an edit has checked it, a stranger's file has not.
         scene.valid_with(keyframes)?;
         let mut pieces: BTreeMap<String, Vec<Piece>> = BTreeMap::new();
-        let mut room = glb::Room::default();
         let mut pictures: Pictures = BTreeMap::new();
+        // Triangles as they were counted when all was as fine as can be.
+        let mut once = 0;
+        let mut work = 0;
         for (name, p) in &scene.parts {
             // A model that several parts show is read once, and is there once.
             let same = scene.parts.iter().take_while(|(n, _)| *n != name).find(|(_, o)| p.model.is_some() && o.model == p.model);
@@ -697,23 +788,54 @@ impl Laid {
                 names.truncate(24);
                 return Err(invalid(format!("part {name:?}: the model has no material {unknown:?}; it has {names:?}{more}")));
             }
+            let had = once;
+            work += made.iter().map(|q| q.work).sum::<usize>();
+            once += if p.model.is_some() { made.iter().map(|q| q.shape.mesh.index.len() / 3).sum() } else { made[0].full };
+            // Each is made as fine as can be first, to know how large it is: that takes its time.
+            if once > MOST_MADE && once > had {
+                return Err(invalid(format!("the outlines and words of the scene are too detailed together, with part {name:?}: use simpler ones, or fewer")));
+            }
             pieces.insert(name.clone(), made);
         }
         let lanes: Vec<Keyframes> = keyframes.iter().filter(|l| l.property == Animated::Scene).cloned().collect();
-        let slab = (scene.ground.kind == GroundKind::Table).then(|| Arc::new(Shape { key: "table".into(), mesh: mesh::extrude(&[mesh::circle(1.0)], 0.07, 0.016).unwrap_or_default().into(), pics: Default::default(), passing: false, cells: WHOLE }));
+        let slab = (scene.ground.kind == GroundKind::Table).then(|| Arc::new(Shape { key: "table".into(), mesh: mesh::extrude(&[mesh::circle(1.0)], 0.07, 0.016, Fine::FULL).unwrap_or_default().into(), pics: Default::default(), passing: false, cells: WHOLE }));
         let crowds: BTreeMap<String, Arc<Crowd>> = scene.parts.iter().filter_map(|(name, p)| {
             let (copies, made) = (p.copies.as_ref()?, pieces.get(name)?);
             // Those of a model lie in it alike.
             Some((name.clone(), Arc::new(copies.laid(p.sheet.as_ref(), made.first()?.place, boxed(made).1[1]))))
         }).collect();
-        let drawn: usize = pieces.iter().map(|(name, made)| crowds.get(name).map_or(1, |c| c.rows.len()) * made.iter().map(|q| q.shape.mesh.index.len() / 3).sum::<usize>()).sum();
-        if !crowds.is_empty() && drawn > MAX_DRAWN {
-            return Err(invalid(format!("with every copy the scene draws {drawn} triangles, and at most {MAX_DRAWN} are drawn: use fewer copies, or a simpler part for them, such as a box with round 0")));
-        }
         let (middle, radius) = ball_round(scene, &lanes, &pieces, &crowds);
-        let made = crate::state::sha256_hex(&serde_json::to_vec(scene).expect("a scene serialises"));
+        let seen = Seen::new(scene, &lanes, canvas, |at, fov| stands(at, radius, fov), middle);
+        // Pixels that a length of 1 of each part has where it is seen largest.
+        let pixels: BTreeMap<&String, f64> = pieces.iter().map(|(name, made)| {
+            let one = reach(made);
+            let (reach, larger) = crowds.get(name).map_or((one, 1.0), |c| (c.reach(one), c.largest()));
+            (scene.parts.get_key_value(name).expect("made for each part").0, seen.most(scene, name, reach, larger))
+        }).collect();
+        let wanted: Vec<(&String, Fine)> = scene.parts.iter().filter(|(_, p)| p.model.is_none()).map(|(name, p)| {
+            // However near the camera comes, no more pieces are made than ever.
+            (name, Fine(seen::fine(pixels[name]).0.max(p.finest())))
+        }).collect();
+        let large = once > OLD_TRIANGLES || scene.videos().count() > OLD_VIDEOS;
+        let fine = fitted(scene, &mut pieces, &crowds, &wanted, room.triangles, work > MUCH_WORK, &mut read)?;
+        let count = |made: &Vec<Piece>| made.iter().map(|q| q.shape.mesh.index.len() / 3).sum::<usize>();
+        let used = Used {
+            // A model in several parts counts each time, as it always did.
+            triangles: pieces.values().map(count).sum(),
+            drawn: pieces.iter().map(|(name, made)| crowds.get(name).map_or(1, |c| c.rows.len()) * count(made)).sum(),
+            copies: crowds.values().map(|c| c.rows.len()).sum(),
+            pixels: glb::Room::default().kept - room.kept,
+            coarser: wanted.iter().zip(&fine).any(|((_, asked), is)| is.0 > asked.0),
+        };
+        // How fine its shapes are comes from all keys and the size of the picture.
+        let made = crate::state::sha256_hex(&[serde_json::to_vec(scene).expect("a scene serialises"), fine.iter().flat_map(|f| f.0.to_le_bytes()).collect()].concat());
         let path = path::Path::new(scene, &lanes, middle);
-        Ok(Laid { scene: scene.light(), made, lanes, path, pieces, crowds, slab, middle, radius })
+        Ok(Laid { scene: scene.light(), made, lanes, path, pieces, crowds, slab, middle, radius, used, large })
+    }
+
+    /// The same for the same shapes: also how fine they are, which keys of the layer's groups can change.
+    pub fn made(&self) -> &str {
+        &self.made
     }
 
     /// Whether anything in it changes with time.
@@ -773,8 +895,7 @@ impl Laid {
     /// Where the camera is, and what it looks at.
     fn camera(&self, camera: &Camera) -> (V3, V3) {
         let at = camera.at.unwrap_or(self.middle);
-        let far = self.radius * 1.15 / math::sine(camera.fov / 2.0).max(0.01);
-        (camera.eye.unwrap_or_else(|| add(at, times(unit([0.25, 0.3, 1.0]), far))), at)
+        (camera.eye.unwrap_or_else(|| stands(at, self.radius, camera.fov)), at)
     }
 
     /// The direction that is up in the camera's picture at `t`.
@@ -937,6 +1058,78 @@ fn light(c: Rgb) -> V3 {
     c.0.map(|v| (v / 255.0).clamp(0.0, 1.0)).map(|v| if v < 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) })
 }
 
+/// Where a camera stands that nobody placed: everything within `radius` is in view.
+fn stands(at: V3, radius: f64, fov: f64) -> V3 {
+    add(at, times(unit([0.25, 0.3, 1.0]), radius * 1.15 / math::sine(fov / 2.0).max(0.01)))
+}
+
+/// Makes the shapes of the parts in `wanted` that fine or, where all of them together would be more than the
+/// card is given, as fine as there is room for: how fine each is now.
+fn fitted(scene: &Space, pieces: &mut BTreeMap<String, Vec<Piece>>, crowds: &BTreeMap<String, Arc<Crowd>>, wanted: &[(&String, Fine)], room: usize, slow: bool, read: &mut impl FnMut(&str) -> Result<Arc<Vec<u8>>>) -> Result<Vec<Fine>> {
+    let many = |name: &String| crowds.get(name).map_or(1, |c| c.rows.len());
+    let count = |made: &[Piece]| made.iter().map(|q| q.shape.mesh.index.len() / 3).sum::<usize>();
+    // Of models, whose shapes are there already.
+    let given: usize = pieces.iter().map(|(name, made)| many(name) * count(made)).sum();
+    let mut files: BTreeMap<String, Arc<Vec<u8>>> = BTreeMap::new();
+    let mut read = |hash: &str| -> Result<Arc<Vec<u8>>> {
+        if let Some(there) = files.get(hash) { return Ok(there.clone()); }
+        let bytes = read(hash)?;
+        files.insert(hash.to_string(), bytes.clone());
+        Ok(bytes)
+    };
+    let coarser = (0..if slow { 1 } else { 6 }).map(|k| (1u32 << (2 * k)) as f64).chain([f64::INFINITY]);
+    for by in coarser {
+        let last = by.is_infinite();
+        let mut made: BTreeMap<(String, u64), Arc<Mesh>> = BTreeMap::new();
+        let mut found = Vec::new();
+        let (mut once, mut drawn) = (0, given);
+        for (name, fine) in wanted {
+            let (fine, p) = (fine.coarser(by), &scene.parts[*name]);
+            let key = (pieces[*name][0].shape.key.clone(), fine.0.to_bits());
+            let mesh = match made.get(&key) {
+                Some(there) => there.clone(),
+                None => {
+                    let mesh = Arc::new(p.fitting(&mut read, fine).map_err(|e| Error::new(e.code, format!("part {name:?}: {}", e.message)))?);
+                    made.insert(key, mesh.clone());
+                    mesh
+                }
+            };
+            once += mesh.index.len() / 3;
+            drawn += many(name) * (mesh.index.len() / 3);
+            found.push((*name, fine, mesh));
+            if !last && (once > room || drawn > MAX_DRAWN) {
+                break;
+            }
+        }
+        let too_many = |all: usize, most: usize, of: &str| {
+            let mut largest: Vec<(usize, &String)> = scene.parts.keys().map(|n| (found.iter().find(|f| f.0 == n).map_or_else(|| count(&pieces[n]), |f| f.2.index.len() / 3), n)).collect();
+            largest.sort_by(|a, b| b.cmp(a));
+            let named: Vec<String> = largest.iter().take(3).map(|(k, n)| format!("{n:?} has {k}{}", if many(n) > 1 { format!(" and {} copies", many(n)) } else { String::new() })).collect();
+            invalid(format!("the scene {of} {all} triangles, and at most {most} are possible, though everything made here is already as coarse as it can be: {}. Use fewer or simpler parts there, or a model with fewer triangles", named.join(", ")))
+        };
+        let fits = once <= room && drawn <= MAX_DRAWN;
+        if last && once > room {
+            return Err(too_many(MAX_TRIANGLES - room + once, MAX_TRIANGLES, "has"));
+        }
+        if last && !fits {
+            return Err(too_many(drawn, MAX_DRAWN, "draws, with every copy,"));
+        }
+        if fits {
+            for (name, fine, mesh) in &found {
+                let piece = &mut pieces.get_mut(*name).expect("made for each part")[0];
+                piece.shape = Arc::new(Shape { key: format!("{} {:x}", piece.shape.key, fine.0.to_bits()), mesh: mesh.clone(), pics: piece.shape.pics.clone(), passing: false, cells: piece.shape.cells });
+            }
+            return Ok(found.iter().map(|f| f.1).collect());
+        }
+    }
+    unreachable!("the last either fits or is refused")
+}
+
+/// Farthest any corner of a part is from where it turns.
+fn reach(pieces: &[Piece]) -> f64 {
+    pieces.iter().flat_map(|q| (0..8).map(|k| point(q.place, std::array::from_fn(|i| if k >> i & 1 == 0 { q.low[i] } else { q.high[i] })))).map(|c| dot(c, c).sqrt()).fold(0.0, f64::max)
+}
+
 /// The box round a part's pieces, before it is moved.
 fn boxed(pieces: &[Piece]) -> (V3, V3) {
     let corners = || pieces.iter().flat_map(|q| [point(q.place, q.low), point(q.place, q.high)]);
@@ -950,8 +1143,7 @@ fn ball_round(scene: &Space, lanes: &[Keyframes], pieces: &BTreeMap<String, Vec<
         let p = &scene.parts[name];
         let keys = |what: &str| lanes.iter().filter(|l| l.param.as_ref().is_some_and(|q| q.as_str().split_once('.') == Some((name, what)))).flat_map(|l| &l.keys).map(|k| k.value).collect::<Vec<_>>();
         let sizes = keys("scale").into_iter().filter_map(|v| if let KeyValue::Number(v) = v { Some(v) } else { None }).fold(p.scale, f64::max);
-        // Farthest any corner is from where the part turns.
-        let reach = pieces.iter().flat_map(|q| (0..8).map(|k| point(q.place, std::array::from_fn(|i| if k >> i & 1 == 0 { q.low[i] } else { q.high[i] })))).map(|c| dot(c, c).sqrt()).fold(0.0, f64::max);
+        let reach = reach(pieces);
         let places = keys("at").into_iter().filter_map(|v| if let KeyValue::Space(v) = v { Some(v) } else { None });
         // A thing that stands still is round its own middle, and one that turns too round where it stands.
         let turns = p.turn != [0.0; 3] || !keys("turn").is_empty();
@@ -985,6 +1177,98 @@ fn ball_round(scene: &Space, lanes: &[Keyframes], pieces: &BTreeMap<String, Vec<
 type Pictures = BTreeMap<(String, Option<(u32, u32)>), (Arc<glb::Pic>, glb::Cells)>;
 
 impl Part {
+    /// [`Part::mesh`], finer where so coarse there would be nothing left of it.
+    fn fitting(&self, read: &mut impl FnMut(&str) -> Result<Arc<Vec<u8>>>, mut fine: Fine) -> Result<Mesh> {
+        for _ in 0..12 {
+            match self.mesh(read, fine) {
+                Ok(mesh) if !mesh.index.is_empty() => return Ok(mesh),
+                _ => fine = Fine((fine.0 / 8.0).min(0.1)),
+            }
+        }
+        self.mesh(read, Fine::FULL)
+    }
+
+    /// The coarsest at which each of its bends has as many pieces as it ever gets: see [`Part::mesh`].
+    fn finest(&self) -> f64 {
+        let (w, h, d) = (self.size[0], self.size[1], self.size[2]);
+        let edge = |least: f64| Fine::whole(self.round.min(least * 0.45), 90.0, 6);
+        let all = match (&self.profile, self.shape) {
+            (Some(line), _) => vec![Fine::whole(line.iter().map(|p| p[0]).fold(0.0, f64::max), 360.0, 160)],
+            (_, Some(Solid::Box)) => {
+                let least = w.min(h).min(d);
+                let corner = self.corner.clamp(self.round.min(least * 0.45), w.min(h) / 2.0);
+                vec![edge(least), Fine::whole(corner, 90.0, 24)]
+            }
+            (_, Some(Solid::Ball)) => vec![w.max(h).max(d) * Fine::whole(0.5, 360.0, 160)],
+            (_, Some(Solid::Cylinder)) => vec![w.max(d) * edge(1.0f64.min(h / w.max(d))), w.max(d) * Fine::whole(0.5, 360.0, 160)],
+            // Of letters and outlines, which are 1 high or long, the smallest curves too.
+            _ => vec![edge(self.depth.min(0.1)), 1e-5],
+        };
+        all.into_iter().filter(|v| *v > 0.0).fold(f64::MAX, f64::min).min(1.0)
+    }
+
+    /// The triangles of a part that is made here.
+    fn mesh(&self, read: &mut impl FnMut(&str) -> Result<Arc<Vec<u8>>>, fine: Fine) -> Result<Mesh> {
+        let (w, h, d) = (self.size[0], self.size[1], self.size[2]);
+        // An edge is never rounder than the shape is thick.
+        let round = |least: f64| self.round.min(least * 0.45);
+        let detailed = || invalid(format!("its outline is too detailed: at most {} points, where a curve counts as {}, and fewer where many lie beside each other", mesh::MAX_POINTS, mesh::OUTLINE_STEPS));
+        let fits = |lines: Vec<Vec<[f64; 2]>>| {
+            if lines.iter().flatten().flatten().any(|v| !v.is_finite()) {
+                return Err(invalid("its outline has a point that is no place: a number in it is too large or too small"));
+            }
+            if lines.iter().map(Vec::len).sum::<usize>() > mesh::MAX_POINTS { Err(detailed()) } else { Ok(lines) }
+        };
+        Ok(match (&self.word, &self.outline, &self.profile, self.shape) {
+            (Some(word), ..) => {
+                let font = self.font.as_ref().ok_or_else(|| invalid("a word needs a font"))?;
+                let lines = fits(mesh::word(&read(font)?, word, fine)?)?;
+                mesh::extrude(&lines, self.depth, round(self.depth.min(0.1)), fine).ok_or_else(detailed)?
+            }
+            (_, Some(d), ..) => {
+                let cmds = crate::svg::parse_path(d)?;
+                // As large as it is with all of its bends, however few pieces they are made of then.
+                let whole = fits(mesh::outline(&cmds, Fine::FULL))?;
+                let points = || whole.iter().flatten();
+                let side = |i: usize| points().map(|p| p[i]).fold(f64::MIN, f64::max) - points().map(|p| p[i]).fold(f64::MAX, f64::min);
+                let side = side(0).max(side(1));
+                if !(side.is_finite() && side > 1e-9) {
+                    return Err(invalid("the outline encloses nothing"));
+                }
+                let lines = mesh::outline(&cmds, Fine(fine.0 * side));
+                let lines: Vec<Vec<[f64; 2]>> = lines.iter().map(|c| c.iter().map(|p| [p[0] / side, -p[1] / side]).collect()).collect();
+                mesh::extrude(&lines, self.depth, round(self.depth.min(0.1)), fine).ok_or_else(detailed)?
+            }
+            (_, _, Some(line), _) => mesh::lathe(line, self.wrap, fine),
+            (_, _, _, Some(Solid::Box)) => {
+                let least = w.min(h).min(d);
+                let corner = self.corner.clamp(round(least), w.min(h) / 2.0);
+                // Where there are thousands of them. One alone keeps the corners it always had, too small to be seen.
+                let edge = match (corner == 0.0, self.copies.is_some()) {
+                    (true, false) => mesh::rounded(w / 2.0, h / 2.0, 1e-5, Fine::FULL),
+                    _ => mesh::rounded(w / 2.0, h / 2.0, corner, fine),
+                };
+                mesh::extrude(&[edge], d, round(least), fine).ok_or_else(detailed)?
+            }
+            (_, _, _, Some(Solid::Ball)) => {
+                let fine = fine.within(w.max(h).max(d));
+                let steps = fine.bend(0.5, 180.0, 6, 64).next_multiple_of(2);
+                let line: Vec<[f64; 2]> = (0..=steps).map(|k| k as f64 / steps as f64 * 180.0 - 90.0).map(|a| [(math::cosine(a) * 0.5).max(0.0), math::sine(a) * 0.5]).collect();
+                mesh::stretched(mesh::lathe(&line, self.wrap, fine), [w, h, d])
+            }
+            (_, _, _, Some(Solid::Cylinder)) => {
+                let r = round(1.0f64.min(h / w.max(d))).max(1e-4);
+                let fine = fine.within(w.max(d));
+                let steps = fine.bend(r, 90.0, 1, 6);
+                let bend = |cy: f64, from: f64| (0..=steps).map(move |k| from + k as f64 * 90.0 / steps as f64).map(move |a| [0.5 - r + r * math::cosine(a), cy + r * math::sine(a)]);
+                let tall = h / w.max(d);
+                let line: Vec<[f64; 2]> = [[0.0, 0.0]].into_iter().chain(bend(r, -90.0)).chain(bend(tall - r, 0.0)).chain([[0.0, tall]]).collect();
+                mesh::stretched(mesh::lathe(&line, self.wrap, fine), [w, h / tall, d])
+            }
+            _ => return Err(invalid("needs exactly one of model, word, outline, profile and shape")),
+        })
+    }
+
     fn pieces(&self, read: &mut impl FnMut(&str) -> Result<Arc<Vec<u8>>>, room: &mut glb::Room, pictures: &mut Pictures) -> Result<Vec<Piece>> {
         if let Some(hash) = &self.model {
             let bytes = read(hash)?;
@@ -1000,58 +1284,11 @@ impl Part {
                 .enumerate()
                 .map(|(i, p)| {
                     let (low, high) = p.mesh.bounds();
-                    Piece { material: p.material, shape: Arc::new(Shape { key: format!("model {hash} {i}"), pics: p.pics.map(|k| pics.get(k?)?.clone()), mesh: p.mesh.into(), passing: false, cells: WHOLE }), place, base: p.base, metal: p.metal, rough: p.rough, glow: p.glow, low, high }
+                    Piece { material: p.material, shape: Arc::new(Shape { key: format!("model {hash} {i}"), pics: p.pics.map(|k| pics.get(k?)?.clone()), mesh: p.mesh.into(), passing: false, cells: WHOLE }), full: 0, work: 0, place, base: p.base, metal: p.metal, rough: p.rough, glow: p.glow, low, high }
                 })
                 .collect());
         }
-        let (w, h, d) = (self.size[0], self.size[1], self.size[2]);
-        // An edge is never rounder than the shape is thick.
-        let round = |least: f64| self.round.min(least * 0.45);
-        let detailed = || invalid(format!("its outline is too detailed: at most {} points, where a curve counts as {}, and fewer where many lie beside each other", mesh::MAX_POINTS, mesh::OUTLINE_STEPS));
-        let fits = |lines: Vec<Vec<[f64; 2]>>| {
-            if lines.iter().flatten().flatten().any(|v| !v.is_finite()) {
-                return Err(invalid("its outline has a point that is no place: a number in it is too large or too small"));
-            }
-            if lines.iter().map(Vec::len).sum::<usize>() > mesh::MAX_POINTS { Err(detailed()) } else { Ok(lines) }
-        };
-        let mesh = match (&self.word, &self.outline, &self.profile, self.shape) {
-            (Some(word), ..) => {
-                let font = self.font.as_ref().ok_or_else(|| invalid("a word needs a font"))?;
-                let lines = fits(mesh::word(&read(font)?, word)?)?;
-                mesh::extrude(&lines, self.depth, round(self.depth.min(0.1))).ok_or_else(detailed)?
-            }
-            (_, Some(d), ..) => {
-                let lines = fits(mesh::outline(&crate::svg::parse_path(d)?))?;
-                let points = || lines.iter().flatten();
-                let side = |i: usize| points().map(|p| p[i]).fold(f64::MIN, f64::max) - points().map(|p| p[i]).fold(f64::MAX, f64::min);
-                let side = side(0).max(side(1));
-                if !(side.is_finite() && side > 1e-9) {
-                    return Err(invalid("the outline encloses nothing"));
-                }
-                let lines: Vec<Vec<[f64; 2]>> = lines.iter().map(|c| c.iter().map(|p| [p[0] / side, -p[1] / side]).collect()).collect();
-                mesh::extrude(&lines, self.depth, round(self.depth.min(0.1))).ok_or_else(detailed)?
-            }
-            (_, _, Some(line), _) => mesh::lathe(line, self.wrap),
-            (_, _, _, Some(Solid::Box)) => {
-                let least = w.min(h).min(d);
-                let corner = self.corner.clamp(round(least), w.min(h) / 2.0);
-                // Where there are thousands of them. One alone keeps the corners it always had, too small to be seen.
-                let sharp = self.copies.is_some() && corner == 0.0;
-                mesh::extrude(&[mesh::rounded(w / 2.0, h / 2.0, if sharp { 0.0 } else { corner.max(1e-5) })], d, round(least)).ok_or_else(detailed)?
-            }
-            (_, _, _, Some(Solid::Ball)) => {
-                let line: Vec<[f64; 2]> = (0..=64).map(|k| k as f64 / 64.0 * 180.0 - 90.0).map(|a| [(math::cosine(a) * 0.5).max(0.0), math::sine(a) * 0.5]).collect();
-                mesh::stretched(mesh::lathe(&line, self.wrap), [w, h, d])
-            }
-            (_, _, _, Some(Solid::Cylinder)) => {
-                let r = round(1.0f64.min(h / w.max(d))).max(1e-4);
-                let bend = |cy: f64, from: f64| (0..=6).map(move |k| from + k as f64 * 15.0).map(move |a| [0.5 - r + r * math::cosine(a), cy + r * math::sine(a)]);
-                let tall = h / w.max(d);
-                let line: Vec<[f64; 2]> = [[0.0, 0.0]].into_iter().chain(bend(r, -90.0)).chain(bend(tall - r, 0.0)).chain([[0.0, tall]]).collect();
-                mesh::stretched(mesh::lathe(&line, self.wrap), [w, h / tall, d])
-            }
-            _ => return Err(invalid("needs exactly one of model, word, outline, profile and shape")),
-        };
+        let mesh = self.mesh(read, Fine::FULL)?;
         if mesh.index.is_empty() {
             return Err(invalid("nothing of it can be drawn: its outline encloses no area"));
         }
@@ -1061,11 +1298,11 @@ impl Part {
             Some(hash) => match pictures.get(&(hash.clone(), sheet)) {
                 Some((there, cells)) => (Some(there.clone()), *cells),
                 None => {
-                    let pic = glb::picture(&read(hash)?, u64::MAX).ok_or_else(|| invalid("its picture is not a usable PNG image of at most 8192 pixels a side"))?;
+                    let pic = if room.counted { glb::size(&read(hash)?) } else { glb::picture(&read(hash)?, u64::MAX).map(glb::filled) }.ok_or_else(|| invalid("its picture is not a usable PNG image of at most 8192 pixels a side"))?;
                     // A sheet is many pictures, each of them small.
-                    let pic = glb::filled(pic);
                     let (pic, cells) = match sheet {
                         Some((columns, rows)) => glb::tiled(pic, columns, rows),
+                        None if room.counted => (pic.smaller(4096), WHOLE),
                         None => (glb::small(pic, 4096), WHOLE),
                     };
                     room.keep(&pic).map_err(invalid)?;
@@ -1075,12 +1312,12 @@ impl Part {
                 }
             },
         };
-        let left = room.triangles.checked_sub(mesh.index.len() / 3).zip(room.pieces.checked_sub(1));
-        (room.triangles, room.pieces) = left.ok_or_else(|| invalid(format!("the scene has more than {MAX_TRIANGLES} triangles with it")))?;
+        room.pieces = room.pieces.checked_sub(1).ok_or_else(|| invalid("the scene has more than 1000 pieces with it"))?;
         let (place, low, high) = stood(&mesh, self.outline.is_some());
         let made = (&self.word, &self.font, &self.outline, &self.profile, &self.shape, self.size, self.depth, self.round, self.corner, &self.picture, self.wrap, &sheet, self.copies.is_some());
-        let shape = Shape { key: serde_json::to_string(&made).expect("it serialises"), mesh: mesh.into(), pics: [pic, None, None, None], passing: false, cells };
-        Ok(vec![Piece { material: String::new(), shape: Arc::new(shape), place, base: [0.7, 0.7, 0.7, 1.0], metal: 0.0, rough: 0.4, glow: [0.0; 3], low, high }])
+        // Its triangles follow once it is known how large it is seen: see [`fitted`].
+        let shape = Shape { key: serde_json::to_string(&made).expect("it serialises"), mesh: Default::default(), pics: [pic, None, None, None], passing: false, cells };
+        Ok(vec![Piece { material: String::new(), shape: Arc::new(shape), full: (mesh.index.len() / 3).max(mesh.before).max(SHARP), work: mesh.work, place, base: [0.7, 0.7, 0.7, 1.0], metal: 0.0, rough: 0.4, glow: [0.0; 3], low, high }])
     }
 }
 
