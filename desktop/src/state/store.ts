@@ -769,6 +769,29 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
      * Another film is in the file of the one on screen: it is entered like one that is opened, at the same place in time.
      * So nothing that was begun in the last one ends in it: an edit on its way, a drag, a typed value.
      */
+    let filmSaid: { toast: number; unsaved: string[]; typed: string[]; /** The version that was open, which the film lacks. */ lost?: string } | null = null;
+    /**
+     * Says that another film is there now. A narrow window has room for about ninety characters: what was lost comes first,
+     * and Details have the rest. `more`: something else that wasn't saved. False where that is no longer what the status says.
+     */
+    const sayFilm = (more?: string): boolean => {
+      const f = filmSaid;
+      if (!f || (more && get().toast?.id !== f.toast)) return false;
+      if (more && !f.unsaved.includes(more)) f.unsaved.push(more);
+      const what = f.unsaved.length > 1 ? `${f.unsaved.slice(0, -1).join(", ")} and ${f.unsaved.at(-1)}` : f.unsaved[0];
+      const text = what
+        ? `${what[0]!.toUpperCase()}${what.slice(1)} ${f.unsaved.length > 1 ? "weren’t" : "wasn’t"} saved: this is another film now${f.lost === undefined ? "" : ", on its main version"}.`
+        : f.lost === undefined
+          ? "This is another film now: it was put in the last one’s place."
+          : `This is another film now, on its main version. It has no “${f.lost}”.`;
+      const detail = [
+        "Another film was put in the last one’s place.",
+        ...(f.lost === undefined ? [] : [`It has no version “${f.lost}”, so you see its main one.`]),
+        ...(f.typed.length ? [`You were typing: ${f.typed.join("\n")}`] : []),
+      ].join("\n");
+      set({ toast: { id: f.toast, text, undoable: false, keep: true, ...(what ? { detail, detailLabel: "What happened:" } : {}) } });
+      return true;
+    };
     const anotherFilm = async (projectId: Id, fresh: Project, lost: boolean): Promise<boolean> => {
       await handsOff();
       // Left for Home, or for another project that is being opened: what is shown next is read anew.
@@ -779,13 +802,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const title = titleOf(versionOf(projectId), get().versions.find((v) => v.name === versionOf(projectId))?.title);
       await enterProject(fresh, null, false, true);
       if (get().project !== fresh) return false;
-      const says = [
-        "Another film was put in this one’s place. It’s the one you see now.",
-        ...(lost ? [`It has no version “${title}”, so this is its main one.`] : []),
-        ...(typed.length ? [`What you were typing (“${typed.join("”, “")}”) wasn’t saved.`] : []),
-        ...(settings ? ["What you typed in Settings wasn’t saved."] : []),
-      ];
-      set({ toast: { id: ++toastId, text: says.join(" "), undoable: false, keep: true } });
+      filmSaid = { toast: ++toastId, unsaved: [...(typed.length ? ["what you were typing"] : []), ...(settings ? ["what you typed in Settings"] : [])], typed, ...(lost ? { lost: title } : {}) };
+      sayFilm();
       return true;
     };
     /**
@@ -828,8 +846,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const why = "This project changed elsewhere. Showing the latest version; your change wasn’t applied.";
         if (tell) tell(why);
         // Another film is there now, which the status says already.
-        else if (mine !== session && get().toast?.keep) set((s) => ({ toast: { ...s.toast!, text: `${s.toast!.text} Your last change wasn’t made.` } }));
-        else set({ toast: { id: ++toastId, text: why, undoable: false } });
+        else if (mine === session || !sayFilm("your last change")) set({ toast: { id: ++toastId, text: why, undoable: false } });
         return;
       }
       const plain = plainError(e);
@@ -850,7 +867,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       if (begun !== session || filmsAt(p.id) !== films) {
         const why = "The film was opened anew first, so that change wasn’t made.";
         if (tell) tell(why);
-        else if (!get().toast?.keep) set({ toast: { id: ++toastId, text: why, undoable: false } });
+        else if (!sayFilm("your last change") && !get().toast?.keep) set({ toast: { id: ++toastId, text: why, undoable: false } });
         return false;
       }
       // Picking is never an edit; ignore stray edit requests until it ends.

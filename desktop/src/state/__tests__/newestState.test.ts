@@ -61,7 +61,11 @@ it("lets nothing that was begun in the last film end in the one that took its pl
   expect(await Promise.all(waits)).toEqual([expect.stringMatching(/wasn’t made/), false, false]);
   expect(made).not.toHaveBeenCalled();
   expect(typed).toBeNull();
-  expect(store.getState().toast?.text).toBe("Another film was put in this one’s place. It’s the one you see now. What you were typing (“Half a w”) wasn’t saved.");
+  // What was lost first, and short: a narrow window cuts it off after two lines. All of it is under Details.
+  const { text, detail } = store.getState().toast!;
+  expect(text).toBe("What you were typing and your last change weren’t saved: this is another film now.");
+  expect(text.length).toBeLessThan(90);
+  expect(detail).toBe("Another film was put in the last one’s place.\nYou were typing: Half a w");
   // One stays where one was in it, and goes on editing.
   expect([store.getState().frame, store.getState().zoom, store.getState().landed]).toEqual([40, 3, null]);
   expect(await store.getState().tryEdit({ type: "delete", clipIds: ["c-street"] }, "Deleted")).toBeNull();

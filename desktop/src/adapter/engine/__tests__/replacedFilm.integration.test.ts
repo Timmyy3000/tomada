@@ -76,7 +76,7 @@ describe.skipIf(!BIN)("a film that takes another's place (TOMADA_MCP)", { timeou
     await film("last.toma", ["six"]);
     await fs.rename(`${root}/last.toma`, `${root}/film.toma`);
     await vi.waitFor(() => expect([s().project!.id, ...shown()]).toEqual(["film.toma", "six"]), { timeout: 10_000 });
-    expect(s().toast?.text).toMatch(/has no version “Shorter”/);
+    expect(s().toast?.text).toBe("This is another film now, on its main version. It has no “Shorter”.");
     stopAlt();
     client.close();
     agent.close();
