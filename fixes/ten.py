@@ -10,7 +10,7 @@ def words():
     """Where a line is, without reading the film."""
     root = f"{WORK}/words"; e = Engine(NEW, root); f = "film.toma"; e.call("project_create", f, width=640, height=360, frame_rate="30")
     ops = [{"op": "add_text", "id": f"t{i}", "text": f"line number {i}", "font": "DM Sans 700", "size_px": 30, "x": 20, "y": 100, "color": "#ffffff", "start": i, "duration": 1} for i in range(200)]
-    ops += [{"op": "update_text", "id": "t150", "text": "Every\nPenny counts"}, {"op": "set_captions", "captions": {"cues": [{"id": "c1", "start": 5, "end": 6, "text": "we saved every"}, {"id": "c2", "start": 6, "end": 7, "text": "penny we had"}]}}, {"op": "set_scene", "layer": "s", "scene": {"parts": {"sign": {"text": "Every penny"}}}}, {"op": "set_layer", "layer": "s", "start": 20, "duration": 5}]
+    ops += [{"op": "update_text", "id": "t150", "text": "Every\nPenny counts"}, {"op": "set_captions", "captions": {"cues": [{"id": "c1", "start": 5, "end": 6, "text": "we saved every"}, {"id": "c2", "start": 6, "end": 7, "text": "penny we had"}]}}, {"op": "set_scene", "layer": "s", "scene": {"parts": {"sign": {"word": "Every penny"}}}}, {"op": "set_layer", "layer": "s", "start": 20, "duration": 5}]
     got, why = e.edit(*ops); say(got is not None, "a film with 200 titles, captions and a 3D word", why)
     got, why = e.ask("timeline_inspect", f, find="every penny"); found = (got or {}).get("found", []); say(len(found) == 3 and {x["kind"] for x in found} == {"text", "caption", "word"}, "found in a title of two lines, across two captions and in a 3D scene", why or found)
     say(next((x for x in found if x["kind"] == "text"), {}).get("id") == "t150", "with the layer it is in", ""); size = len(json.dumps(got or {})); whole = len(json.dumps(e.call("project_status", f, detail="full"))); say(size < whole / 20, "with far less to read than the film", f"{size} of {whole} bytes")
@@ -24,7 +24,8 @@ def side():
     for name in ("top", "front"):
         got, why = e.edit({"op": "set_scene", "layer": "s", "scene": {"camera": {"eye": [0, 6, 0.01] if name == "top" else [0, 0.5, 6], "at": [0, 0.5, 0], "fov": 30}, "parts": {"box": {"shape": "box", "size": [1, 1, 1], "round": 0, "color": "#2040ff", "picture": h, "side": "top"}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 2 if name == "top" else 3}); say(got is not None, f"a picture on the top, seen from the {name}", why)
         e.call("render_png", f, frame=5, output=name + ".png", overwrite=True); shutil.copy(f"{root}/{name}.png", f"C:/out/side-{name}.png"); raw = subprocess.run([NEW + "/ffmpeg.exe", "-v", "error", "-i", f"{root}/{name}.png", "-f", "rawvideo", "-pix_fmt", "rgba", "-"], capture_output=True).stdout; px = [raw[i:i + 4] for i in range(0, len(raw), 4) if raw[i + 3] > 200]
-        share[name] = (sum(p[0] > p[2] + 40 for p in px) / max(len(px), 1), sum(p[2] > p[0] + 40 for p in px) / max(len(px), 1))
+        # Of what has a colour: round the box it is black.
+        red, blue = sum(p[0] > p[2] + 40 for p in px), sum(p[2] > p[0] + 40 for p in px); share[name] = (red / max(red + blue, 1), blue / max(red + blue, 1), red + blue); say(red + blue > 5000, f"the box is there, seen from the {name}", red + blue)
     say(share["top"][0] > .9, "from above it is the picture", share); say(share["front"][1] > .9, "from the front it has the part's own colour", share); e.close()
 
 
