@@ -122,6 +122,28 @@ def crowd(e, f):
     e.edit(f, {"op": "set_scene", "layer": "crowd", "scene": {"parts": parts}}, {"op": "set_layer", "layer": "crowd", "start": 0, "duration": 5})
 
 
+FX = """/* tomada effect
+{ "name": "far_floor", "version": "1.0.0", "description": "A floor.", "use_when": "Below a scene.", "fails_when": "Alone.", "kind": "generator", "inputs": ["camera"] }
+*/
+fn effect(uv: vec2f) -> vec4f { let way = ray(uv); return vec4f(0.2, 0.3, 0.2, 1.0) * select(0.0, 1.0, way.y < 0.0); }
+"""
+
+
+def follows(e, f):
+    """An effect that follows the camera of a 3D scene."""
+    e.call("effect_create", f, source=FX)
+    e.edit(f, {"op": "set_scene", "layer": "things", "scene": {"parts": {"ball": {"shape": "ball", "size": [1, 1, 1], "color": "#cc3322"}}}}, {"op": "set_layer", "layer": "things", "start": 0, "duration": 5}, {"op": "add_vector", "id": "floor", "effect": "far_floor", "follow": "things", "index": 0, "start": 0, "duration": 5})
+
+
+def photographs(e, f):
+    """41 of 1800 by 1200 on one wall: more than 0.9.8 had room for."""
+    parts = {}
+    for i in range(41):
+        ff("-f", "lavfi", "-i", f"color=0x{i * 5:02x}40{255 - i * 5:02x}:s=1800x1200", "-frames:v", "1", f"{WORK}/ph{i}.png")
+        parts[f"p{i}"] = {"shape": "box", "size": [0.9, 0.6, 0.02], "round": 0, "at": [i % 9 - 4, i // 9 * 0.7, 0], "picture": e.call("asset_import", f, path=f"ph{i}.png", kind="image")["hash"]}
+    e.edit(f, {"op": "set_scene", "layer": "wall", "scene": {"camera": {"eye": [0, 1.6, 11], "at": [0, 1.6, 0], "fov": 40}, "parts": parts}}, {"op": "set_layer", "layer": "wall", "start": 0, "duration": 5})
+
+
 def asked(e, f):
     """Two edits for one request, taken back together from the next one."""
     def call(request, tool, **a):
@@ -215,17 +237,19 @@ CASES = {
     "another version, with a title and an edit": (True, version),
     "another version used as the main one": (True, lambda e, f: version(e, f, main=True)),
     # For 0.9.8. Left out, and said so, where the new engine doesn't have it yet.
-    "a text whose colour changes": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "set_keyframes", "layer": "label", "property": "color", "keys": [{"at": 0, "value": "#ffffff"}, {"at": 1, "value": "#ff8800"}]}))),
-    "a drawing whose fill changes": (False, lambda e, f: (e.edit(f, {"op": "add_vector", "id": "bar", "path": "M0 0H400V80H0Z", "fill": "#ff0000", "start": 0, "duration": 5}), e.edit(f, {"op": "set_keyframes", "layer": "bar", "property": "fill", "keys": [{"at": 0, "value": "#ff0000"}, {"at": 1, "value": "#0000ff"}]}))),
-    "copies of a part in a 3D scene": (False, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"parts": {"dot": {"shape": "box", "size": [0.2, 0.2, 0.2], "copies": {"grid": {"count": [10, 5, 1], "step": [0.3, 0.3, 0.3]}}}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})),
-    "a camera that is rolled": (False, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"camera": {"eye": [0, 5, 7], "at": [0, 0, 0], "roll": 90}, "parts": {"road": {"shape": "box", "size": [2.2, 0.05, 9]}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})),
-    "six videos in a 3D scene": (False, screens),
-    "64 small balls in a 3D scene": (False, crowd),
-    "a text of several lines": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "update_text", "id": "label", "text": "a\nb"}))),
-    "a layer that was moved in the order": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, dict(LABEL, id="two", y=250)), e.edit(f, {"op": "set_layer", "layer": "two", "index": 0}))),
-    "more than 4,096 keys on a drawing's parts": (False, lambda e, f: many_keys(e, f, 1440)),
+    "a text whose colour changes": (True, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "set_keyframes", "layer": "label", "property": "color", "keys": [{"at": 0, "value": "#ffffff"}, {"at": 1, "value": "#ff8800"}]}))),
+    "a drawing whose fill changes": (True, lambda e, f: (e.edit(f, {"op": "add_vector", "id": "bar", "path": "M0 0H400V80H0Z", "fill": "#ff0000", "start": 0, "duration": 5}), e.edit(f, {"op": "set_keyframes", "layer": "bar", "property": "fill", "keys": [{"at": 0, "value": "#ff0000"}, {"at": 1, "value": "#0000ff"}]}))),
+    "copies of a part in a 3D scene": (True, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"parts": {"dot": {"shape": "box", "size": [0.2, 0.2, 0.2], "copies": {"grid": {"count": [10, 5, 1], "step": [0.3, 0.3, 0.3]}}}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})),
+    "a camera that is rolled": (True, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"camera": {"eye": [0, 5, 7], "at": [0, 0, 0], "roll": 90}, "parts": {"road": {"shape": "box", "size": [2.2, 0.05, 9]}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})),
+    "six videos in a 3D scene": (True, screens),
+    "64 small balls in a 3D scene": (True, crowd),
+    "a text of several lines": (True, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "update_text", "id": "label", "text": "a\nb"}))),
+    "a layer that was moved in the order": (True, lambda e, f: (e.edit(f, LABEL), e.edit(f, dict(LABEL, id="two", y=250)), e.edit(f, {"op": "set_layer", "layer": "two", "index": 0}))),
+    "more than 4,096 keys on a drawing's parts": (True, lambda e, f: many_keys(e, f, 1440)),
     "fewer than 4,096 keys from a file": (True, lambda e, f: many_keys(e, f, 900)),
-    "more than 64 MB of pictures": (True, lambda e, f: many_pictures(e, f)),
+    "many pictures, 77 MB": (True, lambda e, f: many_pictures(e, f)),
+    "an effect that follows the camera of a 3D scene": (False, follows),
+    "41 photographs in a 3D scene": (False, photographs),
     "a version without changes of its own used as the main one": (True, lambda e, f: version(e, f, main=True, own=False)),
 }
 new, old = Engine(NEW, "new"), Engine(OLD, "old")
@@ -244,7 +268,7 @@ for n, (opens, make) in enumerate(CASES.values()):
             if undone:
                 maker.call("edit_undo", f, expected_revision=maker.call("project_status", f)["head_revision"], to=before)
             head = maker.call("project_status", f)["head_revision"]
-            if opens or make in (screens, crowd):
+            if opens or make in (follows, photographs):
                 maker.call("render_png", f, frame=60, output=f + "-new.png", overwrite=True)
             maker.close()
         except (RuntimeError, SystemExit) as e:
