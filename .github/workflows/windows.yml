@@ -86,7 +86,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/queue/') }}
       # The second: the card's encoder is asked, and where there is none, as here, the file is the usual one.
-      - run: cargo test --locked --test follow --test fast_export
+      # And the watch of a project's file, which must let others rename over it here.
+      - run: cargo test --locked --test follow --test fast_export --test live_refresh
+      - run: cargo test --locked --test live -- replaced
 
   # GitHub calls a job that took too long cancelled, and the run then as well. This makes it a no.
   passed:

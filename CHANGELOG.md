@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Colours can change over time: your agent can set keys on the colour of a text, and on the fill and the outline of a graphic or one part of it. Between two colours the middle stays clean, so nothing has to fade into a copy of itself any more.
+- A project that is open can be replaced on disk, also on Windows. When your agent builds a film anew and puts it in the old one's place, the editor and the small window show the new one by themselves. Until now Windows refused that until you closed them. A change you were just making to the old film isn't made in the new one: Tomada tells you.
 - **Fast export**, if you have an NVIDIA graphics card: switch it on in the Export dialog, or ask your agent for it, and the card makes the video file. On one laptop two films in 1080p took 9 to 17 % less time that way, at about the same quality, and their files were 22 and 37 % smaller. It is for films up to 1080p, off unless you choose it, and offered only where it works on your computer. If the card gives up on the way, Tomada makes the file as usual and tells you. See [a fast export](docs/reference.md#a-fast-export).
 - **A project holds 16 times as much:** 1 GB of pictures, 3D models and drawings, not 64 MB, so that many tries at a scene fit into one film. Your agent is told how much is left. If a project does get full, what was brought in and never used can make room; whatever an undo or another version could still ask for stays.
 - Changing words, and other small edits, no longer read the large pictures and models of a project each time.

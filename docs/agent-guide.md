@@ -25,7 +25,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Sound and loudness](#sound-and-loudness): music under a voice, levels, fades, -14 LUFS
 - [Sounds and effects on sound](#sounds-and-effects-on-sound): impacts, whooshes, rises, a heartbeat, a voice on the phone, a room
 - [Checking your work](#checking-your-work): what to look at before you say it's done
-- [Watching along](#watching-along): the film in a small window over the chat, for the person, while you edit
+- [Watching along](#watching-along): the film in a small window over the chat, for the person, while you edit; and how to put a new file in its place
 - [Going back](#going-back): undo, redo, earlier steps, trying another version
 - [Trouble](#trouble): what people run into, and what to tell them
 
@@ -626,6 +626,8 @@ It's a command for your terminal, not a tool. Give the film's whole path:
 - The window follows each `edit_apply` by itself and stays where it is. To show what you changed somewhere else, give the command again with that place.
 - Nothing plays until the person presses Play. Its **Open editor** button opens the whole app at the same place.
 
+**You made the film anew, as another file:** rename it over the one that's shown. The window and the editor show the new one by themselves; nobody has to close anything. Rename, don't copy: a copy is half a film for a moment. If Windows says the file is in use, a picture or an export of it is just being made: try again after a few seconds. The old film and its history are gone then, so keep a copy first. Never rename a film while something still writes it: no `.toma-journal` may lie beside either.
+
 **It answers in one sentence.** Pass on what it says when the film didn't open:
 - **Another film is open.** Tomada shows one at a time. The person closes that one, then you try again.
 - **Closed in.** If your commands run in a sandbox, a window can't come up from there. The answer has a line that the person can run in their own terminal.
@@ -690,6 +692,7 @@ Say what a protection does and let the person decide. Never advise switching one
 **`gpu_lost`, `gpu_memory`.** The graphics card stopped or was full. Call again; if it comes back, update the driver.
 **`out_of_memory`.** The computer's memory was full. Close other programs, or render a part at a time. If the engine ended with it, connect it again.
 **The project is full (1 GB).** Old tries count. The refusal says what helps; `asset_import` what is left.
+**Windows won't let you replace a film's file.** The topic `watching` says how.
 **`unsafe_path`.** The file is outside the folders Tomada may use. Copy it into the workspace.
 
 **Report a problem:** github.com/Timmyy3000/tomada/issues, with the version (**Settings > About**, or `npx tomada --version`) and the steps. The log is under **Settings > About > Open log folder**; it holds no file names or words from projects. Leave out private footage. Show the person the text before you send anything.
