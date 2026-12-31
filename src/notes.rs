@@ -1,7 +1,9 @@
 //! What an edit did that its author may not have meant, a short line each:
 //! told once, by the edit that brought it about.
 
-use crate::contract::{Animated, Clip, Cue, KeyValue, Keyframe, Keyframes, Layer, State, Stream, Time, Timeline};
+use std::sync::Arc;
+
+use crate::contract::{Animated, Clip, Cue, KeyValue, Keyframe, Keyframes, Layer, Result, State, Stream, Time, Timeline};
 use crate::{groups, pose, timeline};
 
 /// Most layers named for one reason. The rest are counted.
@@ -34,11 +36,29 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
     let overruled = clips(after).into_iter().filter(|c| keyed(c) && old.iter().any(|b| b.id == c.id && (b.gain_db != c.gain_db || !keyed(b) && c.gain_db != 0.0)));
     out.splice(0..0, crate::footage::darkened(before, after));
     out.extend(few(overruled.map(|c| format!("clip {:?} takes its level from its keys of property gain, so its own gain_db ({} dB) is not heard while it has them: change the keys, or clear them with clear_keyframes", c.id, c.gain_db)).collect()));
+    out.extend(few(after.layers.iter().filter_map(|l| painted_over(before.layers.iter().find(|b| b.id() == l.id())?, l)).collect()));
     out.extend(few(unmoved(before, after)));
     if black_end(before).is_none() {
         out.extend(black_end(after));
     }
     out
+}
+
+/// Scenes that a camera gone over the top shows upside down, which one look at the first frame doesn't tell.
+/// `read` gives the bytes of a file of the project.
+pub fn upside_down(before: &State, after: &State, read: impl Fn(&str) -> Result<Arc<Vec<u8>>>) -> Vec<String> {
+    let since = |l: &Layer| if let Layer::Scene(s) = l { crate::solid::upside_down(&s.scene, &s.staging.keyframes, s.staging.duration, &read) } else { None };
+    let told = after.layers.iter().filter_map(|l| {
+        let old = before.layers.iter().find(|b| b.id() == l.id());
+        if old == Some(l) {
+            return None;
+        }
+        let from = since(l)?.plus(l.staging()?.start).ok()?;
+        old.is_none_or(|b| since(b).is_none()).then(|| {
+            format!("the picture of 3D scene {:?} is upside down from {:.1} s on: its camera went over the top. To right it, give camera.roll keys from 0 to 180 on the way there (set_keyframes, property scene)", l.id(), from.as_f64())
+        })
+    });
+    few(told.collect())
 }
 
 /// Captions go by the timeline, not by a clip: those a hold or a speed took the words from under, or the
@@ -166,6 +186,24 @@ fn never_seen(state: &State, layer: &Layer, total: i64) -> Option<String> {
     match lane(layer, Animated::Opacity) {
         Some(keys) => zero(keys, from.minus(start).ok()?, to.map(|t| t.minus(start)).transpose().ok()?).then(|| "its opacity keys are at 0 all the time it is on screen".to_string()),
         None => (opacity <= 0.0 && layer.motion().is_none()).then(|| "its opacity is 0".to_string()),
+    }
+}
+
+/// A colour that was given under keys of that colour.
+fn painted_over(before: &Layer, after: &Layer) -> Option<String> {
+    let id = after.id();
+    match (before, after) {
+        (Layer::Text(b), Layer::Text(a)) if a.color != b.color => {
+            lane(after, Animated::Color)?;
+            Some(format!("layer {id:?} takes its colour from its keys of property color, so its own ({}) is not seen while it has them: change the keys, or clear them with clear_keyframes", a.color))
+        }
+        (Layer::Vector(b), Layer::Vector(a)) => {
+            let own = |v: &crate::contract::Vector, path: &str| v.paths.iter().find(|e| e.path == path).and_then(|e| e.fill.clone());
+            let keyed = |path: &str| lane(after, Animated::Fill).is_some() || a.figure.as_ref().and_then(|f| f.parts.get(path)).is_some_and(|p| find(&p.keyframes, Animated::Fill).is_some());
+            let path = a.paths.iter().find(|e| e.fill.as_deref().is_some_and(|f| f != "none") && e.fill != own(b, &e.path) && keyed(&e.path))?;
+            Some(format!("path {:?} of layer {id:?} takes its fill from keys of property fill, so the one given to it is not seen while they are there: change the keys, or clear them with clear_keyframes", path.path))
+        }
+        _ => None,
     }
 }
 

@@ -2,9 +2,12 @@
 
 ## Unreleased
 
+- Colours can change over time: your agent can set keys on the colour of a text, and on the fill and the outline of a graphic or one part of it. Between two colours the middle stays clean, so nothing has to fade into a copy of itself any more.
 - **Fast export**, if you have an NVIDIA graphics card: switch it on in the Export dialog, or ask your agent for it, and the card makes the video file. On one laptop two films in 1080p took 9 to 17 % less time that way, at about the same quality, and their files were 22 and 37 % smaller. It is for films up to 1080p, off unless you choose it, and offered only where it works on your computer. If the card gives up on the way, Tomada makes the file as usual and tells you. See [a fast export](docs/reference.md#a-fast-export).
 - **A project holds 16 times as much:** 1 GB of pictures, 3D models and drawings, not 64 MB, so that many tries at a scene fit into one film. Your agent is told how much is left. If a project does get full, what was brought in and never used can make room; whatever an undo or another version could still ask for stays.
 - Changing words, and other small edits, no longer read the large pictures and models of a project each time.
+- **3D scenes:** a camera that goes to look straight down, or over the top of a scene, no longer whirls round or jumps on the way. And `roll` turns its picture, with keys too, for a street seen from above. If you have a film where the camera goes over the top and down on the far side, look at it again: the picture is upside down there now, until you turn it with `roll`. See [straight down, and over the top](docs/scenes.md#straight-down-and-over-the-top).
+- While a video is exported and you open another project, **Export** shows the video's own name and picture and says which project it is from. It used to show the name of the project you had just opened, and there a failed export could look like that project's. And if it fails while **Export** is open again in the first project, **Try again** uses the name and settings you had chosen.
 
 ## 0.9.7 (31 December 2026)
 

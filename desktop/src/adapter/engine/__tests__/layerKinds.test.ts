@@ -178,6 +178,16 @@ it("calls a drawing a character only where something in it is jointed, posed or 
   expect([of({ poses: { up: {} } }), of({ parts: { arm: { pivot: [1, 2] } } }), of({ parts: { mouth: { shapes: { o: "M0 0" } } } }), of({ parts: { arm: { keyframes: [{ property: "rotation", keys }] } } })]).toEqual(Array(4).fill("Character"));
 });
 
+it("says that a text's colour is in keys, and sees when a colour key changes", () => {
+  const text = (value?: string) => one({ id: "t", kind: "text", text: "Hi", color: "#ff0000", x: 0, y: 0, start: "1", duration: "3", ...(value ? { keyframes: [{ property: "color", keys: [{ at: "0", value: "#ff0000" }, { at: "1", value }] }] } : {}) });
+  expect(text().colorMoves).toBeUndefined();
+  expect(text("#0000ff").colorMoves).toBe(true);
+  expect(text("#0000ff").inside).not.toBe(text("#00ff00").inside);
+  const drawing = (value: string) => one({ id: "d", kind: "vector", x: 0, y: 0, start: "1", duration: "3", keyframes: [{ property: "fill", keys: [{ at: "0", value }] }] });
+  expect(drawing("#0000ff").what).toBeUndefined();
+  expect(drawing("#0000ff").inside).not.toBe(drawing("#00ff00").inside);
+});
+
 const headline = (group?: string) => ({ id: "t", kind: "text", text: "Hi", x: 0, y: 0, start: "2", duration: "3", start_on: on, ...(group ? { group } : {}), keyframes: [{ property: "opacity", keys: [{ at: "0", value: 0 }, { at: "1/2", value: 1, on: { moment: "boom", offset: "1/2" } }] }] });
 
 it("leaves the distance alone where the clip of the moment moves as far in the same edit", () => {
