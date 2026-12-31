@@ -1283,6 +1283,8 @@ pub struct Workspace {
     laid: HashMap<Vec<u8>, Arc<Drawn>>,
     /// The project file those are of.
     laid_in: Option<String>,
+    /// The state every layer of which is among them, by its hash.
+    laid_all: Option<String>,
     /// The 3D scenes whose cameras effects followed in the last frame, in the same way.
     led: HashMap<Vec<u8>, Arc<Drawn>>,
     /// Caption cues laid out, by all that decides how they lie.
@@ -1299,7 +1301,7 @@ pub struct Workspace {
     /// Whose pictures were unpacked ahead last: the project, its revision and the frame its next scenes begin at. And
     /// for which project and revision its triangles were counted.
     scene_ahead: Option<(String, i64, i64)>,
-    scenes_counted: Option<(String, i64, usize)>,
+    scenes_counted: Option<(String, i64)>,
     /// The clips of the film a live preview shows that play from small copies, or their mattes do: by their ids, and whether it is the matte.
     from_small: HashSet<(String, bool)>,
     /// The answers to come of [`media::key_before`], by media and its how manieth decoder, and for which frame it was asked.
@@ -2636,7 +2638,7 @@ impl Workspace {
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
         let root = Root::new(root.as_ref())?;
         OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, scenes_counted: None, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), laid_in: None, led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, scenes_counted: None, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), laid_in: None, laid_all: None, led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3990,6 +3992,7 @@ impl Workspace {
             self.laid.clear();
         }
         let drawn = Arc::new(Self::lay_with(assets, layer, state, rate)?);
+        self.laid_all = None;
         // Models and their pictures are large: of a scene only the way it is now is kept.
         self.laid.retain(|_, d| !matches!(d.laid, Laid::Scene(..)) || (d.id != drawn.id && state.layers.iter().any(|l| l.id() == d.id)));
         self.laid.insert(key, drawn.clone());
@@ -4116,10 +4119,16 @@ impl Workspace {
                 None => Arc::new(Self::lay_with(&mut assets, layer, state, rate)?),
             };
             layers.push(drawn.clone());
-            self.laid.insert(key.clone(), drawn);
+            if self.laid.insert(key.clone(), drawn).is_none() {
+                (self.laid_all, self.scenes_counted) = (None, None);
+            }
             now.insert(layer.id(), key);
         }
+        let held = self.laid.len();
         self.laid.retain(|key, drawn| now.get(drawn.id.as_str()).map_or_else(|| away.contains(drawn.id.as_str()), |k| k == key));
+        if self.laid.len() < held {
+            self.laid_all = None;
+        }
         Ok(layers)
     }
 
@@ -4130,21 +4139,24 @@ impl Workspace {
         let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
         self.laid_for(conn);
         let mut assets = Assets::new(conn, &mut self.fonts);
-        let mut now = HashMap::new();
+        let (mut now, mut left) = (HashMap::new(), HashSet::new());
         for layer in &state.layers {
-            if stop() {
-                return false;
+            if !left.is_empty() || stop() {
+                left.insert(layer.id());
+                continue;
             }
             let key = Self::laid_key(conn, layer, state, rate);
             if !self.laid.contains_key(&key) {
                 let known = self.led.get(&key).cloned();
                 let Some(drawn) = known.or_else(|| Self::lay_with(&mut assets, layer, state, rate).ok().map(Arc::new)) else { continue };
                 self.laid.insert(key.clone(), drawn);
+                self.scenes_counted = None;
             }
             now.insert(layer.id(), key);
         }
-        self.laid.retain(|key, drawn| now.get(drawn.id.as_str()) == Some(key));
-        true
+        // Of those it came to, only the way they are now is kept, also when it was ended.
+        self.laid.retain(|key, drawn| now.get(drawn.id.as_str()).map_or_else(|| left.contains(drawn.id.as_str()), |k| k == key));
+        left.is_empty()
     }
 
     /// The layers kept are those of this project from here on. The 3D scenes of another are large, and never of use again.
@@ -4152,7 +4164,7 @@ impl Workspace {
         let file = store::file_of(conn);
         if self.laid_in != file {
             self.laid.retain(|_, d| !matches!(d.laid, Laid::Scene(..)));
-            self.laid_in = file;
+            (self.laid_in, self.laid_all) = (file, None);
         }
     }
 

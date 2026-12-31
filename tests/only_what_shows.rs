@@ -146,3 +146,46 @@ fn a_layer_edited_where_it_does_not_show_is_the_new_one_there() {
         assert!(now == new, "frame {k} after undo");
     }
 }
+
+/// What was got ready for playing is got ready again when a look at another state has let some of it go.
+#[test]
+fn an_undo_after_a_look_at_less_has_everything_ready_again() {
+    let mut s = film("undone");
+    s.ws.watch_live();
+    let all = s.ws.live_film(P, None).unwrap();
+    assert!(s.ws.live_prepare(&all, || false));
+    assert_eq!(s.ws.layers_held(), 8);
+    s.edit(json!([{ "op": "remove_layer", "id": "blue" }, { "op": "remove_layer", "id": "two" }]));
+    let less = s.ws.live_film(P, None).unwrap();
+    s.ws.live_frame(&less, 2, (160, 90)).unwrap();
+    assert_eq!(s.ws.layers_held(), 6);
+    assert!(!s.ws.live_prepare(&less, || true));
+    s.head = s.ws.edit_undo(P, s.head).unwrap().revision;
+    let again = s.ws.live_film(P, None).unwrap();
+    assert_eq!(again.state_hash(), all.state_hash());
+    assert!(s.ws.live_prepare(&again, || false));
+    assert_eq!(s.ws.layers_held(), 8);
+}
+
+/// A scene that comes in soon is laid out ahead. Edited again and again before that is through, it is held once.
+#[test]
+fn a_scene_edited_before_it_shows_is_held_once() {
+    let mut s = film("again");
+    s.ws.watch_live();
+    s.ws.live_limit(1 << 30);
+    let mut most = 0;
+    for i in 0..5 {
+        s.edit(json!([
+            { "op": "set_scene", "layer": "blue", "scene": { "parts": { "ball": { "color": format!("#20{i}0e0") } } } },
+            { "op": "update_text", "id": "last", "text": format!("Last {i}") }
+        ]));
+        let film = s.ws.live_film(P, None).unwrap();
+        // A second before it.
+        s.ws.live_frame(&film, 10, (160, 90)).unwrap();
+        // Ended after a few layers.
+        let left = std::cell::Cell::new(4);
+        assert!(!s.ws.live_prepare(&film, || left.replace(left.get() - 1) == 0));
+        most = most.max(s.ws.layers_held());
+    }
+    assert!(most <= 8, "{most} held of 8");
+}

@@ -369,8 +369,6 @@ struct Opened {
     most: (u32, u32),
     /// The state whose effect files are compiled.
     compiled: Option<String>,
-    /// The state whose layers are all laid out.
-    prepared: Option<String>,
     /// Where it played last, at which revision, and when that was.
     played: Option<(i64, i32, Instant)>,
     copies: Copies,
@@ -389,15 +387,6 @@ enum Copies {
 }
 
 impl Opened {
-    /// Lay the layers of this revision out, those that are not yet. True when some were.
-    fn prepare(&mut self, ws: &mut Workspace, film: &Film, stop: impl Fn() -> bool) -> bool {
-        let still = self.prepared.as_deref() != Some(film.state_hash());
-        if still && ws.live_prepare(film, stop) {
-            self.prepared = Some(film.state_hash().to_string());
-        }
-        still
-    }
-
     /// Compile the effect files of this revision, if that is still to be done.
     fn compile(&mut self, ws: &mut Workspace, film: &Film, stop: impl Fn() -> bool) {
         // One that may not be drawn is told by the frame that has it.
@@ -486,7 +475,7 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut outpu
                     Ok((mut now, said, film)) => {
                         say(id, said)?;
                         // While the page hears it and asks for its first frame.
-                        now.prepare(ws, &film, || desk.waits());
+                        ws.live_prepare(&film, || desk.waits());
                         ws.live_effect_files(&film);
                         now.compile(ws, &film, || desk.waits());
                         opened = Some(now);
@@ -532,7 +521,7 @@ fn open(ws: &mut Workspace, desk: &Arc<Desk>, project: String, most: (u32, u32),
         }
         None => (Way::Stream(None), Some(listen(desk.clone(), opens)?)),
     };
-    Ok((Opened { project, way, most, compiled: None, prepared: None, played: None, copies: Copies::None }, Say::Opened { frames: film.frames, frame_rate: film.frame_rate, stream }, film))
+    Ok((Opened { project, way, most, compiled: None, played: None, copies: Copies::None }, Say::Opened { frames: film.frames, frame_rate: film.frame_rate, stream }, film))
 }
 
 /// Draw one frame, or with `play` those from it on, until something else is
@@ -645,7 +634,7 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, to: &mut Answered
         let _ = ws.live_copies_first(&to.film, i64::from(frame), true);
     }
     // With the frame on the screen: what the next place, and playing on from here, will need.
-    if opened.prepare(ws, &to.film, || desk.past(id)) && !desk.past(id) {
+    if ws.live_prepare(&to.film, || desk.past(id)) {
         ws.scenes_ahead(&to.film, i64::from(frame))?;
     }
     if desk.rests(id, RESTED) {
@@ -670,7 +659,7 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, to: &mut Answered
 fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, to: &mut Answered, frame: i32) -> Result<bool> {
     let (id, revision) = (to.id, to.film.revision());
     // What was not laid out while it rested: playing does not stop for it on the way.
-    opened.prepare(ws, &to.film, || desk.past(id));
+    ws.live_prepare(&to.film, || desk.past(id));
     let second = to.film.frame_rate.as_f64().ceil().max(1.0) as i32;
     // It played here just now, and is asked for at another size or quality.
     let on = opened.played.take().filter(|(of, _, when)| *of == revision && when.elapsed() < Duration::from_secs(1)).and_then(|(_, at, _)| goes_on_at(at, frame, second));

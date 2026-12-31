@@ -505,11 +505,14 @@ impl Workspace {
             let key = Self::laid_key(&film.conn, layer, state, Some(film.frame_rate));
             if !self.laid.contains_key(&key) {
                 let Ok(drawn) = Self::lay_with(&mut Assets::new(&film.conn, &mut self.fonts), layer, state, Some(film.frame_rate)) else { continue };
+                // In place of the way it was: models are large.
+                self.laid.retain(|_, d| d.id != drawn.id);
                 self.laid.insert(key.clone(), Arc::new(drawn));
+                (self.laid_all, self.scenes_counted) = (None, None);
             }
             next_laid.extend(self.laid.get(&key).cloned());
         }
-        let counted = Some((film.project.clone(), film.revision, self.laid.values().filter(|d| matches!(d.laid, Laid::Scene(..))).count()));
+        let counted = Some((film.project.clone(), film.revision));
         if self.scenes_counted != counted {
             let mut seen = HashSet::new();
             let triangles: usize = self.laid.values().filter_map(|d| match &d.laid {
@@ -877,7 +880,13 @@ impl Workspace {
     /// Lay the film's words, graphics and 3D scenes out, before a frame is asked for or playing comes to them.
     /// Those that are laid out already take no time. False when `stop` ended it. What fails is told by the frame that needs it.
     pub fn live_prepare(&mut self, film: &Film, stop: impl Fn() -> bool) -> bool {
-        self.lay_ahead(&film.conn, &film.state, stop)
+        self.laid_for(&film.conn);
+        if self.laid_all.as_deref() == Some(film.state_hash()) {
+            return true;
+        }
+        let all = self.lay_ahead(&film.conn, &film.state, stop);
+        self.laid_all = all.then(|| film.state_hash().to_string());
+        all
     }
 
     /// Read the effect files of the whole film. What fails is told by the frame that needs it.
