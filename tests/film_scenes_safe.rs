@@ -102,6 +102,7 @@ fn a_lock_on_the_clip_of_a_scene_holds_what_is_in_it() {
     d.is_locked(known, &["sequence \"a\" is locked with clip"]);
     d.edit(None, track(false));
     d.edit(Some("a"), json!([text("fourth", 0)]));
+    d.head = d.call("edit_undo", json!({ "expected_revision": d.head, "sequence": "a" })).unwrap()["revision"].as_i64().unwrap();
     d.edit(None, json!([{ "op": "remove_clip", "id": "one" }]));
     d.is_locked(d.head, &["clip \"two\"", "group \"kept\"", "set_group"]);
     d.edit(None, group(false));
