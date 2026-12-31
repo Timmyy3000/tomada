@@ -35,7 +35,7 @@ impl Workspace {
         }
         let conn = self.open(project)?;
         let library = self.library(&conn)?;
-        let (_, state, _) = store::replay(&conn, Some(expected_revision))?;
+        let (_, state, _) = self.film(&conn, Some(expected_revision))?;
         let tl = timeline::of(&state)?;
         let film = ms(timeline::duration(&state)?)?;
         let spoken = self.spoken(&conn, &state, &library, order.clip.as_deref())?;
@@ -199,6 +199,7 @@ impl Workspace {
         if backwards {
             summary.push_str("; clips that are played backwards have none");
         }
+        summary.push_str(&super::speech::in_scenes(&state, order.clip.as_deref()));
         let row = |c: &&Cue| -> Result<_> { Ok((c.id.clone(), ms(c.start)?, ms(c.end)?, c.text.clone())) };
         Ok(CaptionsMade {
             revision: commit.revision,

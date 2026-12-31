@@ -33,7 +33,7 @@ The first makes a graph that draws itself, the second changes its formula and no
 "graphs": [{ "group": "wave", "y": "sin(x)", "frame": { "x": 268.8, "y": 259.2, "width": 1344, "height": 626.4 }, "axes": "wave-axes", "curves": ["wave-curve"], "points": ["wave-point"], "values": ["wave-value"], "formulas": ["wave-formula"], "numbers": ["wave-x0", "wave-y0"] }]
 ```
 
-A layer that was deleted or put in another group is in none of the lists. A graph without its curve, or one in no group, is not listed. `y` is what was asked for, cut at 120 letters. `frame` is where the axes lie now, in canvas pixels, also after the group was moved or the formula changed, and before what keys of the group do. It is left out when the axes and the curve do not lie together any more, or one of them has a scale or keys of its own. Without graphs, `graphs` is left out.
+A layer that was deleted or put in another group is in none of the lists. A graph without its curve, or one in no group, is not listed. `y` is what was asked for, cut at 120 letters. `frame` is where the axes lie now, in canvas pixels, also after the group was moved or the formula changed, and before what keys of the group do. It is left out when the axes and the curve do not lie together any more, or one of them has a scale or keys of its own. Without graphs, `graphs` is left out. A graph in a [scene](film-scenes.md) has the id of that scene as `sequence`; one of the film itself has none.
 
 Limits: `x` and `range` within ±1,000,000,000. `draw` ends while the graph is there. Left out, it is 5 s, or as long as `duration` leaves.
 

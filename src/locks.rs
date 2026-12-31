@@ -3,7 +3,8 @@
 //!
 //! What a lock holds is judged by comparing the state before and after a new
 //! edit, so it holds whichever operation would change it. See [`Held`]. Undo, redo and
-//! replay are not new edits: they go back to states that were there before.
+//! replay are not new edits: they go back to states that were there before. In a
+//! scene by itself they are, as its lock lies in the film: see [`scene_is_free`].
 
 use std::collections::{HashMap, HashSet};
 
@@ -120,6 +121,28 @@ impl HeldTrack {
             "{kind} track {track} is locked; unlock it first with set_track, stream {kind}, track {track}, locked false"
         ))
     }
+}
+
+/// Refuse an edit in a scene that the film shows only with locked clips. A lock on the picture of a scene is one on
+/// what is in it; the clips of its sound count where no other shows it. One that lies nowhere is free, and so is one
+/// that a free clip shows too.
+pub(crate) fn scene_is_free(film: &State, id: &str) -> Result<()> {
+    let Some(tl) = &film.timeline else { return Ok(()) };
+    let of = |stream: Stream| tl.clips.iter().filter(move |c| c.stream == stream && c.sequence() == Some(id));
+    let stream = if of(Stream::Video).next().is_some() { Stream::Video } else { Stream::Audio };
+    let mut found = None;
+    for c in of(stream) {
+        let lock = if locked_tracks(tl).any(|t| t == (c.stream, c.track)) {
+            let (kind, track) = (if stream == Stream::Video { "video" } else { "audio" }, c.track);
+            format!("{kind} track {track} is locked; unlock it first with set_track, stream {kind}, track {track}, locked false")
+        } else if let Some(g) = groups::around(film, c.group.as_deref()).find(|g| g.locked) {
+            format!("group {:?} is locked; unlock it first with set_group, locked false", g.group)
+        } else {
+            return Ok(());
+        };
+        found.get_or_insert((c, lock));
+    }
+    found.map_or(Ok(()), |(c, lock)| Err(invalid(format!("sequence {id:?} is locked with clip {:?}, which shows it in the film: {lock}, in the film, so without sequence", c.id))))
 }
 
 /// What an op can change, as far as locks go.

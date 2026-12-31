@@ -120,6 +120,37 @@ fn speech_becomes_captions_in_one_edit() {
     assert_eq!(ws.captions_make(P, first, &CaptionOrder::default()).unwrap_err().code, tomada::Code::StaleRevision);
 }
 
+/// In a scene its own clips are captioned, by its own clock; for the film as a whole it is said where the words are.
+#[test]
+fn a_scene_has_its_own_captions() {
+    let (_root, mut ws, first) = build("scene", TALK, &[], (1920, 1080));
+    let state = ws.project_status(P, None).unwrap().state;
+    let talk = &state.timeline.as_ref().unwrap().clips[0];
+    let clip = json!({ "op": "add_clip", "id": "said", "media": talk.media, "stream": "audio", "track": 0, "start": 2, "duration": talk.duration });
+    let head = edit(&mut ws, first, json!([{ "op": "set_sequence", "id": "a" }]));
+    ws.set_sequence(Some("a"));
+    let head = edit(&mut ws, head, json!([clip]));
+    ws.set_sequence(None);
+    let long = talk.duration.times(Time::int(25)).unwrap().floor() / 25;
+    let head = edit(&mut ws, head, json!([{ "op": "add_clip", "id": "shown", "media": "sequence:a", "stream": "video", "track": 0, "start": 30, "duration": long, "sound": true }]));
+
+    // The film's own, and where the others are.
+    let all = ws.transcribe(P, &SpeechOrder::default()).unwrap();
+    assert!(all.said.len() == 1 && all.said[0].clip.as_deref() == Some("talk") && all.summary.contains("with sequence, \"a\""), "{}", all.summary);
+    let e = ws.captions_make(P, head, &CaptionOrder { clip: Some("shown".into()), ..Default::default() }).unwrap_err();
+    assert!(e.message.contains("call this with sequence \"a\""), "{e}");
+
+    ws.set_sequence(Some("a"));
+    let made = ws.captions_make(P, head, &CaptionOrder::default()).unwrap();
+    assert!(!made.summary.contains("with sequence"), "{}", made.summary);
+    ws.set_sequence(None);
+    let state = ws.project_status(P, None).unwrap().state;
+    assert!(state.timeline.unwrap().captions.is_none(), "none in the film itself");
+    let inside = &state.sequences[0].captions.as_ref().unwrap().cues;
+    assert_eq!(texts(inside), ["My name is Kat.", "I came here with a small bag", "and two old cameras,\nand nobody knew me."]);
+    assert!((inside[0].start.as_f64() - 3.48).abs() < 0.03, "{:?}", inside[0]);
+}
+
 #[test]
 fn what_is_there_is_kept_unless_told_otherwise() {
     let (_root, mut ws, first) = build("kept", TALK, &[], (1920, 1080));

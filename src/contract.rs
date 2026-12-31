@@ -3076,6 +3076,9 @@ pub enum Request {
         /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
         #[serde(default)]
         branch: Option<String>,
+        /// A scene of the film, by id: its own clips, words and clock. Default the film.
+        #[serde(default)]
+        sequence: Option<String>,
         /// Source seconds. Default the whole clip or file.
         #[serde(default)]
         start: Option<Time>,
@@ -3138,6 +3141,9 @@ pub enum Request {
         /// Read this branch: its tip, or with `revision` one in its history. Default `main`.
         #[serde(default)]
         branch: Option<String>,
+        /// A scene of the film, by id: its own clips, words and clock. Default the film.
+        #[serde(default)]
+        sequence: Option<String>,
         /// The words from here on, in the seconds the reply has.
         #[serde(default, deserialize_with = "crate::asked::go_on")]
         start: Option<Time>,
@@ -3528,6 +3534,9 @@ pub enum Request {
         /// Default `main`.
         #[serde(default)]
         branch: Option<String>,
+        /// A scene of the film, by id: its own clips, words and clock. Default the film.
+        #[serde(default)]
+        sequence: Option<String>,
         /// Only what this clip says. Default every clip that is heard.
         #[serde(default)]
         clip: Option<String>,
@@ -3554,6 +3563,9 @@ pub enum Request {
         /// Default `main`.
         #[serde(default)]
         branch: Option<String>,
+        /// A scene of the film, by id: its own clips, words and clock. Default the film.
+        #[serde(default)]
+        sequence: Option<String>,
         /// Only what this clip says. Default every clip that was transcribed.
         #[serde(default)]
         clip: Option<String>,
@@ -3641,6 +3653,9 @@ pub enum Request {
         master_gain_db: Option<f64>,
         #[serde(default)]
         clean: bool,
+        /// A scene of the film: its own sound, from its start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sequence: Option<String>,
     },
     /// Decode ahead of a player: the sound of a range of a pinned revision,
     /// into the cache, so windows of it are read and not decoded.
@@ -3652,6 +3667,9 @@ pub enum Request {
         n_samples: i64,
         #[serde(default)]
         tracks: Option<Vec<u32>>,
+        /// A scene of the film: its own sound, from its start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sequence: Option<String>,
     },
     /// Measure the loudness and peaks of a range of a revision's mix.
     AudioMeasure {
@@ -3735,6 +3753,12 @@ impl Request {
             | Request::TimelineInspect { sequence, .. }
             | Request::RenderRange { sequence, .. }
             | Request::RenderAudio { sequence, .. }
+            | Request::RenderPcmWindow { sequence, .. }
+            | Request::AudioPrewarm { sequence, .. }
+            | Request::MatteMake { sequence, .. }
+            | Request::Transcribe { sequence, .. }
+            | Request::CaptionsMake { sequence, .. }
+            | Request::SpeechTighten { sequence, .. }
             | Request::AudioMeasure { sequence, .. } => sequence.take(),
             _ => None,
         }
@@ -3990,6 +4014,9 @@ pub struct ProjectStatus {
 /// that are still in its group, each kind in paint order.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Graph {
+    /// The scene it is in. Absent: it is in the film itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<String>,
     pub group: String,
     /// Its formula, as it was asked with. A long one is cut.
     pub y: String,

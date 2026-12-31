@@ -25,7 +25,11 @@ What it is good for:
 
 ## Working in one
 
-Give `sequence`, its id, to `edit_apply`, `edit_undo`, `edit_redo`, `render_png`, `render_sheet`, `render_range`, `render_audio`, `audio_measure`, `layer_inspect` or `timeline_inspect`. The scene is then all there is: times count from its start, and ids are its own, so two scenes can each have a `title`. Without `sequence` the same calls are for the film.
+Give `sequence`, its id, to `edit_apply`, `edit_undo`, `edit_redo`, `render_png`, `render_sheet`, `render_range`, `render_audio`, `audio_measure`, `layer_inspect`, `timeline_inspect`, `transcribe`, `captions_make`, `speech_tighten` or `matte_make`. The scene is then all there is: times count from its start, and ids are its own, so two scenes can each have a `title`. Without `sequence` the same calls are for the film.
+
+`transcribe`, `captions_make` and `speech_tighten` for the film are for what lies in the film itself, and their `summary` names the scenes that are heard in it. Captions made in a scene belong to it and are drawn wherever the film shows it.
+
+A lock on the clip of a scene, by its track or a group, holds what is in the scene too: edits, `edit_undo` and `edit_redo` with that `sequence` are refused, and the message names the lock. When a clip that is not locked shows the scene as well, they go through.
 
 The size, the frame rate, the audio rate, the name, the target length and the level of the whole mix belong to the film. In a scene they are refused.
 
@@ -68,6 +72,7 @@ A clip that lies across `at` stays, and `stayed` in the reply names it. The edit
 - Hold another scene.
 - Take a speed, a place or size, keys, an effect, a mask, motion blur or a transition on its clip, nor be in a group that has keys or effects. Make such a change inside the scene.
 - Have a background picture of its own. Put the picture on the lowest track.
+- Be shown without end: each as often as a clip shows it, the scenes of a film can come to 64 MB as they are stored, about 100,000 layers. Above that, films, sheets, previews and caption files are refused, and the message says which scene it is.
 - Go to another editor: `timeline_export` refuses a film with scenes.
 
 A film with scenes needs this version of the engine or a later one. An older one says so and leaves the file alone. Films without scenes stay as they were and open in older versions.
