@@ -47,7 +47,9 @@ fn model(seed: u32, side: u32) -> Vec<u8> {
         let mut e = png::Encoder::new(&mut out, side, side);
         e.set_color(png::ColorType::Rgb);
         let mut w = e.write_header().unwrap();
-        let data: Vec<u8> = (0..side * side).flat_map(|i| [(i % side / 8 * (seed + 1) + n * 40) as u8, (i / side / 8 * (n + 2)) as u8, (seed * 50 + n * 30) as u8]).collect();
+        // A large one is plainer, or it would be too much for a project.
+        let square = if side > 4096 { 128 } else { 8 };
+        let data: Vec<u8> = (0..side * side).flat_map(|i| [(i % side / square * (seed + 1) + n * 40) as u8, (i / side / square * (n + 2)) as u8, (seed * 50 + n * 30) as u8]).collect();
         w.write_image_data(&data).unwrap();
         w.finish().unwrap();
         out
@@ -335,16 +337,23 @@ fn a_jump_to_a_scene_unpacks_nothing_once_the_preview_has_rested() {
     let film = s.ws.live_film(P, None).unwrap();
     let look = |ws: &mut Workspace, i: usize| ws.live_frame(&film, i as i64 * 10 + 3, (160, 90)).unwrap();
     let first = look(&mut s.ws, 0);
-    // Given up before it began, after the first lot, and then not.
+    // Given up before it began, on the way, and then not.
     let one = s.ws.scenes_on_card();
     s.ws.live_scenes(&film, 3, || true).unwrap();
     assert_eq!(s.ws.scenes_on_card(), one);
-    // It is asked before each lot, and while the card takes it.
+    // It is asked again and again while the pictures are unpacked, and while the card takes them.
     assert!(s.ws.live_prepare(&film, || false));
-    let asked = std::cell::Cell::new(0);
-    s.ws.live_scenes(&film, 3, || asked.replace(asked.get() + 1) > 0).unwrap();
+    // The next is unpacked by now, so that it isn't counted.
+    let begun = std::time::Instant::now();
+    while s.ws.scene_pictures_held() < 2 * 4 * 512 * 512 * 4 {
+        assert!(begun.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let before = tomada::solid::shelf::count();
+    s.ws.live_scenes(&film, 3, || tomada::solid::shelf::count() >= before + 3 * 4).unwrap();
     let some = s.ws.scenes_on_card();
-    assert!(some > one && some < SCENES as u64 * one, "{one} {some}");
+    // Of three more with four pictures each two are there, and perhaps the last.
+    assert!((4 * one..=5 * one).contains(&some), "{one} {some}");
     s.ws.live_scenes(&film, 3, || false).unwrap();
     // Until what was being unpacked beside it is done.
     std::thread::sleep(std::time::Duration::from_millis(1500));
@@ -538,4 +547,79 @@ fn a_scene_that_is_not_laid_out_is_not_gone() {
     let unpacked = tomada::solid::shelf::count();
     s.ws.live_scenes(&film, 4, || false).unwrap();
     assert_eq!((s.ws.scenes_on_card(), tomada::solid::shelf::count()), (ready, unpacked));
+}
+
+/// A photo of a camera is made ready like any other picture, once however often that was ended on the way, and nobody
+/// waits for it who asks for something else.
+#[test]
+fn large_photos_are_made_ready_beside_the_preview() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = film_of("photos", 256);
+    std::fs::write(s.root.join("photo.glb"), model(9, 4200)).unwrap();
+    let hash = s.ws.asset_import(P, "photo.glb", AssetKind::Model).unwrap().hash;
+    s.edit(json!((0..=SCENES).filter(|i| ![0, 7].contains(i)).map(|i| json!({ "op": "remove_layer", "id": format!("s{i}") })).chain([json!({ "op": "set_scene", "layer": "s7", "scene": { "parts": { "thing": { "model": hash } } } })]).collect::<Vec<_>>()));
+    s.ws = Workspace::without_cache(&s.root).unwrap();
+    tomada::solid::shelf::clear();
+    s.ws.watch_live();
+    s.ws.live_limit(1 << 30);
+    let film = s.ws.live_film(P, None).unwrap();
+    s.ws.live_frame(&film, 3, (160, 90)).unwrap();
+    assert!(s.ws.live_prepare(&film, || false));
+    let (one, before) = (s.ws.scenes_on_card(), tomada::solid::shelf::count());
+    // Ended while the first of its four is being unpacked: that one is not lost.
+    let asked = std::cell::Cell::new(0);
+    s.ws.live_scenes(&film, 3, || asked.replace(asked.get() + 1) > 3).unwrap();
+    assert_eq!((s.ws.scenes_on_card(), tomada::solid::shelf::count() - before), (one, 0), "it did not wait for it");
+    s.ws.live_scenes(&film, 3, || false).unwrap();
+    assert_eq!(tomada::solid::shelf::count() - before, 4);
+    assert!(s.ws.scenes_on_card() > one);
+    let seen = s.ws.live_frame(&film, 73, (160, 90)).unwrap();
+    assert_eq!(tomada::solid::shelf::count() - before, 4, "unpacked again");
+    // It is the picture it is without, unpacked by who draws it.
+    s.ws.live_rest();
+    let mut other = Workspace::without_cache(&s.root).unwrap();
+    assert!(other.render_frame_pixels(P, None, 73).is_ok());
+    other.watch_live();
+    other.live_limit(1 << 30);
+    let film = other.live_film(P, None).unwrap();
+    assert!(other.live_frame(&film, 73, (160, 90)).unwrap() == seen);
+}
+
+/// Who asks for another scene while a large photo is being unpacked has it, and what was made for nobody goes when the film
+/// plays. That it isn't waited for is seen in src/solid/shelf.rs.
+#[test]
+fn a_large_photo_at_work_holds_nobody_up_and_does_not_stay() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = film_of("beside", 256);
+    std::fs::write(s.root.join("photo.glb"), model(9, 4200)).unwrap();
+    let hash = s.ws.asset_import(P, "photo.glb", AssetKind::Model).unwrap().hash;
+    // The photo is the nearest, and the scene that is asked for the furthest.
+    s.edit(json!((0..=SCENES).filter(|i| ![0, 5, 9].contains(i)).map(|i| json!({ "op": "remove_layer", "id": format!("s{i}") })).chain([json!({ "op": "set_scene", "layer": "s5", "scene": { "parts": { "thing": { "model": hash } } } })]).collect::<Vec<_>>()));
+    s.ws = Workspace::without_cache(&s.root).unwrap();
+    s.ws.watch_live();
+    s.ws.live_limit(1 << 30);
+    let film = s.ws.live_film(P, None).unwrap();
+    s.ws.live_frame(&film, 3, (160, 90)).unwrap();
+    assert!(s.ws.live_prepare(&film, || false));
+    tomada::solid::shelf::clear();
+    let begin = |ws: &mut Workspace| {
+        let asked = std::cell::Cell::new(0);
+        ws.live_scenes(&film, 3, || asked.replace(asked.get() + 1) > 1).unwrap();
+    };
+    begin(&mut s.ws);
+    s.ws.live_frame(&film, 93, (160, 90)).unwrap();
+    // It is done some time, is counted, and goes when nobody will ask for it.
+    let done = |ws: &Workspace, more: usize| {
+        let begun = std::time::Instant::now();
+        while ws.scene_pictures_held() < more {
+            assert!(begun.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    // Its own four of 256, and one of 2100 halved once.
+    let own = 4 * 256 * 256 * 4;
+    done(&s.ws, own + 1050 * 1050 * 4);
+    s.ws.live_playing(true);
+    assert!(s.ws.scene_pictures_held() <= own);
+    s.ws.live_playing(false);
 }

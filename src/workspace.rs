@@ -4263,6 +4263,7 @@ impl Workspace {
     fn laid_for(&mut self, conn: &Connection) {
         let file = store::file_of(conn);
         if self.laid_in != file {
+            crate::solid::shelf::let_go();
             self.laid.retain(|_, d| !matches!(d.laid, Laid::Scene(..)));
             (self.laid_in, self.laid_all) = (file, None);
         }
