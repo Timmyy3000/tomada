@@ -183,6 +183,28 @@ fn ground_shadow_words_models_and_pictures() {
 }
 
 #[test]
+fn a_soft_shadow_has_no_edges_in_it() {
+    let mut s = Studio::new("soft");
+    s.edit(json!([
+        { "op": "add_vector", "id": "wall", "path": "M0 0H192V108H0Z", "fill": "#e9e6df", "x": 0, "y": 0 },
+        { "op": "set_scene", "layer": "post", "scene": { "camera": { "eye": [0, 4, 3], "at": [0, 0, 0.6], "fov": 40 }, "ground": { "kind": "shadow" },
+            "parts": { "post": { "shape": "box", "size": [0.3, 1.6, 0.3], "at": [0, 0, -0.6], "color": "#4d7ea8" } } } }
+    ]));
+    let (hash, px) = s.frame(0);
+    // On the open floor the brightness goes on evenly from pixel to pixel: every one of 32 hard shadows bent it.
+    let light = |x: usize, y: usize| at(&px, x, y).iter().map(|v| *v as i32).sum::<i32>();
+    let bends = |a: i32, b: i32, c: i32| (a - 2 * b + c).abs() > 7;
+    let floor = || (70..106).flat_map(|y| (3..W - 3).map(move |x| (x, y)));
+    let bent = floor().filter(|(x, y)| bends(light(x - 1, *y), light(*x, *y), light(x + 1, *y)) || bends(light(*x, y - 1), light(*x, *y), light(*x, y + 1))).count();
+    assert!(bent < 10, "{bent} pixels of the floor stand out from those beside them");
+    // And it is a shadow still.
+    let (dark, bright) = floor().map(|(x, y)| light(x, y)).fold((765, 0), |(a, b), v| (a.min(v), b.max(v)));
+    assert!(bright - dark > 3, "from {dark} to {bright}");
+    s.ws = Workspace::new(&s.root).unwrap();
+    assert_eq!(s.frame(0).0, hash);
+}
+
+#[test]
 fn a_picture_lies_right_on_what_is_round() {
     let mut s = Studio::new("print");
     // Red and blue above, yellow and nothing below.
