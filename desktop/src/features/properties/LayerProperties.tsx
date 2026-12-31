@@ -201,7 +201,7 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
   const full = one && filledReason(bar);
   /** What is set on it as a group of the project. */
   const own = bar.group === undefined ? undefined : seq.layerGroups?.find((g) => g.path === bar.group);
-  const holds = full ? "In the scene" : "Poses";
+  const holds = full ? "In the 3D scene" : "Poses";
   const lost = lostSays(seq.moments, [...bar.layers.flatMap(momentsOn), ...(own?.tied ?? []).map((t) => t.moment)]);
   const begins = one ? bar.layers.find((l) => l.start === bar.start)?.startsOn : undefined;
   const ends = one ? bar.layers.find((l) => l.end === bar.end)?.endsOn : undefined;
