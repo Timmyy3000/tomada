@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { scenesIn, unheard } from "../../../domain/scenes";
+import { sceneLock, scenesIn, unheard } from "../../../domain/scenes";
 import type { EditOp } from "../../../domain/edits";
 import { sceneId, sceneOf } from "../../../domain/versions";
 import type { Project } from "../../../domain/types";
@@ -36,7 +36,7 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
       procs.push(t);
       return t;
     };
-    const client = new EngineClient(await spawn(), root, { mediaPresent: async () => true, now: () => 1 });
+    const client = new EngineClient(await spawn(), root, { mediaPresent: async () => true, now: () => 1, exportEngine: spawn });
     await client.connect();
     const { id } = await client.createProject({ name: "Scenes", folder: client.defaultFolder });
     const mcp = new McpClient(await spawn(), { clientName: "claude-code" });
@@ -153,6 +153,38 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
     await expect(open(one)).rejects.toMatchObject({ code: "not_found" });
     stop();
     expect((await open(id)).sequence.scenes!.map((s) => s.id)).toEqual(["two"]);
+  });
+
+  it("plays a scene's own sound inside it, and the film's in the film", async () => {
+    const { client, id, open, one, edit } = await setup();
+    await open();
+    // The film's own voice goes on under the scene: from inside, it isn't heard.
+    const film = client.previewAudio(id)!;
+    await open(one);
+    const inside = client.previewAudio(one)!;
+    expect([film.pin.total, inside.pin.total, inside.pin.sequence, film.pin.sequence]).toEqual([5 * 48000, 3 * 48000, "one", undefined]);
+    const heard = async (of: string, at: number) => {
+      const { engine, pin } = client.previewAudio(of)!;
+      const { left } = await engine.window(pin, at * 48000, 4800);
+      return Math.max(...left);
+    };
+    expect(await heard(one, 1)).toBeGreaterThan(0.01);
+    await edit(one, { type: "delete", clipIds: ["in-sound"] }, "Delete the sound");
+    // Now it is silent inside, where the film plays its voice; and the film heard of the change.
+    expect(await heard(one, 2.5).catch(() => 0)).toBe(0);
+    await open();
+    expect(await heard(id, 2.5)).toBeGreaterThan(0.01);
+    expect(client.previewAudio(id)!.pin.sound!()).not.toBe(film.pin.sound!());
+  });
+
+  it("refuses an edit in a scene that is locked in the film", async () => {
+    const { client, id, open, one, edit } = await setup();
+    await open();
+    await edit(id, { type: "track", trackId: "V1", patch: { locked: true } }, "Lock V1");
+    await edit(id, { type: "track", trackId: "A1", patch: { locked: true } }, "Lock A1");
+    expect(sceneLock((await open(one)).film!, "one")).toBe("Scene 1 can’t change: V1 is locked in the film. Unlock it there first.");
+    await expect(edit(one, { type: "removeLayers", ids: ["hello"] })).rejects.toMatchObject({ code: "invalid_op" });
+    expect(await client.undo(one)).toBeNull();
   });
 
   it("goes in and back without asking the engine, while nothing changed", async () => {
