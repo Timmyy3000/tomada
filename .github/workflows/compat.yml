@@ -41,6 +41,7 @@ jobs:
             C:/out/*.txt
           retention-days: 5
   draft:
+    if: ${{ !contains(github.event.head_commit.message, '[opens]') }}
     runs-on: windows-latest
     timeout-minutes: 40
     strategy:
