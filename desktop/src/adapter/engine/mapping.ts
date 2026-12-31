@@ -299,7 +299,10 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
     const turn = lane("rotation").length === 1 ? (lane("rotation")[0]!.value as number) : 0;
     const count = l.number ? countOf(l.text ?? "", l.number, lane("number"), fps) : undefined;
     const path = lane("position").map((k) => k.value as { x: number; y: number });
-    const keys = Object.fromEntries((["position", "scale", "rotation", "opacity"] as const).filter((p) => lane(p).length > (p === "opacity" && own ? 0 : 1)).map((p) => [p, lane(p).map((k) => frameAt(add(start, parseTime(k.at)), fps))]));
+    // While it has keys its own colour isn't used; one is a fixed colour.
+    const colors = lane("color").map((k) => k.value).filter((v): v is string => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v));
+    const color = colors.at(-1) ?? l.color;
+    const keys = Object.fromEntries((["position", "scale", "rotation", "opacity", "color"] as const).filter((p) => lane(p).length > (p === "opacity" && own ? 0 : 1)).map((p) => [p, lane(p).map((k) => frameAt(add(start, parseTime(k.at)), fps))]));
     const duration = timed.duration == null ? null : parseTime(timed.duration);
     const moves = movesOf(l, duration, fps).map(({ from: a, to: b }): [number, number] => [from + a, from + b]);
     return {
@@ -314,7 +317,8 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
       ...(count ? { count } : {}),
       ...(l.word_times?.length ? { arrives: l.word_times.map((t) => toNumber(parseTime(t)) * toNumber(fps)) } : {}),
       ...(l.size_px !== undefined ? { size: l.size_px } : {}),
-      ...(l.color !== undefined ? { color: l.color } : {}),
+      ...(color !== undefined ? { color } : {}),
+      ...(colors.length > 1 ? { colors } : {}),
       ...(l.below_track != null ? { belowTrack: l.below_track } : {}),
       ...(l.group ? { group: l.group } : {}),
       ...(l.hidden ? { hidden: true } : {}),

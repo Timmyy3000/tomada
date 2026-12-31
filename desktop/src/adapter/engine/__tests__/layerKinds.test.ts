@@ -72,6 +72,32 @@ it("keeps a key on its moment when a trim moves it, at the new distance", () => 
 const byHand = (raw: object, act: LayerAct) => changesTo(groupsOf([one(raw)], 30)[0]!, act).flatMap((c) => layerOps(c, raw as RawLayer, FPS));
 const on = { moment: "boom" };
 
+it("keeps the colour keys of a text whatever a hand changes in it", () => {
+  const keys = [{ at: "0", value: "#ff0000", ease: "smooth" }, { at: "2", value: "#0000FF", on }];
+  const text = { id: "t", kind: "text", text: "Hi", color: "#ffffff", x: 0, y: 0, start: "1", duration: "4", keyframes: [{ property: "color", keys }] };
+  // It is told as animated, with the colour it settles in, not the one that isn't used.
+  expect(one(text)).toMatchObject({ color: "#0000FF", colors: ["#ff0000", "#0000FF"], keys: { color: [30, 90] }, animation: [{ at: 30, what: "Colour, 2 keyframes" }], moves: [[30, 90]] });
+  expect(byHand(text, { do: "words", words: "Hello" })).toEqual([{ op: "update_text", id: "t", text: "Hello" }]);
+  expect(byHand(text, { do: "color", color: "#00ff00" })).toEqual([]);
+  expect(layerOps({ id: "t", patch: { color: "#00ff00" } }, text as RawLayer, FPS)).toEqual([]);
+  // Trimmed, they go along; the values stay as they are.
+  expect(byHand(text, { do: "trim", edge: "end", by: -90 }).at(-1)).toMatchObject({ op: "set_keyframes", layer: "t", property: "color", keys: [{ value: "#ff0000" }, { value: "#0000FF" }] });
+  // One key is a colour like any other: it is what a new one is put in.
+  const fixed = { ...text, keyframes: [{ property: "color", keys: keys.slice(0, 1) }] };
+  expect(one(fixed)).toMatchObject({ color: "#ff0000" });
+  expect(one(fixed).keys?.color ?? one(fixed).colors).toBeUndefined();
+  expect(byHand(fixed, { do: "color", color: "#00ff00" })).toEqual([{ op: "set_keyframes", layer: "t", property: "color", keys: [{ at: "0", value: "#00ff00", ease: "smooth" }] }]);
+  expect(byHand(fixed, { do: "color", color: "#ff0000" })).toEqual([]);
+});
+
+it("says that the fill and stroke of a drawing and its parts change", () => {
+  const lane = (property: string, at: string) => ({ property, keys: [{ at, value: "#ff0000" }, { at: "2", value: "#0000ff" }] });
+  const drawing = { id: "d", kind: "vector", x: 0, y: 0, start: "1", duration: "4", keyframes: [lane("fill", "0")], figure: { parts: { arm: { keyframes: [lane("stroke", "1")] } } } };
+  expect(one(drawing).animation).toEqual([{ at: 30, what: "Fill, 2 keyframes" }, { at: 60, what: "Arm stroke, 2 keyframes" }]);
+  const ops = byHand(drawing, { do: "trim", edge: "end", by: -90 });
+  expect(ops).toMatchObject([{ op: "set_layer" }, { op: "set_keyframes", property: "fill" }, { op: "set_keyframes", property: "stroke", part: "arm" }]);
+});
+
 it("trims each lane of a scene or an effect as its own", () => {
   const lane = (param: string, value: unknown) => ({ property: "scene", param, keys: [{ at: "0", value: [0, 0, 0] }, { at: "4", value }] });
   const moving = { ...scene, keyframes: [lane("camera.eye", [0, 1, 5]), lane("cup.turn", [0, 180, 0])] };

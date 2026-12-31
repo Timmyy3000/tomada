@@ -70,8 +70,10 @@ export interface Layer {
   start: Frames;
   end: Frames;
   size?: number;
-  /** #rrggbb */
+  /** #rrggbb. Of one with colour keys the last, which it settles in. */
   color?: string;
+  /** The colours its keys go through, when it changes: see `keys`. */
+  colors?: string[];
   x: number;
   y: number;
   /** 0–100. */
@@ -89,7 +91,7 @@ export interface Layer {
   /** Where its position keys put it, when it has any. */
   path?: { x: number; y: number }[];
   /** When its keyframes are, by property. One fixed value for all of its time isn't there. */
-  keys?: Partial<Record<"position" | "scale" | "rotation" | "opacity", Frames[]>>;
+  keys?: Partial<Record<"position" | "scale" | "rotation" | "opacity" | "color", Frames[]>>;
   /** From when to when anything about it changes, in frames of the film and parts of them. */
   moves?: [Frames, Frames][];
   /** What its motion does and when, in words. */
