@@ -2,7 +2,7 @@
   "old": "v0.9.6",
   "old_sha256": "1668c4f14220d1a7d323a00a07698f7cf87a8080ecc12d339397bb77471b7256",
   "version": "0.9.7",
-  "run": "52894721913",
-  "public": false,
+  "run": "",
+  "public": true,
   "says": "Your agent can export long films at a set loudness again. The start page shows a picture of every project. And importing a file with damaged sound no longer makes Tomada hang."
 }
