@@ -109,6 +109,19 @@ def screen(e, f):
     e.edit(f, {"op": "set_scene", "layer": "ad", "scene": {"parts": {"screen": {"shape": "box", "size": [1.6, 0.9, 0.05], "glow": 1, "video": {"media": take}}}}}, {"op": "set_layer", "layer": "ad", "start": 0, "duration": 5})
 
 
+def screens(e, f):
+    """Six videos on one scene: 0.9.7 had room for four."""
+    take = e.call("media_import", f, path="media/two.mp4")["hash"]
+    parts = {f"s{i}": {"shape": "box", "size": [1.6, 0.9, 0.05], "at": [i % 3 * 1.8, i // 3 * 1.1, 0], "glow": 1, "video": {"media": take}} for i in range(6)}
+    e.edit(f, {"op": "set_scene", "layer": "wall", "scene": {"parts": parts}}, {"op": "set_layer", "layer": "wall", "start": 0, "duration": 5})
+
+
+def crowd(e, f):
+    """64 small balls: more triangles than 0.9.7 had room for, as it counted them."""
+    parts = {f"b{i}": {"shape": "ball", "scale": 0.1, "color": "#cc3322", "at": [i % 8 * 0.3, i // 8 * 0.3, 0]} for i in range(64)}
+    e.edit(f, {"op": "set_scene", "layer": "crowd", "scene": {"parts": parts}}, {"op": "set_layer", "layer": "crowd", "start": 0, "duration": 5})
+
+
 def asked(e, f):
     """Two edits for one request, taken back together from the next one."""
     def call(request, tool, **a):
@@ -206,6 +219,8 @@ CASES = {
     "a drawing whose fill changes": (False, lambda e, f: (e.edit(f, {"op": "add_vector", "id": "bar", "path": "M0 0H400V80H0Z", "fill": "#ff0000", "start": 0, "duration": 5}), e.edit(f, {"op": "set_keyframes", "layer": "bar", "property": "fill", "keys": [{"at": 0, "value": "#ff0000"}, {"at": 1, "value": "#0000ff"}]}))),
     "copies of a part in a 3D scene": (False, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"parts": {"dot": {"shape": "box", "size": [0.2, 0.2, 0.2], "copies": {"grid": {"count": [10, 5, 1], "step": [0.3, 0.3, 0.3]}}}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})),
     "a camera that is rolled": (False, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"camera": {"eye": [0, 5, 7], "at": [0, 0, 0], "roll": 90}, "parts": {"road": {"shape": "box", "size": [2.2, 0.05, 9]}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})),
+    "six videos in a 3D scene": (False, screens),
+    "64 small balls in a 3D scene": (False, crowd),
     "a text of several lines": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "update_text", "id": "label", "text": "a\nb"}))),
     "a layer that was moved in the order": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, dict(LABEL, id="two", y=250)), e.edit(f, {"op": "set_layer", "layer": "two", "index": 0}))),
     "more than 4,096 keys on a drawing's parts": (False, lambda e, f: many_keys(e, f, 1440)),
@@ -229,7 +244,7 @@ for n, (opens, make) in enumerate(CASES.values()):
             if undone:
                 maker.call("edit_undo", f, expected_revision=maker.call("project_status", f)["head_revision"], to=before)
             head = maker.call("project_status", f)["head_revision"]
-            if opens:
+            if opens or make in (screens, crowd):
                 maker.call("render_png", f, frame=60, output=f + "-new.png", overwrite=True)
             maker.close()
         except (RuntimeError, SystemExit) as e:
