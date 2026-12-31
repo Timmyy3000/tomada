@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **A caption with more than 512 characters in a row without a space,** as in Chinese, is broken into lines and drawn. Before, it was taken and then stopped every picture it was in.
 - **Captions take the narrow space French has before "!" and "?",** and other special spaces, also when the font has none of its own. A letter whose accent no single font has with it is refused as you write it; before, such a caption was taken and then no picture with it could be drawn.
 - **Smooth lines in an effect that draws its own picture:** with `"samples": 4` in its file, thin lines and edges are no longer jagged. Tomada 0.9.10 and older open a film that uses such an effect, but can't draw it.
 - **Characters a font lacks are named all at once,** in texts, captions and 3D words, so your agent finds the right font at the first try. A 3D word with such a character is refused now; before, the letter was missing without a word.
