@@ -236,7 +236,9 @@ pub struct Gpu {
 
 /// Bytes from one look or thing to the next, and what the shader reads of each.
 const LOOK: u64 = 768;
-const LOOK_READ: u64 = 640;
+const LOOK_READ: u64 = 720;
+/// Places within a look's own share of a light: see `share` in the shader.
+const SHARE: usize = 4;
 const THING_READ: u64 = 208;
 const THING: u64 = 256;
 const D: F = F::Depth32Float;
@@ -251,6 +253,21 @@ fn spread(i: usize, n: usize, way: usize) -> (f64, f64) {
 /// A point of the square on the round disc, as evenly.
 fn on_disc((x, y): (f64, f64)) -> (f64, f64) {
     (x.sqrt() * cosine(y * 360.0), x.sqrt() * sine(y * 360.0))
+}
+
+/// Degrees the key light's map takes in, and how much larger than life it is then.
+const KEY_FOV: f64 = 42.0;
+fn key_wide() -> f64 {
+    cosine(KEY_FOV / 2.0) / sine(KEY_FOV / 2.0)
+}
+
+/// Place `k` of [`SHARE`] in a look's share of a light, which is one wide: more of them in its middle, and turned
+/// another way in each look, so that the shares of all looks run into each other. As far out in it as no other look's.
+fn in_share(k: usize, i: usize) -> (f64, f64) {
+    let out = ((k as f64 + (0.5 + i as f64 * 0.618_034).fract()) / SHARE as f64).sqrt();
+    let far = 0.95 * out * (0.55 + 0.45 * out);
+    let way = k as f64 * 137.507_764 + i as f64 * 222.492_236;
+    (far * cosine(way), far * sine(way))
 }
 
 impl Gpu {
@@ -684,13 +701,35 @@ impl Frame {
         let (a, b) = spread(i, n, 3);
         let from = add(times(ku, (a * 2.0 - 1.0) * key.wide), times(kv, (b * 2.0 - 1.0) * key.high));
         let key_at = add(self.middle, times(add(point(studio, key.at), from), size));
-        let key_view = mul(perspective(42.0, 1.0, size, 14.0 * size), looking(key_at, self.middle));
+        let key_view = mul(perspective(KEY_FOV, 1.0, size, 14.0 * size), looking(key_at, self.middle));
         let (a, b) = spread(i, n, 7);
         // Never quite level: a shadow from there would have no end.
         let up = 0.04 + 0.96 * a;
         let level = (1.0 - up * up).sqrt();
         let sky_dir = [level * cosine(b * 360.0), up, level * sine(b * 360.0)];
         let sky_view = mul(flat(2.4 * size, 0.0, 12.0 * size), looking(add(self.middle, times(sky_dir, 6.0 * size)), self.middle));
+
+        // What a map's x and y change by when a light's point moves, for one of the map's depth between what is in
+        // the way and what is lit. For the key light depth goes with one over the distance, as this does.
+        let on_map = |view: &M4, d: V3, by: f64| [0, 1].map(|r| (view[0][r] * d[0] + view[1][r] * d[1] + view[2][r] * d[2]) * by * if r == 0 { 0.5 } else { -0.5 });
+        let one = 1.0 / (n as f64).sqrt();
+        let (near, far) = (size, 14.0 * size);
+        // For each map: how its depth goes on to the side on what faces the light, for the key light from one away,
+        // and what turns a distance into its depth.
+        let (wide, deep) = (1.0 / key_wide(), near * far / (far - near));
+        let depths = [2.0 * deep * wide * wide, deep, 2.0 * (2.4 * size).powi(2) / (12.0 * size), 1.0 / (12.0 * size)];
+        let (su, sv) = across(sky_dir);
+        let shares: Vec<[f64; 4]> = (0..SHARE)
+            .map(|k| {
+                let (x, y) = in_share(k, i);
+                let on_key = add(times(ku, x * 2.0 * key.wide * one * size), times(kv, y * 2.0 * key.high * one * size));
+                // A look has as much of the half sky, whose area is two pi.
+                let wide = (2.0 * std::f64::consts::PI).sqrt() * one;
+                let on_sky = add(times(su, x * wide), times(sv, y * wide));
+                let (a, b) = (on_map(&key_view, on_key, (far - near) / (near * far)), on_map(&sky_view, on_sky, 12.0 * size));
+                [a[0], a[1], b[0], b[1]]
+            })
+            .collect();
 
         // The mirror's own unevenness: a little tilt, another one in every look, blurs what is further off it.
         let (gx, gz) = on_disc(spread(i, n, 11));
@@ -712,7 +751,9 @@ impl Frame {
             four(tinted(times(key.tint, key.light)), 0.0);
             four(faces, 0.0);
             four(sky_dir, 0.0);
-            four(tinted(SKY), 0.0);
+            // A draft has the quicker shadows, which each have an edge: see `seen` in the shader.
+            let quick = matches!(self.coarse, Some(Coarse::Draft(_) | Coarse::Sample(_)));
+            four(tinted(SKY), if quick { -1.0 } else { (i as f64 * 0.754_877_7).fract() });
             for b in &STUDIO {
                 let (dir, far) = (unit(point(studio, b.at)), dot(b.at, b.at).sqrt());
                 four(dir, b.wide / far);
@@ -723,6 +764,7 @@ impl Frame {
             four(moment.ground_color, parts[1]);
             four(self.middle, parts[0]);
             four([STUDIO.len() as f64, 1.0 / n as f64, 1.0], below);
+            shares.iter().chain([&depths]).for_each(|s| four([s[0], s[1], s[2]], s[3]));
             out.resize(out.len().next_multiple_of(LOOK as usize / 4), 0.0);
         }
         out

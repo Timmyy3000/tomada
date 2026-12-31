@@ -139,10 +139,10 @@ Times and the speed are whole numbers or fractions, such as `"3/2"`. With `glow`
 
 ## How it is drawn
 
-A frame is the mean of 32 simple looks at the scene. Each is taken from another point of the lens and the pixel, with another point of the key light and another direction of the sky. So shadows are soft, corners are darker where less light comes, edges are smooth, and nothing is noisy. It isn't path tracing: things mirror the studio and the table, not each other, and nothing is seen through glass.
+A frame is the mean of 32 simple looks at the scene. Each is taken from another point of the lens and the pixel, with another part of the key light and another part of the sky. A look follows four lines to its part of each, so the shadows of all looks run into each other. So shadows are soft, corners are darker where less light comes, edges are smooth, and nothing is noisy. It isn't path tracing: things mirror the studio and the table, not each other, and nothing is seen through glass. [Drafts](reference.md#a-smaller-quicker-draft), and a preview below full quality while it plays or is scrubbed, have fewer looks and quicker shadows, in which you can see faint edges.
 
 - **Always the same.** Which looks are taken depends on their number alone, and what is seen on the project and the frame's time. A frame is the same in any order, alone, in a range, and after a restart. As with every other frame, that holds for the same graphics card and driver, but for the 1 of 255 that a pixel can be off [in 4K](reference.md#rendering-profile).
-- **Preview and export are one picture.** While playing, frames are left out when the card can't keep up, as with other heavy frames; none is drawn with fewer looks.
+- **Preview and export are one picture.** While playing at full quality, frames are left out when the card can't keep up, as with other heavy frames; none is drawn with fewer looks.
 - **Each look is a piece of work of its own** for the graphics card, so other programs get their turn in between.
 - A scene that stands still is drawn once.
 - **Pictures and triangles stay on the graphics card** from frame to frame, also when a frame shows several scenes: up to 1.5 GB of what the last frames used, and 256 MB of what was used before. On a card that has once had too little memory it is 256 MB in all, until Tomada is started again.

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **3D scenes:** soft shadows are smooth now. On a plain floor you could see many faint shadows with an edge each, lying over one another. Every scene with shadows looks a little different for it. A scene that shows mostly soft shadow, such as a large empty floor, takes a little longer to export: about a hundredth of a second more for each 1080p picture on an NVIDIA RTX 3060.
 - A project that is open can be replaced on disk, also on Windows. When your agent builds a film anew and puts it in the old one's place, the editor and the small window show the new one by themselves. Until now Windows refused that until you closed them. A change you were just making to the old film isn't made in the new one: Tomada tells you.
 - Colours can change over time: your agent can set keys on the colour of a text, and on the fill and the outline of a graphic or one part of it. Between two colours the middle stays clean, so nothing has to fade into a copy of itself any more.
 - **Fast export**, if you have an NVIDIA graphics card: switch it on in the Export dialog, or ask your agent for it, and the card makes the video file. On one laptop two films in 1080p took 9 to 17 % less time that way, at about the same quality, and their files were 22 and 37 % smaller. It is for films up to 1080p, off unless you choose it, and offered only where it works on your computer. If the card gives up on the way, Tomada makes the file as usual and tells you. See [a fast export](docs/reference.md#a-fast-export).
