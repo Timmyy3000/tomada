@@ -367,8 +367,8 @@ struct Opened {
     project: String,
     way: Way,
     most: (u32, u32),
-    /// The revision whose effect files are compiled.
-    compiled: Option<i64>,
+    /// The state whose effect files are compiled.
+    compiled: Option<String>,
     /// Where it played last, at which revision, and when that was.
     played: Option<(i64, i32, Instant)>,
     copies: Copies,
@@ -390,8 +390,8 @@ impl Opened {
     /// Compile the effect files of this revision, if that is still to be done.
     fn compile(&mut self, ws: &mut Workspace, film: &Film, stop: impl Fn() -> bool) {
         // One that may not be drawn is told by the frame that has it.
-        if self.compiled != Some(film.revision()) && !matches!(ws.live_effects(film, stop), Ok(false)) {
-            self.compiled = Some(film.revision());
+        if self.compiled.as_deref() != Some(film.state_hash()) && !matches!(ws.live_effects(film, stop), Ok(false)) {
+            self.compiled = Some(film.state_hash().to_string());
         }
     }
 }
@@ -539,10 +539,16 @@ fn draw(ws: &mut Workspace, desk: &Desk, opened: Option<&mut Opened>, id: i32, f
         stall::play(id, frame);
     }
     ws.live_playing(play);
-    let done = match play {
-        true => run(ws, desk, opened, id, frame, revision, (view, quality), heard),
-        false => still(ws, desk, opened, id, frame, revision, (view, quality), heard).map(|()| false),
-    };
+    // For a single picture before anything else is done: what is under way needs a moment until it stands still.
+    ws.live_copies_wait(!play && opened.copies == Copies::Made);
+    let done = Answered::new(ws, &opened.project, id, revision, (view, quality), heard).and_then(|mut to| {
+        let done = match play {
+            true => run(ws, desk, opened, &mut to, frame),
+            false => still(ws, desk, opened, &mut to, frame).map(|()| false),
+        };
+        ws.live_keep(to.film);
+        done
+    });
     ws.live_playing(false);
     // Also when it was given up on the way.
     ws.live_copies_wait(false);
@@ -598,12 +604,9 @@ impl Answered {
 }
 
 /// One frame, and then what is needed to play on from it.
-#[allow(clippy::too_many_arguments)]
-fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32, revision: i64, view: Asks, heard: f64) -> Result<()> {
+fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, to: &mut Answered, frame: i32) -> Result<()> {
+    let id = to.id;
     opened.played = None;
-    // Before anything else: what is under way needs a moment until it stands still.
-    ws.live_copies_wait(opened.copies == Copies::Made);
-    let to = Answered::new(ws, &opened.project, id, revision, view, heard)?;
     ws.live_arrive(&to.film, i64::from(frame))?;
     if desk.past(id) {
         return Ok(());
@@ -618,7 +621,7 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i
         opened.copies = Copies::Read;
         let _ = ws.live_copies_first(&to.film, i64::from(frame), false);
     }
-    let pixels = one(ws, desk, &to, frame, to.view)?;
+    let pixels = one(ws, desk, to, frame, to.view)?;
     if !opened.way.put(desk, &to.head(frame, 1, to.view), &pixels, i32::MIN)? {
         return Ok(());
     }
@@ -633,6 +636,7 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i
     if desk.rests(id, RESTED) {
         opened.copies = Copies::Rested;
         ws.live_ahead(&to.film, i64::from(frame), || desk.past(id))?;
+        to.film.let_go(|| desk.past(id));
     }
     if !desk.past(id) {
         opened.compile(ws, &to.film, || desk.past(id));
@@ -648,9 +652,8 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i
 }
 
 /// The frames from `frame` on, until something else is asked. True when the film has ended.
-#[allow(clippy::too_many_arguments)]
-fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32, revision: i64, view: Asks, heard: f64) -> Result<bool> {
-    let to = Answered::new(ws, &opened.project, id, revision, view, heard)?;
+fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, to: &mut Answered, frame: i32) -> Result<bool> {
+    let (id, revision) = (to.id, to.film.revision());
     let second = to.film.frame_rate.as_f64().ceil().max(1.0) as i32;
     // It played here just now, and is asked for at another size or quality.
     let on = opened.played.take().filter(|(of, _, when)| *of == revision && when.elapsed() < Duration::from_secs(1)).and_then(|(_, at, _)| goes_on_at(at, frame, second));
@@ -749,7 +752,7 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             std::thread::sleep(Duration::from_millis(2));
         }
         ws.live_hurry(if start { std::mem::take(&mut goes_on) } else { opened.way.at(desk) >= k });
-        let pixels = one(ws, desk, &to, k, to.small)?;
+        let pixels = one(ws, desk, to, k, to.small)?;
         if !opened.way.put(desk, &to.head(k, 1, to.small), &pixels, furthest.saturating_sub(BACK))? {
             // Something else was asked, or the clock went back: the start of the loop knows.
             continue;
@@ -758,6 +761,10 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             to.time(k, soft_at);
         }
         opened.played = Some((revision, k, Instant::now()));
+        // Once some frames wait for the clock, so that this isn't seen, or after a second.
+        if k > opened.way.at(desk).saturating_add(AHEAD / 2) || k > frame.saturating_add(second) {
+            to.film.let_go(|| desk.past(id));
+        }
         // Counted from the last look, not in whole tens: frames are left out when it is late.
         if leap.is_none() && looked.is_none_or(|last| k - last >= LOOK_EVERY) {
             stall::stage("opening clips ahead");

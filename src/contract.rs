@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.86.0";
+pub const CONTRACT_VERSION: &str = "0.87.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -5712,6 +5712,12 @@ pub struct RevisionNotice {
     pub author: Option<String>,
     /// True when `revision` was committed through this workspace.
     pub own: bool,
+    /// Another film is in the place of the one that was watched: read all of it
+    /// again. Its revisions count anew, and the workspace commits nothing to it
+    /// before a `project_status` of it was read. `branch` is `main` when this
+    /// film has none of the name that was watched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaced: bool,
 }
 
 /// A branch of a watched project was made, given another title, or moved. Sent

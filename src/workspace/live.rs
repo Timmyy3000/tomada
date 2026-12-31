@@ -54,16 +54,96 @@ struct OnSurface<'a> {
 pub struct Film {
     project: String,
     revision: i64,
+    path: PathBuf,
+    /// The file's, from just before it was read.
+    stamp: Option<Stamp>,
     conn: Connection,
+    /// `conn` is of the file itself, not of a copy in memory.
+    held: bool,
+    /// There is room for a copy, and none yet.
+    fits: bool,
+    state_hash: String,
     state: State,
     library: Library,
     pub frames: i64,
     pub frame_rate: Time,
 }
 
+/// A project's size and time: while both are the same, so is all that is in it.
+type Stamp = (u64, std::time::SystemTime);
+
+fn stamp_of(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+/// A project as it was read into memory, for the next request of the same preview.
+pub(super) struct InMemory {
+    path: PathBuf,
+    stamp: Stamp,
+    conn: Connection,
+}
+
+/// So much is read before a look whether something else is wanted: a millisecond's or two.
+const PIECE_READ: usize = 4 << 20;
+
 impl Film {
+    /// Go on from memory, so that nothing holds the project's file while the film plays or rests: on Windows an open
+    /// file can't be replaced. Elsewhere it can, and one that has no room in the preview's memory stays open until the
+    /// request ends. Nothing is changed when `stop` ends it, and the next call begins again.
+    pub fn let_go(&mut self, stop: impl Fn() -> bool) {
+        if !self.fits {
+            return;
+        }
+        match self.in_memory(stop) {
+            Ok(Some(memory)) => (self.conn, self.held, self.fits) = (memory, false, false),
+            Ok(None) => {}
+            Err(_) => self.fits = false,
+        }
+    }
+
+    /// The file as it is, in one piece: SQLite's own copy is made page by page, and takes a tenth of a second to let go of.
+    /// Not for Unix, where closing the file read here would take SQLite's locks off it.
+    fn in_memory(&self, stop: impl Fn() -> bool) -> std::result::Result<Option<Connection>, Box<dyn std::error::Error>> {
+        // Nobody saves to it meanwhile: a read keeps writers waiting, and what they left half done was put right by it.
+        let reading = self.conn.unchecked_transaction()?;
+        reading.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
+        let mut file = std::fs::File::open(&self.path)?;
+        let size = usize::try_from(file.metadata()?.len())?;
+        // SAFETY: any size may be asked for, and none given.
+        let start = unsafe { rusqlite::ffi::sqlite3_malloc64(size as u64) }.cast::<u8>();
+        let Some(start) = std::ptr::NonNull::new(start) else { return Err("no memory".into()) };
+        // SAFETY: SQLite gave it just now, `size` bytes long, and it is freed with this.
+        let bytes = unsafe { rusqlite::serialize::OwnedData::from_raw_nonnull(start, size) };
+        for at in (0..size).step_by(PIECE_READ) {
+            if stop() {
+                return Ok(None);
+            }
+            let long = PIECE_READ.min(size - at);
+            // SAFETY: within those bytes, which nothing else has yet, and written before they are looked at.
+            let piece = unsafe {
+                start.as_ptr().add(at).write_bytes(0, long);
+                std::slice::from_raw_parts_mut(start.as_ptr().add(at), long)
+            };
+            file.read_exact(piece)?;
+        }
+        let mut memory = Connection::open_in_memory()?;
+        memory.deserialize(rusqlite::DatabaseName::Main, bytes, true)?;
+        Ok(Some(memory))
+    }
+
+    /// Whether the project's file is still open for it.
+    pub fn holds_file(&self) -> bool {
+        self.held
+    }
+
     pub fn revision(&self) -> i64 {
         self.revision
+    }
+
+    /// What tells its state from any other's, also from that of another film with as many steps.
+    pub fn state_hash(&self) -> &str {
+        &self.state_hash
     }
 }
 
@@ -304,17 +384,29 @@ impl Workspace {
 
     /// Read a revision of a project, the head without one.
     pub fn live_film(&mut self, project: &str, revision: Option<i64>) -> Result<Film> {
-        let conn = self.open(project)?;
-        let (revision, state, _) = store::replay(&conn, revision)?;
+        let path = self.root.existing(project, "toma")?;
+        let stamp = stamp_of(&path);
+        let kept = self.live_kept.take().filter(|k| k.path == path && Some(k.stamp) == stamp);
+        let kept = kept.and_then(|k| store::replay(&k.conn, revision).ok().map(|read| (k.conn, read)));
+        let held = kept.is_none();
+        let (conn, (revision, state, state_hash)) = match kept {
+            Some(kept) => kept,
+            None => {
+                let conn = store::open(&path)?;
+                let read = store::replay(&conn, revision)?;
+                (conn, read)
+            }
+        };
         let state = crate::footage::shown(state);
         let frame_rate = timeline::of(&state)?.frame_rate;
         let frames = timeline::frames(&state)?;
         let library = self.library(&conn)?;
-        // A film with pictures in it keeps room for them, taken from the decoders.
+        // A film with pictures in it keeps room for them, taken from the decoders, and so does the project's own copy.
         let (decoders, pictures, _) = self.live_shares;
+        let copy = stamp.map(|(bytes, _)| bytes).filter(|bytes| self.warm.live && *bytes <= budget::project(decoders)).unwrap_or(0);
         if self.warm.live {
             let some = timeline::of(&state)?.clips.iter().any(|c| c.still);
-            self.warm.most = decoders - if some { pictures as u64 } else { 0 };
+            self.warm.most = decoders - copy - if some { pictures as u64 } else { 0 };
         }
         let (full, whole) = ((state.canvas.width, state.canvas.height), self.live_part >= 1.0);
         let small = u64::from(full.0) * u64::from(full.1) > FULL_HD || !whole;
@@ -324,7 +416,14 @@ impl Workspace {
         self.warm.plan = plan;
         self.plays_small(small);
         self.warm.threads = self.warm.plan.iter().map(|(.., n)| *n).min().unwrap_or(paused).min(paused);
-        Ok(Film { project: project.to_string(), revision, conn, state, library, frames, frame_rate })
+        Ok(Film { project: project.to_string(), revision, path, stamp, conn, held, fits: held && copy > 0, state_hash, state, library, frames, frame_rate })
+    }
+
+    /// The request is done: what it has of the project in memory is for the next one, as long as the file stays as it is.
+    pub fn live_keep(&mut self, film: Film) {
+        if let (false, Some(stamp)) = (film.held, film.stamp) {
+            self.live_kept = Some(InMemory { path: film.path, stamp, conn: film.conn });
+        }
     }
 
     /// One frame as RGBA, `view` pixels large: what [`Workspace::render_frame_pixels`] draws, made smaller on the card.
@@ -724,7 +823,7 @@ impl Workspace {
         if playing && self.from_small.is_empty() && !tl.clips.iter().any(|c| c.stream == Stream::Video && c.backwards()) {
             return Ok(());
         }
-        if !self.small_plan.as_ref().is_some_and(|(p, r, v, s, _)| (p, *r, *v, *s) == (&film.project, film.revision, self.live_view, span)) {
+        if !self.small_plan.as_ref().is_some_and(|(p, h, v, s, _)| (p, h, *v, *s) == (&film.project, &film.state_hash, self.live_view, span)) {
             let mut plan = Plan::new();
             for (k, stack) in (span.0..).zip(timeline::stacks(tl, &film.library, film.state.canvas, span.0, span.1)?) {
                 for (clip, source) in stack {
@@ -737,7 +836,7 @@ impl Workspace {
                     }
                 }
             }
-            self.small_plan = Some((film.project.clone(), film.revision, self.live_view, span, plan));
+            self.small_plan = Some((film.project.clone(), film.state_hash.clone(), self.live_view, span, plan));
         }
         if !playing && make {
             self.live_pictures(film, frame)?;
@@ -902,10 +1001,11 @@ impl Workspace {
         self.small.held()
     }
 
-    /// Nobody is watching: let go of the open clips, the frames kept in
+    /// Nobody is watching: let go of the open clips, the project and the frames kept in
     /// memory and the card's memory. The card itself stays ready, and so do the
     /// small copies made so far.
     pub fn live_rest(&mut self) {
+        self.live_kept = None;
         self.small.halt();
         self.warm.clear();
         self.sources.clear();

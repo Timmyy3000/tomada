@@ -1,6 +1,6 @@
 import { isExit, retimed, type LayerChange, type Retime } from "../../domain/layerEdits";
 import type { Separator } from "../../domain/count";
-import type { EngineEase, EngineKeyValue, EngineNumber, EngineOp, EngineTie, Time } from "./wire";
+import type { EngineEase, EngineLayerKeyValue, EngineNumber, EngineOp, EngineTie, Time } from "./wire";
 import { EngineError } from "./mcp";
 import { add, eq, formatTime, frameAt, frameTime, parseTime, rational, sub, toNumber, type Rational } from "./time";
 import { laneKey, lanesOf, movesOf, type RawFigure, type Channel, type RawLane, type RawMotion } from "./layerMotion";
@@ -29,7 +29,7 @@ export interface RawLayer {
   figure?: RawFigure | null;
   start_on?: EngineTie;
   end_on?: EngineTie;
-  keyframes?: { property: string; part?: string; effect?: string; param?: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }[];
+  keyframes?: { property: string; part?: string; effect?: string; param?: string; keys: { at: Time; value: EngineLayerKeyValue; ease?: EngineEase; on?: EngineTie }[] }[];
 }
 
 /** Places to a thousandth of a pixel; factors to nine digits, as a small drawing's is all in its decimals. */
@@ -75,7 +75,10 @@ export function layerOps({ id, patch: p }: LayerChange, stored: RawLayer | undef
   if (own_ && p.opacity !== undefined && !near(p.opacity / 100, raw.opacity ?? 1)) put("opacity", raw.opacity ?? 1, factor(p.opacity / 100));
   if (text) {
     put("text", raw.text, p.words);
-    put("color", raw.color?.toLowerCase(), p.color);
+    // While it has colour keys its own colour isn't used: one key is that colour, and more are an animation, which stays.
+    const tints = lane("color");
+    if (!tints.length) put("color", raw.color?.toLowerCase(), p.color);
+    else if (tints.length === 1 && p.color !== undefined && p.color !== String(tints[0]!.value).toLowerCase()) lanes.set("color", [{ ...tints[0]!, value: p.color }]);
     put("size_px", raw.size_px, p.size !== undefined ? round(p.size) : raw.size_px && round(raw.size_px * grow));
     put("tracking_px", raw.tracking_px, p.tracking !== undefined ? round(p.tracking) : raw.tracking_px && round(raw.tracking_px * grow));
   } else if (own_ && grow !== 1) put("scale", was, factor(was * grow));
