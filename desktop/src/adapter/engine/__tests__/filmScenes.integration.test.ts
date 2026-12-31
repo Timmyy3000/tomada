@@ -216,7 +216,7 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
       expect(hash).toBe(media);
       const font = (await mcp.callTool<{ hash: string }>("asset_import", { project, path: "font.otf", kind: "font" })).hash;
       const { head_revision } = await mcp.callTool<{ head_revision: number }>("project_status", { project });
-      await mcp.callTool("edit_apply", { project, expected_revision: head_revision, batch_id: name, ops: [{ ...text(`t-${name}`, "0", "1"), font }, { op: "add_clip", id: "v", media: hash, stream: "video", track: 0, start: "0", source_in: "0", duration: seconds }, { op: "add_clip", id: "v-sound", media: hash, stream: "audio", track: 0, start: "0", source_in: "0", duration: seconds }] });
+      await mcp.callTool("edit_apply", { project, expected_revision: head_revision, batch_id: "fill", ops: [{ ...text("title", "0", "1"), font }, { op: "add_clip", id: "v", media: hash, stream: "video", track: 0, start: "0", source_in: "0", duration: seconds }, { op: "add_clip", id: "v-sound", media: hash, stream: "audio", track: 0, start: "0", source_in: "0", duration: seconds }] });
       return `${root}/${project}`;
     };
     const film = await open();
