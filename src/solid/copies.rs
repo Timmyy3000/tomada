@@ -321,6 +321,10 @@ impl Crowd {
         }
         (lo, hi)
     }
+    /// How many times as large as the part the largest of them is.
+    pub fn largest(&self) -> f64 {
+        self.places.iter().map(|m| dot([m[0][0], m[0][1], m[0][2]], [m[0][0], m[0][1], m[0][2]]).sqrt()).fold(0.0, f64::max)
+    }
     /// How far from the middle of the part any corner of them is at most.
     pub fn reach(&self, one: f64) -> f64 {
         self.places.iter().map(|m| dot([m[3][0], m[3][1], m[3][2]], [m[3][0], m[3][1], m[3][2]]).sqrt() + one * dot([m[0][0], m[0][1], m[0][2]], [m[0][0], m[0][1], m[0][2]]).sqrt()).fold(0.0, f64::max)

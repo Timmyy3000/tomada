@@ -34,7 +34,8 @@ pub trait AssetCheck {
     /// The bytes of an imported SVG.
     fn svg(&self, hash: &str) -> Result<Vec<u8>>;
     /// Make the shapes of a 3D scene from its files. An error names what cannot be made.
-    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<()>;
+    /// Whether an engine from before it could be larger has no room for it.
+    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<bool>;
     /// A sound that is made, by its name or hash, with `given` over what `held` has of its
     /// params: what a clip stores of it, and its media, which the project knows from then on.
     fn sound(&self, name: &str, hash: Option<&str>, held: &crate::effects::EffectParams, given: &crate::effects::EffectParams) -> Result<crate::sounds::file::Ready>;
@@ -70,7 +71,7 @@ impl AssetCheck for OnSound<'_> {
     fn svg(&self, hash: &str) -> Result<Vec<u8>> {
         self.0.svg(hash)
     }
-    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<()> {
+    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<bool> {
         self.0.lay_scene(scene)
     }
     fn sound(&self, name: &str, hash: Option<&str>, held: &crate::effects::EffectParams, given: &crate::effects::EffectParams) -> Result<crate::sounds::file::Ready> {
@@ -1693,7 +1694,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             Ok((op.clone(), Op::SetRange { layer: layer.clone(), range: r.id, start: r.start, end: r.end }))
         }
         Op::SetScene { layer: id, scene, index } => {
-            let checked = |new: crate::solid::Space| -> Result<crate::solid::Space> {
+            let checked = |mut new: crate::solid::Space| -> Result<crate::solid::Space> {
                 new.valid()?;
                 if let Some(check) = check {
                     for (name, part) in &new.parts {
@@ -1703,6 +1704,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                             }
                         }
                     }
+                    let mut pixels = 0;
                     for (name, video) in new.videos() {
                         let said = |m: String| invalid(format!("part {name:?}: {m}"));
                         if state.timeline.is_none() {
@@ -1716,18 +1718,33 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                         if video.from >= of.end {
                             return Err(said(format!("video.from is {} s, and {:?} ends at {} s", video.from, media.name, of.end)));
                         }
+                        pixels += of.width as u64 * of.height as u64;
                     }
-                    check.lay_scene(&new)?;
+                    crate::solid::videos_fit(new.videos().count(), pixels)?;
+                    new.large = check.lay_scene(&new)?;
                 }
                 Ok(new)
+            };
+            // Whether it is large is worked out here and stored with the edit: whoever makes the project again
+            // from its edits has no files to work it out from.
+            let stored = |was: bool, is: bool| {
+                let mut scene = scene.clone();
+                if let Some(said) = scene.as_object_mut().filter(|_| check.is_some()) {
+                    said.remove("large");
+                    if was || is {
+                        said.insert("large".into(), if is { true.into() } else { serde_json::Value::Null });
+                    }
+                }
+                Op::SetScene { layer: id.clone(), scene, index: *index }
             };
             let Some(i) = state.layers.iter().position(|l| l.id() == id) else {
                 let (id, index) = new_layer_id(state, &Some(id.clone()), "scene", rev, index_in_batch, index)?;
                 let made = checked(crate::solid::patched(&Default::default(), scene)?)?;
+                let told = stored(false, made.large);
                 let layer = Layer::Scene(crate::contract::Scene { kind: crate::contract::SceneKind::Scene, id: id.clone(), scene: made, staging: Default::default() });
                 staging::check(&layer)?;
                 state.layers.insert(index, layer);
-                return Ok((op.clone(), Op::RemoveLayer { id }));
+                return Ok((told, Op::RemoveLayer { id }));
             };
             if index.is_some() {
                 return Err(invalid("a scene there is moves in the order with set_layer"));
@@ -1744,10 +1761,11 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if new == old {
                 return Err(invalid("set_scene changes nothing"));
             }
+            let told = stored(old.scene.large, new.scene.large);
             let layer = Layer::Scene(new);
             staging::check(&layer)?;
             state.layers[i] = layer;
-            Ok((op.clone(), Op::RestoreLayer { index: i, layer: Box::new(Layer::Scene(old)), keys_kept: false }))
+            Ok((told, Op::RestoreLayer { index: i, layer: Box::new(Layer::Scene(old)), keys_kept: false }))
         }
         Op::AddVector { path, fill, .. } if path.is_some() || fill.is_some() => Err(invalid("a path is made into an SVG of the project before it is added")),
         Op::AddVector { effect, params, .. } if effect.is_some() || params.is_some() => Err(invalid("a layer needs a timeline to have effects: create the project with frame_rate")),
@@ -2941,8 +2959,8 @@ mod tests {
         fn svg(&self, _: &str) -> Result<Vec<u8>> {
             Ok(Vec::new())
         }
-        fn lay_scene(&self, _: &crate::solid::Space) -> Result<()> {
-            Ok(())
+        fn lay_scene(&self, _: &crate::solid::Space) -> Result<bool> {
+            Ok(false)
         }
         fn sound(&self, _: &str, _: Option<&str>, _: &crate::effects::EffectParams, _: &crate::effects::EffectParams) -> Result<crate::sounds::file::Ready> {
             Err(invalid("no sounds here"))

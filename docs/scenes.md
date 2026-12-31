@@ -130,7 +130,9 @@ Times and the speed are whole numbers or fractions, such as `"3/2"`. With `glow`
 
 - **Its sound** is not heard. Put the file's `audio` stream on the timeline as a clip, with the same start.
 - **For a screen of a model,** lay a thin box on it: a model has its own pictures.
-- At most 4 in a scene, each used at up to 2048 pixels a side. One with transparency shows the part's `color` where it is clear.
+- **At most 16 in a scene.** Each is read by a program of its own, which takes 60 to 180 MB of memory. Up to 4 may be of any size, and each is used at up to 2048 pixels a side. More than 4 may have 33 million pixels a frame together in their files, as many as four in 4K or 16 in 1080p, and share 19 million pixels as they are used: from the tenth on 1080p is used at half its width and height, and 720p always at its own. A sheet, or one with transparency, keeps its size.
+- **A wall of more screens** is one video with the small films beside each other, as a [`sheet`](#one-part-at-many-places) on copies of one part. It counts as one: `ffmpeg` with `xstack` or `tile` makes it.
+- One with transparency shows the part's `color` where it is clear.
 - Not yet: other speeds on the way, backwards, keys on these values, and a `start` that hangs on a moment.
 - Which frame of the file shows is worked out from the project and the frame's time, as for a clip. In a preview that can't keep up frames are left out.
 - `replace_media` changes clips. If a scene shows the old file too, the notes name it: `set_scene` with the new `media`.
@@ -151,15 +153,27 @@ A frame is the mean of 32 simple looks at the scene. Each is taken from another 
 
 A `.glb` of glTF 2.0: triangles with their materials' colour, metal, roughness, bumps and glow, and PNG or JPEG pictures inside the file. The model is stored in the project, so it goes where the project goes.
 
-- At most 16 MB a file. A scene, all its parts together: 1,000,000 triangles and 3,000,000 corners in 1,000 pieces, and pictures of 80 million pixels, as they are used. Those in a model may have 8192 pixels a side and are used at up to 2048, a `picture` of your own at up to 4096, a sheet at up to 8192.
+- At most 16 MB a file. How much a scene takes of all its models: [below](#how-much-a-scene-holds).
 - One model in several places is read and kept once.
 - Refused: compressed geometry (Draco, meshopt), KTX2 pictures, sparse accessors.
 - Not shown: animation, skins and morphs, lights and cameras in the file, clear materials.
 
 **A file from somewhere else** can only be refused. Every place in it is checked before it is read, what it asks for is counted before room is made, nothing in it is run, and links to other files or the web aren't followed.
 
+## How much a scene holds
+
+| | For all parts of a scene together |
+| --- | --- |
+| Triangles | 1,000,000, and 3,000,000 corners of models, in 1,000 pieces. With copies 4,000,000 are drawn, each as often as it has copies. |
+| Pictures | 80 million pixels, as large as they are used, and 400 million as they are in their files. A picture in a model may have 8192 pixels a side and is used at up to 2048, a `picture` of your own at up to 4096, a sheet at up to 8192. |
+| Copies | 20,000. |
+
+**What is made here is as fine as it is seen.** Balls, cylinders, profiles, words, outlines and round edges have as many triangles as their largest size in the film asks for: nothing lies more than a sixth of a pixel off. A ball half as high as the picture has about 20,000, one of 10 pixels about 300. It is worked out from the size of the film, the camera, and the keys of the camera, the part and the layer, once for all of the layer's time, so nothing changes on the way. Models keep their triangles.
+
+**When it is full** a scene is drawn all the same, if its shapes can be made coarser: round things are a little less round then. The reply to the edit says so, and what to do. From half of anything on it says how much is used. `layer_inspect` has all of it in `scene_use`: what is used, and what is left. Only what doesn't fit as coarse as it can be is refused, and the parts with the most triangles are named. Pictures keep their size: too many are refused, with how much there is room for. Save them no larger than they are seen, or put many small ones into one sheet.
+
 ## Not yet
 
 Another layer on a part, animation inside models, lights of your own, glass, and one part held by another. Render people, liquids and full realism in a 3D program such as Blender, and import the clip.
 
-An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.85.0 to one with a `roll`, and one before 0.89.0 to one with copies or a sheet. One that has none is stored as before.
+An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.85.0 to one with a `roll`, and one before 0.89.0 to one with copies or a sheet. A scene that is larger than an engine before 0.94.0 has room for, with more than 4 videos or 1,000,000 triangles as they were counted then, says so in the project (`large`, which Tomada sets itself), and is refused by those in the same way. One that has none is stored as before.

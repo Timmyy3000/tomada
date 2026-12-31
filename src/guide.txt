@@ -323,6 +323,7 @@ render_sheet {"project":"film.toma","of":"product"}
 - **Pictures that come alive:** keys on `<part>.cell` go through the cells. With `"frames":12` in `sheet` 12 cells one after the other belong to each copy, which shows them over and over.
 - **A wall of screens:** `sheet` works for a `video` too: one file with the small films beside each other.
 - **For small flat pictures:** a `box` with `round` 0.
+- **How full a scene is:** `layer_inspect` says in `scene_use` what is used and what is left. From half on the reply to an edit says it too, and when it is full what to do.
 
 `film.toma` is at revision 1 and lasts at least 6 s. A wheel of 390 pictures turns, and each goes on.
 

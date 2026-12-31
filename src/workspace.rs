@@ -238,7 +238,7 @@ const WARM: std::time::Duration = std::time::Duration::from_millis(1000);
 /// A video file as a render reads it: the media it holds, by content hash,
 /// where it is and its picture size. Another file at the same path is other
 /// media, so a decoder of the one never serves the other.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct Source {
     media: String,
     file: PathBuf,
@@ -248,6 +248,15 @@ struct Source {
     clear: Option<String>,
     /// How often each side is halved as it is read, for a live preview that shows it no larger. Its size above stays the file's.
     halved: u32,
+    /// One of so many on a 3D scene that its decoder gets few threads, which take less memory, and that each of its
+    /// sides is halved at least so often, wherever it is shown. It gives the same frames as any other of its size.
+    many: Option<u32>,
+}
+
+impl PartialEq for Source {
+    fn eq(&self, o: &Source) -> bool {
+        (&self.media, &self.file, self.width, self.height, &self.clear, self.halved) == (&o.media, &o.file, o.width, o.height, &o.clear, o.halved)
+    }
 }
 
 enum Waiting {
@@ -1458,7 +1467,7 @@ fn through(state: &State, rate: Time, first: i64, end: i64) -> Vec<String> {
 
 /// How a video that a 3D scene shows is read: with its transparency, if it has any.
 fn film_source(info: &MediaInfo, video: &VideoInfo, file: PathBuf) -> Source {
-    Source { media: info.hash.clone(), file, width: video.width, height: video.height, clear: (video.clear == Some(true)).then(|| video.codec.clone()), halved: 0 }
+    Source { media: info.hash.clone(), file, width: video.width, height: video.height, clear: (video.clear == Some(true)).then(|| video.codec.clone()), halved: 0, many: None }
 }
 
 /// A video on a part of a 3D scene, over a range of output frames.
@@ -1482,6 +1491,23 @@ struct Screen {
 fn shows_already(scene: &Scene, s: &Screen, frame: i64) -> bool {
     scene.shown.borrow().get(&s.layer).and_then(|of| of.get(&s.part)).is_some_and(|was| was.frame == frame && was.media == s.of.name())
 }
+
+/// The same for a video on a part of a 3D scene that has `count` of them. Many share what is read at once: each is
+/// no larger than its share. A sheet stays as it is, as it is many small pictures.
+fn shared(mut of: Source, count: usize, sheet: bool) -> Source {
+    if count > crate::solid::FEW_VIDEOS {
+        let share = crate::solid::SHOWN_PIXELS / count as u64;
+        let larger = |of: &Source| u64::from(of.given().0) * u64::from(of.given().1) > share;
+        while of.clear.is_none() && !sheet && larger(&of) {
+            of.halved += 1;
+        }
+        of.many = Some(of.halved);
+    }
+    of
+}
+
+/// Threads of each decoder where a 3D scene shows more videos than [`crate::solid::FEW_VIDEOS`].
+const FEW_THREADS: u32 = 2;
 
 /// A decoded frame of `of` as it is laid on a 3D scene.
 fn on_surface(of: &Source, made: image::Rgba) -> Arc<crate::solid::glb::Pic> {
@@ -1597,6 +1623,7 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
             (None, None) => field(&mut h, "layer", &layer.stored),
         }
         if let Laid::Scene(laid, _) = &layer.laid {
+            field(&mut h, "its shapes", laid.made().as_bytes());
             if laid.moves() {
                 if let Some(solid) = layer.solid(Some(frame), &plan.lifted, &BTreeMap::new(), scene.coarse)? {
                     field(&mut h, "scene at that time", &solid.key);
@@ -4017,7 +4044,7 @@ impl Workspace {
             }
             Layer::Scene(s) => {
                 // Models are large: none of their files is kept for the next.
-                let laid = crate::solid::Laid::with(&s.scene, &s.staging.keyframes, |hash| Ok(Arc::new(store::asset_bytes(assets.conn, hash)?)), Some(&files_of(assets.conn)))?;
+                let laid = crate::solid::Laid::with(&s.scene, &s.staging.keyframes, crate::solid::canvas(state, s), |hash| Ok(Arc::new(store::asset_bytes(assets.conn, hash)?)), Some(&files_of(assets.conn)))?;
                 Drawn { id, laid: Laid::Scene(laid, canvas), color: [0.0, 0.0, 0.0, 1.0], rig: None, figure: None, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json }
             }
         };
@@ -4323,7 +4350,7 @@ impl Workspace {
                 let (width, height) = size_of(*clip)?;
                 let media = &tl.clips[*clip].media;
                 let clear = library[media].info.video.as_ref().and_then(|v| clear_of(&tl.clips[*clip], v));
-                files.insert(*clip, Source { media: media.clone(), file: self.locate_in(&library[media].info, &mut folders)?, width, height, clear, halved: 0 });
+                files.insert(*clip, Source { media: media.clone(), file: self.locate_in(&library[media].info, &mut folders)?, width, height, clear, halved: 0, many: None });
             }
         }
         if self.passing {
@@ -4344,7 +4371,7 @@ impl Workspace {
             if let Some(hash) = &m.matte {
                 let info = &library.get(hash).ok_or_else(|| Error::new(Code::NotFound, format!("the matte of clip {:?}, media {hash}, is not imported in this project", tl.clips[clip].id)))?.info;
                 let video = info.video.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no video index", info.hash)))?;
-                mattes.insert(clip, Source { media: hash.clone(), file: self.locate_in(info, &mut folders)?, width: video.width, height: video.height, clear: None, halved: 0 });
+                mattes.insert(clip, Source { media: hash.clone(), file: self.locate_in(info, &mut folders)?, width: video.width, height: video.height, clear: None, halved: 0, many: None });
             } else if let Some(laid) = mask::Laid::new(m, |hash| store::asset_bytes(conn, hash))? {
                 scene.masks.insert(clip, laid);
             }
@@ -5123,6 +5150,10 @@ impl Workspace {
         let mut out = Vec::new();
         for (i, layer) in scene.layers.iter().enumerate() {
             let (Laid::Scene(laid, _), Some(poser)) = (&layer.laid, &layer.poser) else { continue };
+            let count = laid.videos().count();
+            // An edit has checked it, a stranger's project has not.
+            let pixels = laid.videos().filter_map(|(_, v)| library.get(&v.media)?.info.video.as_ref()).map(|v| v.width as u64 * v.height as u64).sum();
+            crate::solid::videos_fit(count, pixels)?;
             for (part, video) in laid.videos() {
                 let missing = || Error::new(Code::NotFound, format!("part {part:?} of layer {:?} shows media {}, which is not imported in this project", layer.id, video.media));
                 let media = library.get(&video.media).ok_or_else(missing)?;
@@ -5133,7 +5164,7 @@ impl Workspace {
                 };
                 let frames = frames.iter().enumerate().map(shows).collect::<Result<Vec<_>>>()?;
                 if let Some(shown) = frames.iter().flatten().next() {
-                    let mut of = film_source(&media.info, info, self.locate_in(&media.info, folders)?);
+                    let mut of = shared(film_source(&media.info, info, self.locate_in(&media.info, folders)?), count, laid.is_sheet(part));
                     if self.passing {
                         of = self.at_size(&of, *shown, ReadAs::There);
                     }
@@ -5462,7 +5493,7 @@ impl Workspace {
         if let Some(wanted) = among {
             let clock = timing::start();
             self.frame_starts += 1;
-            let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref(), of.clear.as_deref(), self.warm.live.then(|| self.warm.threads_for(of, wanted[0])), of.to());
+            let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref(), of.clear.as_deref(), if self.warm.live { Some(self.warm.threads_for(of, wanted[0])) } else { of.many.map(|_| FEW_THREADS) }, of.to());
             timing::add("decode: start a decoder", clock);
             return reader;
         }
@@ -5495,7 +5526,10 @@ impl Workspace {
             stall::stage("starting a decoder");
             return FrameReader::open_live(&of.file, of.width, of.height, first, last, seek, matrix.as_deref(), &of.media, self.warm.threads_for(of, first), of.clear.as_deref(), of.to());
         }
-        let reader = FrameReader::open(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref(), of.clear.as_deref());
+        let reader = match of.many.is_some() {
+            true => FrameReader::open_small(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref(), of.clear.as_deref(), FEW_THREADS, of.to()),
+            false => FrameReader::open(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref(), of.clear.as_deref()),
+        };
         timing::add("decode: start a decoder", clock);
         reader
     }
@@ -7351,7 +7385,7 @@ impl Workspace {
         let (matte, sheet) = (self.root.short(&folder.join(format!("{name}.mkv"))), self.root.short(&folder.join(format!("{name}.png"))));
         let kept = self.kept_of(&conn, project, &library);
 
-        let source = Source { media: info.hash.clone(), file: self.locate(&info)?, width: video.width, height: video.height, clear: None, halved: 0 };
+        let source = Source { media: info.hash.clone(), file: self.locate(&info)?, width: video.width, height: video.height, clear: None, halved: 0, many: None };
         self.ask_matrices(&library, std::iter::once(&source))?;
         let index = &media::Index { matrix: self.matrix(&library[&info.hash])?, ..(**index).clone() };
         let job = self.job.clone();
@@ -7643,6 +7677,7 @@ impl Workspace {
             ranges: Vec::new(),
             paths: Vec::new(),
             parts: Vec::new(),
+            scene_use: None,
             adapter: self.renderer()?.adapter().clone(),
             motion: None,
             pose: None,
@@ -7773,6 +7808,7 @@ impl Workspace {
                     seen.outline_bounds = laid.bounds(t, through.unwrap_or(svg::IDENTITY), canvas)?;
                 }
                 let library = self.library(&conn)?;
+                seen.scene_use = Some(laid.used.told());
                 seen.parts = laid.parts(|media| Some(library.get(media)?.info.video.as_ref()?.end));
             }
             (Laid::Vector(doc, paths), Layer::Vector(v)) => {

@@ -410,7 +410,7 @@ fn a_picture_lies_on_the_outside_of_what_is_round() {
     let down: Vec<_> = cup.iter().rev().copied().collect();
     let near = |a: f32, b: f64| (a as f64 - b).abs() < 1e-5;
     for line in [&cup[..], &down] {
-        let (front, round) = (mesh::lathe(line, false), mesh::lathe(line, true));
+        let (front, round) = (mesh::lathe(line, false, Fine::FULL), mesh::lathe(line, true, Fine::FULL));
         let mut seen = (0, 0);
         for m in [&front, &round] {
             // A triangle has all of its picture or none.
@@ -517,8 +517,11 @@ fn a_video_shows_the_second_its_start_speed_and_end_say() {
     let v = json!({ "media": "m" });
     assert!(scene(json!({ "a": { "shape": "box", "video": v, "picture": "p" } })).unwrap_err().message.contains("not both"));
     assert!(scene(json!({ "a": { "model": "x", "video": v } })).unwrap_err().message.contains("a thin box"));
-    let many: serde_json::Map<String, Value> = (0..5).map(|i| (format!("p{i}"), json!({ "shape": "box", "video": v }))).collect();
-    assert!(scene(Value::Object(many)).unwrap_err().message.contains("at most 4 videos"));
+    let many: serde_json::Map<String, Value> = (0..17).map(|i| (format!("p{i}"), json!({ "shape": "box", "video": v }))).collect();
+    assert!(scene(Value::Object(many)).unwrap_err().message.contains("at most 16 videos"));
+    // Four of any size, and more of them with as many pixels as four in 4K.
+    assert!(videos_fit(4, 4 * 7680 * 4320).is_ok() && videos_fit(16, 16 * 1920 * 1080).is_ok());
+    assert!(videos_fit(5, 5 * 3840 * 2160).unwrap_err().message.contains("41.5 million pixels a frame together"));
 }
 
 #[test]
@@ -611,7 +614,7 @@ fn copies_stand_where_a_part_there_would() {
         let things = l.frame(Time::ZERO, None, crate::svg::IDENTITY, &Default::default()).unwrap().moments.remove(0).things;
         things.iter().flat_map(|t| {
             let rows = t.copies.as_ref().map_or(vec![copies::ALONE], |c| c.rows.clone());
-            rows.into_iter().map(|r| math::mul(t.place, copies::moved_by(&r))).flat_map(|m| [t.shape.mesh.verts[0], t.shape.mesh.verts[77]].map(|v| point(m, [v[0] as f64, v[1] as f64, v[2] as f64])))
+            rows.into_iter().map(|r| math::mul(t.place, copies::moved_by(&r))).flat_map(|m| [t.shape.mesh.bounds().0, t.shape.mesh.bounds().1].map(|v| point(m, v)))
         }).collect()
     };
     let near = |a: &Laid, b: &Laid| {
@@ -698,7 +701,8 @@ fn copies_have_limits_that_are_said() {
         (json!({ "sheet": { "columns": 2 } }), "there is none"),
         (json!({ "picture": "p", "sheet": { "columns": 0 } }), "from 1 to 512"),
         (json!({ "picture": "p", "sheet": { "columns": 2, "rows": 2, "frames": 5 } }), "the 4 cells"),
-        (json!({ "corner": 0.2, "round": 0.05, "copies": { "grid": { "count": [100, 100, 1], "step": [0.1, 0.1, 1] } } }), "use fewer copies"),
+        // Made here they become coarser first: this one has 600 corners that stay.
+        (json!({ "shape": null, "outline": (0..600).map(|i| i as f64 * 0.6).map(|a| format!("{}{} {}", if a == 0.0 { "M" } else { "L" }, math::cosine(a), math::sine(a))).collect::<String>() + "Z", "copies": { "grid": { "count": [100, 100, 1], "step": [0.1, 0.1, 1] } } }), "with every copy"),
     ] {
         let said = of(part.clone()).unwrap_err().message;
         assert!(said.contains(says), "{part}: {said}");
@@ -941,4 +945,155 @@ fn an_angle_comes_back_from_its_sine_and_cosine() {
         assert!((math::degrees(math::sine(a) * 3.0, math::cosine(a) * 3.0) - a).abs() < 1e-9, "{a}");
     }
     assert_eq!(math::degrees(0.0, 0.0), 0.0);
+}
+
+const HD: seen::Canvas = seen::Canvas { high: 1080.0, wide: 16.0 / 9.0 };
+
+/// How many triangles a part has in a scene as it is seen, for a picture of 1080 lines.
+fn made_of(scene: Value, keys: &[Keyframes]) -> usize {
+    let laid = Laid::with(&patched(&Space::default(), &scene).unwrap(), keys, HD, none, None).unwrap();
+    laid.pieces.values().next().unwrap()[0].shape.mesh.index.len() / 3
+}
+
+#[test]
+fn a_part_is_as_fine_as_it_is_seen() {
+    let camera = json!({ "eye": [0, 0.5, 5], "at": [0, 0.5, 0] });
+    let ball = |scale: f64| json!({ "camera": camera, "parts": { "a": { "shape": "ball", "scale": scale } } });
+    // Half as high as the picture, a ball has nearly all of its triangles; as a dot of 8 pixels few.
+    let (large, small) = (made_of(ball(1.3), &[]), made_of(ball(0.02), &[]));
+    assert!(large > 8_000 && small < 400, "{large} and {small}");
+    let lane = |param: &str, keys: Value| -> Keyframes { serde_json::from_value(json!({ "property": "scene", "param": param, "keys": keys })).unwrap() };
+    // It is made for the largest that keys make it, of its own or of the camera, also between two keys.
+    let grown = made_of(ball(0.02), &[lane("a.scale", json!([{ "at": 0, "value": 0.02 }, { "at": 2, "value": 1.3 }]))]);
+    assert_eq!(grown, large);
+    let past = made_of(ball(0.02), &[lane("camera.eye", json!([{ "at": 0, "value": [-2, 0.02, 0.1] }, { "at": 2, "value": [2, 0.02, 0.1] }])), lane("camera.at", json!([{ "at": 0, "value": [0, 0, -5] }]))]);
+    assert!(past > 10 * small, "{past}");
+    // Flown past in one long stretch, it is as fine as where the camera comes nearest.
+    let mut flown = ball(1.0);
+    flown["parts"]["a"]["at"] = json!([1.2, 0, 25]);
+    assert!(made_of(flown, &[lane("camera.eye", json!([{ "at": 0, "value": [0, 0, 200] }, { "at": 2, "value": [0, 0, -200] }])), lane("camera.at", json!([{ "at": 0, "value": [0, 0, 190] }, { "at": 2, "value": [0, 0, -210] }]))]) > 15_000);
+    // A thin pole, a wide floor and a small corner seen from within their reach have all the bends they ever had.
+    let near = |part: Value, eye: V3| {
+        let scene = patched(&Space::default(), &json!({ "camera": { "eye": eye, "at": [0, 5, 0] }, "parts": { "a": part } })).unwrap();
+        let laid = Laid::with(&scene, &[], HD, none, None).unwrap();
+        assert!(!laid.used.coarser);
+        (laid.pieces["a"][0].shape.mesh.index.len(), scene.parts["a"].mesh(&mut |h| none(h), Fine::FULL).unwrap().index.len())
+    };
+    for (part, eye) in [
+        (json!({ "shape": "cylinder", "size": [0.1, 10, 0.1] }), [0.0, 5.0, 1.0]),
+        (json!({ "shape": "box", "size": [300, 0.1, 300] }), [0.0, 1.0, 1.0]),
+        (json!({ "shape": "box", "size": [50, 50, 1], "corner": 0.3 }), [0.0, 5.0, 2.0]),
+        (json!({ "profile": [[0, 0], [0.05, 0], [0.05, 30], [0, 30]] }), [0.0, 5.0, 1.0]),
+        (json!({ "shape": "ball", "size": [30, 1, 1] }), [0.0, 5.0, 2.0]),
+    ] {
+        let (made, all) = near(part.clone(), eye);
+        assert_eq!(made, all, "{part}");
+    }
+    // A copy that is larger than the others counts.
+    let mut copies = ball(0.02);
+    copies["parts"]["a"]["copies"] = json!({ "places": [{}, { "at": [3, 0, 0], "scale": 60 }] });
+    assert!(made_of(copies, &[]) > 20 * small);
+    // It is what it is at rest and at each key of the same layer: one shape for all of its time.
+    let keys = [lane("a.scale", json!([{ "at": 0, "value": 0.02 }, { "at": 2, "value": 1.3 }]))];
+    let laid = Laid::with(&patched(&Space::default(), &ball(0.02)).unwrap(), &keys, HD, none, None).unwrap();
+    let of = |t: i64| laid.frame(Time::int(t), None, crate::svg::IDENTITY, &Default::default()).unwrap().moments[0].things[0].shape.key.clone();
+    assert_eq!(of(0), of(2));
+}
+
+/// The outline of what is made lies within a sixth of a pixel of the true one.
+#[test]
+fn what_is_made_coarser_looks_the_same() {
+    for scale in [0.02, 0.1, 0.4, 1.3] {
+        let scene = json!({ "camera": { "eye": [0, 0.5, 5], "at": [0, 0.5, 0] }, "parts": { "a": { "shape": "ball", "scale": scale } } });
+        let laid = Laid::with(&patched(&Space::default(), &scene).unwrap(), &[], HD, none, None).unwrap();
+        let mesh = &laid.pieces["a"][0].shape.mesh;
+        let pixels = 1080.0 / (2.0 * 5.0 * (15.0f64).to_radians().tan()) * scale;
+        for t in mesh.index.chunks_exact(3) {
+            let v = [0, 1, 2].map(|k| mesh.verts[t[k] as usize]);
+            for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                let middle: V3 = std::array::from_fn(|i| (v[a][i] + v[b][i]) as f64 / 2.0);
+                let off = (0.5 - dot(middle, middle).sqrt()) * pixels;
+                assert!(off < 0.3, "{off} pixels at {scale}");
+            }
+        }
+    }
+}
+
+#[test]
+fn many_small_things_fit_and_far_too_many_are_refused_with_their_names() {
+    let crowd: serde_json::Map<String, Value> = (0..64).map(|i| (format!("b{i}"), json!({ "shape": "ball", "scale": 0.1, "at": [i % 8, i / 8, 0] }))).collect();
+    let laid = Laid::new(&patched(&Space::default(), &json!({ "parts": crowd })).unwrap(), &[], none).unwrap();
+    let all: usize = laid.pieces.values().map(|p| p[0].shape.mesh.index.len() / 3).sum();
+    assert!(all < 100_000, "{all}");
+    // Seen from so near that all of them would be as fine as can be, they are as fine as there is room for.
+    let near: serde_json::Map<String, Value> = (0..64).map(|i| (format!("b{i}"), json!({ "shape": "ball" }))).collect();
+    let laid = Laid::new(&patched(&Space::default(), &json!({ "camera": { "eye": [0, 0.5, 0.51], "at": [0, 0, 0] }, "parts": near })).unwrap(), &[], none).unwrap();
+    let all: usize = laid.pieces.values().map(|p| p[0].shape.mesh.index.len() / 3).sum();
+    assert!((250_000..=MAX_TRIANGLES).contains(&all), "{all}");
+}
+
+/// A picture of one colour, as large as is said.
+fn plain(w: u32, h: u32) -> Arc<Vec<u8>> {
+    Arc::new(crate::image::encode_rgba_png(w, h, &vec![200; (w * h * 4) as usize]).unwrap())
+}
+
+#[test]
+fn a_scene_says_what_it_takes_and_what_is_full() {
+    let file = plain(4096, 4096);
+    let of = |n: usize| {
+        let parts: serde_json::Map<String, Value> = (0..n).map(|i| (format!("p{i}"), json!({ "shape": "box", "round": 0, "picture": format!("h{i}") }))).collect();
+        let scene = patched(&Space::default(), &json!({ "parts": parts })).unwrap();
+        let counted = Laid::measured(&scene, &[], HD, |_| Ok(file.clone()));
+        // What is only counted is what is laid.
+        assert!(n > 1 || counted.as_ref().unwrap() == &Laid::new(&scene, &[], |_| Ok(file.clone())).unwrap().used);
+        counted
+    };
+    assert!(of(1).unwrap().note("s").is_none());
+    let much = of(3).unwrap();
+    assert!(much.note("s").unwrap().contains("50 of 80 million pixels"), "{:?}", much.note("s"));
+    assert_eq!(much.told().picture_pixels_left, 80_000_000 - 3 * 4096 * 4096);
+    let said = of(5).unwrap_err().message;
+    assert!(said.contains("they are 83.9 million, and 80 million fit"), "{said}");
+    // A sheet is counted as it is laid out, and a model by the pictures in it.
+    let sheet = plain(300, 300);
+    let scene = patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "picture": "p", "sheet": { "columns": 7, "rows": 3 } } } })).unwrap();
+    assert_eq!(Laid::measured(&scene, &[], HD, |_| Ok(sheet.clone())).unwrap(), Laid::with(&scene, &[], HD, |_| Ok(sheet.clone()), None).unwrap().used);
+    let (json, bin) = triangle();
+    let model = Arc::new(glb(&json, &bin));
+    assert_eq!(Laid::measured(&patched(&Space::default(), &json!({ "parts": { "a": { "model": "m" } } })).unwrap(), &[], HD, |_| Ok(model.clone())).unwrap().pixels, 1);
+}
+
+/// What is flat keeps the directions it faces however coarse the bends beside it are, or it would mirror something else.
+#[test]
+fn flat_sides_are_shaded_as_they_were() {
+    let part = |v: Value| -> Part { serde_json::from_value(v).unwrap() };
+    // Of the long sides: the directions at their ends, by where those are.
+    let facing = |m: &mesh::Mesh| -> Vec<[i32; 3]> {
+        let long = |t: &[u32]| { let v = [0, 1, 2].map(|k| m.verts[t[k] as usize]); (0..3).any(|i| (0..2).map(|a| (v[i][a] - v[(i + 1) % 3][a]).powi(2)).sum::<f32>().sqrt() > 0.5) };
+        let mut all: Vec<[i32; 3]> = m.index.chunks_exact(3).filter(|t| long(t)).flatten().map(|i| m.verts[*i as usize]).filter(|v| v[5].abs() < 0.01).map(|v| [3, 4, 5].map(|k| (v[k] * 100.0).round() as i32)).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    };
+    for p in [json!({ "shape": "box", "corner": 0.1 }), json!({ "shape": "box" }), json!({ "outline": "M0 0H80Q100 0 100 20V100H0Z", "round": 0 })] {
+        let made = |fine: f64| part(p.clone()).mesh(&mut |h| none(h), Fine(fine)).unwrap();
+        let (all, few) = (made(0.0), made(0.02));
+        assert!(few.index.len() * 2 < all.index.len(), "{p}: {} of {}", few.index.len(), all.index.len());
+        assert_eq!(facing(&few), facing(&all), "{p}");
+    }
+    let can = |fine: f64| part(json!({ "shape": "cylinder" })).mesh(&mut |h| none(h), Fine(fine)).unwrap();
+    let up = |m: &mesh::Mesh| { let mut all: Vec<i32> = m.verts.iter().map(|v| (v[4] * 1000.0).round() as i32).collect(); all.sort_unstable(); all.dedup(); all };
+    assert_eq!(up(&can(0.0)), up(&can(0.02)));
+}
+
+/// A minute of motion capture on many parts, and a camera with a key for each frame.
+#[test]
+fn a_hundred_thousand_keys_are_soon_gone_through() {
+    let parts: serde_json::Map<String, Value> = (0..60).map(|i| (format!("p{i}"), json!({ "shape": "ball", "scale": 0.1 }))).collect();
+    let scene = patched(&Space::default(), &json!({ "parts": parts })).unwrap();
+    let lane = |param: String, n: usize| -> Keyframes { serde_json::from_value(json!({ "property": "scene", "param": param, "keys": (0..n).map(|i| json!({ "at": format!("{i}/60"), "value": [i % 7, 1, 9] })).collect::<Vec<_>>() })).unwrap() };
+    let lanes: Vec<Keyframes> = (0..60).map(|i| lane(format!("p{i}.at"), 1_800)).chain([lane("camera.eye".into(), 16_000)]).collect();
+    let began = std::time::Instant::now();
+    Laid::new(&scene, &lanes, none).unwrap();
+    assert!(began.elapsed().as_secs() < 20, "{:?}", began.elapsed());
 }

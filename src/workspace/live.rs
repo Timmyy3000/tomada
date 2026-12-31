@@ -43,6 +43,9 @@ struct OnSurface<'a> {
     /// Its place among the layers.
     layer: usize,
     video: &'a crate::solid::Video,
+    /// How many the scene has, and whether this one is many small pictures.
+    count: usize,
+    sheet: bool,
     media: &'a timeline::Media,
     first: i64,
     end: i64,
@@ -178,17 +181,18 @@ impl Workspace {
 
     /// `of` as it is read for `frame`.
     pub(super) fn at_size(&self, of: &Source, frame: i64, read: ReadAs) -> Source {
-        let whole = Source { halved: 0, ..of.clone() };
+        let least = of.many.unwrap_or(0);
+        let whole = Source { halved: least, ..of.clone() };
         if read == ReadAs::Whole {
             return whole;
         }
-        let small = Source { halved: self.halved.get(&of.media).copied().filter(|_| of.clear.is_none()).unwrap_or(0), ..of.clone() };
+        let small = Source { halved: self.halved.get(&of.media).copied().filter(|_| of.clear.is_none()).unwrap_or(0).max(least), ..of.clone() };
         if read == ReadAs::Small || of.clear.is_some() {
             return small;
         }
         let held = |halved: &u32| self.sources.has(&Source { halved: *halved, ..of.clone() }.name(), frame);
-        let there = self.warm.size_there(&small, frame).filter(|n| *n == small.halved || !held(&small.halved));
-        let there = there.or_else(|| std::iter::once(small.halved).chain(0..=MOST_HALVED).find(held));
+        let there = self.warm.size_there(&small, frame).filter(|n| *n >= least).filter(|n| *n == small.halved || !held(&small.halved));
+        let there = there.or_else(|| std::iter::once(small.halved).chain(least..=MOST_HALVED.max(least)).find(held));
         Source { halved: there.unwrap_or(small.halved), ..small }
     }
 
@@ -549,7 +553,7 @@ impl Workspace {
                 }
                 let Ok(file) = self.locate_in(&media.info, &mut folders) else { continue };
                 let clear = clear_of(c, video).filter(|_| own);
-                let of = Source { media: hash.clone(), file, width: video.width, height: video.height, clear, halved: 0 };
+                let of = Source { media: hash.clone(), file, width: video.width, height: video.height, clear, halved: 0, many: None };
                 shown.push((if own { self.at_size(&of, frame, read) } else { of }, frame, at));
             }
         }
@@ -572,7 +576,9 @@ impl Workspace {
             let (first, end) = (span.map_or(0, |s| s.first), span.and_then(|s| s.end).unwrap_or(frames).min(frames));
             let began = layer.time().map_or(Time::ZERO, |(start, _)| start);
             // One that is not imported any more is said when it is drawn.
-            out.extend(s.scene.videos().filter(|_| first < end).filter_map(|(_, video)| Some(OnSurface { layer: i, video, media: library.get(&video.media)?, first, end, began })));
+            let count = s.scene.videos().count();
+            let sheet = |part: &String| s.scene.parts.get(part).is_some_and(|p| p.sheet.is_some());
+            out.extend(s.scene.videos().filter(|_| first < end).filter_map(|(part, video)| Some(OnSurface { layer: i, video, count, sheet: sheet(part), media: library.get(&video.media)?, first, end, began })));
         }
         Ok(out)
     }
@@ -592,7 +598,7 @@ impl Workspace {
             let Some(video) = f.media.info.video.as_ref() else { continue };
             let Some(at) = (first.max(f.first)..end.min(f.end)).find(|k| seats[(k - first) as usize][f.layer].is_some()) else { continue };
             let Ok(file) = self.locate_in(&f.media.info, &mut folders) else { continue };
-            let of = film_source(&f.media.info, video, file);
+            let of = shared(film_source(&f.media.info, video, file), f.count, f.sheet);
             let shows = |k: i64| f.video.frame(&f.media.index, Time::int(k).over(film.frame_rate)?.minus(f.began)?, video.end);
             let mut last = shows(at)?;
             out.push((self.at_size(&of, last, read), last, at));
@@ -920,7 +926,7 @@ impl Workspace {
         for (_, (hash, first)) in next {
             let Some(media) = film.library.get(&hash) else { continue };
             let (Some(video), Ok(file)) = (media.info.video.as_ref(), self.locate_in(&media.info, &mut folders)) else { continue };
-            let of = Source { media: hash, file, width: video.width, height: video.height, clear: None, halved: 0 };
+            let of = Source { media: hash, file, width: video.width, height: video.height, clear: None, halved: 0, many: None };
             let last = (first + PIECE).min(media.index.pts.len() as i64) - 1;
             if last < first || self.ask_matrices(&film.library, [&of].into_iter()).is_err() {
                 continue;

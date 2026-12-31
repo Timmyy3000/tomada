@@ -607,3 +607,52 @@ fn a_camera_over_the_top_is_the_same_alone_and_in_a_range() {
     s.edit(json!([{ "op": "set_scene", "layer": "street", "scene": { "camera": { "roll": 0 } } }]));
     assert_eq!(s.frame(5).0, turned);
 }
+
+/// What an engine before this one had no room for is stored with a field that it doesn't know, so that it refuses
+/// the project and doesn't fail when it draws. A scene that would fit there is stored as it always was.
+#[test]
+fn a_scene_too_large_for_older_engines_says_so_in_the_project() {
+    let mut s = Studio::new("large");
+    let balls = |n: usize| (0..n).map(|i| (format!("b{i}"), json!({ "shape": "ball", "scale": 0.1, "at": [i % 8, i / 8, 0] }))).collect::<serde_json::Map<String, Value>>();
+    let large = |s: &mut Studio| s.call("project_status", json!({ "detail": "full" })).unwrap()["state"].to_string().contains("\"large\"");
+    s.edit(json!([{ "op": "set_scene", "layer": "crowd", "scene": { "parts": balls(40) } }, { "op": "set_layer", "layer": "crowd", "start": 0, "duration": 2 }]));
+    assert!(!large(&mut s));
+    // 64 balls as fine as they once were have 1.3 million triangles. What the agent says of it itself doesn't count.
+    let done = s.edit(json!([{ "op": "set_scene", "layer": "crowd", "scene": { "parts": balls(64), "large": false } }]));
+    assert!(large(&mut s) && done["ops"][0]["scene"]["large"] == json!(true), "{done}");
+    let used = s.call("layer_inspect", json!({ "layer": "crowd" })).unwrap()["scene_use"].clone();
+    assert!(used["triangles"].as_u64().unwrap() < 100_000 && used["full"].is_null(), "{used}");
+    s.frame(3);
+    let none: serde_json::Map<String, Value> = (40..64).map(|i| (format!("b{i}"), Value::Null)).collect();
+    s.edit(json!([{ "op": "set_scene", "layer": "crowd", "scene": { "parts": none } }]));
+    assert!(!large(&mut s));
+}
+
+/// More videos than an engine had room for before: each read small, shown at its place, and alike in a preview and an export.
+#[test]
+fn a_wall_of_six_videos_plays() {
+    let mut s = Studio::new("six");
+    let colors = ["red", "lime", "blue", "white", "yellow", "cyan"];
+    let mut parts = serde_json::Map::new();
+    for (i, color) in colors.iter().enumerate() {
+        // Each turns black after a second.
+        let file = format!("v{i}.mp4");
+        ffmpeg(&s.root, &["-f", "lavfi", "-i", &format!("color={color}:s=640x360:r=10:d=1[a];color=black:s=640x360:r=10:d=1[b];[a][b]concat"), "-c:v", "libx264", "-pix_fmt", "yuv420p", &file]);
+        let media = s.call("media_import", json!({ "path": file })).unwrap()["hash"].as_str().unwrap().to_string();
+        parts.insert(format!("p{i}"), json!({ "shape": "box", "size": [1.6, 0.9, 0.02], "round": 0, "glow": 1, "at": [(i % 3) as f64 * 1.7 - 1.7, 1.0 - (i / 3) as f64, 0], "video": { "media": media } }));
+    }
+    s.edit(json!([
+        { "op": "set_scene", "layer": "wall", "scene": { "camera": { "eye": [0, 0.95, 5], "at": [0, 0.95, 0] }, "parts": parts } },
+        { "op": "set_layer", "layer": "wall", "start": 0, "duration": 2 }
+    ]));
+    // An engine that has room for four knows no such field, and says that the project is too new.
+    let state = s.call("project_status", json!({ "detail": "full" })).unwrap()["state"].to_string();
+    assert!(state.contains("\"large\":true"), "{state}");
+    let lit = |px: &[u8]| (0..6).map(|i| at(px, 96 + (i % 3) * 68 - 68, if i / 3 == 0 { 30 } else { 74 }).map(|v| v > 128)).collect::<Vec<_>>();
+    let (_, now) = s.frame(5);
+    assert_eq!(lit(&now), [[true, false, false], [false, true, false], [false, false, true], [true; 3], [true, true, false], [false, true, true]]);
+    assert_eq!(lit(&s.frame(15).1), [[false; 3]; 6]);
+    s.call("render_range", json!({ "output": "out.mkv" })).unwrap();
+    let film = ffmpeg(&s.root, &["-i", "out.mkv", "-vf", "select=eq(n\\,5)", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+    assert!(film.iter().zip(&now).all(|(a, b)| a.abs_diff(*b) <= 1));
+}

@@ -232,7 +232,7 @@ impl Workspace {
         if high - low + 1 > MOST_FRAMES {
             return Err(invalid(format!("following takes at most {MOST_FRAMES} frames and this is {}: give it a shorter time on screen, or split it", high - low + 1)));
         }
-        let source = Source { media: info.hash.clone(), file: self.locate(info)?, width: video.width, height: video.height, clear: None, halved: 0 };
+        let source = Source { media: info.hash.clone(), file: self.locate(info)?, width: video.width, height: video.height, clear: None, halved: 0, many: None };
         self.ask_matrices(library, std::iter::once(&source))?;
         let index = media::Index { matrix: self.matrix(&library[&clip.media])?, ..(**index).clone() };
         let (w, h) = (video.width as usize, video.height as usize);

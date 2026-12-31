@@ -784,7 +784,7 @@ pub(crate) fn check_path(path: Option<&str>) -> Result<()> {
 }
 
 /// How much larger the groups `path` is in ever make what is in them.
-fn largest(state: &State, path: Option<&str>) -> f64 {
+pub(crate) fn largest(state: &State, path: Option<&str>) -> f64 {
     around(state, path).map(|g| staging::largest_of(&g.keyframes)).product()
 }
 
