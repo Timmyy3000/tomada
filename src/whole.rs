@@ -27,6 +27,7 @@ use crate::pose::Pose;
 use crate::render::Scope;
 use crate::shutter;
 use crate::svg::{self, Affine};
+use crate::hold::{self, Hold, Leads};
 use crate::timeline::value_at;
 
 fn invalid(msg: impl Into<String>) -> Error {
@@ -119,6 +120,8 @@ struct Sweep {
     /// whether this blur is of its keys: its own, and those of the groups
     /// round it that have no shutter to blur them with.
     chain: Vec<(LayerGroup, bool)>,
+    /// Beside each: the point of a 3D scene it holds on to.
+    holds: Vec<Option<Hold>>,
 }
 
 impl Sweep {
@@ -128,8 +131,17 @@ impl Sweep {
         let first = round.iter().position(|g| g.shutter.is_some())?;
         let last = round.len() - 1;
         let chain: Vec<(LayerGroup, bool)> = round.iter().enumerate().map(|(i, g)| ((*g).clone(), i == last || (first == last && i < last))).collect();
-        let moved = chain.iter().any(|(g, its)| *its && g.keyframes.iter().any(|l| shutter::moves(l.property)));
-        moved.then_some(Sweep { shutter, chain })
+        let moved = chain.iter().any(|(g, its)| *its && hold::moves(g));
+        let holds = vec![None; chain.len()];
+        moved.then_some(Sweep { shutter, chain, holds })
+    }
+
+    fn held(mut self, state: &State, leads: &Leads) -> Result<Sweep> {
+        for (i, (g, _)) in self.chain.iter().enumerate() {
+            let Some(point) = hold::of_group(g) else { continue };
+            self.holds[i] = Some(Hold::new(point, self.chain[..i].iter().map(|(g, _)| g), state, leads)?);
+        }
+        Ok(self)
     }
 
     /// The groups it blurs the keys of.
@@ -142,9 +154,14 @@ impl Sweep {
         let (w, h) = (canvas.width as f64, canvas.height as f64);
         let (own, frame) = (Time::int(k).over(rate)?, Time::int(1).over(rate)?);
         let at = |t: Time| -> Result<Affine> {
-            self.chain.iter().try_fold(svg::IDENTITY, |map, (g, its)| {
+            self.chain.iter().zip(&self.holds).try_fold(svg::IDENTITY, |map, ((g, its), hold)| {
                 let (by, scale, rotation) = geometry(g, |keys| if *its && t != own { shutter::this_side(keys, own, t, frame) } else { own })?;
                 let pivot = g.anchor.map_or((w / 2.0, h / 2.0), |a| (w / 2.0 + a.x, h / 2.0 + a.y));
+                let map = match hold {
+                    // Behind the camera it is nowhere.
+                    Some(hold) => svg::compose(map, hold.map(if *its { t } else { own }, own, pivot)?.map_or([0.0; 6], |(there, _)| there)),
+                    None => map,
+                };
                 Ok(svg::compose(map, Pose::moved((0.0, 0.0), pivot, by, scale, rotation).map()))
             })
         };
@@ -249,10 +266,10 @@ fn overlaps(a: &Rect, b: &Rect) -> bool {
 }
 
 impl Wholes {
-    pub fn of(state: &State) -> Result<Wholes> {
+    pub fn of(state: &State, leads: &Leads) -> Result<Wholes> {
         let mut out = Wholes { groups: Vec::new(), sweeps: Vec::new(), canvas: state.canvas };
         for g in state.layer_groups.iter().filter(|g| !g.hidden) {
-            let sweep = Sweep::of(&groups::around(state, Some(&g.group)).collect::<Vec<_>>());
+            let sweep = Sweep::of(&groups::around(state, Some(&g.group)).collect::<Vec<_>>()).map(|s| s.held(state, leads)).transpose()?;
             if as_one(g) || sweep.is_some() {
                 out.groups.push((g.clone(), began(state, &g.group)?));
                 out.sweeps.push(sweep);
@@ -353,7 +370,7 @@ impl Wholes {
         let [(a, b)] = runs else { return false };
         let item = &items[*a];
         let inner = |g: &LayerGroup| g.group != group && within(&g.group, group) && item.path.is_some_and(|p| within(p, &g.group));
-        let still = |g: &LayerGroup| !g.keyframes.iter().any(|l| shutter::moves(l.property));
+        let still = |g: &LayerGroup| !hold::moves(g);
         a == b && item.shutter == (Some(shutter), false) && self.groups.iter().all(|(g, _)| !inner(g) || still(g))
     }
 

@@ -44,7 +44,7 @@ pub struct LayerGroup {
     /// its own in it and says nothing itself. See [`Op::SetShutter`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shutter: Option<u32>,
-    /// What its position keys were measured from, to do it again.
+    /// What its position keys were measured from, to do it again, or the point of a 3D scene all of it holds on to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<Follow>,
 }
@@ -404,6 +404,7 @@ pub(crate) fn trims(state: &State, group: &str, edge: Edge, to: Option<Time>, de
 /// Apply `op` when it is one of a group's: its stored form and its inverse.
 pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Option<&dyn AssetCheck>) -> Result<Option<(Op, Op)>> {
     let live = check_assets.is_some();
+    let mut worked_out = None;
     let undo = match op {
         Op::SetGroup {
             group,
@@ -431,8 +432,18 @@ pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Op
             if let Some(anchor) = anchor {
                 new.anchor = anchor.map(|a| Anchor { x: a.x + 0.0, y: a.y + 0.0 }).filter(|a| (a.x, a.y) != (0.0, 0.0));
             }
-            if let Some(follow) = follow {
-                new.follow = follow.clone();
+            if let Some(asked) = follow {
+                new.follow = asked.clone();
+                if let (Some(check), Some(point)) = (check_assets, crate::hold::of_group(&new)) {
+                    let first = span(state, group)?.ok_or_else(|| invalid(format!("group {group:?} has nothing in it that could hold on")))?.0;
+                    let outer = group.rsplit_once('/').map(|(outer, _)| outer);
+                    new.follow = Some(crate::staging::Follow::Scene(crate::hold::with_unit(state, point, &format!("group {group:?}"), outer, first, |s, t| check.camera(s, t))?));
+                    let mut whole = op.clone();
+                    if let Op::SetGroup { follow, .. } = &mut whole {
+                        *follow = Some(new.follow.clone());
+                    }
+                    worked_out = Some(whole);
+                }
             }
             for lane in keyframes {
                 let of_effect = lane.property == Animated::Effect;
@@ -754,7 +765,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Op
         }
         _ => return Ok(None),
     };
-    Ok(Some((op.clone(), undo)))
+    Ok(Some((worked_out.unwrap_or_else(|| op.clone()), undo)))
 }
 
 /// Every group with what is in it and set on it.

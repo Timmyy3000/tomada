@@ -1410,6 +1410,10 @@ impl AssetCheck for Check<'_> {
     fn svg(&self, hash: &str) -> Result<Vec<u8>> {
         asset_bytes(self.0, hash)
     }
+    fn camera(&self, scene: &crate::contract::Scene, t: Time) -> Result<crate::effects::look::Camera> {
+        let read = |hash: &str| Ok(std::sync::Arc::new(asset_bytes(self.0, hash)?));
+        crate::solid::Laid::with(&scene.scene, &scene.staging.keyframes, crate::solid::seen::Canvas::LARGE, read, Some(&crate::solid::shelf::Files::nowhere()))?.seen(t)
+    }
     fn lay_scene(&self, scene: &crate::solid::Space) -> Result<bool> {
         crate::solid::Laid::with(scene, &[], crate::solid::seen::Canvas::LARGE, |hash| Ok(std::sync::Arc::new(asset_bytes(self.0, hash)?)), Some(&crate::solid::shelf::Files::nowhere())).map(|laid| laid.large)
     }
@@ -1718,7 +1722,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
             inverse.push(inv);
         }
     }
-    held.finish(&state).and_then(|()| crate::captions::apart(&state)).and_then(|()| crate::footage::settled(&state)).and_then(|()| crate::whole::judge(&base.state, &state)).and_then(|()| crate::effects::stored::followed(&state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
+    held.finish(&state).and_then(|()| crate::captions::apart(&state)).and_then(|()| crate::footage::settled(&state)).and_then(|()| crate::whole::judge(&base.state, &state)).and_then(|()| crate::effects::stored::followed(&state)).and_then(|()| crate::hold::settled(&state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
     let left_out = nothing.is_some();
     let mut first = links.told();
     // What was left out of a group comes before anything else, whatever the batch did first.
@@ -1727,6 +1731,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
     notes.splice(0..0, first);
     let mut said = crate::notes::few(along);
     said.extend(crate::notes::of(&base.state, &state));
+    said.extend(crate::hold::notes(&base.state, &state));
     said.extend(crate::notes::upside_down(&base.state, &state, |hash| Ok(std::sync::Arc::new(asset_bytes(&tx, hash)?))));
     said.extend(crate::bare::notes(&base.state, &state, &Check(&tx)));
     said.extend(crate::notes::few(scenes_filled(&tx, &base.state, &state)));

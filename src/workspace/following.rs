@@ -91,7 +91,7 @@ impl Workspace {
     /// The ops with every `follow` in them worked out, and what to say of it.
     /// `None`: there is none, or this is a retry of an edit that was made.
     pub(super) fn followed(&mut self, project: &str, branch: &str, revision: i64, ops: &[Op], batch_id: Option<&str>) -> Result<Option<store::Measured>> {
-        let asks = |op: &Op| matches!(op, Op::SetLayer { follow: Some(Some(_)), .. } | Op::SetGroup { follow: Some(Some(_)), .. });
+        let asks = |op: &Op| matches!(op, Op::SetLayer { follow: Some(Some(Follow::Clip(_))), .. } | Op::SetGroup { follow: Some(Some(Follow::Clip(_))), .. });
         if !ops.iter().any(asks) {
             return Ok(None);
         }
@@ -142,8 +142,8 @@ impl Workspace {
 
     fn follow_one(&mut self, state: &State, library: &timeline::Library, op: &Op) -> Result<(Vec<Keyframe>, String)> {
         let (layer, group, asked) = match op {
-            Op::SetLayer { layer, start: None, start_on: None, duration: None, end_on: None, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: Some(Some(asked)), index: None } => (Some(layer), None, asked),
-            Op::SetGroup { group, hidden: None, locked: None, anchor: None, keyframes, follow: Some(Some(asked)) } if keyframes.is_empty() => (None, Some(group), asked),
+            Op::SetLayer { layer, start: None, start_on: None, duration: None, end_on: None, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: Some(Some(Follow::Clip(asked))), index: None } => (Some(layer), None, asked),
+            Op::SetGroup { group, hidden: None, locked: None, anchor: None, keyframes, follow: Some(Some(Follow::Clip(asked))) } if keyframes.is_empty() => (None, Some(group), asked),
             _ => return Err(invalid("follow goes alone: give the other fields in an edit before it")),
         };
         let tl = timeline::of(state)?;
@@ -177,7 +177,7 @@ impl Workspace {
             }
         }
         if let Who::Group(path) = &who {
-            let moved = |f: &Option<Follow>, lanes: &[Keyframes]| f.is_some() && lanes.iter().any(|l| l.property == Animated::Position);
+            let moved = |f: &Option<Follow>, lanes: &[Keyframes]| matches!(f, Some(Follow::Clip(_))) && lanes.iter().any(|l| l.property == Animated::Position);
             let layer = state.layers.iter().filter_map(|l| Some((l.id(), l.staging()?))).find(|(_, s)| s.group.as_deref().is_some_and(|g| groups::within(g, path)) && moved(&s.follow, &s.keyframes));
             let inner = state.layer_groups.iter().find(|g| g.group != **path && groups::within(&g.group, path) && moved(&g.follow, &g.keyframes));
             if let Some(what) = layer.map(|(id, _)| format!("layer {id:?}")).or_else(|| inner.map(|g| format!("group {:?}", g.group))) {

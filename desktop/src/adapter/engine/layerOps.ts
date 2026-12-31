@@ -29,6 +29,8 @@ export interface RawLayer {
   figure?: RawFigure | null;
   start_on?: EngineTie;
   end_on?: EngineTie;
+  /** With `scene` (0.999.0) it goes with the camera of that 3D scene, and its own place doesn't count. */
+  follow?: { clip?: string; scene?: string } | null;
   keyframes?: { property: string; part?: string; effect?: string; param?: string; keys: { at: Time; value: EngineLayerKeyValue; ease?: EngineEase; on?: EngineTie }[] }[];
 }
 
@@ -56,6 +58,8 @@ export function layerOps({ id, patch: p }: LayerChange, stored: RawLayer | undef
   const [x, y, was] = [raw.x ?? 0, raw.y ?? 0, raw.scale ?? 1];
   const grow = p.grow ?? (p.placed !== undefined ? p.placed / was : 1);
   const to = { x: p.x === undefined ? x : round(p.x), y: p.y === undefined ? y : round(p.y) };
+
+  if (raw.follow?.scene && grow === 1 && (to.x !== x || to.y !== y)) throw new EngineError("invalid_op", "It’s fixed to a place in a 3D scene. Ask the chat to move it.");
 
   const lanes = new Map<string, Key[]>();
   const own: Record<string, string | number | EngineNumber | Time[]> = {};
