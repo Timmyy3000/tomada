@@ -303,7 +303,11 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
           )}
           {text && last.color && (
             <PropertyRow label="Colour">
-              <ColorField color={last.color} disabled={!!blocked} onCommit={(v, began) => act({ do: "color", color: v }, `Set the colour of ${name} to ${v.toUpperCase()}`, `Set the colour of ${name}`, began)} />
+              {last.colorMoves ? (
+                <Value>Animated</Value>
+              ) : (
+                <ColorField color={last.color} disabled={!!blocked} onCommit={(v, began) => act({ do: "color", color: v }, `Set the colour of ${name} to ${v.toUpperCase()}`, `Set the colour of ${name}`, began)} />
+              )}
             </PropertyRow>
           )}
           {!wordy && opacityRow}

@@ -62,7 +62,7 @@ impl Desk {
         let p = "film.toma";
         self.ws.project_create_timeline(p, 1920, 1080, Time::int(30), None).unwrap();
         let talk = self.hash(p, "talk.mp4");
-        let sound = !matches!(topic, "cutouts" | "titles");
+        let sound = !matches!(topic, "cutouts" | "titles" | "text");
         let length = if matches!(topic, "cutting" | "zoom" | "speed" | "parts" | "sound" | "effects") { 8 } else { 6 };
         let mut ops = vec![json!({ "op": "add_clip", "id": "talk", "media": talk, "stream": "video", "start": 0, "duration": length, "sound": sound })];
         match topic {
@@ -211,6 +211,7 @@ each! {
     moments: "moments",
     parts: "parts",
     titles: "titles",
+    text: "text",
     effects: "effects",
     solid: "3d",
     characters: "characters",

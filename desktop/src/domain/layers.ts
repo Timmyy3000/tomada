@@ -72,6 +72,8 @@ export interface Layer {
   size?: number;
   /** #rrggbb */
   color?: string;
+  /** Its colour is in keys, and `color` isn't seen. */
+  colorMoves?: true;
   x: number;
   y: number;
   /** 0–100. */
