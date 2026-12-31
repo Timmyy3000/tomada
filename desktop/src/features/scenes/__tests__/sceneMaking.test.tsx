@@ -1,0 +1,174 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import type { Project, Sequence } from "../../../domain/types";
+import { scenesIn } from "../../../domain/scenes";
+import { sceneOf } from "../../../domain/versions";
+import { createEditorStore, StoreContext } from "../../../state/store";
+import { putSceneFilm, sceneIdOf } from "../../../test/sceneFilm";
+import { Timeline } from "../../timeline/Timeline";
+
+const s = (seconds: number) => seconds * 30;
+
+async function setup(change?: (film: Sequence, client: FixtureClient) => void) {
+  const client = new FixtureClient();
+  const id = putSceneFilm(client, ({ film }) => {
+    // Two clips of files with a sound, a picture over them, and a caption and a title over all of it, behind the scenes.
+    const clip = (id: string, trackId: string, from: number, to: number, assetId: string, more = {}) => ({ id, trackId, assetId, start: s(from), sourceIn: 0, duration: s(to - from), ...more });
+    film.sequence.clips.push(
+      clip("one", "t-V1", 900, 905, "film-1", { still: true, linkId: "pair" }),
+      clip("one-sound", "t-A1", 900, 905, "gulls", { linkId: "pair" }),
+      clip("two", "t-V1", 905, 912, "film-2", { still: true }),
+    );
+    film.sequence.layers!.push({ ...film.sequence.layers![0]!, id: "over", start: s(901), end: s(910) });
+    change?.(film.sequence, client);
+  });
+  const store = createEditorStore(client);
+  await store.getState().openProject(id);
+  render(
+    <StoreContext.Provider value={store}>
+      <Timeline />
+    </StoreContext.Provider>,
+  );
+  const now = () => store.getState();
+  const seq = () => now().project!.sequence;
+  return { client, id, store, now, seq, user: userEvent.setup({ delay: null }) };
+}
+const block = (id: string) => document.querySelector<HTMLElement>(`[data-clip-id="${id}"]`)!;
+const last = (seq: Sequence) => scenesIn(seq).at(-1)!;
+
+describe("a scene made of what is selected", () => {
+  it("takes its place with its sound, leaves what wasn't selected, and is one step", async () => {
+    const { now, seq, user } = await setup();
+    const before = seq();
+    act(() => now().selectClips(["one", "one-sound", "two"]));
+    fireEvent.contextMenu(block("two"), { button: 2 });
+    await user.click(screen.getByRole("menuitem", { name: /^Make a scene/ }));
+    await waitFor(() => expect(seq().scenes).toHaveLength(17));
+    const { clip, scene, n } = last(seq());
+    expect([n, clip.start, clip.duration, scene.name, scene.runs, scene.clips, scene.sounds]).toEqual([17, s(900), s(12), "harbour-1", s(12), 2, 1]);
+    expect(seq().clips.some((c) => ["one", "one-sound", "two"].includes(c.id))).toBe(false);
+    // The title over them stays in the film; the scene is what is selected now, and its sound with it.
+    expect(seq().layers!.some((l) => l.id === "over")).toBe(true);
+    expect(now().selectedClipIds).toHaveLength(2);
+    await act(async () => void (await now().openScene(scene.id)));
+    expect(seq().clips.map((c) => [c.id, c.start])).toEqual([["one", 0], ["one-sound", 0], ["two", s(5)]]);
+    await act(async () => void (await now().openScene(null)));
+    await act(async () => void (await now().undo()));
+    expect(seq().clips.map((c) => c.id)).toEqual(before.clips.map((c) => c.id));
+  });
+
+  it("is made of a whole group, with its captions and titles, and has its name", async () => {
+    const { now, seq } = await setup((film) => {
+      for (const c of film.clips) if (["one", "one-sound", "two"].includes(c.id)) c.group = "Ending";
+      film.layers!.find((l) => l.id === "over")!.group = "Ending/Titles";
+      film.captions!.cues.push({ id: "said", start: s(902), end: s(904), text: "The end", group: "Ending" });
+    });
+    act(() => now().selectPart("Ending"));
+    fireEvent.keyDown(document.body, { key: "g", ctrlKey: true, altKey: true });
+    await waitFor(() => expect(seq().scenes).toHaveLength(17));
+    const { scene } = last(seq());
+    expect([scene.name, scene.layers]).toEqual(["Ending", 1]);
+    expect(seq().captions!.cues.some((c) => c.id === "said")).toBe(false);
+    await act(async () => void (await now().openScene(scene.id)));
+    expect([seq().layers!.map((l) => [l.id, l.start]), seq().captions!.cues.map((c) => c.start)]).toEqual([[["over", s(1)]], [s(2)]]);
+  });
+
+  it("isn't made, with the reason, of a scene, of sound alone, or around something that stays", async () => {
+    const { now, seq } = await setup((film) => {
+      film.tracks.unshift({ ...film.tracks[0]!, id: "t-V3", ref: "V3" }, { ...film.tracks[0]!, id: "t-V2", ref: "V2" });
+      film.clips.push({ id: "top", trackId: "t-V3", assetId: "film-4", still: true, start: s(900), sourceIn: 0, duration: s(5) }, { id: "mid", trackId: "t-V2", assetId: "film-5", still: true, start: s(902), sourceIn: 0, duration: s(5) });
+    });
+    const tries = async (ids: string[]) => {
+      act(() => now().selectClips(ids));
+      await act(async () => void (await now().makeScene()));
+      return now().toast?.text;
+    };
+    expect(await tries(["c-3"])).toBe("A scene can’t hold another scene yet. Leave the scenes out of the selection.");
+    expect(await tries(["v-1"])).toBe("A scene needs something to see. Select a video or a picture as well.");
+    expect(await tries(["one", "one-sound", "top"])).toBe("harbour-5.jpg lies among them and isn’t selected. Select it too, or move it away.");
+    expect(seq().scenes).toHaveLength(16);
+  });
+});
+
+describe("a scene taken apart", () => {
+  it("is a group with its name in the same place, and can be made a scene again", async () => {
+    const { now, seq, user } = await setup();
+    act(() => now().selectClips(["c-12"]));
+    fireEvent.contextMenu(block("c-12"), { button: 2 });
+    expect(screen.queryByRole("menuitem", { name: /^Speed/ })).toBeNull();
+    await user.click(screen.getByRole("menuitem", { name: "Take apart" }));
+    await waitFor(() => expect(seq().scenes).toHaveLength(15));
+    expect(now().selectedPart).toBe("Weather");
+    const mine = seq().clips.filter((c) => c.group === "Weather");
+    expect([mine.length, Math.min(...mine.map((c) => c.start)), Math.max(...mine.map((c) => c.start + c.duration))]).toEqual([3, s(629), s(673)]);
+    expect(seq().layers!.filter((l) => l.group === "Weather")).toHaveLength(59);
+    await act(async () => void (await now().makeScene()));
+    expect(scenesIn(seq())[11]).toMatchObject({ n: 12, scene: { name: "Weather", layers: 59, runs: s(44) }, clip: { start: s(629), duration: s(44) } });
+  });
+
+  it("keeps off what its place cut off, and isn't done where the film shows it twice", async () => {
+    const { now, seq } = await setup((film) => {
+      Object.assign(film.clips.find((c) => c.id === "c-12")!, { sourceIn: s(4), duration: s(20) });
+      const first = film.clips.find((c) => c.id === "c-3")!;
+      film.clips.push({ ...first, id: "c-3b", start: s(920) });
+    });
+    await act(async () => void (await now().takeSceneApart("c-12")));
+    const mine = [...seq().clips, ...seq().layers!.map((l) => ({ ...l, duration: l.end - l.start }))].filter((c) => c.group === "Weather");
+    expect(mine.every((c) => c.start >= s(629) && c.start + c.duration <= s(649))).toBe(true);
+    expect(now().toast?.text).toBe("Took scene 12 apart. What was in it is a group now, without what its place cut off");
+    await act(async () => void (await now().takeSceneApart("c-3")));
+    expect(now().toast?.text).toBe("The film shows this scene in several places. Delete the others first.");
+  });
+});
+
+describe("a project brought in as a scene", () => {
+  async function dialog() {
+    const all = await setup((_film, client) => {
+      const projects = (client as unknown as { projects: Map<string, Project> }).projects;
+      projects.set("p-slow", { ...structuredClone(projects.get("p-launch")!), id: "p-slow", name: "Slow", path: "~/Tomada/Slow.toma", sequence: { ...projects.get("p-launch")!.sequence, fps: 25 } });
+      const { recents } = client as unknown as { recents: { id: string; name: string; path: string }[] };
+      recents.push({ ...recents[0]!, id: "p-slow", name: "Slow", path: "~/Tomada/Slow.toma" });
+    });
+    act(() => all.now().seek(s(575)));
+    await all.user.click(screen.getByRole("button", { name: "Add track" }));
+    await all.user.click(screen.getByRole("menuitem", { name: /^Scene from a project/ }));
+    return { ...all, box: await screen.findByRole("dialog", { name: "Scene from a project" }) };
+  }
+
+  it("says of each whether it fits, and comes in behind the scene under the playhead, with its files", async () => {
+    const { now, seq, user, box } = await dialog();
+    const slow = await within(box).findByRole("radio", { name: /Slow/ });
+    await waitFor(() => expect(slow).toHaveTextContent("It has 25 frames a second, this film 30."));
+    expect(slow).toHaveAttribute("aria-disabled", "true");
+    await user.click(slow);
+    expect(slow).toHaveAttribute("aria-checked", "false");
+    expect(within(box).getByText(/^It goes in after scene 11,/)).toBeInTheDocument();
+    const other = within(box).getByRole("radio", { name: /First walkthrough/ });
+    await waitFor(() => expect(other).toHaveTextContent(/\d:\d\d, /));
+    await user.click(other);
+    const [media, later] = [now().project!.media.length, seq().clips.find((c) => c.id === "c-12")!.start];
+    await user.click(within(box).getByRole("button", { name: "Bring in" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const made = scenesIn(seq())[11]!;
+    expect([made.n, made.scene.name, made.clip.start]).toEqual([12, "First walkthrough", s(629)]);
+    expect(made.scene.runs).toBe(made.clip.duration);
+    expect(seq().clips.find((c) => c.id === "c-12")!.start).toBe(later + made.clip.duration);
+    expect(now().project!.media.length).toBeGreaterThan(media);
+    expect(now().selectedClipIds).toContain(made.clip.id);
+    expect(now().toast?.text).toMatch(/^Brought in First walkthrough as a scene\. 2 clips run across it and stayed\./);
+  });
+});
+
+it("offers none of it inside a scene, or with a client that can't", async () => {
+  const { now, user } = await setup();
+  await act(async () => void (await now().openScene(sceneIdOf(12))));
+  expect(sceneOf(now().project!.id)).toBe(sceneIdOf(12));
+  await user.click(screen.getByRole("button", { name: "Add track" }));
+  expect(screen.queryByRole("menuitem", { name: /scene/i })).toBeNull();
+  await user.keyboard("{Escape}");
+  act(() => now().selectClips(["p1"]));
+  fireEvent.contextMenu(block("p1"), { button: 2 });
+  expect(screen.queryByRole("menuitem", { name: /scene/i })).toBeNull();
+});

@@ -274,6 +274,21 @@ export interface EngineStatus {
   branches: EngineBranch[];
 }
 
+/** What another project would be as a scene of this one (project_fits). */
+export interface EngineFit {
+  duration: Time;
+  width: number;
+  height: number;
+  frame_rate: string;
+  layers: number;
+  clips: number;
+  sounds: number;
+  files: number;
+  bytes: number;
+  missing?: string[];
+  why?: string | null;
+}
+
 /** A scene of the film: what a state has, without what belongs to the film (its size, rates and master level). */
 export interface EngineSequence {
   id: string;
@@ -360,7 +375,12 @@ export type EngineOp =
   | { op: "add_clip"; id: string; media: string; stream: "video" | "audio"; track: number; start: Time; source_in: Time; duration: Time; sound?: true }
   /** Scenes of the film (0.999.0): made or named, removed, and room made in the film or closed. */
   | { op: "set_sequence"; id: string; name?: string }
-  | { op: "remove_sequence"; id: string }
+  /** Out of what is in the film, which `clip` then shows in its place, or the film of another project. */
+  | { op: "set_sequence"; id: string; name: string; clip: string; clips: string[]; layers?: string[]; cues?: string[] }
+  | { op: "set_sequence"; id: string; name: string; clip: string; group: string }
+  | { op: "set_sequence"; id: string; name: string; file: string }
+  /** `apart`: what is in it stays, in the film, as a group. */
+  | { op: "remove_sequence"; id: string; apart?: true }
   | { op: "shift_from"; at: Time; by: Time }
   | { op: "move_clip"; id: string; delta_frames?: number; track?: number; alone?: true }
   | { op: "trim_clip"; id: string; edge: "start" | "end"; delta_frames?: number; to?: Time; alone?: true }

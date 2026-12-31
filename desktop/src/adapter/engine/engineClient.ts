@@ -13,7 +13,7 @@ import { sequenceDuration } from "../../domain/edits";
 import { markParts } from "../../domain/parts";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
-import type { AgentSendResult, Capability, EditResult, ExportQuality, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient, FramePart, FrameParts } from "../client";
+import type { AgentSendResult, Capability, EditResult, ExportQuality, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, ProjectFit, TomadaClient, FramePart, FrameParts } from "../client";
 import { CAPTION_FONT, CAPTION_LOOK, CLIP_GROUPS, CLIP_SPEED, exportOutsideRoot, factsOf, graphicsEnd, pictureEnd, HELD_KEYS, LAYER_STATE, LINKS, layerGroupsOf, layersOf, mediaInLayers, mergeLocal, momentsOf, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
@@ -23,7 +23,7 @@ import { enginePeaks } from "../peakSource";
 import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
 import type { FeedbackSent, Sharing } from "../../domain/sharing";
-import type { BranchNotice, EngineBranch, EngineClip, EngineCommit, EngineGraph, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineSequence, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
+import type { BranchNotice, EngineBranch, EngineClip, EngineCommit, EngineFit, EngineGraph, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineSequence, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
 import { hash } from "../../domain/hash";
 import { sceneAsset, sceneIn, withScenes } from "../../domain/scenes";
 import { compareVersions, EXPECTED_ENGINE_CONTRACT, parseVersion } from "../host/engineVersion";
@@ -539,6 +539,12 @@ export class EngineClient implements TomadaClient {
     return { state, timeline: { ...o.timeline, clips } };
   }
 
+  async projectFits(projectId: Id, file: string): Promise<ProjectFit> {
+    const p = await this.require(projectId);
+    const r = await this.mcp.callTool<EngineFit>("project_fits", { project: p.rel, file });
+    return { seconds: toNumber(parseTime(r.duration)), width: r.width, height: r.height, fps: toNumber(parseTime(r.frame_rate)), layers: r.layers, clips: r.clips, sounds: r.sounds, files: r.files, bytes: r.bytes, missing: r.missing ?? [], why: r.why ?? null };
+  }
+
   /** A small picture of a scene as it is now, from a third into it: by then most have begun. Drawn once for each `stamp`, and kept. */
   async scenePicture(projectId: Id, scene: Id, stamp: string, signal?: AbortSignal): Promise<string | null> {
     const o = this.open.get(filmOf(projectId));
@@ -838,6 +844,9 @@ export class EngineClient implements TomadaClient {
       case "fitScene":
       case "nameScene":
       case "sceneSound":
+      case "makeScene":
+      case "apartScene":
+      case "importScene":
         return this.olderThan("0.999.0") ? "This Tomada’s engine has no scenes yet." : null;
       case "group":
       case "renameGroup":

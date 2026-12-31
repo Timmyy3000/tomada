@@ -1,5 +1,5 @@
 import { sharingSaved } from "./sharing";
-import { partNamed } from "../domain/parts";
+import { partNamed, partsOf } from "../domain/parts";
 import { ROW_SCALE } from "../features/timeline/timelineMath";
 import { HandChanges, type LayerPatch } from "../domain/layerEdits";
 import { tookBack, wentBackText } from "./tookBack";
@@ -12,10 +12,11 @@ import { modelName } from "../../agent-host/modelName";
 import { ownDefault } from "../adapter/agent";
 import type { BroughtStep, ChatProgram, TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
-import type { Capability, EditResult, ExportProgress, ExportQuality, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
+import type { Capability, EditResult, ExportProgress, ExportQuality, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, ProjectFit, TranscribeProgress } from "../adapter/client";
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
 import { assetOf } from "../domain/clips";
 import { clipName } from "../domain/clips";
+import { apartProblem, chosenFor, makeProblem, placeImport } from "../domain/sceneEdits";
 import { beyond, EMPTY_SECONDS, filmProject, soundRowFor, unheard, type PlacedScene, newSceneAt, planScene, roomSays, sceneLock, sceneName, scenesIn, wholeFilm, type SceneOp } from "../domain/scenes";
 import { fileOf, filmOf, MAIN, sceneId, sceneOf, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
 import { whoName, whoOf } from "../domain/history";
@@ -394,6 +395,14 @@ export interface EditorActions {
   openScene(scene: Id | null, clipId?: Id): Promise<boolean>;
   /** The clip the open scene was entered by: a film can show the same scene in several places. */
   sceneClip: Id | null;
+  /** Make a scene of the selected clips, or of the selected group: it takes their place, and the film stays as it looks and sounds. */
+  makeScene(): Promise<boolean>;
+  /** What is in a scene goes back into the film in its place, as a group with its name. */
+  takeSceneApart(clipId: Id): Promise<boolean>;
+  /** Bring the film of the project at the path `file` in as a scene, behind the one under the playhead or at the next cut. Says why it couldn't, or null. */
+  importScene(file: string, name: string, fit: ProjectFit): Promise<string | null>;
+  /** The dialog that chooses a project to bring in is open. */
+  sceneImport: boolean;
   /** Let the film play the sound of a scene that it only shows. */
   addSceneSound(clipId: Id): Promise<boolean>;
   /** An empty scene behind the one under the playhead, or at the next cut, and into it. */
@@ -1440,6 +1449,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // Set with the screen change so the Media panel sees it on its first render; never carried into another project.
         lastImport,
         namingScene: false,
+        sceneImport: false,
         ...place,
         // Rejections are listed in the Media panel, so make sure it's the one showing.
         ...(lastImport && lastImport.rejected.length > 0 ? { railTool: "media" as const } : {}),
@@ -1755,6 +1765,63 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             return plainError(e).text;
           }
         });
+      },
+      sceneImport: false,
+      makeScene: async () => {
+        const s = get();
+        const p = s.project;
+        if (!p) return false;
+        const why = s.unsupported("makeScene") ?? (sceneOf(p.id) === null ? null : "A scene can’t hold another scene yet. Go back to the film first.");
+        if (why) return s.notify(why), false;
+        const { sequence: seq, media } = p;
+        const group = partNamed(seq, s.selectedPart)?.path;
+        const clipIds = group === undefined ? withLinked(seq, s.selectedClipIds) : [];
+        const chosen = chosenFor(seq, clipIds, group);
+        const no = makeProblem(seq, chosen, (c) => clipName(media, c, "A clip"));
+        if (no) return s.notify(no), false;
+        const first = chosen.clips.find((c) => seq.tracks.find((t) => t.id === c.trackId)?.ref.startsWith("V"));
+        // Its group's name, or that of its first file: something to know it by until it gets one.
+        const name = (group ?? (first && clipName(media, first).replace(/\.[^.]+$/, "")) ?? "New scene").slice(0, 60);
+        const [id, clipId] = [uid("scene"), uid("c")];
+        const count = new Set(chosen.clips.map((c) => c.linkId ?? c.id)).size;
+        const what = group ?? (count === 1 ? "1 clip" : `${count} clips`);
+        if (!(await s.edit({ type: "makeScene", id, clipId, name, clipIds, ...(group === undefined ? {} : { group }) }, `Made a scene of ${what}`, "Make a scene", p.id))) return false;
+        const made = get().project?.sequence;
+        const clip = made?.clips.find((c) => c.id === clipId);
+        if (made && clip) get().selectClips(withLinked(made, [clip.id]));
+        return true;
+      },
+      takeSceneApart: async (clipId) => {
+        const s = get();
+        const p = s.project;
+        const placed = scenesIn(p?.sequence).find((x) => x.clip.id === clipId);
+        if (!p || !placed) return false;
+        const why = s.unsupported("apartScene") ?? (placed.scene.runs === 0 ? "Nothing is in it yet." : apartProblem(p.sequence, placed.clip));
+        if (why) return s.notify(why), false;
+        const before = new Set(partsOf(p.sequence).map((x) => x.path));
+        const cut = placed.clip.sourceIn > 0 || beyond(placed) > 0;
+        if (!(await s.edit({ type: "apartScene", clipId }, `Took scene ${placed.n} apart. What was in it is a group now${cut ? ", without what its place cut off" : ""}`, `Take scene ${placed.n} apart`, p.id))) return false;
+        const seq = get().project?.sequence;
+        const made = seq && partsOf(seq).find((x) => !before.has(x.path));
+        if (made) get().selectPart(made.path);
+        return true;
+      },
+      importScene: async (file, name, fit) => {
+        const p = get().project;
+        if (!p) return "No project is open.";
+        const { at } = newSceneAt(p.sequence, get().frame);
+        const op = { type: "importScene" as const, id: uid("scene"), clipId: uid("c"), name: name.slice(0, 60), file, at, duration: Math.max(1, Math.round(fit.seconds * p.sequence.fps)), sound: fit.sounds > 0 };
+        const { across, problem } = placeImport(p.sequence, op, (c) => clipName(p.media, c));
+        if (problem) return problem;
+        const why = await get().tryEdit(op, roomSays(`Brought in ${name} as a scene.`, across), `Bring in ${name}`, p.id);
+        if (why !== null) return why;
+        const now = get().project;
+        const clip = now?.sequence.clips.find((c) => c.id === op.clipId);
+        // Its files came along: Media has them once they are read.
+        if (now) set({ project: { ...now, media: (await client.openProject(now.id, { quick: true })).media } });
+        if (clip) get().selectClips(withLinked(get().project!.sequence, [clip.id])), get().seek(clip.start);
+        void get().lookAgain();
+        return null;
       },
       newScene: async () => {
         const p = get().project;

@@ -1,0 +1,191 @@
+import { clipEnd } from "./edits";
+import { cuesOf } from "./captions";
+import { within } from "./layers";
+import { nameProblem } from "./parts";
+import { planScene, sceneAsset, type SceneOp } from "./scenes";
+import type { Clip, Cue, FilmScene, Frames, Id, Sequence, Track } from "./types";
+import type { Layer } from "./layers";
+
+/*
+ * Scenes made of what is in a film already, taken apart again, or brought in from another project. The engine does it; the
+ * demo does the same with these, and the app asks them beforehand whether something is in the way.
+ */
+
+export type SceneMaking =
+  /** What is chosen becomes a scene in its own place. `clipIds` with all they are linked with, or a whole `group`. */
+  | { type: "makeScene"; id: Id; clipId: Id; name: string; clipIds: Id[]; group?: string }
+  /** What is in it goes back to the film, as a group with its name. */
+  | { type: "apartScene"; clipId: Id }
+  /** The film of another project, at `at`, with room made for it. `file` is the path of the project. */
+  | { type: "importScene"; id: Id; clipId: Id; name: string; file: string; at: Frames; duration: Frames; sound: boolean };
+
+const root = (path: string) => path.split("/")[0]!;
+const isPicture = (film: Sequence, c: Clip) => !!film.tracks.find((t) => t.id === c.trackId)?.ref.startsWith("V");
+const rank = (film: Sequence, c: Clip) => film.tracks.findIndex((t) => t.id === c.trackId);
+
+export interface Chosen {
+  clips: Clip[];
+  layers: Layer[];
+  cues: Cue[];
+  start: Frames;
+  end: Frames;
+}
+
+/** What goes into a scene with these clips, or with this group: what is linked with them, and their groups whole. */
+export function chosenFor(film: Sequence, clipIds: readonly Id[], group?: string): Chosen {
+  const ids = new Set(clipIds);
+  const groups = new Set(group === undefined ? [] : [group]);
+  // One more round for each thing that joined: a link can lead to a group, and that to another link.
+  for (let size = -1; size !== ids.size + groups.size; ) {
+    size = ids.size + groups.size;
+    const links = new Set(film.clips.filter((c) => ids.has(c.id)).flatMap((c) => c.linkId ?? []));
+    for (const c of film.clips) if (ids.has(c.id) || (c.linkId !== undefined && links.has(c.linkId)) || (c.group !== undefined && groups.has(root(c.group)))) {
+      ids.add(c.id);
+      if (c.group !== undefined) groups.add(root(c.group));
+    }
+  }
+  const inGroup = (o: { group?: string }) => [...groups].some((g) => within(o.group, g));
+  const clips = film.clips.filter((c) => ids.has(c.id));
+  const layers = (film.layers ?? []).filter(inGroup);
+  const cues = cuesOf(film).filter(inGroup);
+  const spans = [...clips.map((c) => [c.start, clipEnd(c)] as const), ...[...layers, ...cues].map((o) => [o.start, o.end] as const)];
+  return { clips, layers, cues, start: Math.min(...spans.map(([a]) => a)), end: Math.max(...spans.map(([, b]) => b)) };
+}
+
+/** Why these can't become a scene, in words for a person; null when they can. */
+export function makeProblem(film: Sequence, { clips, layers, start, end }: Chosen, name: (c: Clip) => string): string | null {
+  if (!clips.length && !layers.length) return "Select what is to become a scene first.";
+  const inside = clips.find((c) => c.scene);
+  if (inside) return "A scene can’t hold another scene yet. Leave the scenes out of the selection.";
+  const pictures = clips.filter((c) => isPicture(film, c));
+  if (!pictures.length && !layers.length) return "A scene needs something to see. Select a video or a picture as well.";
+  const locked = clips.map((c) => film.tracks.find((t) => t.id === c.trackId)).find((t) => t?.locked);
+  if (locked) return `${locked.ref} is locked. Unlock it first.`;
+  // The film would look different: what stays between two of them would come to lie over both or under both.
+  const rows = pictures.map((c) => rank(film, c));
+  const [top, bottom] = [Math.min(...rows), Math.max(...rows)];
+  const chosen = new Set(clips);
+  const between = film.clips.find((c) => !chosen.has(c) && isPicture(film, c) && rank(film, c) >= top && rank(film, c) <= bottom && c.start < end && clipEnd(c) > start);
+  return between ? `${name(between)} lies among them and isn’t selected. Select it too, or move it away.` : null;
+}
+
+const track = (ref: string): Track => ({ id: `t-${ref}`, ref, role: ref.startsWith("V") ? "video" : "audio", initialRole: ref.startsWith("V") ? "video" : "audio", hidden: false, muted: false, locked: false, soloed: false, color: null });
+
+/** The rows with something on them, numbered anew from the lowest picture and the topmost sound. */
+function ownRows(film: Sequence, clips: readonly Clip[]): { tracks: Track[]; to: Map<Id, Id> } {
+  const used = film.tracks.filter((t) => clips.some((c) => c.trackId === t.id));
+  const pictures = used.filter((t) => t.ref.startsWith("V"));
+  const sounds = used.filter((t) => t.ref.startsWith("A"));
+  const named = (t: Track, ref: string): Track => ({ ...t, id: `t-${ref}`, ref });
+  const tracks = [...(pictures.length ? pictures.map((t, i) => named(t, `V${pictures.length - i}`)) : [track("V1")]), ...(sounds.length ? sounds.map((t, i) => named(t, `A${i + 1}`)) : [track("A1")])];
+  const all = [...pictures, ...sounds];
+  const mine = tracks.filter((t) => (t.ref.startsWith("V") ? pictures.length : sounds.length));
+  return { tracks, to: new Map(all.map((t, i) => [t.id, mine[i]!.id])) };
+}
+
+const shiftedBy = <T extends { start: Frames; end: Frames }>(all: readonly T[], by: Frames): T[] => all.map((o) => ({ ...o, start: o.start + by, end: o.end + by }));
+
+/** The film with the scene in the place of what it is made of, and what is in the scene. */
+export function makeScene(film: Sequence, op: Extract<SceneMaking, { type: "makeScene" }>): { film: Sequence; inside: Sequence } {
+  const chosen = chosenFor(film, op.clipIds, op.group);
+  const { clips, layers, cues, start, end } = chosen;
+  const { tracks, to } = ownRows(film, clips);
+  const ids = new Set(clips.map((c) => c.id));
+  const [mine, said] = [new Set(layers), new Set(cues)];
+  const groups = new Set([...clips, ...layers, ...cues].flatMap((o) => (o.group === undefined ? [] : [root(o.group)])));
+  const of = (path: string) => groups.has(root(path));
+  const inside: Sequence = {
+    fps: film.fps,
+    ...(film.rate ? { rate: film.rate } : {}),
+    frame: film.frame,
+    tracks,
+    clips: clips.map((c) => ({ ...c, trackId: to.get(c.trackId)!, start: c.start - start })),
+    ...(layers.length ? { layers: shiftedBy(layers, -start) } : {}),
+    ...(cues.length && film.captions ? { captions: { ...film.captions, id: `${op.id}-cc`, cues: shiftedBy(cues, -start) } } : {}),
+    ...(film.layerGroups?.some((g) => of(g.path)) ? { layerGroups: film.layerGroups.filter((g) => of(g.path)) } : {}),
+  };
+  const pictures = clips.filter((c) => isPicture(film, c)).sort((a, b) => rank(film, b) - rank(film, a));
+  const sound = clips.filter((c) => !isPicture(film, c)).sort((a, b) => rank(film, a) - rank(film, b))[0];
+  const place = { assetId: sceneAsset(op.id), scene: { id: op.id }, start, sourceIn: 0, duration: end - start };
+  const shows: Clip = { id: op.clipId, trackId: pictures[0]?.trackId ?? film.tracks.filter((t) => t.ref.startsWith("V")).at(-1)!.id, ...place, ...(sound ? { linkId: `link-${op.clipId}` } : {}) };
+  const scene: FilmScene = { id: op.id, name: op.name, runs: end - start, layers: layers.length, clips: pictures.length, sounds: clips.length - pictures.length };
+  return {
+    inside,
+    film: {
+      ...film,
+      clips: [...film.clips.filter((c) => !ids.has(c.id)), shows, ...(sound ? [{ id: `${op.clipId}-sound`, trackId: sound.trackId, ...place, linkId: `link-${op.clipId}` }] : [])],
+      ...(film.layers ? { layers: film.layers.filter((l) => !mine.has(l)) } : {}),
+      ...(film.captions ? { captions: { ...film.captions, cues: film.captions.cues.filter((c) => !said.has(c)) } } : {}),
+      ...(film.layerGroups ? { layerGroups: film.layerGroups.filter((g) => !of(g.path)) } : {}),
+      scenes: [...(film.scenes ?? []), scene],
+    },
+  };
+}
+
+/** Why a scene can't be taken apart; null when it can. */
+export function apartProblem(film: Sequence, clip: Clip): string | null {
+  const id = clip.scene?.id;
+  if (film.clips.some((c) => c.id !== clip.id && c.scene?.id === id && isPicture(film, c))) return "The film shows this scene in several places. Delete the others first.";
+  const locked = film.tracks.find((t) => t.locked && film.clips.some((c) => c.trackId === t.id && c.scene?.id === id));
+  return locked ? `${locked.ref} is locked. Unlock it first.` : null;
+}
+
+/** The name of a scene for the group it becomes, with a number where that is taken. */
+export function groupNameFor(film: Sequence, name: string): string {
+  const plain = name.replace(/\//g, "-").trim() || "Scene";
+  for (let n = 1; ; n++) {
+    const to = n === 1 ? plain : `${plain} ${n}`;
+    if (!nameProblem(film, to)) return to;
+  }
+}
+
+/** The film with what is in the scene in its place, as a group called `group`. What its place cut off stays off. */
+export function takeSceneApart(film: Sequence, clip: Clip, inside: Sequence, group: string): Sequence {
+  const by = clip.start - clip.sourceIn;
+  const [from, to] = [clip.start, clipEnd(clip)];
+  const under = (path: string | undefined) => (path === undefined ? group : `${group}/${path}`);
+  const taken = new Set([...film.clips, ...(film.layers ?? []), ...cuesOf(film)].map((o) => o.id));
+  const fresh = (id: Id) => (taken.has(id) ? `${group}-${id}`.replace(/[^\w-]+/g, "-") : id);
+  const span = <T extends { start: Frames; end: Frames; id: Id; group?: string }>(o: T): T[] => {
+    const [start, end] = [Math.max(from, o.start + by), Math.min(to, o.end + by)];
+    return end > start ? [{ ...o, id: fresh(o.id), start, end, group: under(o.group) }] : [];
+  };
+  const gone = new Set(film.clips.filter((c) => c.scene?.id === clip.scene?.id).map((c) => c.id));
+  const heard = film.clips.find((c) => gone.has(c.id) && c.id !== clip.id);
+  const left = film.clips.filter((c) => !gone.has(c.id));
+  const tracks = [...film.tracks];
+  /** The lowest picture goes where the scene was, the topmost sound where its sound was; each other one to a row of its own. */
+  const rowFor = (t: Track): Id => {
+    const first = t.ref === "V1" ? clip.trackId : t.ref === "A1" ? heard?.trackId : undefined;
+    if (first) return first;
+    const kind = t.ref[0]!;
+    const row = { ...t, ...track(`${kind}${tracks.filter((x) => x.ref.startsWith(kind)).length + 1}`) };
+    if (kind === "V") tracks.unshift(row);
+    else tracks.push(row);
+    return row.id;
+  };
+  const rows = new Map([...inside.tracks].reverse().filter((t) => inside.clips.some((c) => c.trackId === t.id)).map((t) => [t.id, rowFor(t)]));
+  const clips = inside.clips.flatMap((c): Clip[] => {
+    const [start, end] = [Math.max(from, c.start + by), Math.min(to, clipEnd(c) + by)];
+    return end > start ? [{ ...c, id: fresh(c.id), trackId: rows.get(c.trackId)!, start, duration: end - start, sourceIn: c.still ? 0 : c.sourceIn + start - c.start - by, group: under(c.group), ...(c.linkId ? { linkId: `${group}-${c.linkId}` } : {}) }] : [];
+  });
+  const layers = (inside.layers ?? []).flatMap(span);
+  const cues = cuesOf(inside).flatMap(span);
+  const scenes = film.scenes?.filter((s) => s.id !== clip.scene?.id) ?? [];
+  const { scenes: _was, ...rest } = film;
+  return {
+    ...rest,
+    tracks,
+    clips: [...left, ...clips],
+    ...(film.layers || layers.length ? { layers: [...(film.layers ?? []), ...layers] } : {}),
+    ...(cues.length ? { captions: { ...(film.captions ?? inside.captions!), cues: [...cuesOf(film), ...cues].sort((a, b) => a.start - b.start) } } : {}),
+    ...(inside.layerGroups?.length ? { layerGroups: [...(film.layerGroups ?? []), ...inside.layerGroups.map((g) => ({ ...g, path: under(g.path) }))] } : {}),
+    ...(scenes.length ? { scenes } : {}),
+  };
+}
+
+/** The film with room for another project's, and its clip there. What is in it is the scene's. */
+export function placeImport(film: Sequence, op: Extract<SceneMaking, { type: "importScene" }>, name: (clip: Clip) => string | undefined = () => undefined) {
+  const made: SceneOp = { type: "addScene", id: op.id, clipId: op.clipId, name: op.name, at: op.at, duration: op.duration };
+  return planScene(film, made, name);
+}

@@ -9,6 +9,7 @@ import { PART_LANE, PartHandsContext, PartMenu, PartsRow, type PartHands } from 
 import partStyles from "./PartsRow.module.css";
 import { usePartDrag } from "./usePartDrag";
 import { ClipMenu } from "./ClipMenu";
+import { SceneImportHost } from "../scenes/SceneImport";
 import type { MenuPlace } from "./PlacedMenu";
 import type { Clip, Frames, Id, Project, Track } from "../../domain/types";
 import { useItemDrag } from "../../app/dnd/itemDrag";
@@ -669,6 +670,7 @@ function TimelineBody({ project }: { project: Project }) {
       {!empty && <EdgeTab scroller={scrollerRef} heads={heads} ppf={ppf} fps={fps} />}
       {mixer && !empty && <MasterStrip seq={seq} width={heads} loud={loud} setLoud={setLoud} />}
       {partMenu && !picking && <PartMenu path={partMenu.path} at={partMenu.at} back={partMenu.back} hands={partHands} onClose={closePartMenu} />}
+      <SceneImportHost />
       {clipMenu && !picking && <ClipMenu at={clipMenu.at} back={clipMenu.back} onClose={closeClipMenu} />}
       {(picking || tool === "razor") && <PointedClip mode={picking ? "pick" : "razor"} frameAt={frameAtClient} />}
     </div>

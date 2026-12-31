@@ -1,3 +1,4 @@
+import { chosenFor } from "../../domain/sceneEdits";
 import { fitOf, roomAt, sceneAsset, sceneFacts, sceneIn } from "../../domain/scenes";
 import type { EditOp } from "../../domain/edits";
 import { UNKNOWN_LENGTH } from "../../domain/clips";
@@ -1213,6 +1214,19 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       // Room is made before it is needed, and closed once it is free.
       return by > 0 ? [...shift, ...trim] : [...trim, ...shift];
     }
+    case "makeScene": {
+      if (op.group !== undefined) return [{ op: "set_sequence", id: op.id, name: op.name, clip: op.clipId, group: op.group }];
+      const { clips, layers, cues } = chosenFor(ctx.seq, op.clipIds);
+      const ids = (all: readonly { id: Id }[]) => all.map((o) => o.id);
+      return [{ op: "set_sequence", id: op.id, name: op.name, clip: op.clipId, clips: ids(clips), ...(layers.length ? { layers: ids(layers) } : {}), ...(cues.length ? { cues: ids(cues) } : {}) }];
+    }
+    case "apartScene": {
+      const id = sceneIn(clipOf(ctx, op.clipId).media);
+      if (id === undefined) throw invalid("That is no scene.");
+      return [{ op: "remove_sequence", id, apart: true }];
+    }
+    case "importScene":
+      return opsFor({ ...op, type: "addScene" }, ctx, plan).map((o): EngineOp => (o.op === "set_sequence" ? { op: "set_sequence", id: op.id, name: op.name, file: op.file } : o.op === "add_clip" && op.sound ? { ...o, sound: true } : o));
     case "sceneSound": {
       const c = clipOf(ctx, op.clipId);
       const id = soundIdFor(c.id);

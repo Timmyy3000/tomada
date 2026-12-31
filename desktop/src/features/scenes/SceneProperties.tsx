@@ -28,6 +28,11 @@ export function SceneProperties({ project, of }: { project: Project; of: PlacedS
     <>
       <Head picture={<span className={css.pic} style={shot ? { backgroundImage: `url("${shot}")` } : undefined} />} name={`${n} ${scene.name}`} detail={`Scene, ${tenths(clip.start, fps)} to ${tenths(clip.start + clip.duration, fps)}`}>
         <More name={scene.name}>
+          {!api.getState().unsupported("apartScene") && (
+            <MenuItem icon={<></>} reason={locked ? "It’s on a locked track." : empty ? "Nothing is in it yet." : null} onClick={() => void api.getState().takeSceneApart(clip.id)}>
+              Take apart
+            </MenuItem>
+          )}
           <MenuItem icon={<Trash2 size={16} />} danger keys="Del" reason={locked ? "It’s on a locked track." : null} onClick={() => void api.getState().edit({ type: "delete", clipIds: withLinked(seq, [clip.id]) }, `Deleted scene ${n}, ${scene.name}`, `Delete scene ${n}`)}>
             Delete scene
           </MenuItem>

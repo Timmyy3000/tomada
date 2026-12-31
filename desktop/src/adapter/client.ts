@@ -169,6 +169,25 @@ export interface FrameParts {
   runs: (FramePart & { moves: boolean })[];
 }
 
+/** What another project would be as a scene of this one, read without opening it for changes. */
+export interface ProjectFit {
+  /** How long it is, in seconds, and its size and rate. */
+  seconds: number;
+  width: number;
+  height: number;
+  fps: number;
+  layers: number;
+  clips: number;
+  sounds: number;
+  /** Pictures, models and fonts that come along, and how much they add to this project. */
+  files: number;
+  bytes: number;
+  /** Linked files of it that can't be read from here. */
+  missing: string[];
+  /** Why it can't come in, in a sentence; null when it can. */
+  why: string | null;
+}
+
 /** A step made elsewhere, by its revision, and what its maker calls itself. */
 export interface BroughtStep {
   revision: number;
@@ -245,6 +264,8 @@ export interface TomadaClient {
   /** How many films have taken the place of the one that was first in this project's file, as far as was read. */
   filmsAt?(projectId: Id): number;
   /** What that engine is to open and draw: the project's file from its root, and the revision shown. Null when the project isn't open, or its files aren't all allowed. */
+  /** Whether the film of the project at the path `file` can be a scene of this one. */
+  projectFits?(projectId: Id, file: string): Promise<ProjectFit>;
   /** A small picture of a scene of the film, as `stamp` names what is in it (FilmScene). Null when there is none to have. */
   scenePicture?(projectId: Id, scene: Id, stamp: string, signal?: AbortSignal): Promise<string | null>;
   livePicture?(projectId: Id): { /** The scene that is shown alone; absent for the film. */ sequence?: string; project: string; revision: number; /** Goes up when another film takes the file's place. */ copy?: number } | null;
