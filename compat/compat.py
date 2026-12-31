@@ -150,6 +150,22 @@ def on_top(e, f):
     e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"parts": {"table": {"shape": "box", "size": [1, 0.2, 1], "side": "top", "picture": e.call("asset_import", f, path="top.png", kind="image")["hash"]}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})
 
 
+def holds(e, f, group=False):
+    """A label, or a group with one, at a point of a 3D scene."""
+    e.edit(f, dict(LABEL, **({"group": "tag"} if group else {})), {"op": "set_scene", "layer": "things", "scene": {"parts": {"ball": {"shape": "ball", "size": [1, 1, 1], "color": "#cc3322"}}}}, {"op": "set_layer", "layer": "things", "start": 0, "duration": 5})
+    e.edit(f, {"op": "set_group", "group": "tag", "follow": {"scene": "things", "at": [0, 1, 0]}} if group else {"op": "set_layer", "layer": "label", "follow": {"scene": "things", "at": [0, 1, 0]}})
+
+
+def smooth(e, f):
+    """An effect that asks for smooth lines: the older one opens the film, edits it and draws no picture with it."""
+    e.call("effect_create", f, source=FX.replace("far_floor", "smooth_floor").replace('"inputs": ["camera"]', '"inputs": [], "samples": 4').replace("let way = ray(uv); ", "").replace("way.y < 0.0", "uv.y > 0.5"))
+    e.edit(f, {"op": "add_vector", "id": "floor", "effect": "smooth_floor", "start": 0, "duration": 5})
+
+
+# The older one opens a film with these and can't draw the picture they are in; it says that it is too old for that.
+UNDRAWN = (smooth,)
+
+
 def asked(e, f):
     """Two edits for one request, taken back together from the next one."""
     def call(request, tool, **a):
@@ -256,9 +272,20 @@ CASES = {
     "many pictures, 77 MB": (True, lambda e, f: many_pictures(e, f)),
     "an effect that follows the camera of a 3D scene": (True, follows),
     "41 photographs in a 3D scene": (True, photographs),
-    "a picture on one side of a box in a 3D scene": (False, on_top),
+    "a picture on one side of a box in a 3D scene": (True, on_top),
     "a version without changes of its own used as the main one": (True, lambda e, f: version(e, f, main=True, own=False)),
+    # For 0.9.11.
+    "a label held at a point of a 3D scene": (False, holds),
+    "a group held at a point of a 3D scene": (False, lambda e, f: holds(e, f, True)),
+    "a graph without its formula, point and value": (True, lambda e, f: e.edit(f, {"op": "set_plot", "group": "wave", "y": "sin(x)", "x": [0, "2*pi"], "start": 1, "draw": 3, "formula": False, "point": False, "value": False})),
+    "an effect with samples 4": (True, smooth),
+    "a caption with the narrow French space": (True, lambda e, f: e.edit(f, dict(CUE, text="Attends\u202f!"))),
 }
+def reader_again(f):
+    """What the older one says to a picture once the person has allowed the effect."""
+    e = Engine(OLD, "read"); e.ask("effect_allow", f); why = e.ask("render_png", f, frame=60)[1]; e.close(); return why[:300].replace("\n", " ") or "DRAWN"
+
+
 new, old = Engine(NEW, "new"), Engine(OLD, "old")
 print("NEW contract", new.contract, "- OLD contract", old.contract)
 for n, (opens, make) in enumerate(CASES.values()):
@@ -299,6 +326,10 @@ for n, (opens, make) in enumerate(CASES.values()):
         reader.close()
         same = sums(f) == was
         clean = "newer_format" in why and "newer_format" in wont if not got else not drawn or "effect_not_allowed" in drawn
+        if make in UNDRAWN:
+            again = reader_again(f)
+            clean = "newer" in again
+            look += " | drawn after the yes: " + again
         ok = bool(got) == opens and clean and same and not written
         bad += not ok
         if got and opens:
