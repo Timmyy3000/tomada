@@ -298,7 +298,7 @@ def scenes():
 
         def alike(a, b):
             said = ff("-i", f"{root}/{a}.png", "-i", f"{root}/{b}.png", "-lavfi", "psnr", "-f", "null", "-")[1]
-            v = re.findall(r"average:([\\d.]+|inf)", said)[0]
+            v = re.findall(r"average:([\d.]+|inf)", said)[0]
             return 99.0 if v == "inf" else float(v)
 
         way("wait.toma", {}, [[0, [0, 3, 6]], [2, [0, 8, 0]], [6, [0, 8, 0]], [8, [6, 3, 0]]])
