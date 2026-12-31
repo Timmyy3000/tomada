@@ -168,14 +168,14 @@ Slower x264 presets took up to five times the processor time. They made the smal
 
 `render_range` to an `.mp4` in `standard` quality takes `fast` (contract 0.999.0). An NVIDIA card then encodes the picture: FFmpeg's `h264_nvenc`, preset `p4`, with `-rc vbr -cq 25 -b:v 0`. Left out, exports are what they always were, on every computer.
 
-It is for films of up to 1920 × 1080, or as many pixels in another shape. Measured on one laptop with an RTX 3060, 20 seconds of each film, exported three times each way in turns:
+It is for films of up to 1920 × 1080, or as many pixels in another shape. Measured on one laptop with an RTX 3060, with 20 seconds of each film, in two sittings: four exports each way of either film.
 
-| film in 1080p | usual | `fast` | time | file |
+| film in 1080p | time | file | VMAF, usual and `fast` | of the worst hundredth of the frames |
 | --- | --- | --- | --- | --- |
-| made for the test, moving, with titles and effects | 10.8 s | 9.2 s | 15 % less | 22 % smaller |
-| real footage | 7.9 s | 6.6 s | 17 % less | 37 % smaller |
+| made for the test, moving, with titles and effects | 13 to 15 % less | 22 % smaller | 97.3 and 97.4 | 94.9 and 94.1 |
+| real footage | 9 to 17 % less | 37 % smaller | 94.1 and 95.7 | 92.6 and 94.3 |
 
-The picture of the first came as near to the film as in the usual export: VMAF 97.4 and 97.3, and 94.1 and 94.6 for the worst hundredth of its frames.
+VMAF says how near a picture comes to the film before encoding, 100 being the same to the eye.
 
 - **A larger film is made as usual,** without a warning, and `fast` in the reply is false. In 4K the card saved 8 and 15 % of the time and made one of two files a third larger.
 - **It is tried first.** The encoder gets eight frames of the film's size. Only if it takes them does the card make the file: what the card is called doesn't tell, as the driver, FFmpeg and the size have a say too.
