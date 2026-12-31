@@ -3898,6 +3898,10 @@ impl Workspace {
     /// rates of the film. `None`: the film. Such an edit goes on whatever was
     /// done elsewhere since the revision it expects.
     pub fn set_sequence(&mut self, sequence: Option<&str>) {
+        if self.sequence.as_deref() != sequence {
+            // Known by the revision alone, which is the same.
+            (self.scene_ahead, self.scenes_counted) = (None, None);
+        }
         self.sequence = sequence.map(str::to_string);
     }
 

@@ -226,6 +226,54 @@ fn a_live_frame_is_the_engines_own_still() {
     assert_eq!(names, ["film.toma", "one.mp4", "two.mp4"]);
 }
 
+/// A scene of the film is opened by itself, and the film again after it: the same revision, and other pictures.
+#[test]
+fn a_scene_is_watched_alone_and_in_its_film() {
+    let root = Root::new("scene");
+    let (_, words) = build(&root);
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    let clip = ws.project_status(P, None).unwrap().media[0].hash.clone();
+    let mut edit = |head: i64, sequence: Option<&str>, ops: Value| {
+        ws.set_sequence(sequence);
+        ws.edit_apply(P, head, &serde_json::from_value::<Vec<Op>>(ops).unwrap(), None, None).unwrap().revision
+    };
+    let head = edit(words, None, json!([{ "op": "set_sequence", "id": "a" }]));
+    let head = edit(head, Some("a"), json!([
+        { "op": "add_clip", "id": "in", "media": clip, "stream": "video", "track": 0, "start": 0, "duration": 1 },
+        { "op": "add_text", "id": "name", "text": "Scene", "font": "DM Sans 700", "size_px": 30, "x": 10, "y": 40, "color": "#ffd400", "start": "1/3", "duration": "2/3" }
+    ]));
+    let head = edit(head, None, json!([{ "op": "add_clip", "id": "shown", "media": "sequence:a", "stream": "video", "track": 5, "start": 1, "source_in": "1/3", "duration": "2/3" }]));
+    let mut still = |sequence: Option<&str>, frame: i32| {
+        ws.set_sequence(sequence);
+        ws.render_frame_pixels_clean(P, Some(head), i64::from(frame)).unwrap().1
+    };
+    // The caption of the film has ended there.
+    assert!(still(Some("a"), 28) == still(None, 48), "it shows in the film");
+    let mut live = Live::start(&root);
+    let mut id = 0;
+    for (sequence, frames, from) in [(None, 60, 25), (Some("a"), 30, 5), (None, 60, 25)] {
+        id += 1;
+        let said = live.open_with(json!({ "do": "open", "id": id, "project": P, "sequence": sequence, "width": W, "height": H }));
+        assert_eq!(said["opened"]["frames"], json!(frames), "{sequence:?}");
+        for frame in [from, from + 10] {
+            id += 1;
+            live.say(json!({ "do": "show", "id": id, "frame": frame, "revision": head, "width": W, "height": H }));
+            assert!(rgb(&live.frame().pixels) == still(sequence, frame), "frame {frame} of {sequence:?}");
+        }
+        id += 1;
+        live.say(json!({ "do": "play", "id": id, "frame": from, "revision": head, "width": W, "height": H }));
+        for frame in from..frames {
+            let got = live.frame();
+            assert!((got.request, got.frame) == (id, frame) && rgb(&got.pixels) == still(sequence, frame), "frame {frame} of {sequence:?} while playing");
+        }
+        assert_eq!(live.hear(), json!({ "id": id, "ended": {} }));
+    }
+    id += 1;
+    live.say(json!({ "do": "open", "id": id, "project": P, "sequence": "b", "width": W, "height": H }));
+    let said = live.hear();
+    assert_eq!((&said["id"], &said["failed"]["code"]), (&json!(id), &json!("not_found")), "{said}");
+}
+
 /// The decoders that stay open let others move the clip. On Windows one that makes a small copy or looks for a place does
 /// not, and is done in a moment.
 fn soon(act: impl Fn() -> std::io::Result<()>) {

@@ -65,7 +65,7 @@ The app and the engine speak in JSON, one object to a line, over the engine's st
 
 | Line | Meaning |
 |---|---|
-| `open` | A project, and the largest frame that will be asked for. With `root`, a folder, the engine works in that one from now on and in no other; the app's native side adds it, never the page. Without `shared` the answer names a local connection |
+| `open` | A project, and the largest frame that will be asked for. With `root`, a folder, the engine works in that one from now on and in no other; the app's native side adds it, never the page. With `sequence`, the id of a [scene of the film](film-scenes.md), only that one, with its own first frame; without it, the film. Without `shared` the answer names a local connection |
 | `show` | One frame: paused, or under the hand while scrubbing. A soft one may come first, then the sharp one |
 | `play` | Frames from here on. Of the first, a soft one may come before the sharp one. The page moves `at` by the sound; the engine draws ahead of it. When the clock runs ahead of the picture, the engine leaves frames out until it has caught up, and some of those it hands over meanwhile are late |
 | `at` | `{"do":"at","frame":130}`, only for a local connection |
