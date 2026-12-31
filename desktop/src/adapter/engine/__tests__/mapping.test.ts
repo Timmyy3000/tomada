@@ -6,6 +6,7 @@ import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
 import { FakeTransport } from "./fakeTransport";
 import { CAPTION_FONT, CAPTION_FONT_CUE, deriveLinks, effectOp, transitionOp, UNSUPPORTED_EDITS, mediaFrames, newPlan, parseTrackId, pictureEnd, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMovesIn, trackMoves, withLocalTracks, type EditContext } from "../mapping";
+import { pinOf } from "../previewAudio";
 import { isRenderScrap, mediaPath, normalize, relativeTo, stripVerbatim, outsideWorkspace } from "../paths";
 import { parseTime } from "../time";
 import { mediaErrorMessage } from "../../../features/viewer/playback";
@@ -125,6 +126,16 @@ describe("where a film ends (the engine's timeline::end)", () => {
     expect(pictureEnd([clip("audio", "8001/4000")], [{ start: "1" }], fps)).toBeUndefined();
     expect(pictureEnd([clip("video", "201/100"), clip("audio", "202/100")], [], fps)).toBeUndefined();
     expect(pictureEnd([clip("video", "2"), clip("audio", "2")], [], fps)).toBeUndefined();
+  });
+  it("gives the sound of a play as many samples as the engine has", () => {
+    const total = (rate: string, clips: { stream: string; start: string; duration: string }[], layers?: unknown) => pinOf("p", 1, { frame_rate: rate, audio_rate: 48000, clips } as unknown as EngineTimeline, undefined, undefined, layers).total;
+    expect(total("30", [clip("video", "2"), clip("audio", "8001/4000")])).toBe(96000);
+    // No whole second is where a frame of 29.97 ends: the film ends with the sixtieth.
+    expect(total("30000/1001", [clip("video", "2"), clip("audio", "2033/1000")])).toBe(96096);
+    expect(total("30000/1001", [clip("video", "2"), clip("audio", "2001/1000")])).toBe(96048);
+    expect(total("30", [clip("video", "2"), clip("audio", "61/30")])).toBe(97600);
+    // A layer that goes on after the last clip is part of it too.
+    expect(total("30", [clip("audio", "2")], [{ start: "1", duration: "3" }])).toBe(192000);
   });
   it("is what the app shows, until an edit on its way makes the picture longer", () => {
     const seq = { ...toSequence({ frame_rate: "30", audio_rate: 48000, clips: [{ id: "v", media: "m", stream: "video", track: 0, start: "0", source_in: "0", duration: "2" }, { id: "s", media: "m", stream: "audio", track: 0, start: "0", source_in: "0", duration: "8001/4000" }] } as EngineTimeline, { width: 16, height: 9 }, fps, "film"), pictureEnd: 60 };

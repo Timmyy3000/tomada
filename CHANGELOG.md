@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **No empty frame at the end any more** when the last sound is a few samples longer than the picture. A film you have that ends so is one frame shorter when you export it again, and nothing you see is missing. Sound that goes on for a frame or more still counts.
+- **No extra frame at the end any more** when the last sound is a few samples longer than the picture. That frame was mostly black. A film you have that ends so is one frame shorter when you export it again. Sound that goes on for a frame or more still counts.
 - **The length of a film:** your agent is told when a film ends before or after the length it was to have, also as it exports it. And it no longer hears that video is missing where a graphic or a 3D scene fills the time.
 
 ## 0.9.9 (31 December 2026)

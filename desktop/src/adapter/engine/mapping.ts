@@ -15,6 +15,7 @@ import { basePosition, baseValue, DEFAULT_TRANSFORM, easeOfNew, editValue, effec
 import { around, atRest, type Count, type Separator } from "../../domain/count";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
+import { filmEnd } from "./filmEnd";
 import { add, eq, formatTime, frameAt, framesIn, framesToTime, frameTime, mul, parseTime, rational, spanFrames, sub, toNumber, type Rational } from "./time";
 import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineGraph, EngineLayerGroup, EngineMoment, EngineTie, EngineMedia, EngineNumber, EngineOp, EngineTimeline, Time } from "./wire";
 
@@ -112,16 +113,8 @@ export function graphicsEnd(layers: unknown, fps: Rational): number {
  * one frame more: the engine lets the picture decide then (`timeline::end`). Nothing for every other film.
  */
 export function pictureEnd(clips: readonly { stream: string; start: Time; duration: Time }[], layers: unknown, fps: Rational): number | undefined {
-  const frames = (start: Time, duration: Time) => mul(add(parseTime(start), parseTime(duration)), fps);
-  const later = (a: Rational | undefined, b: Rational) => (a && toNumber(sub(a, b)) >= 0 ? a : b);
-  const last = (stream: string) => clips.filter((c) => c.stream === stream).reduce<Rational | undefined>((end, c) => later(end, frames(c.start, c.duration)), undefined);
-  const timed = (Array.isArray(layers) ? (layers as { start?: Time; duration?: Time | null }[]) : []).filter((l) => l.duration !== undefined && l.duration !== null);
-  const picture = timed.reduce<Rational | undefined>((end, l) => later(end, frames(l.start ?? "0", l.duration!)), last("video"));
-  const sound = last("audio");
-  if (!picture || !sound) return undefined;
-  const over = toNumber(sub(sound, picture));
-  const ceil = (t: Rational) => Math.ceil(toNumber(t));
-  return over > 0 && over < 1 && ceil(sound) > ceil(picture) ? ceil(picture) : undefined;
+  const { end, cut } = filmEnd(clips, layers, fps);
+  return cut ? framesIn(end, fps) : undefined;
 }
 
 /** The keys of these lanes that hang on a moment, `frame` saying which frame each is on. */

@@ -38,14 +38,18 @@ pub fn duration(state: &State) -> Result<Time> {
 }
 
 /// Where a film ends whose last picture and last sound end then. The later of the two, but for a sound that would only
-/// make one more frame, with nothing in it: when it goes on for less than a frame the picture decides, and that rest of
-/// the sound is left out. A sound's samples seldom end where a frame does.
+/// make one frame more: when it goes on for less than a frame the picture decides, the film ends with the picture's last
+/// frame, and the rest of the sound is left out. A sound's samples seldom end where a frame does.
 pub fn end(picture: Time, sound: Time, frame_rate: Time) -> Result<Time> {
     if !picture.is_positive() || sound <= picture {
         return Ok(picture.max(sound));
     }
     let (shown, heard) = (picture.times(frame_rate)?, sound.times(frame_rate)?);
-    Ok(if heard.minus(shown)? < Time::int(1) && heard.ceil() > shown.ceil() { picture } else { sound })
+    // Compared and never subtracted: of two fractions with large denominators the difference has no exact form.
+    if heard.ceil() <= shown.ceil() || heard >= shown.plus(Time::int(1))? {
+        return Ok(sound);
+    }
+    Time::int(shown.ceil()).over(frame_rate)
 }
 
 /// The ends of the last video clip or timed layer, hidden ones too, and of the last sound.
@@ -67,11 +71,13 @@ fn ends(state: &State) -> Result<(Time, Time)> {
 pub fn sound_cut(state: &State) -> Option<String> {
     let (picture, sound) = ends(state).ok()?;
     let tl = of(state).ok()?;
-    if end(picture, sound, tl.frame_rate).ok()? >= sound {
+    let end = end(picture, sound, tl.frame_rate).ok()?;
+    if end >= sound {
         return None;
     }
-    let samples = grid(sound.minus(picture).ok()?, Time::int(tl.audio_rate as i64)).ok()?;
-    Some(format!("the last sound goes on for {samples} samples after the picture, less than a frame: the film ends with the picture, at {:.3} s, and not with one more empty frame", picture.as_f64()))
+    let rate = Time::int(tl.audio_rate as i64);
+    let samples = grid(sound, rate).ok()? - grid(end, rate).ok()?;
+    Some(format!("the last sound goes on for {samples} samples after the last frame of the picture, less than a frame: the film ends with the picture, at {:.3} s, and those are left out", end.as_f64()))
 }
 
 /// First output index at or after `t` on a grid of `rate` per second.
@@ -674,9 +680,16 @@ mod tests {
         // A picture that ends within a frame has that frame: a sound that ends in the same one changes nothing.
         let within = Time::new(201, 100).unwrap();
         assert_eq!(end(within, Time::new(202, 100).unwrap(), rate).unwrap(), Time::new(202, 100).unwrap());
-        // And past the frame's end by less than a frame in all, it would be one more.
-        assert_eq!(end(within, Time::new(204, 100).unwrap(), rate).unwrap(), within);
-        assert_eq!(end(two, Time::new(2_033, 1000).unwrap(), Time::new(30_000, 1001).unwrap()).unwrap(), two);
+        // And past the frame's end by less than a frame in all, it would be one more: it ends with that of the picture.
+        assert_eq!(end(within, Time::new(204, 100).unwrap(), rate).unwrap(), Time::new(61, 30).unwrap());
+        // At 29.97 no whole second is where a frame ends. Sound has the same samples then, with the picture or alone.
+        let ntsc = Time::new(30_000, 1001).unwrap();
+        assert_eq!(end(two, Time::new(2_033, 1000).unwrap(), ntsc).unwrap(), Time::int(60).over(ntsc).unwrap());
+        assert_eq!(Time::int(60).over(ntsc).unwrap().times(Time::int(48_000)).unwrap(), Time::int(96_096));
+        assert_eq!(end(two, Time::new(2_001, 1000).unwrap(), ntsc).unwrap(), Time::new(2_001, 1000).unwrap());
+        // Fractions whose difference no time holds.
+        let (picture, sound) = (Time::new(2 * 1_000_000_007 + 1, 1_000_000_007).unwrap(), Time::new(3 * 1_000_000_009 + 1, 1_000_000_009).unwrap());
+        assert_eq!(end(picture, sound, rate).unwrap(), sound);
     }
 
     #[test]

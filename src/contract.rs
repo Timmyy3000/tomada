@@ -5587,6 +5587,9 @@ pub struct AudioRender {
     /// Ducks that reach into this range, on tracks that are in the mix.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ducks: Vec<DuckTiming>,
+    /// Of the whole film: what of its sound is left out at the end.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// Tracks with a clip in this range that were left out because they are
     /// muted. Only among `tracks` when that is given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
