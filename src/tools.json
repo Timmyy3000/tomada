@@ -319,7 +319,7 @@
         "revision": {"type": "integer"},
         "start": {"type": ["string", "integer"]} } } },
   { "name": "render_compare",
-    "description": "Render two revisions and compare pixels and samples. unexpected_frames should be empty.",
+    "description": "Render two revisions and compare pixels and samples. unexpected_frames should be empty, but in 4K a card can draw pixels off by 1 of 255.",
     "inputSchema": { "type": "object", "required": ["project", "a", "b"],
       "properties": {
         "a": {"type": "integer"},
@@ -382,7 +382,7 @@
         "output": {"type": "string", "description": "New folder; parent must exist"},
         "project": {"type": "string"} } } },
   { "name": "render_verify",
-    "description": "Compare cached frames with clean ones; wrong ones are deleted.",
+    "description": "Compare cached frames with clean ones; those that differ are deleted.",
     "inputSchema": { "type": "object", "required": ["project"],
       "properties": {
         "branch": {"type": "string"},
