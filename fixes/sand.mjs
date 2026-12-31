@@ -578,6 +578,11 @@ const pick = (to) => execSync(`powershell -NoProfile -ExecutionPolicy Bypass -Fi
     const s = Math.round((Date.now() - t) / 1000); await wait(1500); await shot("chatlong"); const said = (await text(panel)).slice(0, 420); await set("Disconnect Claude Code");
     return `${s} s${s < 61 ? " (TOO SHORT to prove anything)" : ""}; file: ${fs.existsSync(f) ? fs.statSync(f).size + " bytes" : "none"}; settings: ${state}; panel: ${said}`;
   },
+  /** What the Export window offers: a fast export only where a card has shown that it can. */
+  offers: async (path) => {
+    await S.file(path); await p.getByRole("button", { name: "Export", exact: true }).first().click(); await wait(9000); await shot("offers"); const t = await text(p.getByRole("dialog", { name: "Export" })); await p.keyboard.press("Escape"); await wait(500);
+    return `${/Fast export/.test(t) ? "OFFERS a fast export without a card" : "good  no fast export is offered here"}; ${t.slice(0, 300)}`;
+  },
   /** An export of one project is watched to its end in the card of another. */
   otherexport: async (one, two) => {
     await S.file(one); await p.getByRole("button", { name: "Export", exact: true }).first().click(); await wait(1200);

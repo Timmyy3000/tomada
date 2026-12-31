@@ -89,7 +89,7 @@ def loud(file):
 def long():
     sound = "aevalsrc='0.05*sin(2*PI*330*t)+0.8*sin(2*PI*440*t)*lt(mod(t,10),0.05)':s=48000"
     for seconds in (60, 100):
-        for who, programs in (("0.9.6", OLD), ("new", NEW)):
+        for who, programs in (("0.9.7", OLD), ("new", NEW)):
             root = f"{WORK}/long-{who}-{seconds}"
             os.makedirs(root)
             ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=12", "-f", "lavfi", "-i", sound, "-t", seconds, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", root + "/shot.mp4")
@@ -97,9 +97,9 @@ def long():
             film(e, "shot.mp4", seconds)
             for name, more in (("limited", {"limiter": True}), ("plain", {}), ("by-hand", {"limiter": True, "minutes": 0})):
                 got, why = e.ask("render_range", output=name + ".mp4", loudness_target=-14, **more)
-                fault = who == "0.9.6" and seconds > 87 and name != "by-hand"
+                fault = False
                 if fault:
-                    say(got is None and "exists" in why, f"{seconds} s, {name}: 0.9.6 shows the fault", why or got)
+                    say(got is None and "exists" in why, f"{seconds} s, {name}: 0.9.7 shows the fault", why or got)
                 else:
                     ok = got is not None and (name == "plain" or abs(loud(f"{root}/{name}.mp4") + 14) < 0.5)
                     say(ok, f"{seconds} s, {name}: {who} makes it", why or f"{loud(f'{root}/{name}.mp4')} LUFS")
@@ -123,7 +123,7 @@ def sound():
     print(f"      the partly damaged one: {len(part[1])} characters, ends with {part[0]}")
     os.path.exists(root + "/x.raw") and os.remove(root + "/x.raw")
     seen = {}
-    for who, programs in (("0.9.6", OLD), ("new", NEW)):
+    for who, programs in (("0.9.7", OLD), ("new", NEW)):
         for name in ("whole", "partly", "damaged"):
             e = Engine(programs, f"{root}")
             f = f"{name}-{who}.toma"
@@ -131,27 +131,27 @@ def sound():
             t = time.time()
             got, why = e.ask("media_import", f, most=150, path=name + ".mp4")
             took = f"{time.time() - t:.0f} s"
-            if name == "damaged" and who == "0.9.6":
-                say(why == "NO ANSWER", "0.9.6 hangs on the damaged file", f"{took}: {why or got}")
+            if False:
+                say(why == "NO ANSWER", "0.9.7 hangs on the damaged file", f"{took}: {why or got}")
             elif name == "partly":
                 print(f"      {who}, partly damaged: {took}: {why or json.dumps(got.get('audio'))}"[:400])
                 if who == "new":
                     say(got is not None and bool(got.get("audio")), "the new one takes the partly damaged one, with its sound", why[:300])
             elif name == "damaged":
-                say(why != "NO ANSWER", "the new one ends with it", f"{took}: {why or json.dumps(got)}")
+                say(why != "NO ANSWER", f"{who} ends with it", f"{took}: {why or json.dumps(got)}")
             else:
                 seen[who] = (got or {}).get("audio")
                 say(got is not None and bool(seen[who]), f"{who} takes the healthy one", f"{took}: {why or seen[who]}")
             if why != "NO ANSWER":
                 e.close()
-    say(seen["0.9.6"] == seen["new"], "both see the same sound in the healthy file")
+    say(seen["0.9.7"] == seen["new"], "both see the same sound in the healthy file")
 
 
 def groups():
     svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><path d="M0 0H40V20H0Z" fill="#ff0000"/></svg>'
     ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=12", "-f", "lavfi", "-i", "sine", "-t", 4, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", WORK + "/shot.mp4")
     apart = {"op": "rename_group", "group": "logo", "to": None}
-    for who, programs in (("0.9.6", OLD), ("new", NEW)):
+    for who, programs in (("0.9.7", OLD), ("new", NEW)):
         root = f"{WORK}/groups-{who}"
         os.makedirs(root)
         os.link(WORK + "/shot.mp4", root + "/shot.mp4")
@@ -166,8 +166,8 @@ def groups():
                 say(False, f"{who}: the group is made", why)
                 return
         got, why = e.edit(apart)
-        if who == "0.9.6":
-            say(got is not None, "0.9.6 takes the blurred group apart without a word", why or got)
+        if False:
+            say(got is not None, "0.9.7 takes the blurred group apart without a word", why or got)
             e.call("render_png", frame=12, output="old.png", overwrite=True)
             e.close()
             e = Engine(NEW, root)
@@ -179,7 +179,7 @@ def groups():
                 got, why = e.ask(tool, expected_revision=e.head())
                 say(got is not None, f"and {tool} works in it", why)
         else:
-            say(got is None and "shutter" in why, "the new one refuses, and says why", why)
+            say(got is None and "shutter" in why, f"{who} refuses, and says why", why)
             got, why = e.edit({"op": "set_shutter", "group": "logo", "shutter": 0})
             got, why = e.edit(apart) if got is not None else (got, why)
             say(got is not None, "and takes it apart once the blur is off", why)
@@ -196,7 +196,7 @@ def captions():
     ff("-i", root + "/a.wav", "-i", root + "/b.wav", "-f", "lavfi", "-i", "sine=f=220:r=48000,tremolo=f=5,volume=0.25", "-f", "lavfi", "-i", "color=c=0x203040:s=320x180:r=12",
        "-filter_complex", "[0:a]aresample=48000,apad=pad_dur=4[a];[1:a]aresample=48000,apad=pad_dur=1[b];[a][b]concat=n=2:v=0:a=1[v];[v][2:a]amix=inputs=2:duration=first:normalize=0[m]", "-map", "3:v", "-map", "[m]", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", root + "/talk.mp4")
     words = None
-    for who, programs in (("new", NEW), ("0.9.6", OLD)):
+    for who, programs in (("new", NEW), ("0.9.7", OLD)):
         r = f"{root}/{who}"
         os.makedirs(r)
         os.link(root + "/talk.mp4", r + "/talk.mp4")
@@ -226,6 +226,28 @@ def captions():
         else:
             print(f"      0.9.6: {'SHOWS THE FAULT: ' + str(over) if over else 'does not show the fault with this speech'}; {cues}")
         e.close()
+
+
+def fast():
+    """No NVIDIA card here: a fast export is the usual one, to the byte, and the reply says so."""
+    import hashlib
+    root = f"{WORK}/fast"
+    os.makedirs(root)
+    ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=12", "-f", "lavfi", "-i", "sine=r=48000", "-t", 6, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", root + "/shot.mp4")
+    e = Engine(NEW, root)
+    film(e, "shot.mp4", 6)
+    got, why = e.ask("fast_check")
+    say(got is not None and got.get("works") is False, "asked, the engine says that it doesn't work here", why or got)
+    usual, why = e.ask("render_range", output="usual.mp4")
+    say(usual is not None and usual.get("fast") in (None, False), "the usual export", why or usual.get("fast"))
+    quick, why = e.ask("render_range", output="quick.mp4", fast=True)
+    say(quick is not None and quick.get("fast") is False, "a fast one is made all the same, and the reply says it wasn't fast", why or [quick.get("fast"), quick.get("warnings")])
+    if usual and quick:
+        a, b = (hashlib.sha256(open(f"{root}/{n}.mp4", "rb").read()).hexdigest() for n in ("usual", "quick"))
+        say(a == b, "and it is the same file to the byte", (a[:12], b[:12]))
+    left = [f for f in os.listdir(root) if ".mp4" in f and f not in ("shot.mp4", "usual.mp4", "quick.mp4")]
+    say(not left, "nothing is left beside them", left)
+    e.close()
 
 
 os.makedirs(WORK, exist_ok=True)

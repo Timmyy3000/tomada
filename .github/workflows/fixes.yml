@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [long, sound, groups, captions]
+        part: [long, sound, groups, captions, fast]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -28,8 +28,8 @@ jobs:
         run: |
           Add-Content "$env:windir\System32\drivers\etc\hosts" "`r`n127.0.0.1 usage.tomada.video"; ipconfig /flushdns | Out-Null
           if ("$([System.Net.Dns]::GetHostAddresses("usage.tomada.video"))" -ne "127.0.0.1") { throw "not blocked" }
-          gh run download (Get-Content fixes/run.txt -TotalCount 1) -R $env:R -n tomada-windows-installer -D new; gh release download v0.9.6 -R $env:R -p "*setup.exe" -D old
-          if ((Get-FileHash old\*setup.exe).Hash.ToLower() -ne "1668c4f14220d1a7d323a00a07698f7cf87a8080ecc12d339397bb77471b7256") { throw "not 0.9.6" }
+          gh run download (Get-Content fixes/run.txt -TotalCount 1) -R $env:R -n tomada-windows-installer -D new; gh release download v0.9.7 -R $env:R -p "*setup.exe" -D old
+          if ((Get-FileHash old\*setup.exe).Hash.ToLower() -ne "91b8d847fd14a430f3a9cc30fdafef37e2409264b1e5b1abd985909ff912198c") { throw "not 0.9.7" }
           "NEW $((Get-Item new\*setup.exe).Name) $((Get-FileHash new\*setup.exe).Hash.ToLower())"
           7z x -y -bso0 -bsp0 -oC:\new (Get-Item new\*setup.exe).FullName; 7z x -y -bso0 -bsp0 -oC:\old (Get-Item old\*setup.exe).FullName
       - run: python fixes/fixes.py ${{ matrix.part }} C:\new C:\old C:\work
@@ -49,7 +49,7 @@ jobs:
           Add-Content "$env:windir\System32\drivers\etc\hosts" "`r`n127.0.0.1 usage.tomada.video"; ipconfig /flushdns | Out-Null
           if ("$([System.Net.Dns]::GetHostAddresses("usage.tomada.video"))" -ne "127.0.0.1") { throw "not blocked" }
           New-Item -ItemType Directory -Force C:\in, C:\out, C:\Films | Out-Null; Copy-Item fixes\* C:\in
-          if ("${{ matrix.who }}" -eq "new") { gh run download (Get-Content fixes/run.txt -TotalCount 1) -R $env:R -n tomada-windows-installer -D setup } else { gh release download v0.9.6 -R $env:R -p "*setup.exe" -D setup }
+          if ("${{ matrix.who }}" -eq "new") { gh run download (Get-Content fixes/run.txt -TotalCount 1) -R $env:R -n tomada-windows-installer -D setup } else { gh release download v0.9.7 -R $env:R -p "*setup.exe" -D setup }
           7z x -y -bso0 -bsp0 -oC:\app (Get-Item setup\*setup.exe).FullName
           Copy-Item (Get-Command node).Source C:\in\node.exe; cd C:\in; npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9448 --mute-audio --autoplay-policy=no-user-gesture-required" /f
@@ -58,7 +58,7 @@ jobs:
       - name: In the installed app
         run: |
           $env:TOMADA_TELEMETRY = "0"
-          C:\in\node.exe C:\in\sand.mjs ${{ matrix.who }} start "otherexport=C:/Films/real/Long.toma,C:/Films/Texts.toma" "quickclose=C:/Films/All.toma" close
+          C:\in\node.exe C:\in\sand.mjs ${{ matrix.who }} start "offers=C:/Films/All.toma" "otherexport=C:/Films/real/Long.toma,C:/Films/Texts.toma" "quickclose=C:/Films/All.toma" close
           Get-Content C:\out\${{ matrix.who }}.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
@@ -88,7 +88,7 @@ jobs:
       - name: The version, and no word to the real server
         run: |
           . .\try\common.ps1
-          New-Item -ItemType Directory -Force C:\in, C:\out | Out-Null; $run = if ($env:PART -eq 'old') { '52592243030' } else { Get-Content fixes\run.txt -TotalCount 1 }
+          New-Item -ItemType Directory -Force C:\in, C:\out | Out-Null; $run = if ($env:PART -eq 'old') { '52887879808' } else { Get-Content fixes\run.txt -TotalCount 1 }
           Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n0.0.0.0 usage.tomada.video`n:: usage.tomada.video"; ipconfig /flushdns | Out-Null
           if ((Resolve-DnsName usage.tomada.video -ea 0 | ? { $_.IPAddress -and $_.IPAddress -notin '0.0.0.0', '::' })) { throw 'usage.tomada.video can still be reached' }
           Push-Location C:\in; npm init -y | Out-Null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1 | Out-Null
