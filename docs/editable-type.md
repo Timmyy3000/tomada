@@ -76,7 +76,7 @@ Before there is a layer, `measure` answers the same for texts you are still plac
 { "project": "film.toma", "measure": [{ "text": "Tomada", "font": "DM Sans 700", "size_px": 120 }, { "text": "edits", "font": "DM Sans 400", "size_px": 120, "tracking_px": 2 }] }
 ```
 
-Each answer has `width` (how far the line runs, so where the next word would start), `height` and `ascent` (from the top of the line to its foot, and to the baseline, which is the `y` of a text layer) and `ink`, the box round the letters counted from the start of the baseline. The numbers are those the layer will have. `font`, `fallback`, `tracking_px` and `direction` are given as in `add_text`; a bundled font that is measured doesn't come into the project. A space at the end of a text counts, so `"Tomada "` says where a word after it begins.
+Each answer has `width` (how far the line runs), `next` (where a text that goes on from it starts, counted from its own start: `width` and once the `tracking_px`; to the left in Arabic or Hebrew), `height` and `ascent` (from the top of the line to its foot, and to the baseline, which is the `y` of a text layer) and `ink`, the box round the letters counted from the start of the baseline. The numbers are those the layer will have. `font`, `fallback`, `tracking_px` and `direction` are given as in `add_text`; a bundled font that is measured doesn't come into the project. A space at the end of a text counts, so `next` of `"Tomada "` says where a word after it begins. For a counter, measure the text with a number in place of `{number}`.
 
 ## Vector layers
 

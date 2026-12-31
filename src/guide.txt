@@ -232,7 +232,7 @@ render_sheet {"project":"film.toma","of":"card"}
 === text | Text | words on the beat, letters one by one, and what else a line can do
 How to place text and give it new wording is in topic titles. This is what a line can do besides.
 
-- **How wide a word will be,** before you place it: `layer_inspect` with `measure` `[{"text":"Tomada ","font":"DM Sans 700","size_px":96}]`. The next word starts `width` further on; a space at the end counts.
+- **How wide a word will be,** before you place it: `layer_inspect` with `measure` `[{"text":"Tomada ","font":"DM Sans 700","size_px":96}]`. The next word starts `next` further on; a space at the end counts.
 - **Words one by one:** `word_times`, one time for each word, in one layer. Not a layer for each word.
 - **Letters one by one, strokes that draw themselves, a zoom on a letter:** `set_motion`. `ease` there is `"linear"`, `{"in":3}`, `{"out":3}`, `{"in_out":3}` or `{"wobble":{"cycles":2}}`; `stagger` is the delay from letter to letter.
 

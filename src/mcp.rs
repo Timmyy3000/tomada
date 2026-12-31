@@ -636,6 +636,7 @@ mod tests {
                     (_, "ops") => json!([{ "op": "remove_clip", "id": "x" }]),
                     (_, "person") => json!({ "at": "1/2", "x": 1, "y": 2.5 }),
                     (_, "points") => json!([{ "at": 1, "x": 1, "y": 2.5, "belongs": true }]),
+                    (_, "measure") => json!([{ "text": "a", "font": "f", "size_px": 20 }]),
                     (Some("integer"), _) => json!(1),
                     (Some("number"), _) => json!(-1.5),
                     (Some("array"), _) if schema["items"]["type"] == "string" => json!(["1"]),

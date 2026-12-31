@@ -100,6 +100,16 @@ fn a_word_starts_where_the_one_before_it_ends() {
     assert!(width(0) > width(1) + 5.0);
     assert!((width(0) + width(2) - width(3)).abs() < 0.5);
     assert!(sizes[4].get("ink").is_none() && width(4) > 0.0);
+
+    // With tracking too, which the line has between two letters and not after its last: seen in the box round the letters too.
+    for tracking in [0.0, 3.0, 20.0, -4.0] {
+        let at = |text: &str| json!({ "text": text, "font": "DM Sans 700", "size_px": 96, "tracking_px": tracking });
+        let sizes = s.measure(json!([at("CUT "), at("THE"), at("CUT THE")]));
+        let n = |i: usize, what: &str| sizes[i][what].as_f64().unwrap();
+        assert!((n(0, "next") + n(1, "width") - n(2, "width")).abs() < 1e-3, "{tracking}: {sizes:?}");
+        let right = |i: usize| sizes[i]["ink"]["x1"].as_f64().unwrap();
+        assert!((n(0, "next") + right(1) - right(2)).abs() < 0.05, "{tracking}: {sizes:?}");
+    }
 }
 
 #[test]
@@ -116,6 +126,8 @@ fn what_cannot_be_measured_is_refused() {
     s.refused(one("tracking_px", json!(1e7)), Code::InvalidRequest, "tracking_px");
     s.refused(one("font", json!("Nothing Sans")), Code::InvalidOp, "Nothing Sans");
     s.refused(one("text", json!("")), Code::InvalidOp, "measure[0]");
+    s.refused(one("text", json!("{number} km")), Code::InvalidRequest, "in place of {number}");
+    s.refused(one("fallback", json!(["DM Sans 700"])), Code::InvalidRequest, "must not repeat");
     let mut with = one("text", json!("a"));
     with["layer"] = json!("title");
     s.refused(with, Code::InvalidRequest, "in no layer yet");

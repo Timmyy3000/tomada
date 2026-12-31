@@ -4238,8 +4238,10 @@ pub struct TextSize {
     pub text: String,
     /// The name of the font's file.
     pub font: String,
-    /// From where the first letter starts to where the next one would.
+    /// How far the line runs. Tracking lies between letters, so none is after the last.
     pub width: f64,
+    /// How far from the start of this text the one that goes on from it starts: `width` and once the tracking.
+    pub next: f64,
     /// From the top of the line to its foot, the same for every text of the font and size.
     pub height: f64,
     /// From the top of the line down to the baseline, which is the `y` of a text layer.

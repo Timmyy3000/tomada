@@ -184,7 +184,7 @@
         "branch": {"type": "string"},
         "frame": {"type": "integer", "description": "Measure at this timeline frame, not at rest. Not with range or path"},
         "layer": {"type": "string", "description": "Omit for every visible layer's box, topmost first"},
-        "measure": {"type": "array", "description": "Texts not placed yet, fields as in add_text. Gives width, height, ascent (top to baseline), ink (from the baseline's start)",
+        "measure": {"type": "array", "description": "Texts not placed yet, fields as in add_text. Gives width, next (where a text after it starts), height, ascent (top to baseline), ink (from the baseline's start)",
           "items": { "type": "object", "required": ["text", "font", "size_px"],
             "properties": { "text": {"type": "string"}, "font": {"type": "string"}, "size_px": {"type": "number"}, "tracking_px": {"type": "number"},
               "fallback": {"type": "array", "items": {"type": "string"}}, "direction": {"enum": ["auto", "ltr", "rtl"]} } } },

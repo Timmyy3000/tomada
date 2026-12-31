@@ -320,6 +320,12 @@ impl Workspace {
             if t.tracking_px.is_nan() || t.tracking_px.abs() > 1e6 {
                 return Err(bad(i, "tracking_px must be within ±1e6"));
             }
+            if t.text.contains(crate::telling::NUMBER) {
+                return Err(bad(i, "a counter has another width at each number: measure the text with a number in place of {number}"));
+            }
+            if t.fallback.iter().enumerate().any(|(k, f)| *f == t.font || t.fallback[..k].contains(f)) {
+                return Err(bad(i, "fallback must not repeat a font"));
+            }
             if t.fallback.len() > shape::MAX_FALLBACK {
                 return Err(bad(i, &format!("at most {} fallback fonts", shape::MAX_FALLBACK)));
             }
@@ -342,8 +348,8 @@ impl Workspace {
             for name in std::iter::once(&t.font).chain(&t.fallback) {
                 if !known.contains_key(name.as_str()) {
                     let font = match store::font_asked(conn, name).map_err(within)? {
-                        store::FontMeant::Kept { hash, name } => (name, assets.font(&hash)?),
-                        store::FontMeant::Bundled { name, bytes } => (name, shape::Font::new(Arc::new(bytes.to_vec()))?),
+                        store::FontMeant::Kept { hash, name } => (name, assets.font(&hash).map_err(within)?),
+                        store::FontMeant::Bundled { name, bytes } => (name, shape::Font::new(Arc::new(bytes.to_vec())).map_err(within)?),
                     };
                     known.insert(name, font);
                 }
@@ -356,6 +362,7 @@ impl Workspace {
                 text: t.text.clone(),
                 font: known[t.font.as_str()].0.clone(),
                 width: line.width,
+                next: line.width + t.tracking_px,
                 height: line.line_box.y1 - line.line_box.y0,
                 ascent: -line.line_box.y0,
                 ink: line.outline_bounds,
