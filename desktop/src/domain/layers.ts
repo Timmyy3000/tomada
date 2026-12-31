@@ -70,8 +70,10 @@ export interface Layer {
   start: Frames;
   end: Frames;
   size?: number;
-  /** #rrggbb */
+  /** #rrggbb. Of one with colour keys the last, which it settles in. */
   color?: string;
+  /** The colours its keys go through, when it changes: see `keys`. */
+  colors?: string[];
   x: number;
   y: number;
   /** 0–100. */
@@ -89,7 +91,7 @@ export interface Layer {
   /** Where its position keys put it, when it has any. */
   path?: { x: number; y: number }[];
   /** When its keyframes are, by property. One fixed value for all of its time isn't there. */
-  keys?: Partial<Record<"position" | "scale" | "rotation" | "opacity", Frames[]>>;
+  keys?: Partial<Record<"position" | "scale" | "rotation" | "opacity" | "color", Frames[]>>;
   /** From when to when anything about it changes, in frames of the film and parts of them. */
   moves?: [Frames, Frames][];
   /** What its motion does and when, in words. */
@@ -228,8 +230,8 @@ export interface LayerBar {
   group?: string;
   /** One thing drawn anew at each step, as a message that moves: in the picture all of it is picked. */
   steps?: true;
-  /** Where a word that is two layers changes colour. */
-  colors?: { at: Frames; color: string }[];
+  /** Where a word that is two layers changes colour. `until`: the one it has by then, when keys change it on the way. */
+  colors?: { at: Frames; color: string; until?: string }[];
 }
 
 export interface LayerRow {
@@ -357,7 +359,13 @@ function workOut(layers: readonly Layer[], fps: number): LayerBar[] {
     const words = groupBy(of.filter((l) => l.words?.trim()), (l) => `${l.words!.trim()}|${Math.round(l.x)}|${Math.round(l.y)}`)
       .flatMap((same) => runs(same, (end, next) => next.start <= end))
       .map((states) => {
-        const colors = states.filter((l, i) => l.color && l.color !== states[i - 1]?.color).map((l) => ({ at: l.start, color: l.color! }));
+        // One with colour keys begins with the first of them, and ends with its `color`.
+        const colors: NonNullable<LayerBar["colors"]> = [];
+        for (const [i, l] of states.entries()) {
+          const color = l.colors?.[0] ?? l.color;
+          if (color && color !== states[i - 1]?.color) colors.push({ at: l.start, color, ...(l.colors ? { until: l.color! } : {}) });
+          else if (l.colors) colors.at(-1)!.until = l.color!;
+        }
         return barOf("item", states[0]!.words!.trim(), inOrder(states), colors.length > 1 ? { colors } : {});
       });
     const drawings = of.filter((l) => !l.words?.trim()).map((l) => barOf("item", say(rest(l)) || say(nameOf(l.id)) || whatIs(l), [l]));

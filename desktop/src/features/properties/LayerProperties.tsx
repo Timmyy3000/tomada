@@ -36,9 +36,16 @@ export function colourName(hex: string): string {
   return COLOURS.reduce((best, c) => (far(c) < far(best) ? c : best))[0];
 }
 
+/** The colours keys go through, in words: "Red, then blue", or the first and last of many keys. */
+function throughColours(colors: readonly string[]): string {
+  const names = colors.map(colourName).filter((n, i, all) => n !== all[i - 1]);
+  if (names.length === 1) return new Set(colors.map((c) => c.toLowerCase())).size === 1 ? names[0]! : `Shades of ${names[0]!.toLowerCase()}`;
+  return names.length > 3 ? `${colors.length} keyframes, ${names[0]!.toLowerCase()} to ${names.at(-1)!.toLowerCase()}` : names.map((n, i) => (i ? n.toLowerCase() : n)).join(", then ");
+}
+
 /** What happens to one thing and when: its layers' motion, and a word's change of colour. */
 function animationOf(bar: LayerBar): { at: number; what: string }[] {
-  const colors = (bar.colors ?? []).slice(1).map((c, i) => ({ at: c.at, what: `${colourName(bar.colors![i]!.color)}, then ${colourName(c.color).toLowerCase()}` }));
+  const colors = (bar.colors ?? []).slice(1).map((c, i) => ({ at: c.at, what: `${colourName(bar.colors![i]!.until ?? bar.colors![i]!.color)}, then ${colourName(c.color).toLowerCase()}` }));
   const all = [...bar.layers.flatMap((l) => l.animation ?? []), ...colors].sort((a, b) => a.at - b.at);
   // Each state of a word carries the whole word's motion: said once, unless it happens again after the word's change.
   const changes = (bar.colors ?? []).slice(1).map((c) => c.at);
@@ -46,7 +53,7 @@ function animationOf(bar: LayerBar): { at: number; what: string }[] {
 }
 
 /** A mark where a property has keyframes, filled at one of them; changing them is the agent's for now. */
-function KeysMark({ bar, property, label }: { bar: LayerBar; property: "position" | "scale" | "opacity" | "rotation"; label: string }) {
+function KeysMark({ bar, property, label }: { bar: LayerBar; property: "position" | "scale" | "opacity" | "rotation" | "color"; label: string }) {
   const at = bar.layers.flatMap((l) => l.keys?.[property] ?? []);
   const here = useEditor((s) => at.includes(s.frame));
   if (!at.length) return null;
@@ -182,6 +189,7 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
   );
   const animation = one ? animationOf(bar) : [];
   const text = one && last.kind === "text";
+  const noColor = text && last.colors ? keyedReason(bar, "color") : null;
   const count = text ? last.count : undefined;
   const setCount = (set: Partial<Count>, what: string, { project }: { project?: string | undefined } = {}) => act({ do: "count", set }, `${what} on ${name}`, `Change ${name}`, { project });
   const turn = said(last.turn ?? 0);
@@ -302,8 +310,12 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
             </PropertyRow>
           )}
           {text && last.color && (
-            <PropertyRow label="Colour">
-              <ColorField color={last.color} disabled={!!blocked} onCommit={(v, began) => act({ do: "color", color: v }, `Set the colour of ${name} to ${v.toUpperCase()}`, `Set the colour of ${name}`, began)} />
+            <PropertyRow label="Colour" title={noColor ?? undefined} keys={<KeysMark bar={bar} property="color" label="Colour" />}>
+              {last.colors ? (
+                <Value>{throughColours(last.colors)}</Value>
+              ) : (
+                <ColorField color={last.color} disabled={!!blocked} onCommit={(v, began) => act({ do: "color", color: v }, `Set the colour of ${name} to ${v.toUpperCase()}`, `Set the colour of ${name}`, began)} />
+              )}
             </PropertyRow>
           )}
           {!wordy && opacityRow}
@@ -311,7 +323,7 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
           {!full && positionRow}
           {!wordy && blendRow}
           {groupRow}
-          {reasons(...(wordy ? [noMove] : [noOpacity, noScale, noMove]))}
+          {reasons(...(wordy ? [noMove, noColor] : [noOpacity, noScale, noMove]))}
           <FollowsRow project={{ sequence: seq, media }} of={own ? own.follows : one ? last.follows : undefined} />
           {parent && (
             <PropertyRow label="Group">

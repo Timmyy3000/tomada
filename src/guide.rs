@@ -54,6 +54,7 @@ mod tests {
             "moments",
             "parts",
             "titles",
+            "text",
             "effects",
             "3d",
             "3d copies",

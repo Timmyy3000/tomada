@@ -691,6 +691,14 @@ pub enum Animated {
     Trim,
     Shape,
     Pose,
+    /// The colour of a text layer: what [`Text::color`] is without keys. Between
+    /// two keys it goes through OKLab, as `fill` and `stroke` do: see [`crate::ink`].
+    Color,
+    /// The colour everything filled in a vector layer, or in a part of it, is
+    /// filled with, in place of its own, a gradient included.
+    Fill,
+    /// The same of its strokes.
+    Stroke,
 }
 
 /// How a value changes on its way into a key, over the progress `p` from 0
@@ -798,6 +806,16 @@ pub struct Keyframes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub param: Option<EffectParam>,
     pub keys: Vec<Keyframe>,
+}
+
+impl Keyframes {
+    /// What it has at `at`, in the seconds of its keys.
+    pub fn value_at(&self, at: Time) -> Result<KeyValue> {
+        match crate::ink::colours(self.property) {
+            true => crate::ink::colour_at(&self.keys, at).map(KeyValue::Color),
+            false => crate::timeline::value_at(&self.keys, at),
+        }
+    }
 }
 
 /// Keys one clip may hold in all its lanes.
@@ -5694,6 +5712,12 @@ pub struct RevisionNotice {
     pub author: Option<String>,
     /// True when `revision` was committed through this workspace.
     pub own: bool,
+    /// Another film is in the place of the one that was watched: read all of it
+    /// again. Its revisions count anew, and the workspace commits nothing to it
+    /// before a `project_status` of it was read. `branch` is `main` when this
+    /// film has none of the name that was watched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaced: bool,
 }
 
 /// A branch of a watched project was made, given another title, or moved. Sent
