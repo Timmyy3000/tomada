@@ -140,7 +140,7 @@ fn the_captions_file_has_those_of_the_scenes_as_the_film_shows_them() {
     assert_eq!(made.trim(), "1\n00:00:04,000 --> 00:00:05,000\nWhat a penny\n\n2\n00:00:08,000 --> 00:00:09,000\nThe end");
 }
 
-/// A file for another editor can't hold scenes, and says so.
+/// Graphs of the same name in the film and in a scene are two.
 #[test]
 fn a_graph_in_a_scene_is_listed_with_that_scene() {
     let mut d = Desk::new("graphs");
@@ -150,6 +150,41 @@ fn a_graph_in_a_scene_is_listed_with_that_scene() {
     let graphs = d.call("project_status", json!({ "detail": "full" })).unwrap()["graphs"].clone();
     let of = |i: usize| (graphs[i]["sequence"].clone(), graphs[i]["group"].clone(), graphs[i]["curves"].clone());
     assert_eq!((graphs.as_array().unwrap().len(), of(0), of(1)), (2, (Value::Null, json!("wave"), json!(["wave-curve"])), (json!("b"), json!("wave"), json!(["wave-curve"]))));
+}
+
+/// A graph in a scene stays without what it was asked to be without, and a layer of one's own that is called like such a
+/// part is no part of it, though the film has a whole graph of the same name.
+#[test]
+fn a_graph_in_a_scene_stays_without_what_it_is_without() {
+    let mut d = Desk::new("without");
+    let plot = |more: Value| {
+        let mut op = json!({ "op": "set_plot", "group": "g" });
+        op.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!([op])
+    };
+    let graphs = |d: &mut Desk| {
+        let all = d.call("project_status", json!({ "detail": "full" })).unwrap();
+        let of = |scene: Value| all["graphs"].as_array().unwrap().iter().find(|g| g["sequence"] == scene).unwrap().clone();
+        let layers = all["state"]["sequences"].as_array().unwrap().iter().find(|s| s["id"] == "b").unwrap()["layers"].as_array().unwrap().clone();
+        (of(Value::Null), of(json!("b")), layers)
+    };
+    d.edit(None, plot(json!({ "y": "sin(x)", "duration": 5 })));
+    d.edit(Some("b"), plot(json!({ "y": "x", "duration": 5, "point": false, "value": false })));
+    let mut mine = text("g-value", "Mine", 0, 5, 60);
+    mine["group"] = json!("g");
+    d.edit(Some("b"), json!([mine]));
+    let film = graphs(&mut d).0;
+    let own = |layers: &[Value]| layers.iter().find(|l| l["id"] == "g-value").unwrap().clone();
+    let kept = own(&graphs(&mut d).2);
+    for (change, y) in [(json!({ "color": "#ff0000" }), "x"), (json!({ "y": "cos(x)" }), "cos(x)"), (json!({ "draw": 2 }), "cos(x)")] {
+        d.edit(Some("b"), plot(change));
+        let (now_film, graph, layers) = graphs(&mut d);
+        assert_eq!((&graph["y"], &graph["curves"], &graph["points"], &graph["values"], &graph["formulas"]), (&json!(y), &json!(["g-curve"]), &json!([]), &json!([]), &json!(["g-formula"])));
+        assert!(!layers.iter().any(|l| l["id"] == "g-point"));
+        assert_eq!(own(&layers), kept);
+        assert_eq!(now_film, film);
+    }
+    assert_eq!((&film["points"], &film["values"]), (&json!(["g-point"]), &json!(["g-value"])));
 }
 
 /// What an app reads after an edit: the scene that changed, and by the marks that the others did not.
