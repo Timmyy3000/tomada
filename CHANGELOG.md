@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A film longer than about a minute and a half can be exported at a set loudness again. Asked by your agent, that export stopped with "The file exists".
 - Importing a file with damaged sound no longer makes Tomada hang.
 - Ungrouping no longer drops a group's motion blur without a word. Your agent is told to turn it off first.
 - Automatic captions no longer join words with a long pause between them.

@@ -6605,7 +6605,12 @@ impl Workspace {
         let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(&conn, project)?)?;
         // Before anybody waits.
         let (estimated, long) = match options.minutes.filter(|m| *m > 0) {
-            Some(minutes) => self.agreed(minutes, &conn, &state, &library, (first_frame, end_frame), clean, scale, &forecast::Made { pending: &pending, format, samples: (first_sample, end_sample) })?,
+            Some(minutes) => {
+                // Written to files of its own, which go when it is over: a long mix is kept where the film will be
+                // written, and only where nothing is yet.
+                let trial = self.root.begin(output, format.extension(), overwrite, &self.kept(&conn, project)?)?;
+                self.agreed(minutes, &conn, &state, &library, (first_frame, end_frame), clean, scale, &forecast::Made { pending: &trial, format, samples: (first_sample, end_sample) })?
+            }
             None => (false, None),
         };
         // One that already said it takes longer was not too low.
