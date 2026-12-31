@@ -217,9 +217,9 @@ Without a graphics card, a frame of 1080p with a scene on a table took, on four 
 Pictures, models, fonts and drawings from `asset_import` are kept in the project file itself, so that it opens on any computer and every step of its history can be seen again. That is also why a try that was replaced still counts: an undo or another version can ask for it.
 
 - **At most 1 GB,** and 16 MB a file. `asset_import` answers with `project_bytes`, how much there is now, and `project_bytes_left` (contract 0.999.0). The same file twice counts once, whatever it is called.
-- **When it is full,** the refusal says how much is used, how much is left, and what helps. Files that were imported and never placed can go: `asset_import` with `make_room: true` takes them out before it brings in the new one, if that doesn't fit otherwise, and names them in `taken_out`. Whatever any revision has ever named stays, on every branch, undone or not.
+- **When it is full,** the refusal says how much is used, how much is left, and what helps. Files that were imported and never placed can go: `asset_import` with `make_room: true` takes out as many of them as the new one needs, the largest first, and lists them in `taken_out` with `hash` and `name`. They can be another agent's, or your own that you were about to place: import those again. Whatever any revision has ever named stays, on every branch, undone or not. Words, shapes and graphs can go on past the limit: 16 MB more are kept for the fonts and drawings that an edit brings in by itself.
 - **What it costs:** opening a project, editing it and drawing a frame take as long and as much memory with 1 GB as with none, but for what the frame itself shows. Only a copy (`project_export`) takes longer: about 17 seconds for 1 GB on a small server.
-- **An engine before this contract** opens such a project, plays, edits and exports it. Past 64 MB it refuses to bring in more, a font it doesn't have yet included, and says so.
+- **An engine before this contract** opens such a project, plays, edits and exports it. Past 64 MB it refuses whatever brings in something new: `asset_import`, a shape by its `path`, a graph, words in a bundled font that isn't in the project yet. It says so.
 
 ## Limits
 

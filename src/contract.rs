@@ -2882,8 +2882,8 @@ pub enum Request {
         project: String,
         path: String,
         kind: AssetKind,
-        /// When the project is full: first take out what was imported and never placed. No version, undo or step of the
-        /// history can ask for that. The reply names it.
+        /// When the project is full: first take out as much as it needs of what was imported and never placed, by
+        /// anyone. No version, undo or step of the history can ask for that. The reply names it.
         #[serde(default)]
         make_room: bool,
     },
@@ -3634,9 +3634,16 @@ pub struct AssetInfo {
     pub project_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_bytes_left: Option<u64>,
-    /// With `make_room`: the names of the files that made room.
+    /// With `make_room`: the files that made room.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub taken_out: Vec<String>,
+    pub taken_out: Vec<TakenOut>,
+}
+
+/// An asset that a project no longer holds.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TakenOut {
+    pub hash: String,
+    pub name: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
