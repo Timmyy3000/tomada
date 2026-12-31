@@ -226,10 +226,19 @@ fn a_live_frame_is_the_engines_own_still() {
     assert_eq!(names, ["film.toma", "one.mp4", "two.mp4"]);
 }
 
+/// The decoders that stay open let others move the clip. On Windows one that makes a small copy or looks for a place does
+/// not, and is done in a moment.
+fn soon(act: impl Fn() -> std::io::Result<()>) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(if cfg!(windows) { 5 } else { 0 });
+    while let Err(e) = act() {
+        assert!(std::time::Instant::now() < until, "the clip is still held: {e}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// A file that is gone, or is another one now, is noticed at the very next place that is asked for, at any quality, and so is its
 /// return.
 #[test]
-#[cfg_attr(windows, ignore = "a clip the preview has open can't be renamed on Windows")]
 fn a_file_that_changes_under_a_scrubbing_hand_is_noticed_at_once() {
     let root = Root::new("changes");
     let (plain, _) = build(&root);
@@ -264,18 +273,18 @@ fn a_file_that_changes_under_a_scrubbing_hand_is_noticed_at_once() {
             let asked = show(&mut live, quality);
             shown(&mut live, asked, "as it was imported");
         }
-        std::fs::rename(&file, &away).unwrap();
+        soon(|| std::fs::rename(&file, &away));
         let asked = show(&mut live, quality);
         refused(&mut live, asked, "gone");
-        std::fs::rename(&away, &file).unwrap();
+        soon(|| std::fs::rename(&away, &file));
         let asked = show(&mut live, quality);
         shown(&mut live, asked, "back again");
-        std::fs::rename(&file, &away).unwrap();
+        soon(|| std::fs::rename(&file, &away));
         std::fs::copy(root.0.join("two.mp4"), &file).unwrap();
         let asked = show(&mut live, quality);
         refused(&mut live, asked, "another file in its place");
-        std::fs::remove_file(&file).unwrap();
-        std::fs::rename(&away, &file).unwrap();
+        soon(|| std::fs::remove_file(&file));
+        soon(|| std::fs::rename(&away, &file));
         let asked = show(&mut live, quality);
         shown(&mut live, asked, "the right one again");
     }
