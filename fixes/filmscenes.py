@@ -24,6 +24,14 @@ def make(root):
             else: ops += body(k, k * LONG, f"p{k + 1}-", f"p{k + 1}") + [{"op": "add_clip", "id": f"p{k + 1}-tone", "media": h[k], "stream": "audio", "track": 0, "start": k * LONG, "duration": LONG}]
         got, why = e.ask("edit_apply", f, expected_revision=e.head(f), ops=ops + [{"op": "add_clip", "id": "through", "media": t, "stream": "audio", "track": 1, "start": 0, "duration": N * LONG}]); problems += [why] if got is None else []
     e.close(); return problems
+def parts(root):
+    """16 projects of their own, "Part 1" to "Part 16", with a tone each, one of another size, and an empty film."""
+    e = Engine(NEW, root); problems = []
+    for k in range(N):
+        f = f"Part {k + 1}.toma"; ff("-f", "lavfi", "-i", f"sine=f={hz(k)}:r=48000:d={LONG}", "-af", "volume=0.5", "-ac", 2, f"{root}/tone{k}.wav"); e.call("project_create", f, width=1280, height=720, frame_rate="24"); h = e.call("media_import", f, path=f"tone{k}.wav")["hash"]
+        got, why = e.edit(*body(k), {"op": "add_clip", "id": "tone", "media": h, "stream": "audio", "track": 0, "start": 0, "duration": LONG}, film=f); problems += [why] if got is None else []
+    e.call("project_create", "Part 17 is square.toma", width=720, height=720, frame_rate="24"); e.edit({"op": "add_vector", "id": "b", "path": "M0 0H720V720H0Z", "fill": "#888888", "start": 0, "duration": 3}, film="Part 17 is square.toma"); e.call("project_create", "The film.toma", width=1280, height=720, frame_rate="24"); e.edit({"op": "add_vector", "id": "b", "path": "M0 0H9V9H0Z", "fill": "#888888", "start": 0, "duration": 1}, film="The film.toma"); e.edit({"op": "remove_layer", "id": "b"}, film="The film.toma"); e.close(); return problems
+if ARGV[4:5] == ["parts"]: print(parts(ARGV[5]) or "made"); sys.exit()
 if ARGV[4:5] == ["make"]: print(make(ARGV[5]) or "made"); sys.exit()
 root = f"{WORK}/scenes"; p = make(root); say(not p, "the film with 16 scenes and the flat one are made", p[:2]); e = Engine(NEW, root)
 for n in (0, 143, 144, 700, 1450, 2303): 

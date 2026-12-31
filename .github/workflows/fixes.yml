@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(contains(github.event.head_commit.message, '[colour]') && '["colour", "scenes", "copies"]' || (contains(github.event.head_commit.message, '[replace]') || contains(github.event.head_commit.message, '[rest]')) && '["fast"]' || contains(github.event.head_commit.message, '[scenes]') && '["scenes"]' || (contains(github.event.head_commit.message, '[nine]') || contains(github.event.head_commit.message, '[ten]') || contains(github.event.head_commit.message, '[filmscenes]')) && '["fast"]' || contains(github.event.head_commit.message, '[soft]') && '["same", "scenes"]' || contains(github.event.head_commit.message, '[big]') && '["fast"]' || '["long", "sound", "groups", "captions", "fast", "scenes", "colour", "copies", "same", "draft"]') }}
+        part: ${{ fromJSON(contains(github.event.head_commit.message, '[colour]') && '["colour", "scenes", "copies"]' || (contains(github.event.head_commit.message, '[replace]') || contains(github.event.head_commit.message, '[rest]')) && '["fast"]' || contains(github.event.head_commit.message, '[scenes]') && '["scenes"]' || (contains(github.event.head_commit.message, '[nine]') || contains(github.event.head_commit.message, '[ten]') || contains(github.event.head_commit.message, '[filmscenes]') || contains(github.event.head_commit.message, '[bringin]')) && '["fast"]' || contains(github.event.head_commit.message, '[soft]') && '["same", "scenes"]' || contains(github.event.head_commit.message, '[big]') && '["fast"]' || '["long", "sound", "groups", "captions", "fast", "scenes", "colour", "copies", "same", "draft"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -118,7 +118,7 @@ jobs:
           path: C:/out/*
           retention-days: 5
   app:
-    if: ${{ contains(github.event.head_commit.message, '[engines]') || (!contains(github.event.head_commit.message, '[filmscenes]') && !contains(github.event.head_commit.message, '[ten]') && !contains(github.event.head_commit.message, '[nine]') && !contains(github.event.head_commit.message, '[rest]') && !contains(github.event.head_commit.message, '[soft]') && !contains(github.event.head_commit.message, '[big]') && !contains(github.event.head_commit.message, '[colour]') && !contains(github.event.head_commit.message, '[scenes]') && !contains(github.event.head_commit.message, '[replace]')) }}
+    if: ${{ contains(github.event.head_commit.message, '[engines]') || (!contains(github.event.head_commit.message, '[bringin]') && !contains(github.event.head_commit.message, '[filmscenes]') && !contains(github.event.head_commit.message, '[ten]') && !contains(github.event.head_commit.message, '[nine]') && !contains(github.event.head_commit.message, '[rest]') && !contains(github.event.head_commit.message, '[soft]') && !contains(github.event.head_commit.message, '[big]') && !contains(github.event.head_commit.message, '[colour]') && !contains(github.event.head_commit.message, '[scenes]') && !contains(github.event.head_commit.message, '[replace]')) }}
     runs-on: windows-latest
     timeout-minutes: 40
     strategy:
@@ -153,14 +153,14 @@ jobs:
           retention-days: 5
   # A film that is shown is replaced on disk (fixes/replace.mjs). Only once the build is said to have it.
   replace:
-    if: ${{ contains(github.event.head_commit.message, '[replace]') || contains(github.event.head_commit.message, '[rest]') || contains(github.event.head_commit.message, '[soft]') || contains(github.event.head_commit.message, '[big]') || contains(github.event.head_commit.message, '[nine]') || contains(github.event.head_commit.message, '[ten]') || contains(github.event.head_commit.message, '[filmscenes]') || contains(github.event.head_commit.message, 'the release') }}
+    if: ${{ contains(github.event.head_commit.message, '[replace]') || contains(github.event.head_commit.message, '[rest]') || contains(github.event.head_commit.message, '[soft]') || contains(github.event.head_commit.message, '[big]') || contains(github.event.head_commit.message, '[nine]') || contains(github.event.head_commit.message, '[ten]') || contains(github.event.head_commit.message, '[filmscenes]') || contains(github.event.head_commit.message, '[bringin]') || contains(github.event.head_commit.message, 'the release') }}
     runs-on: windows-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         who: [old, new]
-        what: ${{ fromJSON(contains(github.event.head_commit.message, '[rest]') && '["rest", "lines"]' || contains(github.event.head_commit.message, 'the release') && '["replace", "rest", "lines", "soft", "jump", "rename", "unseen"]' || contains(github.event.head_commit.message, '[filmscenes]') && '["filmscenes"]' || contains(github.event.head_commit.message, '[ten]') && '["unseen"]' || contains(github.event.head_commit.message, '[nine]') && '["rename"]' || contains(github.event.head_commit.message, '[soft]') && '["jump"]' || contains(github.event.head_commit.message, '[big]') && '["big"]' || '["replace"]') }}
+        what: ${{ fromJSON(contains(github.event.head_commit.message, '[rest]') && '["rest", "lines"]' || contains(github.event.head_commit.message, 'the release') && '["replace", "rest", "lines", "soft", "jump", "rename", "unseen"]' || contains(github.event.head_commit.message, '[bringin]') && '["bringin"]' || contains(github.event.head_commit.message, '[filmscenes]') && '["filmscenes"]' || contains(github.event.head_commit.message, '[ten]') && '["unseen"]' || contains(github.event.head_commit.message, '[nine]') && '["rename"]' || contains(github.event.head_commit.message, '[soft]') && '["jump"]' || contains(github.event.head_commit.message, '[big]') && '["big"]' || '["replace"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
