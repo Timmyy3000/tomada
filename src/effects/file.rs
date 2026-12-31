@@ -227,6 +227,19 @@ pub struct Manifest {
     /// there, as far as its reach.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub past_edge: bool,
+    /// Of a generator: at how many places of each pixel it is asked, [`SAMPLES`] or one. A draft asks at one.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub samples: u32,
+}
+
+/// Places in a pixel, for a file that asks for smooth edges.
+pub const SAMPLES: u32 = 4;
+
+fn one() -> u32 {
+    1
+}
+fn is_one(n: &u32) -> bool {
+    *n == 1
 }
 
 /// A distance in the picture's own pixels.
@@ -490,6 +503,12 @@ fn valid(m: &Manifest, reserve: bool) -> Result<()> {
             }
         }
         Kind::Sound | Kind::SoundEffect => return Err(wrong("a sound is written as a sound file, which begins with /* tomada sound: see the guide's topic sounds")),
+    }
+    if m.samples != 1 && m.samples != SAMPLES {
+        return Err(wrong(format!("samples is {SAMPLES}, for smooth lines and edges, or 1 when it is left out; not {}", m.samples)));
+    }
+    if m.samples != 1 && m.kind != Kind::Generator {
+        return Err(wrong("samples is for generators: what a filter or a transition reads is smooth already"));
     }
     if m.takes(Input::Backdrop) {
         return unsupported("an effect that reads the backdrop");
