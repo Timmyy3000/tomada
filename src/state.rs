@@ -1690,7 +1690,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             state.layers[i] = Layer::Text(t);
             Ok((op.clone(), Op::SetRange { layer: layer.clone(), range: r.id, start: r.start, end: r.end }))
         }
-        Op::SetScene { layer: id, scene } => {
+        Op::SetScene { layer: id, scene, index } => {
             let checked = |new: crate::solid::Space| -> Result<crate::solid::Space> {
                 new.valid()?;
                 if let Some(check) = check {
@@ -1720,13 +1720,16 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 Ok(new)
             };
             let Some(i) = state.layers.iter().position(|l| l.id() == id) else {
-                let (id, index) = new_layer_id(state, &Some(id.clone()), "scene", rev, index_in_batch, &None)?;
+                let (id, index) = new_layer_id(state, &Some(id.clone()), "scene", rev, index_in_batch, index)?;
                 let made = checked(crate::solid::patched(&Default::default(), scene)?)?;
                 let layer = Layer::Scene(crate::contract::Scene { kind: crate::contract::SceneKind::Scene, id: id.clone(), scene: made, staging: Default::default() });
                 staging::check(&layer)?;
                 state.layers.insert(index, layer);
                 return Ok((op.clone(), Op::RemoveLayer { id }));
             };
+            if index.is_some() {
+                return Err(invalid("a scene there is moves in the order with set_layer"));
+            }
             let Layer::Scene(old) = &state.layers[i] else {
                 return Err(invalid(format!("layer {id:?} is a {:?} layer, not a 3D scene; give the scene a name of its own", state.layers[i].kind())));
             };

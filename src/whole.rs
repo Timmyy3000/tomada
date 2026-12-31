@@ -464,7 +464,7 @@ fn between(state: &State, all: &[Thing], g: &LayerGroup) -> Option<String> {
         for a in &below {
             let Some(there) = both((a.start, a.end), (f.start, f.end)) else { continue };
             if let Some((b, at)) = above.iter().find_map(|b| both(there, (b.start, b.end)).map(|t| (b, t.0))) {
-                return Some(format!("{} is drawn between its {} and its {}, from {at} s on. Put it in the group too, or take it under or over all of the group: a clip to another track with move_clip, a layer with below_track in set_layer, or added again with another index", f.name, a.name, b.name));
+                return Some(format!("{} is drawn between its {} and its {}, from {at} s on. Put it in the group too, or take it under or over all of the group: a clip to another track with move_clip, a layer with below_track or index in set_layer", f.name, a.name, b.name));
             }
         }
     }
