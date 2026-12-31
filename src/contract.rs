@@ -3018,6 +3018,10 @@ pub enum Request {
         /// Omit for a summary. Ask for `full` for the whole state and library.
         #[serde(default)]
         detail: Option<StatusDetail>,
+        /// With `full`: the only scenes of the film that `state` has, by id, and none of them for an empty list.
+        /// Omit for all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scenes: Option<Vec<String>>,
     },
     AssetImport {
         project: String,
@@ -3997,6 +4001,9 @@ pub struct ProjectStatus {
     pub branch: Option<Branch>,
     pub state_hash: String,
     pub state: State,
+    /// Every scene of the film, in order, also those that `state` was asked to leave out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenes: Vec<SceneMark>,
     pub assets: Vec<AssetInfo>,
     pub embedded_bytes: u64,
     pub branches: Vec<Branch>,
@@ -4008,6 +4015,16 @@ pub struct ProjectStatus {
     /// no part of the state.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub graphs: Vec<Graph>,
+}
+
+/// A scene of the film, and whether it is still the one that somebody has.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SceneMark {
+    pub id: String,
+    pub name: String,
+    /// Another one as soon as anything in the scene or its name is another. The size and the rates are the film's,
+    /// and not in it.
+    pub hash: String,
 }
 
 /// A graph made by [`Op::SetPlot`] as it is in the state: the ids of its layers

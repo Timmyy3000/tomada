@@ -65,7 +65,11 @@ A clip that lies across `at` stays, and `stayed` in the reply names it. The edit
 
 ## Reading them
 
-`sequences` in `timeline_inspect` lists every scene with its name, length, how many layers, clips, sounds and captions it has, the files it plays and the clips that show it. With `find`, every text that was found names its scene, with the time at which the film shows it. `captions_export` writes the captions of the scenes with those of the film.
+`sequences` in `timeline_inspect` lists every scene with its name, length, how many layers, clips, sounds and captions it has, the files it plays and the clips that show it. With `find`, every text that was found names its scene, with the time at which the film shows it.
+
+`project_status` with `detail: "full"` has every scene whole in `state.sequences`, and beside it `scenes`: the `id`, `name` and `hash` of each. The hash changes with anything in the scene or its name, and not with the size and rates, which are the film's. In a long film an app asks for what it needs: with `scenes: ["opening"]` only that one comes whole, with `scenes: []` none. A scene that `scenes` lists and `state` lacks was not asked for; it is still there.
+
+`captions_export` writes the captions of the scenes with those of the film.
 
 ## What a scene can't do yet
 

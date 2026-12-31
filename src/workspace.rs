@@ -3071,6 +3071,7 @@ impl Workspace {
             head_revision: store::tip(conn, branch.unwrap_or(store::MAIN))?,
             branch: branch.and_then(|name| branches.iter().find(|b| b.name == name).cloned()),
             state_hash,
+            scenes: state.sequences.iter().map(|s| crate::contract::SceneMark { id: s.id.clone(), name: s.name.clone(), hash: s.hash().to_string() }).collect(),
             state,
             embedded_bytes: assets.iter().map(|a| a.bytes).sum(),
             assets,
@@ -8394,9 +8395,17 @@ impl Workspace {
                 None if audio_rate.is_some() => Err(Error::new(Code::InvalidRequest, "audio_rate needs frame_rate")),
                 None => out(self.project_create(&project, width, height)?),
             },
-            Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Full) } => out(self.project_status_on(&project, branch.as_deref(), revision)?),
-            Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Start) } => self.status_to_start(&project, branch.as_deref(), revision),
-            Request::ProjectStatus { project, revision, branch, detail: None } => self.status_summary(&project, branch.as_deref(), revision),
+            Request::ProjectStatus { scenes: Some(_), detail: None | Some(StatusDetail::Start), .. } => Err(Error::new(Code::InvalidRequest, "scenes says which scenes detail full gives whole; leave it out, or give detail full")),
+            Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Full), scenes } => {
+                let mut status = self.project_status_on(&project, branch.as_deref(), revision)?;
+                if let Some(wanted) = scenes {
+                    wanted.iter().try_for_each(|id| crate::sequence::find(&status.state, id).map(|_| ()))?;
+                    status.state.sequences.retain(|s| wanted.contains(&s.id));
+                }
+                out(status)
+            }
+            Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Start), scenes: None } => self.status_to_start(&project, branch.as_deref(), revision),
+            Request::ProjectStatus { project, revision, branch, detail: None, scenes: None } => self.status_summary(&project, branch.as_deref(), revision),
             Request::AssetImport { project, path, kind, make_room } => out(self.asset_import_into(&project, &path, kind, make_room)?),
             Request::MediaImport { project, path } => out(self.media_import(&project, &path)?),
             Request::MediaImportMany { project, paths } => out(self.media_import_many(&project, &paths)?),
