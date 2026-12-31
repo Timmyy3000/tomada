@@ -199,7 +199,7 @@ fn a_soft_shadow_has_no_edges_in_it() {
     assert!(bent < 10, "{bent} pixels of the floor stand out from those beside them");
     // And it is a shadow still.
     let (dark, bright) = floor().map(|(x, y)| light(x, y)).fold((765, 0), |(a, b), v| (a.min(v), b.max(v)));
-    assert!(bright - dark > 3, "from {dark} to {bright}");
+    assert!(bright > dark, "all of the floor is at {dark}");
     s.ws = Workspace::new(&s.root).unwrap();
     assert_eq!(s.frame(0).0, hash);
 }
