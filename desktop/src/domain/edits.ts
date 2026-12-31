@@ -205,6 +205,10 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
     case "layers":
     {
       const group = layersOnly(seq, op.group);
+      if (group !== undefined && op.act.do === "letGo") {
+        const groups = (seq.layerGroups ?? []).map(({ holds, ...g }) => (g.path === group || !holds ? g : { ...g, holds }));
+        return { ...seq, layerGroups: groups, layers: withGroups(seq.layers ?? [], groups) };
+      }
       const change = group === undefined ? null : groupChange(seq, group, op.act);
       const layers = layersAfter(seq, op.ids, op.act, group);
       return { ...seq, layers, ...(change && change !== "nothing" && seq.layerGroups ? { layerGroups: groupsAfter(seq.layerGroups, group!, change) } : {}) };

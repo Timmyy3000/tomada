@@ -21,7 +21,7 @@ import { useLayerState } from "../timeline/LayerState";
 import css from "./LayerProperties.module.css";
 import { clock, Fact, Fold, Head, HeadSwitch, Held, Item, Items, Main, More, seconds, tenths, Times, Value, Why } from "./parts";
 import { materialName, SceneParts } from "./SceneParts";
-import { FollowsRow } from "./FollowsRow";
+import { FollowsRow, HeldRow } from "./FollowsRow";
 import { GroupRow } from "./GroupRow";
 import { AroundFields, ColorField, WordsField } from "./TextFields";
 
@@ -171,6 +171,7 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
   const state = useLayerState(name, [bar], parent);
   const blocked = api.getState().unsupported("layers") ?? (locked ? "Locked, so nothing here can change." : null);
   const noMove = carriedReason(bar, "move");
+  const noSize = carriedReason(bar, "size");
   const noScale = keyedReason(bar, "scale");
   const noOpacity = keyedReason(bar, "opacity");
   const noTurn = keyedReason(bar, "rotation");
@@ -215,8 +216,11 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
 
   const groupRow = <GroupRow seq={seq} group={last.part === undefined ? undefined : last.group} member={{ name, layerIds: ids, group: bar.group }} disabled={!!blocked} />;
 
+  /** Held in a 3D scene as one: by itself, or as the group that is. Its own place doesn't count then. */
+  const heldIn = own?.holds ?? (one || bar.layers.every((l) => l.holds?.group) ? last.holds : undefined);
+  const alone = !!heldIn && (!!own?.holds || last.holds?.group === undefined);
   // A graph whose parts were moved apart has no place to tell.
-  const positionRow = (!isGraph(bar.layers) || graphPlace(bar.layers)) && (
+  const positionRow = !alone && (!isGraph(bar.layers) || graphPlace(bar.layers)) && (
     <PropertyRow label="Position" title={noMove ?? undefined} keys={<KeysMark bar={bar} property="position" label="Position" />}>
       {(["x", "y"] as const).map((axis) => (
         <Fragment key={axis}>
@@ -305,8 +309,8 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
               </>
             ))}
           {text && last.size !== undefined && (
-            <PropertyRow label="Size" title={noMove ?? undefined}>
-              {field("Size", said(last.size), "px", noMove, [1], (v, began) => act({ do: "size", size: v }, `Set the size of ${name} to ${v} px`, `Set the size of ${name}`, began))}
+            <PropertyRow label="Size" title={noSize ?? undefined}>
+              {field("Size", said(last.size), "px", noSize, [1], (v, began) => act({ do: "size", size: v }, `Set the size of ${name} to ${v} px`, `Set the size of ${name}`, began))}
             </PropertyRow>
           )}
           {text && last.color && (
@@ -321,9 +325,10 @@ function BarProperties({ seq, media, bar, parent }: { seq: Sequence; media: Proj
           {!wordy && opacityRow}
           {!wordy && !full && scaleRow}
           {!full && positionRow}
+          {heldIn && <HeldRow seq={seq} scene={heldIn.scene} withGroup={!alone} disabled={!!blocked} onLetGo={() => now({ do: "letGo" }, `Let ${name} go. It’s back where it was before`, `Let go of ${name}`)} />}
           {!wordy && blendRow}
           {groupRow}
-          {reasons(...(wordy ? [noMove, noColor] : [noOpacity, noScale, noMove]))}
+          {reasons(...(wordy ? [!alone && noMove, noColor] : [noOpacity, noScale, !alone && noMove]))}
           <FollowsRow project={{ sequence: seq, media }} of={own ? own.follows : one ? last.follows : undefined} />
           {parent && (
             <PropertyRow label="Group">

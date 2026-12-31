@@ -32,6 +32,8 @@ pub struct Look {
     pub seed: f32,
     /// For a file that takes one.
     pub camera: Option<Camera>,
+    /// In a draft a file that is asked at several places of a pixel is asked at one.
+    pub quick: bool,
 }
 
 /// The camera of a 3D scene at one moment, as an effect file is given it. These numbers are all it learns of
@@ -71,7 +73,7 @@ impl Look {
         };
         let seed = if file.manifest.takes(Input::Seed) { seed_of(id) } else { 0.0 };
         let camera = file.manifest.takes(Input::Camera).then_some(PLAIN);
-        Look { file, values, time, seed, camera }
+        Look { file, values, time, seed, camera, quick: false }
     }
 
     /// How far from what it is made from a pixel can lie, in the picture's own
@@ -110,7 +112,7 @@ impl Look {
             [a, b, c, d]
                 .iter()
                 .chain(&back)
-                .chain(&[e, f, self.file.turns as f64, 0.0, place.corner.0, place.corner.1, 0.0, 0.0])
+                .chain(&[e, f, self.file.turns as f64, self.quick as u8 as f64, place.corner.0, place.corner.1, 0.0, 0.0])
                 .map(|v| *v as f32),
         );
         out.extend(self.camera.iter().flat_map(Camera::slots));
@@ -205,6 +207,9 @@ impl Step {
                     .chain([&look.time, &look.seed])
                     .for_each(|v| out.extend(v.to_le_bytes()));
                 look.camera.iter().flat_map(Camera::slots).for_each(|v| out.extend(v.to_le_bytes()));
+                if look.quick {
+                    out.extend(b"quick");
+                }
                 out
             }
         }
@@ -243,6 +248,8 @@ pub type Seen = Arc<dyn Fn(Option<Time>) -> Result<Camera>>;
 pub struct Files {
     read: HashMap<String, Arc<File>>,
     pub cameras: HashMap<String, Seen>,
+    /// For a draft.
+    pub quick: bool,
 }
 
 impl std::ops::Deref for Files {
@@ -294,6 +301,7 @@ pub fn stack(effects: &[Effect], lanes: &[Keyframes], at: Option<Time>, time: f6
             let seen = files.cameras.get(scene).ok_or_else(|| Error::new(Code::Corrupt, format!("effect {:?} follows {scene:?}, which is no 3D scene of the film", e.id)))?;
             look.camera = Some(seen(now)?);
         }
+        look.quick = files.quick && look.file.manifest.samples > 1;
         out.push(Step::Look(look));
     }
     out.retain(|s| !matches!(s, Step::Blur(sigma) if *sigma <= 0.0));

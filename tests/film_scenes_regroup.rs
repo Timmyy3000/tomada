@@ -369,6 +369,47 @@ fn what_holds_on_to_a_scene_goes_with_it() {
     assert_eq!(board["follow"]["scene"], "room-2", "{board}");
 }
 
+/// A graph that is without its point and its value stays so when its scene comes apart, and stays a graph, though the
+/// film has one of the same name by then. A layer of one's own that is called like the point is left as it is.
+#[test]
+fn a_graph_comes_out_of_a_scene_as_it_was() {
+    let mut s = Studio::new("graph");
+    let plot = |group: &str, more: Value| {
+        let mut op = json!({ "op": "set_plot", "group": group });
+        op.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        op
+    };
+    let graph = |y: &str| json!({ "y": y, "frame": { "x": 20, "y": 10, "width": 120, "height": 60 }, "draw": 1, "duration": 3, "point": false, "value": false });
+    let mine = |text: &str| json!({ "op": "add_text", "id": "g-point", "text": text, "font": "DM Sans 700", "size_px": 16, "x": 5, "y": 80, "group": "g", "start": 0, "duration": 3 });
+    s.edit(None, vec![plot("g", graph("sin(x)")), mine("Mine")]);
+    let was = s.all(3);
+    let names = ids(&s.state()["layers"]).into_iter().map(str::to_string).collect::<Vec<_>>();
+    s.keeps("into a scene", &was, vec![json!({ "op": "set_sequence", "id": "a", "name": "Part", "layers": names })]);
+    s.edit(Some("a"), vec![plot("g", json!({ "color": "#ff0000" }))]);
+    // Another graph `g` in the film, later on, that is without its formula.
+    let mut other = graph("cos(x)");
+    other.as_object_mut().unwrap().extend(json!({ "start": 3, "formula": false, "point": true }).as_object().unwrap().clone());
+    s.edit(None, vec![plot("g", other)]);
+    let was = s.all(6);
+    s.keeps("and out again", &was, vec![json!({ "op": "remove_sequence", "id": "a", "apart": true })]);
+
+    let told = |s: &mut Studio| {
+        let all = s.ws.execute(serde_json::from_value(json!({ "tool": "project_status", "args": { "project": P, "detail": "full" } })).unwrap()).unwrap();
+        let graphs: Vec<Value> = all["graphs"].as_array().unwrap().clone();
+        let of = |group: &str| graphs.iter().find(|g| g["group"] == group).unwrap_or_else(|| panic!("no graph {group}: {graphs:?}")).clone();
+        (of("g"), of("Part/g"), all["state"]["layers"].as_array().unwrap().clone())
+    };
+    for color in ["#ff0000", "#00ff00"] {
+        let (films, came, layers) = told(&mut s);
+        assert_eq!((&came["y"], &came["curves"], &came["points"], &came["values"], &came["formulas"]), (&json!("sin(x)"), &json!(["g-2-curve"]), &json!([]), &json!([]), &json!(["g-2-formula"])), "{color}");
+        assert_eq!((&films["y"], &films["curves"], &films["points"], &films["values"], &films["formulas"]), (&json!("cos(x)"), &json!(["g-curve"]), &json!(["g-point"]), &json!([]), &json!([])), "{color}");
+        let own = layers.iter().find(|l| l["id"] == "g-2-point").unwrap();
+        assert_eq!((&own["text"], &own["group"]), (&json!("Mine"), &json!("Part/g")), "{color}");
+        assert!(!layers.iter().any(|l| l["id"] == "g-2-value"), "{color}");
+        s.edit(None, vec![plot("Part/g", json!({ "color": "#00ff00" }))]);
+    }
+}
+
 /// A locked caption track is held, whichever way its captions would go.
 #[test]
 fn locked_captions_stay_where_they_are() {

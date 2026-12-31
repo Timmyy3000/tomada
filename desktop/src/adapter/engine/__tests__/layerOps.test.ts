@@ -29,7 +29,10 @@ it("moves and grows a layer with its position keyframes", () => {
 
 it("says that a layer at a place in a 3D scene isn't moved by hand, and changes the rest of it", () => {
   const held: RawLayer = { ...word, follow: { scene: "room" } };
-  expect(() => layerOps({ id: "w", patch: { x: 120 } }, held, FPS)).toThrow("fixed to a place in a 3D scene");
+  expect(() => layerOps({ id: "w", patch: { x: 120 } }, held, FPS)).toThrow("held at a point in a 3D scene");
+  // It grows about its point, and its own place stays what it goes back to.
+  expect(layerOps({ id: "w", patch: { grow: 0.5, x: 50, y: 100 } }, held, FPS)).toEqual([{ op: "update_text", id: "w", size_px: 62, tracking_px: 1 }]);
+  expect(layerOps({ id: "w", patch: { letGo: true } }, held, FPS)).toEqual([{ op: "set_layer", layer: "w", follow: null }]);
   expect(layerOps({ id: "w", patch: { words: "Hi" } }, held, FPS)).toEqual([{ op: "update_text", id: "w", text: "Hi" }]);
   expect(layerOps({ id: "w", patch: { x: 120 } }, { ...word, follow: { clip: "talk" } }, FPS)).toEqual([{ op: "update_text", id: "w", x: 120 }]);
 });

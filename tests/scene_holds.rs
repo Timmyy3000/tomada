@@ -148,6 +148,23 @@ fn a_layer_moves_and_grows_with_the_camera_and_comes_back() {
     assert_eq!(s.frame(5).0, before);
 }
 
+/// In the preview it is where an export has it: at rest, from frame to frame, and after a jump there and back.
+#[test]
+fn the_preview_has_it_where_an_export_has_it() {
+    let mut s = Studio::new("preview");
+    s.edit(json!([square("a"), hold("a", [1.0, 0.5, 0.0]), square("b"), { "op": "set_layer", "layer": "b", "group": "sign" }, { "op": "set_group", "group": "sign", "follow": { "scene": "room", "at": [-1, 0, 0] } }]));
+    // As the live engine opens it: one of its own, without a cache.
+    let mut ws = Workspace::without_cache(&s.root).unwrap();
+    let film = ws.live_film("film.toma", None).unwrap();
+    ws.live_prepare(&film, || false);
+    for k in [0, 1, 2, 3, 12, 5, 0] {
+        let live = ws.live_frame(&film, k, (W as u32, H as u32)).unwrap();
+        let still = s.ws.render_frame_pixels_clean("film.toma", None, k).unwrap().1;
+        let off = live.chunks(4).flat_map(|p| &p[..3]).zip(&still).map(|(a, b)| a.abs_diff(*b));
+        assert_eq!((live.len() / 4 * 3, off.clone().max(), off.filter(|d| *d > 0).count()), (still.len(), Some(0), 0), "frame {k}: its size, the largest difference and how many there are");
+    }
+}
+
 #[test]
 fn what_it_does_itself_comes_on_top() {
     let mut s = Studio::new("own");

@@ -142,6 +142,12 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   { re: /^Video track \d+ of sequence .* is hidden or locked/i, say: () => "A track inside this scene is hidden or locked. Change that first." },
   { re: /^Clip .* show and play different parts of sequence/i, say: () => "The picture and the sound of this scene show different parts of it. Give both the same start and end first." },
   { re: /^Layer "[^"]*" in sequence .* Give it a start and a duration/i, say: () => "A text or graphic in this scene has no end of its own. Give it one inside the scene first." },
+  // Held at a point of a 3D scene (0.100.0, docs/scenes.md there).
+  { re: /\bholds? on to a point of "[^"]*", (?:and there is no such layer|which is no 3D scene)/i, say: () => "Something is held at a point in this 3D scene. Let go of it first, or delete both together." },
+  { re: /^Group "([^"]*)" holds on to a point of a 3D scene as one, and without it/i, say: ([group]) => `“${group}” is held at a point in a 3D scene. Let go of it first, then ungroup.` },
+  { re: /^Group "([^"]*)" holds on to a point of a 3D scene, and only texts and drawings can do that/i, say: ([group]) => `“${group}” is held at a point in a 3D scene, so only text and graphics can be in it.` },
+  { re: /^Group "([^"]*)" holds on to a point of a 3D scene, and (?:so does|.* follows a clip)/i, say: ([group]) => `“${group}” is held at a point in a 3D scene, so nothing in it can be held or follow a clip by itself.` },
+  { re: /^Group "([^"]*)" holds on to a point of a 3D scene, and dx and dy/i, say: ([group]) => `“${group}” is held at a point in a 3D scene. Let go of it to move it, or ask the chat.` },
   { re: /^Cues cannot overlap/i, say: () => "A caption would land on another one. Move or shorten one of them first." },
   { re: /^The caption track is locked/i, say: () => "The captions are locked. Unlock them first." },
   { re: /^Clip "[^"]*" would be .* linked clips are in one group or in none/i, say: () => "A clip and its sound are in one group or in none. Separate them first." },

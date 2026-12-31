@@ -804,7 +804,8 @@ fn renamed(inner: &mut State, film: &State, scene: &str, around: Option<&str>) -
         }).collect()
     };
     let own = timeline::of(inner)?;
-    let layers = fresh(inner.layers.iter().map(|l| l.id().to_string()).collect(), &|n| film.layers.iter().any(|l| l.id() == n));
+    let mut layers = fresh(inner.layers.iter().map(|l| l.id().to_string()).collect(), &|n| film.layers.iter().any(|l| l.id() == n));
+    graphs_named(&inner.layers, &film.layers, &mut layers);
     let clips = fresh(own.clips.iter().map(|c| c.id.clone()).collect(), &|n| tl.clips.iter().any(|c| c.id == n));
     let links = fresh(own.clips.iter().filter_map(|c| c.link.clone()).collect::<BTreeSet<_>>().into_iter().collect(), &|n| tl.clips.iter().any(|c| c.link.as_deref() == Some(n)));
     let lines = fresh(cues(own).iter().map(|q| q.id.clone()).collect(), &|n| cues(tl).iter().any(|q| q.id == n));
@@ -844,6 +845,25 @@ fn renamed(inner: &mut State, film: &State, scene: &str, around: Option<&str>) -
         q.group = grouped(&q.group);
     }
     Ok(name)
+}
+
+/// A graph is known by the ends of its layers' ids, so `g-curve-2` would be none any more: where one of its names is
+/// taken, all of its layers are called after another graph, `g-2-curve` and so on.
+fn graphs_named(inner: &[Layer], film: &[Layer], new: &mut HashMap<String, String>) {
+    for l in inner {
+        let Layer::Vector(v) = l else { continue };
+        let Some(name) = v.id.strip_suffix("-curve").filter(|n| !n.is_empty() && !v.svg.is_empty()) else { continue };
+        let parts: Vec<&str> = inner.iter().map(Layer::id).filter(|id| crate::plot::own(id, name, &[])).collect();
+        if !parts.iter().any(|id| new.contains_key(*id)) {
+            continue;
+        }
+        // No longer than set_plot takes a name.
+        let short: String = name.chars().take(34).collect();
+        let used = |id: &str| inner.iter().chain(film).any(|l| l.id() == id) || new.values().any(|n| n == id);
+        let to = |n: u32| -> Vec<String> { parts.iter().map(|id| format!("{short}-{n}{}", &id[name.len()..])).collect() };
+        let names = (2..).map(to).find(|ids| !ids.iter().any(|id| used(id))).expect("one is free");
+        new.extend(parts.into_iter().map(str::to_string).zip(names));
+    }
 }
 
 /// Give its video tracks and layers their place in the film: where the scene was, over and under the same.

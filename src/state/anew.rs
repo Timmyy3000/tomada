@@ -131,7 +131,8 @@ fn one_layer(before: &State, layer: &Layer, check: &dyn AssetCheck) -> Result<La
             validate_motion(before, &v.motion, LayerKind::Vector)?;
             validate_vector(v, Some(check))?;
         }
-        Layer::Scene(s) => s.scene = checked_scene(before, s.scene.clone(), Some(check))?,
+        // A word that lacks a letter was made before that was refused: it is drawn as it was, as in a project of its own.
+        Layer::Scene(s) => s.scene = checked_scene(before, s.scene.clone(), &s.scene, Some(check))?,
     }
     staging::check(&layer)?;
     Ok(layer)

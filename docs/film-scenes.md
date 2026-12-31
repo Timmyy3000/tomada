@@ -65,7 +65,7 @@ It is refused, with the names, when something would look or sound different: som
 { "op": "remove_sequence", "id": "break", "apart": true }
 ```
 
-What is in the scene takes the place of the clip that shows it, in a group with the scene's name. An id that the film has already gets a number. If the clip shows only a part of the scene, the rest is cut off.
+What is in the scene takes the place of the clip that shows it, in a group with the scene's name. An id that the film has already gets a number. The layers of a graph get it together, `g-2-curve` and `g-2-axes`, and it stays a graph that `set_plot` can change. If the clip shows only a part of the scene, the rest is cut off.
 
 It is refused when the scene is shown twice or not at all, when what is cut off can't be cut without a change, such as the start of a layer with keys, when a fade on the scene's sound would have to be shared by several clips, and when its captions look different from the film's.
 

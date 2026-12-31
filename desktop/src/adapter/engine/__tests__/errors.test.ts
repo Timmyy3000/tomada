@@ -247,6 +247,13 @@ describe("an Editable project copy's refusals (0.37.0)", () => {
     expect(said('layer "x" follows clip "a", which does not. Name both, or neither')).toBe("Something here moves along with something that isn’t selected. Select both, or neither.");
   });
 
+  it("says of something held in a 3D scene what is in the way", () => {
+    const said = (message: string) => plainEngineError("invalid_op", message).text;
+    expect(said('layer "price" holds on to a point of "ad", and there is no such layer. In the same edit let go of it with set_layer or set_group and follow null, give it a point of another scene, or remove it')).toBe("Something is held at a point in this 3D scene. Let go of it first, or delete both together.");
+    expect(said('group "Sign" holds on to a point of a 3D scene as one, and without it its layers would lie elsewhere; let go first with set_group and follow null')).toBe("“Sign” is held at a point in a 3D scene. Let go of it first, then ungroup.");
+    expect(said('group "Sign" holds on to a point of a 3D scene, and only texts and drawings can do that: clip "c" is in it. Take that out with group_range, or let go with set_group and follow null')).toBe("“Sign” is held at a point in a 3D scene, so only text and graphics can be in it.");
+  });
+
   it("says which kinds of file it reads, in whatever words the engine lists them", () => {
     // The engine's own sentence, as this tree has it.
     const reads = /const READS: &str = "([^"]+)"/.exec(engineMedia)![1]!;
