@@ -2,7 +2,7 @@
   "old": "v0.9.9",
   "old_sha256": "32f2dd5c3c271d960458bc1d13707053a2d82ef42eaed517524d194a834084b2",
   "version": "0.9.10",
-  "run": "53008866097",
-  "public": false,
+  "run": "",
+  "public": true,
   "says": "Long films with many texts and graphics are quicker to work on. Your agent finds words in a film at once. And in a 3D scene, a picture or video can lie on top of a box, like a page on a table."
 }
