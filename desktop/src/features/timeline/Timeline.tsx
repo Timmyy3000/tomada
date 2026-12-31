@@ -370,7 +370,7 @@ function TimelineBody({ project }: { project: Project }) {
     return links;
   }, [tracks, seq.clips]);
   const linkKey = (id: Id) => (linkUp.has(id) ? id : ([...linkUp].find(([, upper]) => upper === id)?.[0] ?? null));
-    const contentHeight = lastRowBottom + CONTENT_BOTTOM + (mixer ? MASTER_HEIGHT : 0);
+  const contentHeight = lastRowBottom + CONTENT_BOTTOM + (mixer ? MASTER_HEIGHT : 0);
   // The row under the pointer stays under it as the rows change height.
   const wasTall = useRef({ rowScale, contentHeight });
   useLayoutEffect(() => {
