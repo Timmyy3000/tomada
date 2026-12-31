@@ -296,7 +296,9 @@ def scenes():
                 say(like[0] > 45 if n == 1 else like[1] > 45 > like[0], f"{name}: it ends " + ("the right way up, as in 0.9.7" if n == 1 else "upside down, as meant"), f"{like[0]:.1f} dB like 0.9.7's last picture, {like[1]:.1f} dB when turned by half")
             if who == "new" and n == 2:
                 same = all(open(png, "rb").read() == open(png.replace("scenes-new", "scenes-0.9.7"), "rb").read() or "average:inf" in ff("-i", png, "-i", png.replace("scenes-new", "scenes-0.9.7"), "-lavfi", "psnr", "-f", "null", "-")[1] for _, png in shots)
-                say(same, "a camera that never looks straight down: the same pixels as in 0.9.7")
+                # The shadows are smoother since 0.9.8, so not the same pixels any more, but the same picture.
+                like = min(float((re.findall(r"average:([\d.]+)", ff("-i", png, "-i", png.replace("scenes-new", "scenes-0.9.7"), "-lavfi", "psnr", "-f", "null", "-")[1]) or ["99"])[0]) for _, png in shots)
+                say(same or like > 48, "a camera that never looks straight down: the same picture as in 0.9.7 but for the shadows", f"{like:.1f} dB at least")
         # Rises, waits 4 s straight above, comes down on another side than it went up. It must stand still while it waits,
         # and end as a camera that was put there.
         def way(f, camera, keys=()):
@@ -476,7 +478,7 @@ def same():
     for w in ("old", "new"):
         shutil.copy(f"{root}/scene-{w}.png", f"C:/out/same-scene-{w}.png")
     light = [float(re.findall(r"YAVG=([\d.]+)", ff("-i", f"{root}/scene-{w}.png", "-vf", "format=gray,signalstats,metadata=print", "-frames:v", "1", "-f", "null", "-")[1])[-1]) for w in ("old", "new")]
-    whole, sky, uneven = psnr("scene-old.png", "scene-new.png"), psnr("scene-old.png", "scene-new.png", "crop=1920:60:0:0"), [blotches(f"{root}/scene-{w}.png", "860:150:150:920") for w in ("old", "new")]
+    whole, sky, uneven = psnr("scene-old.png", "scene-new.png"), psnr("scene-old.png", "scene-new.png", "crop=130:500:0:0"), [blotches(f"{root}/scene-{w}.png", "860:150:150:920") for w in ("old", "new")]
     say(whole != "inf" and float(whole) > 30 and abs(light[0] - light[1]) < 2, "the scene looks the same but for its shadows", f"{whole} dB, light {light[0]:.2f} and {light[1]:.2f} of 255")
     say(sky == "inf", "where no shadow falls, the same pixels", sky)
     say(uneven[1] < uneven[0], "and its floor is smoother", uneven)

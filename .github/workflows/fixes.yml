@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(contains(github.event.head_commit.message, '[colour]') && '["colour", "scenes", "copies"]' || (contains(github.event.head_commit.message, '[replace]') || contains(github.event.head_commit.message, '[rest]')) && '["fast"]' || contains(github.event.head_commit.message, '[scenes]') && '["scenes"]' || contains(github.event.head_commit.message, '[soft]') && '["same", "draft"]' || '["long", "sound", "groups", "captions", "fast", "scenes", "colour", "copies", "same", "draft"]') }}
+        part: ${{ fromJSON(contains(github.event.head_commit.message, '[colour]') && '["colour", "scenes", "copies"]' || (contains(github.event.head_commit.message, '[replace]') || contains(github.event.head_commit.message, '[rest]')) && '["fast"]' || contains(github.event.head_commit.message, '[scenes]') && '["scenes"]' || contains(github.event.head_commit.message, '[soft]') && '["same", "scenes"]' || '["long", "sound", "groups", "captions", "fast", "scenes", "colour", "copies", "same", "draft"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -82,7 +82,7 @@ jobs:
       fail-fast: false
       matrix:
         who: [old, new]
-        what: ${{ fromJSON(contains(github.event.head_commit.message, '[rest]') && '["rest", "lines"]' || contains(github.event.head_commit.message, 'the release') && '["replace", "rest", "lines", "soft"]' || contains(github.event.head_commit.message, '[soft]') && '["soft"]' || '["replace"]') }}
+        what: ${{ fromJSON(contains(github.event.head_commit.message, '[rest]') && '["rest", "lines"]' || contains(github.event.head_commit.message, 'the release') && '["replace", "rest", "lines", "soft", "jump"]' || contains(github.event.head_commit.message, '[soft]') && '["jump"]' || '["replace"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
