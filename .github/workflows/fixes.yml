@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(contains(github.event.head_commit.message, '[replace]') && '["fast"]' || contains(github.event.head_commit.message, '[scenes]') && '["scenes"]' || '["long", "sound", "groups", "captions", "fast", "scenes"]') }}
+        part: ${{ fromJSON(contains(github.event.head_commit.message, '[colour]') && '["colour", "scenes"]' || contains(github.event.head_commit.message, '[replace]') && '["fast"]' || contains(github.event.head_commit.message, '[scenes]') && '["scenes"]' || '["long", "sound", "groups", "captions", "fast", "scenes", "colour"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -40,7 +40,7 @@ jobs:
           path: C:/out/*
           retention-days: 5
   app:
-    if: ${{ !contains(github.event.head_commit.message, '[scenes]') && !contains(github.event.head_commit.message, '[replace]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[colour]') && !contains(github.event.head_commit.message, '[scenes]') && !contains(github.event.head_commit.message, '[replace]') }}
     runs-on: windows-latest
     timeout-minutes: 40
     strategy:

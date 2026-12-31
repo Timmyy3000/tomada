@@ -339,6 +339,30 @@ def scenes():
         e.close()
 
 
+def colour():
+    """A graphic that goes from red to blue: both ends to the number, a clean middle, and the same in an export."""
+    root = f"{WORK}/colour"
+    os.makedirs(root)
+    e = Engine(NEW, root)
+    e.call("project_create", width=320, height=180, frame_rate="24")
+    got, why = e.edit({"op": "add_vector", "id": "bar", "path": "M0 0H320V180H0Z", "fill": "#ff0000", "start": 0, "duration": 2}, {"op": "set_keyframes", "layer": "bar", "property": "fill", "keys": [{"at": 0, "value": "#ff0000"}, {"at": 1, "value": "#0000ff", "ease": "linear"}]})
+    say(got is not None, "the colour gets its keys", why)
+
+    def seen(*a):
+        return tuple(subprocess.run([NEW + "/ffmpeg.exe", "-v", "error", *a, "-vf", "scale=1:1", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout)
+
+    at = {}
+    for f in (0, 12, 24, 40):
+        e.call("render_png", frame=f, output=f"c{f}.png", overwrite=True)
+        at[f] = seen("-i", f"{root}/c{f}.png")
+    say(at[0] == (255, 0, 0) and at[24] == (0, 0, 255) and at[40] == (0, 0, 255), "both ends are the colours asked for", at)
+    say(max(at[12]) > 110 and min(at[12]) < 130, "the middle is a colour, neither dark nor grey", at[12])
+    e.call("render_range", output="c.mkv", overwrite=True)
+    film = {f: seen("-ss", str(f / 24), "-i", root + "/c.mkv") for f in at}
+    say(all(max(abs(x - y) for x, y in zip(film[f], at[f])) < 4 for f in at), "an export has the same colours", film)
+    e.close()
+
+
 def fast():
     """No NVIDIA card here: a fast export is the usual one, to the byte, and the reply says so."""
     import hashlib
