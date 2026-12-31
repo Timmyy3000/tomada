@@ -148,6 +148,20 @@ fn a_layer_moves_and_grows_with_the_camera_and_comes_back() {
     assert_eq!(s.frame(5).0, before);
 }
 
+/// In the preview it is where an export has it: at rest, from frame to frame, and after a jump there and back.
+#[test]
+fn the_preview_has_it_where_an_export_has_it() {
+    let mut s = Studio::new("preview");
+    s.edit(json!([square("a"), hold("a", [1.0, 0.5, 0.0]), square("b"), { "op": "set_layer", "layer": "b", "group": "sign" }, { "op": "set_group", "group": "sign", "follow": { "scene": "room", "at": [-1, 0, 0] } }]));
+    let film = s.ws.live_film("film.toma", None).unwrap();
+    s.ws.live_prepare(&film, || false);
+    for k in [0, 1, 2, 3, 12, 5, 0] {
+        let live = s.ws.live_frame(&film, k, (W as u32, H as u32)).unwrap();
+        let seen: Vec<u8> = live.chunks(4).flat_map(|p| p[..3].to_vec()).collect();
+        assert!(seen == s.frame(k).1, "frame {k}");
+    }
+}
+
 #[test]
 fn what_it_does_itself_comes_on_top() {
     let mut s = Studio::new("own");

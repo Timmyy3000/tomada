@@ -114,6 +114,12 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   { re: /^Group "([^"]*)" has .*drawn as one picture, .*: transition /i, say: ([group]) => `“${group}” is shown as one picture, and a transition joins a clip in it to one outside. Remove the transition, or put both clips in the group.` },
   { re: /^Group "([^"]*)" has .*drawn as one picture, /i, say: ([group]) => `“${group}” is shown as one picture, so nothing else can lie between its parts. Put it in the group too, or above or below all of it.` },
   { re: /^Group "([^"]*)" has clips in it, and a clip is scaled the same/i, say: ([group]) => `“${group}” is stretched in one direction, and clips can’t be. Ask the chat to scale it the same both ways first.` },
+  // Held at a point of a 3D scene (0.100.0, docs/scenes.md there).
+  { re: /\bholds? on to a point of "[^"]*", (?:and there is no such layer|which is no 3D scene)/i, say: () => "Something is held at a point in this 3D scene. Let go of it first, or delete both together." },
+  { re: /^Group "([^"]*)" holds on to a point of a 3D scene as one, and without it/i, say: ([group]) => `“${group}” is held at a point in a 3D scene. Let go of it first, then ungroup.` },
+  { re: /^Group "([^"]*)" holds on to a point of a 3D scene, and only texts and drawings can do that/i, say: ([group]) => `“${group}” is held at a point in a 3D scene, so only text and graphics can be in it.` },
+  { re: /^Group "([^"]*)" holds on to a point of a 3D scene, and (?:so does|.* follows a clip)/i, say: ([group]) => `“${group}” is held at a point in a 3D scene, so nothing in it can be held or follow a clip by itself.` },
+  { re: /^Group "([^"]*)" holds on to a point of a 3D scene, and dx and dy/i, say: ([group]) => `“${group}” is held at a point in a 3D scene. Let go of it to move it, or ask the chat.` },
   { re: /^Cues cannot overlap/i, say: () => "A caption would land on another one. Move or shorten one of them first." },
   { re: /^The caption track is locked/i, say: () => "The captions are locked. Unlock them first." },
   { re: /^Clip "[^"]*" would be .* linked clips are in one group or in none/i, say: () => "A clip and its sound are in one group or in none. Separate them first." },

@@ -59,7 +59,12 @@ export function layerOps({ id, patch: p }: LayerChange, stored: RawLayer | undef
   const grow = p.grow ?? (p.placed !== undefined ? p.placed / was : 1);
   const to = { x: p.x === undefined ? x : round(p.x), y: p.y === undefined ? y : round(p.y) };
 
-  if (raw.follow?.scene && grow === 1 && (to.x !== x || to.y !== y)) throw new EngineError("invalid_op", "It’s fixed to a place in a 3D scene. Ask the chat to move it.");
+  if (p.letGo) ops.push({ op: "set_layer", layer: id, follow: null });
+  else if (raw.follow?.scene) {
+    if (grow === 1 && (to.x !== x || to.y !== y)) throw EngineError.own("invalid_op", "It’s held at a point in a 3D scene. Let go of it to move it, or ask the chat.");
+    // It grows about its point: its own place doesn't count, and is where it goes back to once it is let go.
+    Object.assign(to, { x, y });
+  }
 
   const lanes = new Map<string, Key[]>();
   const own: Record<string, string | number | EngineNumber | Time[]> = {};

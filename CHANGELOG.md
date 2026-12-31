@@ -6,7 +6,7 @@
 - **Smooth lines in an effect that draws its own picture:** with `"samples": 4` in its file, thin lines and edges are no longer jagged. Tomada 0.9.10 and older open a film that uses such an effect, but can't draw it.
 - **Characters a font lacks are named all at once,** in texts, captions and 3D words, so your agent finds the right font at the first try. A 3D word with such a character is refused now; before, the letter was missing without a word.
 - **A graph with only what you want:** the formula in words, the running point and its value can each be left out.
-- **Words and drawings at a place in a 3D scene.** Your agent can fix a label to a point of a scene. It then moves and grows with the camera and always faces you, and stays there when the camera move is changed. It is drawn over the scene: a part in front of it does not hide it yet. See [texts and drawings at a place in the scene](docs/scenes.md#texts-and-drawings-at-a-place-in-the-scene).
+- **Words and drawings at a place in a 3D scene.** Your agent can fix a label to a point of a scene. It then moves and grows with the camera and always faces you, and stays there when the camera move is changed. It is drawn over the scene: a part in front of it does not hide it yet. In the app, Properties says in which scene it is held, and lets go of it. See [texts and drawings at a place in the scene](docs/scenes.md#texts-and-drawings-at-a-place-in-the-scene).
 
 ## 0.9.10 (31 December 2026)
 
