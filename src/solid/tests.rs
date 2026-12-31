@@ -1219,20 +1219,31 @@ fn a_picture_lies_on_the_side_of_a_box_that_is_named() {
     // a bend of 17 pieces.
     let camera = json!({ "eye": [0, 3, 3], "at": [0, 0, 0], "fov": 40 });
     let mut odd = 0;
-    for bend in [json!({ "corner": 0.15 }), json!({ "corner": 0.18 }), json!({ "corner": 0.2 }), json!({ "round": 0.01 })] {
+    for bend in [json!({ "corner": 0.15 }), json!({ "corner": 0.18 }), json!({ "corner": 0.2 }), json!({ "corner": 0.15, "round": 0.02 }), json!({ "round": 0.01 })] {
         for side in ["front", "back", "left", "right", "top", "bottom"] {
             let mut p = json!({ "shape": "box", "size": [2, 0.4, 2], "picture": "p", "side": side });
             p.as_object_mut().unwrap().extend(bend.as_object().unwrap().clone());
             let laid = Laid::with(&patched(&Space::default(), &json!({ "camera": camera, "parts": { "a": p } })).unwrap(), &[], HD, |_| Ok(four()), None).unwrap();
             let mesh = &laid.pieces["a"][0].shape.mesh;
+            // Where the pieces with the picture are, and where they would be with left and right changed over.
+            let across = Side::along(serde_json::from_value(json!(side)).unwrap())[0].0;
+            let (mut there, mut turned) = (Vec::new(), Vec::new());
             for strip in mesh.index.chunks_exact(6) {
                 let v = [0, 1, 2, 3, 4, 5].map(|k| mesh.verts[strip[k] as usize]);
                 let with = v.iter().filter(|v| v[6] > -5.0).count();
                 assert!(with == 0 || with == 6, "{side} {bend}: {v:?}");
                 let mut faces: [f32; 3] = [3, 4, 5].map(|i| v.iter().map(|v| v[i]).sum::<f32>().abs());
                 faces.sort_by(f32::total_cmp);
-                odd += (faces[2] - faces[1] < 1e-3) as usize;
+                odd += (bend["corner"] != Value::Null && faces[2] - faces[1] < 1e-3) as usize;
+                if with == 6 {
+                    let mut middle: [i64; 3] = [0, 1, 2].map(|i| ([0, 1, 2, 5].map(|k| v[k][i] as f64).iter().sum::<f64>() * 1e4).round() as i64);
+                    there.push(middle);
+                    middle[across] = -middle[across];
+                    turned.push(middle);
+                }
             }
+            let lonely = there.iter().find(|a| !turned.iter().any(|b| (0..3).all(|i| (a[i] - b[i]).abs() <= 2)));
+            assert!(lonely.is_none(), "{side} {bend}: only on one side of it: {lonely:?}");
         }
     }
     assert!(odd > 0, "none of them has a strip across the middle");

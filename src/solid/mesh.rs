@@ -340,7 +340,8 @@ pub fn on_side(m: Mesh, axis: (usize, f64), along: [(usize, f64); 2]) -> Mesh {
     // Each corner may be there twice: with the picture and without.
     let mut there = vec![[u32::MAX; 2]; m.verts.len()];
     for t in m.index.chunks_exact(6) {
-        let faces: V3 = std::array::from_fn(|i| t.iter().map(|k| m.verts[*k as usize][3 + i] as f64).sum());
+        // Each of its four corners once: two are in both triangles, and would lean it to one side.
+        let faces: V3 = std::array::from_fn(|i| [t[0], t[1], t[2], t[5]].iter().map(|k| m.verts[*k as usize][3 + i] as f64).sum());
         let most = (0..3).fold(0.0, |most: f64, i| most.max(faces[i].abs()));
         let shown = faces[axis.0] * axis.1 >= most - 1e-3;
         for k in t {
