@@ -264,6 +264,11 @@ impl Workspace {
         self.small_plan = None;
     }
 
+    /// Whether the making of small copies stands still, because somebody waits for a sharp picture.
+    pub fn live_copies_wait(&mut self, on: bool) {
+        self.small.hold(on);
+    }
+
     /// Keep the small copies in the folder `dir` as well, for the next time a film is opened.
     pub fn keep_copies(&mut self, dir: &Path) {
         self.small.keep_in(dir);
@@ -696,7 +701,9 @@ impl Workspace {
 
     /// Have small copies made of the footage the film shows, what is nearest to `frame` first.
     /// While it plays, only of what clips come to that play from them. Those come first at any time.
-    pub fn live_copies(&mut self, film: &Film, frame: i64) -> Result<()> {
+    /// Without `make` none are made, and only those that are on disk are read.
+    pub fn live_copies(&mut self, film: &Film, frame: i64, make: bool) -> Result<()> {
+        let clock = crate::timing::start();
         let tl = timeline::of(&film.state)?;
         let playing = self.warm.playing;
         if playing && self.from_small.is_empty() && !tl.clips.iter().any(|c| c.stream == Stream::Video && c.backwards()) {
@@ -717,7 +724,7 @@ impl Workspace {
             }
             self.small_plan = Some((film.project.clone(), film.revision, self.live_view, plan));
         }
-        if !playing {
+        if !playing && make {
             self.live_pictures(film, frame)?;
         }
         let plan = self.small_plan.as_ref().map(|(.., plan)| plan).expect("made above");
@@ -766,7 +773,8 @@ impl Workspace {
                 alone.push(one);
             }
         }
-        self.small.want(alone.into_iter().chain(pieces), near);
+        self.small.want(alone.into_iter().chain(pieces), near, make);
+        crate::timing::add("beside: plan the small copies", clock);
         Ok(())
     }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A film you open again shows a picture at once wherever you go in it, also right after opening and with many large clips. Before, the preview had to rest for a moment first.
+
 ## 0.9.7 (31 December 2026)
 
 Your agent can export long films at a set loudness again. The start page shows a picture of every project. And importing a file with damaged sound no longer makes Tomada hang.

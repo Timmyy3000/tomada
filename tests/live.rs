@@ -215,6 +215,15 @@ fn a_live_frame_is_the_engines_own_still() {
     assert_eq!(names, ["film.toma", "one.mp4", "two.mp4"]);
 }
 
+/// Give a file another name. Windows refuses that for as long as small copies are made of it.
+fn moved(from: &std::path::Path, to: &std::path::Path) {
+    let began = std::time::Instant::now();
+    while let Err(e) = std::fs::rename(from, to) {
+        assert!(began.elapsed().as_secs() < 30, "{e}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// A file that is gone, or is another one now, is noticed at the very next place that is asked for, at any quality, and so is its
 /// return.
 #[test]
@@ -252,18 +261,18 @@ fn a_file_that_changes_under_a_scrubbing_hand_is_noticed_at_once() {
             let asked = show(&mut live, quality);
             shown(&mut live, asked, "as it was imported");
         }
-        std::fs::rename(&file, &away).unwrap();
+        moved(&file, &away);
         let asked = show(&mut live, quality);
         refused(&mut live, asked, "gone");
-        std::fs::rename(&away, &file).unwrap();
+        moved(&away, &file);
         let asked = show(&mut live, quality);
         shown(&mut live, asked, "back again");
-        std::fs::rename(&file, &away).unwrap();
+        moved(&file, &away);
         std::fs::copy(root.0.join("two.mp4"), &file).unwrap();
         let asked = show(&mut live, quality);
         refused(&mut live, asked, "another file in its place");
         std::fs::remove_file(&file).unwrap();
-        std::fs::rename(&away, &file).unwrap();
+        moved(&away, &file);
         let asked = show(&mut live, quality);
         shown(&mut live, asked, "the right one again");
     }
@@ -437,7 +446,7 @@ fn a_soft_frame_is_the_same_frame() {
     let film = ws.live_film(P, Some(head)).unwrap();
     ws.live_prepare(&film);
     assert!(ws.live_soft(&film, 7, (W, H)).unwrap().is_none(), "no copies yet");
-    ws.live_copies(&film, 7).unwrap();
+    ws.live_copies(&film, 7, true).unwrap();
     let began = std::time::Instant::now();
     // Of each file the first sixty: the clips show thirty.
     while ws.live_copied().0 < 120 {
@@ -461,7 +470,7 @@ fn a_soft_frame_is_the_same_frame() {
     ws.live_frame(&film, 12, (W, H)).unwrap();
     assert!(ws.live_soft(&film, 12, (W, H)).unwrap().is_none() && ws.live_soft(&film, 13, (W, H)).unwrap().is_none());
     // Asked for again, nothing is copied twice.
-    ws.live_copies(&film, 50).unwrap();
+    ws.live_copies(&film, 50, true).unwrap();
     ws.live_rest();
     assert_eq!(ws.live_copied().0, 120);
 }
@@ -615,7 +624,7 @@ fn very_many_pictures_play_from_small_copies() {
     ws.live_playing(true);
     // Before any of them is made: the first picture is waited for and has every clip, from its original.
     let still = stills.render_frame_pixels_clean(P, Some(head), 0).unwrap().1;
-    ws.live_copies(&film, 0).unwrap();
+    ws.live_copies(&film, 0, true).unwrap();
     let seen = rgb(&ws.live_frame(&film, 0, (640, 360)).unwrap());
     let off = seen.iter().zip(still.iter()).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / seen.len() as f64;
     assert!(off < 5.0, "the first picture is off by {off}");
@@ -655,7 +664,7 @@ fn copies_are_kept_for_the_next_time() {
         ws.keep_copies(&shelf);
         ws.watch_live();
         let film = ws.live_film(P, Some(head)).unwrap();
-        ws.live_copies(&film, 0).unwrap();
+        ws.live_copies(&film, 0, true).unwrap();
         let began = std::time::Instant::now();
         // The last of them is written after it is there to be shown.
         while ws.live_copied().0 < 120 || std::fs::read_dir(&shelf).map_or(0, |all| all.flatten().filter(|e| e.path().extension().is_some_and(|e| e == "copies")).count()) < 2 {
@@ -670,6 +679,39 @@ fn copies_are_kept_for_the_next_time() {
     let one = std::fs::read_dir(&shelf).unwrap().next().unwrap().unwrap().path();
     std::fs::write(&one, &std::fs::read(&one).unwrap()[..1000]).unwrap();
     assert!(copied(1) == first);
+}
+
+/// A film that is opened again has a first look at the next place without having rested, from the copies on disk.
+#[test]
+fn a_film_opened_again_shows_the_next_place_at_once() {
+    let root = Root::new("again");
+    let (_, head) = build(&root);
+    let shelf = root.0.with_extension("home").join("copies");
+    let show = |live: &mut Live, id: i32, frame: i32| live.say(json!({ "do": "show", "id": id, "frame": frame, "revision": head, "width": W, "height": H }));
+    let mut live = Live::start(&root);
+    live.open(1);
+    show(&mut live, 2, 0);
+    live.frame();
+    let began = std::time::Instant::now();
+    while std::fs::read_dir(&shelf).map_or(0, |all| all.flatten().filter(|e| e.path().extension().is_some_and(|e| e == "copies")).count()) < 2 {
+        assert!(began.elapsed().as_secs() < 60, "no copies were made");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(live);
+    let mut live = Live::start(&root);
+    live.open(1);
+    show(&mut live, 2, 0);
+    live.frame();
+    // One place after the other, far from the last: the film never rests.
+    let soft = (0..25).any(|i| {
+        show(&mut live, 3 + i, if i % 2 == 0 { 30 + i } else { i });
+        let (_, soft) = live.any_frame();
+        if soft {
+            live.any_frame();
+        }
+        soft
+    });
+    assert!(soft, "every place was waited for");
 }
 
 /// More pictures than decoders are kept for, and no copies: the others are read once, and stand still from there.

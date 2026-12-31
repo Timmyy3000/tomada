@@ -571,7 +571,7 @@ fn a_live_preview_reads_a_picture_once() {
         { "op": "set_transform", "clip": "photo", "scale": 0.6 }]));
     s.ws.watch_live();
     let film = s.ws.live_film(P, None).unwrap();
-    s.ws.live_copies(&film, 0).unwrap();
+    s.ws.live_copies(&film, 0, true).unwrap();
     let begun = std::time::Instant::now();
     let wait = |s: &Studio, what: &str| {
         assert!(begun.elapsed() < std::time::Duration::from_secs(60), "{what}: {:?} {:?}", s.ws.pictures_held(), s.ws.live_copied());

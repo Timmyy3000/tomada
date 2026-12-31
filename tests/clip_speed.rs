@@ -775,7 +775,7 @@ fn a_live_preview_goes_backwards_from_small_copies() {
     assert_eq!((s.ws.frame_decoders_started(), s.ws.live_held().0), (started, 0));
     // The copies are made while it plays as well.
     s.ws.live_playing(true);
-    s.ws.live_copies(&film, 0).unwrap();
+    s.ws.live_copies(&film, 0, true).unwrap();
     let begun = std::time::Instant::now();
     while s.ws.live_copied().0 < 180 {
         assert!(begun.elapsed().as_secs() < 60, "{:?}", s.ws.live_copied());
@@ -788,7 +788,7 @@ fn a_live_preview_goes_backwards_from_small_copies() {
     assert_eq!(s.ws.frame_decoders_started(), started, "nothing was read from the file");
     // A copy that is being made is waited for.
     s.ws.live_closed();
-    s.ws.live_copies(&film, 0).unwrap();
+    s.ws.live_copies(&film, 0, true).unwrap();
     s.ws.live_playing(true);
     let live = s.ws.live_frame(&film, 0, (W as u32, H as u32)).unwrap();
     assert!(level(&live, 4).abs_diff(sharp[0]) <= 4);
