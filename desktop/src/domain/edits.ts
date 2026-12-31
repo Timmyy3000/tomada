@@ -149,7 +149,11 @@ export function removeTrackBlocked(seq: Sequence, trackId: Id): string | null {
 
 /** Where the timeline ends, as the engine has it: with its last clip or its last timed layer. A film can be graphics alone. */
 export function sequenceDuration(seq: Sequence): Frames {
-  return seq.clips.reduce((max, c) => Math.max(max, clipEnd(c)), seq.graphicsEnd ?? 0);
+  const end = seq.clips.reduce((max, c) => Math.max(max, clipEnd(c)), seq.graphicsEnd ?? 0);
+  // Known only of what the engine has: an edit on its way that makes the picture longer counts at once.
+  if (seq.pictureEnd === undefined || end !== seq.pictureEnd + 1) return end;
+  const sounds = new Set(seq.tracks.filter(isSoundTrack).map((t) => t.id));
+  return seq.clips.some((c) => clipEnd(c) === end && !sounds.has(c.trackId)) || seq.graphicsEnd === end ? end : seq.pictureEnd;
 }
 
 /** Expand a set of clip ids to include clips linked to them. */

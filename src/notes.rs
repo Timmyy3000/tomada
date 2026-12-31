@@ -1,6 +1,7 @@
 //! What an edit did that its author may not have meant, a short line each:
 //! told once, by the edit that brought it about.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::contract::{Animated, Clip, Cue, KeyValue, Keyframe, Keyframes, Layer, Result, State, Stream, Time, Timeline};
@@ -9,46 +10,85 @@ use crate::{groups, pose, timeline};
 /// Most layers named for one reason. The rest are counted.
 const MOST: usize = 3;
 
+/// Each by its id: a long film has over a thousand, and every one of them is looked up.
+fn layers(state: &State) -> HashMap<&str, &Layer> {
+    state.layers.iter().map(|l| (l.id(), l)).collect()
+}
+
+fn clips(state: &State) -> HashMap<&str, &Clip> {
+    state.timeline.iter().flat_map(|t| &t.clips).map(|c| (c.id.as_str(), c)).collect()
+}
+
 /// The notes on an edit that made `after` of `before`.
 pub fn of(before: &State, after: &State) -> Vec<String> {
-    let mut out = few(after.layers.iter().filter(|l| lane(l, Animated::Position).is_some()).filter_map(|l| misplaced(before, l)).collect());
+    let (was_layer, was_clip) = (layers(before), clips(before));
+    let old = |l: &Layer| was_layer.get(l.id()).copied();
+    let old_clip = |c: &Clip| was_clip.get(c.id.as_str()).copied();
+    let mut out = few(after.layers.iter().filter(|l| lane(l, Animated::Position).is_some()).filter_map(|l| misplaced(old(l), l)).collect());
     let total = |s: &State| timeline::frames(s).unwrap_or(0);
     let (was, now) = (total(before), total(after));
     let unseen = after.layers.iter().filter_map(|l| {
         let why = never_seen(after, l, now)?;
-        let old = before.layers.iter().find(|b| b.id() == l.id());
-        old.is_none_or(|b| never_seen(before, b, was).is_none()).then(|| format!("layer {:?} is never visible: {why}", l.id()))
+        old(l).is_none_or(|b| never_seen(before, b, was).is_none()).then(|| format!("layer {:?} is never visible: {why}", l.id()))
     });
     out.extend(few(unseen.collect()));
     let unheard = after.layers.iter().filter_map(|l| {
         let why = unmet(l)?;
-        before.layers.iter().find(|b| b.id() == l.id()).is_none_or(|b| unmet(b).is_none()).then(|| format!("layer {:?}: {why}", l.id()))
+        old(l).is_none_or(|b| unmet(b).is_none()).then(|| format!("layer {:?}: {why}", l.id()))
     });
     out.extend(few(unheard.collect()));
     out.extend(left_behind(before, after));
     out.extend(crate::spoken::notes(before, after));
-    let clips = |s: &State| s.timeline.as_ref().map(|t| t.clips.clone()).unwrap_or_default();
-    let old = clips(before);
-    let hardened = clips(after).into_iter().filter(hardened).filter(|c| !old.iter().any(|b| b.id == c.id && self::hardened(b)));
+    let now_clips = || after.timeline.iter().flat_map(|t| &t.clips);
+    let hardened = now_clips().filter(|c| hardened(c) && !old_clip(c).is_some_and(hardened));
     out.extend(few(hardened.map(|c| format!("the mask of clip {:?} has grow and clean_edge: grow makes a hard edge of the soft hair clean_edge keeps. Leave grow out, unless that is meant", c.id)).collect()));
     let keyed = |c: &Clip| find(&c.keyframes, Animated::Gain).is_some();
     // Its own level was changed under its keys, or it had one when the first key came.
-    let overruled = clips(after).into_iter().filter(|c| keyed(c) && old.iter().any(|b| b.id == c.id && (b.gain_db != c.gain_db || !keyed(b) && c.gain_db != 0.0)));
+    let overruled = now_clips().filter(|c| keyed(c) && old_clip(c).is_some_and(|b| b.gain_db != c.gain_db || !keyed(b) && c.gain_db != 0.0));
     out.splice(0..0, crate::footage::darkened(before, after));
     out.extend(few(overruled.map(|c| format!("clip {:?} takes its level from its keys of property gain, so its own gain_db ({} dB) is not heard while it has them: change the keys, or clear them with clear_keyframes", c.id, c.gain_db)).collect()));
-    out.extend(few(after.layers.iter().filter_map(|l| painted_over(before.layers.iter().find(|b| b.id() == l.id())?, l)).collect()));
-    out.extend(few(unmoved(before, after)));
+    out.extend(few(after.layers.iter().filter_map(|l| painted_over(old(l)?, l)).collect()));
+    out.extend(few(unmoved(&was_layer, &was_clip, after)));
+    out.extend(target_missed(before, after));
     if black_end(before).is_none() {
         out.extend(black_end(after));
     }
     out
 }
 
+/// Where a film ends that was to be so long, when that is not its target: the goal itself makes it no longer.
+pub fn off_target(state: &State) -> Option<String> {
+    let tl = state.timeline.as_ref()?;
+    let (target, end) = (tl.target_duration?, timeline::duration(state).ok()?);
+    let (asked, there) = (timeline::frame_at_or_after(tl, target).ok()?, timeline::frames(state).ok()?);
+    let apart = asked - there;
+    let by = target.minus(end).ok()?.as_f64().abs();
+    let frames = |n: i64| if n == 1 { "1 frame".to_string() } else { format!("{n} frames") };
+    let (how, mend) = match apart {
+        0 => return None,
+        1.. => ("before", "the target is a goal and adds nothing: to fill it, make the last clip or layer longer"),
+        _ => ("after", "the target is a goal and cuts nothing: to keep it, make what comes last shorter"),
+    };
+    Some(format!("the film ends at {:.3} s, {by:.3} s ({}) {how} its target of {:.3} s; {mend}", end.as_f64(), frames(apart.abs()), target.as_f64()))
+}
+
+/// [`off_target`] where it is news: as the target is set, or when an edit moves the end and misses it closely. While a
+/// film grows it is far from it, and that is no mistake.
+fn target_missed(before: &State, after: &State) -> Option<String> {
+    let (tl, end) = (after.timeline.as_ref()?, timeline::duration(after).ok()?);
+    let target = tl.target_duration?;
+    let set = before.timeline.as_ref().is_none_or(|b| b.target_duration != tl.target_duration);
+    let moved = timeline::duration(before).ok() != Some(end);
+    let near = target.minus(end).is_ok_and(|by| by.as_f64().abs() < 1.0);
+    // Set first, before there is anything in the film, it says how long that is to become.
+    (end.is_positive() && (set || moved && near)).then(|| off_target(after)).flatten()
+}
+
 /// Scenes that a camera gone over the top shows upside down, which one look at the first frame doesn't tell.
 /// `read` gives the bytes of a file of the project.
 pub fn upside_down(before: &State, after: &State, read: impl Fn(&str) -> Result<Arc<Vec<u8>>>) -> Vec<String> {
     let since = |l: &Layer| if let Layer::Scene(s) = l { crate::solid::upside_down(&s.scene, &s.staging.keyframes, s.staging.duration, &read) } else { None };
-    let told = after.layers.iter().filter_map(|l| {
+    let told = after.layers.iter().filter(|l| matches!(l, Layer::Scene(_))).filter_map(|l| {
         let old = before.layers.iter().find(|b| b.id() == l.id());
         if old == Some(l) {
             return None;
@@ -96,15 +136,13 @@ fn hardened(clip: &Clip) -> bool {
 }
 
 /// Motion blur on what no key moves.
-fn unmoved(before: &State, after: &State) -> Vec<String> {
+fn unmoved(was_layer: &HashMap<&str, &Layer>, was_clip: &HashMap<&str, &Clip>, after: &State) -> Vec<String> {
     let moved = |lanes: &[Keyframes]| lanes.iter().any(|l| crate::shutter::moves(l.property));
     let nothing = |what: String| format!("{what} has motion blur, and no keys of position, scale or rotation that move it, so nothing of it blurs: give it some with set_keyframes. What set_motion moves is not blurred by it");
-    let clips = |s: &State| s.timeline.as_ref().map(|t| t.clips.clone()).unwrap_or_default();
-    let old = clips(before);
-    let mut out: Vec<String> = clips(after).iter().filter(|c| c.shutter.is_some() && !moved(&c.keyframes) && !groups::around(after, c.group.as_deref()).any(|g| moved(&g.keyframes)) && old.iter().any(|b| b.id == c.id && b.shutter.is_none())).map(|c| nothing(format!("clip {:?}", c.id))).collect();
+    let mut out: Vec<String> = after.timeline.iter().flat_map(|t| &t.clips).filter(|c| c.shutter.is_some() && !moved(&c.keyframes) && !groups::around(after, c.group.as_deref()).any(|g| moved(&g.keyframes)) && was_clip.get(c.id.as_str()).is_some_and(|b| b.shutter.is_none())).map(|c| nothing(format!("clip {:?}", c.id))).collect();
     for l in &after.layers {
         let Some(s) = l.staging().filter(|s| s.shutter.is_some()) else { continue };
-        let was = before.layers.iter().find(|b| b.id() == l.id()).is_some_and(|b| b.staging().is_some_and(|s| s.shutter.is_none()));
+        let was = was_layer.get(l.id()).is_some_and(|b| b.staging().is_some_and(|s| s.shutter.is_none()));
         if was && !moved(&s.keyframes) && !groups::around(after, groups::of(l)).any(|g| moved(&g.keyframes)) {
             out.push(nothing(format!("layer {:?}", l.id())));
         }
@@ -131,8 +169,8 @@ fn find(lanes: &[Keyframes], property: Animated) -> Option<&[Keyframe]> {
 
 /// A layer whose first position keys leave the place it was given: they are
 /// in the units of its `x` and `y`, and were perhaps meant as steps from there.
-fn misplaced(before: &State, layer: &Layer) -> Option<String> {
-    if before.layers.iter().any(|b| b.id() == layer.id() && lane(b, Animated::Position).is_some()) {
+fn misplaced(before: Option<&Layer>, layer: &Layer) -> Option<String> {
+    if before.is_some_and(|b| lane(b, Animated::Position).is_some()) {
         return None;
     }
     let (x, y, _) = rest(layer)?;
@@ -315,7 +353,8 @@ fn black_end(state: &State) -> Option<String> {
     let picture = ends(Stream::Video).filter(|(_, c)| !dark(c.track)).map(|e| e.0).chain(layers).max()?;
     let (sound, clip) = ends(Stream::Audio).max_by_key(|e| e.0)?;
     let frame = |t: Time| timeline::frame_at_or_after(tl, t).ok();
-    let black = frame(sound)? - frame(picture)?;
+    // A sound that goes on for less than a frame makes none.
+    let black = frame(sound)?.min(timeline::frames(state).ok()?) - frame(picture)?;
     let frames = if black == 1 { "the last frame is" } else { "the last frames are" };
     (black > 0).then(|| format!("the sound of clip {:?} ends at {sound} s and the last picture at {picture} s: {frames} black ({black})", clip.id))
 }

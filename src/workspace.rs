@@ -1469,10 +1469,26 @@ fn field(h: &mut Sha256, name: &str, bytes: &[u8]) {
 /// its transition, and where it is while the shutter is open.
 type Picture = (Pixels, Placed, Vec<Step>, Option<mask::Image>, Option<(Step, Side)>, Vec<Move>);
 
-/// The layers that show in all of the frames `first .. end`, from the lowest up.
-fn through(state: &State, rate: Time, first: i64, end: i64) -> Vec<String> {
-    let all = |l: &&Layer| !order::hidden(state, l) && pose::span(l, rate).is_ok_and(|s| s.is_none_or(|s| s.covers(first) && s.covers(end - 1)));
-    state.layers.iter().filter(all).map(|l| l.id().to_string()).collect()
+/// The parts of the frames `first .. end`, which no clip covers, in which nothing shows: no layer either, and no still
+/// background. A layer may be small or see-through; that it is there is as somebody wanted it.
+fn bare(state: &State, rate: Time, first: i64, end: i64) -> Vec<(i64, i64)> {
+    if state.background.is_some() {
+        return Vec::new();
+    }
+    let there = |l: &Layer| pose::span(l, rate).map_or(Some((first, end)), |s| s.map_or(Some((first, end)), |s| Some((s.first.max(first), s.end.unwrap_or(end).min(end))))).filter(|(a, b)| a < b);
+    let mut shows: Vec<(i64, i64)> = state.layers.iter().filter(|l| !order::hidden(state, l)).filter_map(there).collect();
+    shows.sort_unstable();
+    let (mut out, mut at) = (Vec::new(), first);
+    for (a, b) in shows {
+        if a > at {
+            out.push((at, a));
+        }
+        at = at.max(b);
+    }
+    if at < end {
+        out.push((at, end));
+    }
+    out
 }
 
 /// How a video that a 3D scene shows is read: with its transparency, if it has any.
@@ -6765,6 +6781,7 @@ impl Workspace {
         self.job.progress(1.0, "done");
         self.job.stage(0.0, 1.0);
         Ok(AudioRender {
+            warnings: if options.start.is_none() && options.end.is_none() && options.tracks.is_none() { timeline::sound_cut(&state).into_iter().collect() } else { Vec::new() },
             path: path.to_string_lossy().into_owned(),
             revision,
             state_hash,
@@ -6929,6 +6946,14 @@ impl Workspace {
         Ok(Prewarm { revision, state_hash, audio_rate: tl.audio_rate, first_sample: start_sample, end_sample: at, cached: self.cache.is_some(), sources, exact, yielded })
     }
 
+    /// The texts of a project that hold `find`, and when they show: with a range, those that show in it.
+    pub fn find_texts(&mut self, project: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, find: &str) -> Result<FoundTexts> {
+        let conn = self.open(project)?;
+        let (revision, state, _) = self.film(&conn, revision)?;
+        let range = if start.is_none() && end.is_none() { None } else { Some(timeline::frame_range(&state, start, end)?) };
+        crate::finding::find(&state, find, revision, range)
+    }
+
     /// Resolve a revision's timeline without rendering: where every clip
     /// lands on the output grid, which source frames and samples each run of
     /// output uses, and what deserves a look.
@@ -6950,7 +6975,9 @@ impl Workspace {
         audio.retain(|s| there(&s.clip));
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
         let duration = timeline::duration(&state)?;
-        let mut warnings = timeline::warnings(tl, &library, &clips, &video, |a, b| through(&state, tl.frame_rate, a, b));
+        let mut warnings = timeline::warnings(tl, &library, &clips, &video, |a, b| bare(&seen, tl.frame_rate, a, b));
+        warnings.extend(crate::notes::off_target(&state));
+        warnings.extend(timeline::sound_cut(&state));
         let mut cues = Vec::new();
         for cue in seen_tl.captions.iter().flat_map(|c| &c.cues) {
             let (a, b) = (timeline::frame_at_or_after(tl, cue.start)?, timeline::frame_at_or_after(tl, cue.end)?);
@@ -7212,7 +7239,7 @@ impl Workspace {
             file_sha256,
             normalization,
             silent_tracks,
-            warnings: timeline::warnings(tl, &library, &clips, &video, |a, b| through(&state, tl.frame_rate, a, b)).into_iter().chain(self.turns_spent()).chain(unlike).chain(encoded).chain(long).chain(over).collect(),
+            warnings: timeline::warnings(tl, &library, &clips, &video, |a, b| bare(&state, tl.frame_rate, a, b)).into_iter().chain((start.is_none() && end.is_none()).then(|| [crate::notes::off_target(&state), timeline::sound_cut(&state)]).into_iter().flatten().flatten()).chain(self.turns_spent()).chain(unlike).chain(encoded).chain(long).chain(over).collect(),
             video,
             audio,
             adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },
@@ -8400,7 +8427,8 @@ impl Workspace {
             Request::EditRedo { project, expected_revision, branch, sequence: _ } => out(self.edit_redo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
             Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
             Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
-            Request::TimelineInspect { project, revision, branch: _, start, end, sequence: _ } => out(self.timeline_inspect(&project, revision, start, end)?),
+            Request::TimelineInspect { project, revision, branch: _, start, end, find: Some(find), sequence: _ } => out(self.find_texts(&project, revision, start, end, &find)?),
+            Request::TimelineInspect { project, revision, branch: _, start, end, find: None, sequence: _ } => out(self.timeline_inspect(&project, revision, start, end)?),
             Request::RenderRange { project, output, revision, sequence: _, branch: _, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, fast, scale, minutes } => {
                 out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, fast, scale, minutes: Some(minutes.unwrap_or(forecast::MINUTES)), ..MixOptions::default() })?)
             }

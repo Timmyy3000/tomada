@@ -40,21 +40,57 @@ pub fn of(state: &State) -> Result<&Timeline> {
 }
 
 /// Where the timeline ends: with its last clip, or with the last text or
-/// vector layer that has a duration of its own when that ends later.
+/// vector layer that has a duration of its own when that ends later. See [`end`].
 pub fn duration(state: &State) -> Result<Time> {
     if let Some(lasts) = of(state)?.lasts {
         return Ok(lasts);
     }
-    let mut end = Time::ZERO;
+    let (picture, sound) = ends(state)?;
+    end(picture, sound, of(state)?.frame_rate)
+}
+
+/// Where a film ends whose last picture and last sound end then. The later of the two, but for a sound that would only
+/// make one frame more: when it goes on for less than a frame the picture decides, the film ends with the picture's last
+/// frame, and the rest of the sound is left out. A sound's samples seldom end where a frame does.
+pub fn end(picture: Time, sound: Time, frame_rate: Time) -> Result<Time> {
+    if !picture.is_positive() || sound <= picture {
+        return Ok(picture.max(sound));
+    }
+    let (shown, heard) = (picture.times(frame_rate)?, sound.times(frame_rate)?);
+    // Compared and never subtracted: of two fractions with large denominators the difference has no exact form.
+    if heard.ceil() <= shown.ceil() || heard >= shown.plus(Time::int(1))? {
+        return Ok(sound);
+    }
+    Time::int(shown.ceil()).over(frame_rate)
+}
+
+/// The ends of the last video clip or timed layer, hidden ones too, and of the last sound.
+fn ends(state: &State) -> Result<(Time, Time)> {
+    let (mut picture, mut sound) = (Time::ZERO, Time::ZERO);
     for c in &of(state)?.clips {
-        end = end.max(c.start.plus(c.duration)?);
+        let last = if c.stream == Stream::Video { &mut picture } else { &mut sound };
+        *last = (*last).max(c.start.plus(c.duration)?);
     }
     for s in state.layers.iter().filter_map(|l| l.staging()) {
         if let Some(d) = s.duration {
-            end = end.max(s.start.plus(d)?);
+            picture = picture.max(s.start.plus(d)?);
         }
     }
-    Ok(end)
+    Ok((picture, sound))
+}
+
+/// What is said of a film whose last sound goes on for less than a frame after the picture: see [`end`].
+pub fn sound_cut(state: &State) -> Option<String> {
+    let (picture, sound) = ends(state).ok()?;
+    let tl = of(state).ok()?;
+    let end = end(picture, sound, tl.frame_rate).ok()?;
+    if end >= sound {
+        return None;
+    }
+    let rate = Time::int(tl.audio_rate as i64);
+    let samples = grid(sound, rate).ok()? - grid(end, rate).ok()?;
+    // At 29.97 a frame can end within a sample: then nothing is lost.
+    (samples > 0).then(|| format!("the last sound goes on for {samples} samples after the last frame of the picture, less than a frame: the film ends with the picture, at {:.3} s, and those are left out", end.as_f64()))
 }
 
 /// First output index at or after `t` on a grid of `rate` per second.
@@ -645,8 +681,8 @@ pub fn runs(first: i64, hit: impl Iterator<Item = bool>) -> Vec<[i64; 2]> {
     out
 }
 
-/// `through` gives the layers that show in all of the frames from one to before another.
-pub fn warnings(tl: &Timeline, library: &Library, timings: &[ClipTiming], spans: &[VideoSpan], through: impl Fn(i64, i64) -> Vec<String>) -> Vec<String> {
+/// `bare` gives the parts of a stretch without a clip, from one frame to before another, where nothing else shows.
+pub fn warnings(tl: &Timeline, library: &Library, timings: &[ClipTiming], spans: &[VideoSpan], bare: impl Fn(i64, i64) -> Vec<(i64, i64)>) -> Vec<String> {
     let mut out = Vec::new();
     for t in timings.iter().filter(|t| !t.on_grid) {
         let unit = if t.stream == Stream::Video { "frames" } else { "samples" };
@@ -655,17 +691,8 @@ pub fn warnings(tl: &Timeline, library: &Library, timings: &[ClipTiming], spans:
     for t in tl.audio_tracks.iter().filter(|t| t.solo) {
         out.push(format!("audio track {} holds a solo stored by an older Tomada; solo no longer changes any mix, render or export, so the track is heard unless it is muted. Clear it with set_track and solo false", t.track));
     }
-    for s in spans.iter().filter(|s| s.clip.is_none()) {
-        // Whether they fill the picture is not known: a 3D scene, too, is clear round its things. But which they are
-        // tells a stretch that is meant so from one that footage left bare.
-        let there = through(s.first_frame, s.end_frame);
-        let over = match &there[..] {
-            [] => "any layers there are drawn over".to_string(),
-            [one] => format!("the layer {one:?} shows all through, over"),
-            [some @ .., last] if some.len() < 3 => format!("the layers {} and {last:?} show all through, over", some.iter().map(|l| format!("{l:?}")).collect::<Vec<_>>().join(", ")),
-            many => format!("{} layers show all through, {:?} on top, over", many.len(), many[many.len() - 1]),
-        };
-        out.push(format!("no video clip covers frames {} .. {}: {over} the still background or black", s.first_frame, s.end_frame));
+    for (first, end) in spans.iter().filter(|s| s.clip.is_none()).flat_map(|s| bare(s.first_frame, s.end_frame)) {
+        out.push(format!("the picture is empty in frames {first} .. {end}: no video clip and no layer shows there, so it is black"));
     }
     for c in tl.clips.iter().filter(|c| c.stream == Stream::Video) {
         if let Some(v) = library.get(&c.media).and_then(|m| m.info.video.as_ref()) {
@@ -679,6 +706,45 @@ pub fn warnings(tl: &Timeline, library: &Library, timings: &[ClipTiming], spans:
 
 #[cfg(test)]
 mod tests {
+    /// Less than a frame of sound makes no frame of its own. More of it, or sound without any picture, is part of the film.
+    #[test]
+    fn the_picture_decides_where_a_film_ends_when_its_sound_is_a_little_longer() {
+        use super::end;
+        let (rate, samples) = (Time::int(30), |n: i64| Time::new(n, 48_000).unwrap());
+        let two = Time::int(2);
+        // Twelve samples too many, one, and one short of a frame's 1600.
+        for more in [12, 1, 1599] {
+            assert_eq!(end(two, samples(96_000 + more), rate).unwrap(), two, "{more}");
+        }
+        for more in [1600, 1612, 48_000] {
+            assert_eq!(end(two, samples(96_000 + more), rate).unwrap(), samples(96_000 + more), "{more}");
+        }
+        assert_eq!(end(two, samples(95_990), rate).unwrap(), two);
+        assert_eq!(end(Time::ZERO, samples(12), rate).unwrap(), samples(12));
+        // A picture that ends within a frame has that frame: a sound that ends in the same one changes nothing.
+        let within = Time::new(201, 100).unwrap();
+        assert_eq!(end(within, Time::new(202, 100).unwrap(), rate).unwrap(), Time::new(202, 100).unwrap());
+        // And past the frame's end by less than a frame in all, it would be one more: it ends with that of the picture.
+        assert_eq!(end(within, Time::new(204, 100).unwrap(), rate).unwrap(), Time::new(61, 30).unwrap());
+        // At 29.97 no whole second is where a frame ends. Sound has the same samples then, with the picture or alone.
+        let ntsc = Time::new(30_000, 1001).unwrap();
+        assert_eq!(end(two, Time::new(2_033, 1000).unwrap(), ntsc).unwrap(), Time::int(60).over(ntsc).unwrap());
+        assert_eq!(Time::int(60).over(ntsc).unwrap().times(Time::int(48_000)).unwrap(), Time::int(96_096));
+        assert_eq!(end(two, Time::new(2_001, 1000).unwrap(), ntsc).unwrap(), Time::new(2_001, 1000).unwrap());
+        // Fractions whose difference no time holds.
+        let (picture, sound) = (Time::new(2 * 1_000_000_007 + 1, 1_000_000_007).unwrap(), Time::new(3 * 1_000_000_009 + 1, 1_000_000_009).unwrap());
+        assert_eq!(end(picture, sound, rate).unwrap(), sound);
+    }
+
+    #[test]
+    fn a_sound_that_ends_in_the_same_sample_as_the_picture_loses_nothing() {
+        let clip = |id: &str, stream: &str, duration: Time| -> Clip { serde_json::from_value(serde_json::json!({ "id": id, "media": "m", "stream": stream, "track": 0, "start": 0, "source_in": 0, "duration": duration })).unwrap() };
+        let film = |sound: Time| -> State { serde_json::from_value(serde_json::json!({ "canvas": { "width": 16, "height": 16 }, "layers": [], "timeline": { "frame_rate": "30000/1001", "audio_rate": 48_000, "clips": [clip("v", "video", t(61 * 1001, 30_000)), clip("a", "audio", sound)] } })).unwrap() };
+        // 61 frames are 97,697.6 samples.
+        assert_eq!((frames(&film(t(97_698, 48_000))).unwrap(), sound_cut(&film(t(97_698, 48_000)))), (61, None));
+        assert!(sound_cut(&film(t(97_703, 48_000))).unwrap().contains("goes on for 5 samples"));
+    }
+
     #[test]
     fn values_between_far_or_close_keys_are_finite() {
         use crate::contract::{KeyEase, KeyValue, Keyframe};
@@ -790,6 +856,6 @@ mod tests {
         }
         assert_eq!(total, sample_at_frame(&tl, 65).unwrap());
         assert_eq!(runs(10, [true, true, false, true].into_iter()), [[10, 12], [13, 14]]);
-        assert!(!warnings(&tl, &l, &[timing], &video_spans(&tl, &stacks(&tl, &l, CANVAS, 0, 65).unwrap(), 0).unwrap(), |_, _| Vec::new()).is_empty());
+        assert!(!warnings(&tl, &l, &[timing], &video_spans(&tl, &stacks(&tl, &l, CANVAS, 0, 65).unwrap(), 0).unwrap(), |a, b| vec![(a, b)]).is_empty());
     }
 }

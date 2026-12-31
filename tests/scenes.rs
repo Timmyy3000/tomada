@@ -582,24 +582,52 @@ fn a_long_export_says_so_before_it_begins() {
     assert_eq!((&again["frame_hashes"], &again["reuse"]["rendered"]), (&first["frame_hashes"], &json!(0)));
 }
 
+/// Films of layers alone, or with a scene between two shots, have no hole where there is no clip.
 #[test]
-fn a_stretch_without_a_clip_says_which_layers_are_there() {
+fn only_a_picture_with_nothing_in_it_is_said_to_be_empty() {
     let mut s = Studio::new("gap");
     let ball = json!({ "parts": { "ball": { "shape": "ball" } } });
     let warned = |s: &mut Studio| -> Vec<String> {
         let seen = s.call("timeline_inspect", json!({})).unwrap();
-        seen["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.starts_with("no video clip covers frames 20 ..")).map(String::from).collect()
+        seen["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("empty")).map(String::from).collect()
     };
     // The film ends after two seconds, the scene goes on for two more.
     s.edit(json!([{ "op": "set_scene", "layer": "ball", "scene": ball }, { "op": "set_layer", "layer": "ball", "start": 1, "duration": 3 }]));
-    assert_eq!(warned(&mut s), ["no video clip covers frames 20 .. 40: the layer \"ball\" shows all through, over the still background or black"]);
-    s.edit(json!([{ "op": "add_vector", "id": "back", "path": "M0 0H192V108H0Z", "fill": "#ffffff" }]));
-    assert!(warned(&mut s)[0].contains("the layers \"ball\" and \"back\" show all through, over"), "{:?}", warned(&mut s));
-    // One that is there for a part of it only, or hidden, does not count.
-    s.edit(json!([{ "op": "set_layer", "layer": "ball", "start": 0, "duration": 3 }, { "op": "set_layer", "layer": "back", "start": 3, "duration": 1 }]));
-    assert!(warned(&mut s)[0].contains("any layers there are drawn over"), "{:?}", warned(&mut s));
-    s.edit(json!([{ "op": "set_layer", "layer": "ball", "duration": 4, "hidden": true }]));
-    assert!(warned(&mut s)[0].contains("any layers there are drawn over"), "{:?}", warned(&mut s));
+    assert!(warned(&mut s).is_empty());
+    // It comes half a second after the clip has gone, and something else holds the end.
+    s.edit(json!([{ "op": "set_layer", "layer": "ball", "start": "5/2", "duration": 1 }, { "op": "add_vector", "id": "back", "path": "M0 0H9V9H0Z", "fill": "#ffffff", "start": 4, "duration": 1 }]));
+    assert_eq!(warned(&mut s), ["the picture is empty in frames 20 .. 25: no video clip and no layer shows there, so it is black", "the picture is empty in frames 35 .. 40: no video clip and no layer shows there, so it is black"]);
+    let made = s.call("render_range", json!({ "output": "gap.mkv" })).unwrap();
+    assert_eq!(made["warnings"].as_array().unwrap().iter().filter(|w| w.as_str().unwrap().contains("empty")).count(), 2);
+    // One that is hidden shows nothing.
+    s.edit(json!([{ "op": "set_layer", "layer": "ball", "hidden": true }]));
+    assert_eq!(warned(&mut s), ["the picture is empty in frames 20 .. 40: no video clip and no layer shows there, so it is black"]);
+    // One without an end is there all the time.
+    s.edit(json!([{ "op": "add_vector", "id": "all", "path": "M0 0H9V9H0Z", "fill": "#ffffff" }]));
+    assert!(warned(&mut s).is_empty());
+}
+
+/// The length a film was to have is a goal: that it ends elsewhere is said by the edit, the timeline and the export.
+#[test]
+fn a_film_that_misses_its_target_says_so() {
+    let mut s = Studio::new("target");
+    let missed = |done: &Value, list: &str| done[list].as_array().into_iter().flatten().filter_map(|n| n.as_str()).find(|n| n.contains("its target")).map(String::from);
+    let done = s.edit(json!([{ "op": "set_target_duration", "duration": "43/20" }]));
+    let said = "the film ends at 2.000 s, 0.150 s (2 frames) before its target of 2.150 s; the target is a goal and adds nothing: to fill it, make the last clip or layer longer";
+    assert_eq!(missed(&done, "notes").as_deref(), Some(said));
+    let seen = s.call("timeline_inspect", json!({})).unwrap();
+    assert_eq!((missed(&seen, "warnings").as_deref(), &seen["frames"]), (Some(said), &json!(20)));
+    assert_eq!(missed(&s.call("render_range", json!({ "output": "all.mkv" })).unwrap(), "warnings").as_deref(), Some(said));
+    // A part of it is as long as was asked.
+    assert_eq!(missed(&s.call("render_range", json!({ "output": "part.mkv", "end": 1 })).unwrap(), "warnings"), None);
+    // Far from it while the film grows, that is no news. Near it, it is, on both sides, and exactly there it is done.
+    let layer = |to: &str| json!([{ "op": "set_layer", "layer": "last", "duration": to }]);
+    s.edit(json!([{ "op": "set_target_duration", "duration": 30 }]));
+    assert_eq!(missed(&s.edit(json!([{ "op": "add_vector", "id": "last", "path": "M0 0H9V9H0Z", "fill": "#ffffff", "start": 0, "duration": 9 }])), "notes"), None);
+    let after = s.edit(layer("61/2"));
+    assert!(missed(&after, "notes").unwrap().contains("0.500 s (5 frames) after its target of 30.000 s; the target is a goal and cuts nothing"));
+    assert_eq!(missed(&s.edit(layer("30")), "notes"), None);
+    assert_eq!(missed(&s.call("timeline_inspect", json!({})).unwrap(), "warnings"), None);
 }
 
 /// Copies of one part, each with a colour or a cell of a sheet of its own, and cells that go on with time.

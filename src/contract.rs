@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.96.0";
+pub const CONTRACT_VERSION: &str = "0.98.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -1081,7 +1081,8 @@ pub struct Timeline {
     pub master_gain_db: f64,
     /// How long the finished piece should be, in seconds: a goal for agents
     /// and the app to read, set with [`Op::SetTargetDuration`]. It changes
-    /// nothing that is drawn or heard. Absent until one is set.
+    /// nothing that is drawn or heard: where the film ends elsewhere, the edit,
+    /// `timeline_inspect` and the export say so. Absent until one is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_duration: Option<Time>,
     /// Transitions on cuts between video clips, in timeline order. See
@@ -3377,6 +3378,10 @@ pub enum Request {
         /// Work in this scene of the film alone, by its id. See [`Sequence`].
         #[serde(default)]
         sequence: Option<String>,
+        /// Give only the texts that hold these words: layers, captions and words in 3D scenes, with when they
+        /// show. Small and capital letters and line breaks make no difference. See [`FoundTexts`].
+        #[serde(default)]
+        find: Option<String>,
     },
     RenderRange {
         project: String,
@@ -5698,6 +5703,9 @@ pub struct AudioRender {
     /// Ducks that reach into this range, on tracks that are in the mix.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ducks: Vec<DuckTiming>,
+    /// Of the whole film: what of its sound is left out at the end.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// Tracks with a clip in this range that were left out because they are
     /// muted. Only among `tracks` when that is given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -5707,6 +5715,55 @@ pub struct AudioRender {
     pub normalization: Option<Normalization>,
 }
 
+/// What `timeline_inspect` found with `find`, in place of a [`TimelineInspection`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FoundTexts {
+    pub revision: i64,
+    /// By when they show first, 50 at most.
+    pub found: Vec<FoundText>,
+    /// How many there are.
+    pub total: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FoundText {
+    pub kind: FoundKind,
+    /// The scene of the film it is in, to be given as `sequence` when it is
+    /// changed. Its times here are the film's all the same, unless no clip
+    /// shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<String>,
+    /// Of the layer or the caption.
+    pub id: String,
+    /// The part of a 3D scene that is the word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// The last caption, where the words go on past the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// The text, or of a long one what is round the words.
+    pub text: String,
+    /// When it shows, in timeline seconds.
+    pub start: Time,
+    /// Absent: until the film ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<Time>,
+    /// The first output frame it shows on.
+    pub first_frame: i64,
+    /// Hidden, by itself or with its group or track.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FoundKind {
+    Text,
+    Caption,
+    /// A word in a 3D scene.
+    Word,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct TimelineInspection {
     pub revision: i64,
@@ -5714,7 +5771,8 @@ pub struct TimelineInspection {
     pub frame_rate: Time,
     pub audio_rate: u32,
     /// End of the last clip, or of the last layer with a duration of its own
-    /// when that is later, in seconds.
+    /// when that is later, in seconds. A sound that goes on for less than a
+    /// frame after the last picture doesn't count; `warnings` says so.
     pub duration: Time,
     pub frames: i64,
     pub samples: i64,
