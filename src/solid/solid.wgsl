@@ -14,7 +14,7 @@ struct Look {
     count: vec4f, // boxes, share of the frame, exposure, whether this is the mirror image
     // Places in this look's share of the key light, and of the sky: how far to the side each is seen in the
     // map of what the light meets, for one of its depth between that and what is lit.
-    share: array<vec4f, 6>,
+    share: array<vec4f, 4>,
     depths: vec4f, // of both maps: see `lit`
 }
 struct Thing {
@@ -34,7 +34,8 @@ struct Thing {
 @group(2) @binding(4) var pic_glow: texture_2d<f32>;
 @group(3) @binding(0) var key_depth: texture_depth_2d;
 @group(3) @binding(1) var sky_depth: texture_depth_2d;
-@group(3) @binding(2) var mirrored: texture_2d<f32>;
+@group(3) @binding(2) var nearer: sampler_comparison;
+@group(3) @binding(3) var mirrored: texture_2d<f32>;
 
 struct Out {
     @builtin(position) clip: vec4f,
@@ -51,32 +52,41 @@ struct Out {
 @vertex fn vs_sky(@location(0) p: vec3f) -> @builtin(position) vec4f { return look.sky_view * thing.model * vec4f(p, 1.0); }
 
 // How much of a look's share of a light comes to `at`, which faces `n`. One point of the light alone would draw an
-// edge, and a frame as many of them as it has looks. So six lines go to places in that share, and what is in the way of
+// edge, and a frame as many of them as it has looks. So four lines go to places in that share, and what is in the way of
 // one at some height is looked for where the line is at that height: the farther off it is, the softer. A line that was
 // under something's top and is over something else at the next height went through its side.
+// A draft, which has to be quick, does with the edges.
 // `most`: how much nearer to the light, in the map's depth, anything can be. `tilt`: how that depth goes on to the side
 // on a surface that faces the light.
 fn seen(map: texture_depth_2d, view: mat4x4f, at: vec3f, n: vec3f, to: vec3f, most: f32, tilt: f32, key: bool) -> f32 {
-    let faces = dot(n, to);
-    if faces <= 0.0 { return 0.0; }
     let c = view * vec4f(at, 1.0);
     let p = c.xyz / c.w;
     let uv = vec2f(p.x, -p.y) * 0.5 + 0.5;
-    if most <= 0.0 || any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) { return 1.0; }
-    let side = view[0].xy * n.x + view[1].xy * n.y + view[2].xy * n.z;
-    let slope = clamp(side * vec2f(tilt, -tilt) / faces, vec2f(-4.0), vec2f(4.0));
+    if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) { return 1.0; }
     let size = vec2f(textureDimensions(map));
     var s = 0.0;
-    for (var i = 0; i < 6; i++) {
+    if look.sky_color.w < 0.0 {
+        for (var i = 0; i < 4; i++) {
+            let o = vec2f(f32(i & 1), f32(i >> 1)) * 1.5 - 0.75;
+            s += textureSampleCompareLevel(map, nearer, uv + o / size, p.z);
+        }
+        return s * 0.25;
+    }
+    let faces = dot(n, to);
+    if faces <= 0.0 { return 0.0; }
+    if most <= 0.0 { return 1.0; }
+    let side = view[0].xy * n.x + view[1].xy * n.y + view[2].xy * n.z;
+    let slope = clamp(side * vec2f(tilt, -tilt) / faces, vec2f(-4.0), vec2f(4.0));
+    for (var i = 0; i < 4; i++) {
         let way = select(look.share[i].zw, look.share[i].xy, key);
         let shift = fract(f32(i) * 0.618 + look.sky_color.w);
         var low = 0.0;
         var free = 1.0;
         var before = -1.0;
-        for (var j = 0; j < 5; j++) {
+        for (var j = 0; j < 3; j++) {
             // Finer steps near what is lit, and other ones on every line.
-            let up = (f32(j) + shift) * 0.25;
-            let high = select(up * up * most, 2.0, j == 4);
+            let up = (f32(j) + shift) * 0.5;
+            let high = select(up * up * most, 2.0, j == 2);
             let o = way * (low + min(high, most)) * 0.5;
             let there = textureLoad(map, vec2i(clamp((uv + o) * size, vec2f(0.0), size - 1.0)), 0);
             // Where the map is empty nothing is in the way.
@@ -87,7 +97,7 @@ fn seen(map: texture_depth_2d, view: mat4x4f, at: vec3f, n: vec3f, to: vec3f, mo
         }
         s += free;
     }
-    return s / 6.0;
+    return s * 0.25;
 }
 
 // How far from `at` to where the way to a light leaves the scene: nothing stands farther up that way.

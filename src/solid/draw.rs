@@ -183,9 +183,9 @@ pub struct Gpu {
 
 /// Bytes from one look or thing to the next, and what the shader reads of each.
 const LOOK: u64 = 768;
-const LOOK_READ: u64 = 752;
+const LOOK_READ: u64 = 720;
 /// Places within a look's own share of a light: see `share` in the shader.
-const SHARE: usize = 6;
+const SHARE: usize = 4;
 const THING_READ: u64 = 176;
 const THING: u64 = 256;
 const D: F = F::Depth32Float;
@@ -229,7 +229,7 @@ impl Gpu {
         let look_bgl = group(&[entry(0, uniform(LOOK_READ))]);
         let thing_bgl = group(&[entry(0, uniform(THING_READ))]);
         let pics_bgl = group(&[entry(0, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)), entry(1, tex(soft)), entry(2, tex(soft)), entry(3, tex(soft)), entry(4, tex(soft))]);
-        let maps_bgl = group(&[entry(0, tex(wgpu::TextureSampleType::Depth)), entry(1, tex(wgpu::TextureSampleType::Depth)), entry(2, tex(hard))]);
+        let maps_bgl = group(&[entry(0, tex(wgpu::TextureSampleType::Depth)), entry(1, tex(wgpu::TextureSampleType::Depth)), entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)), entry(3, tex(hard))]);
         let sum_bgl = group(&[entry(0, tex(hard))]);
         let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
         let pipe = |vs: &str, fs: Option<(&str, F, Option<wgpu::BlendState>)>, groups: &[&wgpu::BindGroupLayout], depth: Option<i32>| {
@@ -362,12 +362,13 @@ impl Gpu {
         }
         let targets = self.targets.as_ref().expect("made above");
 
+        let nearer = device.create_sampler(&wgpu::SamplerDescriptor { compare: Some(wgpu::CompareFunction::LessEqual), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let view = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
         let maps = |m| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("3D maps"),
                 layout: &self.maps_bgl,
-                entries: &[view(0, &targets.key_map), view(1, &targets.sky_map), view(2, m)],
+                entries: &[view(0, &targets.key_map), view(1, &targets.sky_map), wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&nearer) }, view(3, m)],
             })
         };
         let (maps_main, maps_mirror) = (maps(&targets.mirror), maps(&self.blank[0]));
@@ -634,7 +635,9 @@ impl Frame {
             four(tinted(times(key.tint, key.light)), 0.0);
             four(faces, 0.0);
             four(sky_dir, 0.0);
-            four(tinted(SKY), (i as f64 * 0.754_877_7).fract());
+            // A draft has the quicker shadows, which each have an edge: see `seen` in the shader.
+            let quick = matches!(self.coarse, Some(Coarse::Draft(_) | Coarse::Sample(_)));
+            four(tinted(SKY), if quick { -1.0 } else { (i as f64 * 0.754_877_7).fract() });
             for b in &STUDIO {
                 let (dir, far) = (unit(point(studio, b.at)), dot(b.at, b.at).sqrt());
                 four(dir, b.wide / far);

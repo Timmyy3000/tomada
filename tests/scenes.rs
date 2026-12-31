@@ -200,6 +200,14 @@ fn a_soft_shadow_has_no_edges_in_it() {
     // And it is a shadow still.
     let (dark, bright) = floor().map(|(x, y)| light(x, y)).fold((765, 0), |(a, b), v| (a.min(v), b.max(v)));
     assert!(bright > dark, "all of the floor is at {dark}");
+    // A draft, and the preview while it can't keep up, has other shadows, which are as dark on the whole.
+    s.call("render_range", json!({ "start": 0, "end": "1/10", "output": "draft.mkv", "scale": 0.5 })).unwrap();
+    let draft = ffmpeg(&s.root, &["-i", "draft.mkv", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+    let mean = |px: &[u8], w: usize, rows: std::ops::Range<usize>| px[rows.start * w * 3..rows.end * w * 3].iter().map(|v| *v as f64).sum::<f64>() / (rows.len() * w * 3) as f64;
+    for (from, to) in [(20, 35), (35, 54)] {
+        let (quick, whole) = (mean(&draft, W / 2, from..to), mean(&px, W, from * 2..to * 2));
+        assert!((quick - whole).abs() < 1.5, "rows {from} to {to} are at {quick} in a draft and at {whole} in the film");
+    }
     s.ws = Workspace::new(&s.root).unwrap();
     assert_eq!(s.frame(0).0, hash);
 }
