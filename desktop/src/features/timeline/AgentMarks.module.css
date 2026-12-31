@@ -92,12 +92,13 @@
 .line { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; min-width: 0; margin-left: clamp(8px, 7cqw, 96px); }
 .says { display: flex; min-width: 0; }
 .says > div { min-width: 0; }
-.what { display: flex; align-items: center; gap: var(--space-8); min-width: 0; height: 32px; padding: 0 var(--space-8) 0 0; border: 0; border-radius: var(--radius-small); background: none; color: var(--color-text-muted); font: inherit; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); white-space: nowrap; cursor: pointer; }
-.maker { display: flex; flex: none; color: var(--color-text); }
+/* The words are cut short down to 48px; with less they go to a second line, which isn't seen, rather than leave a letter. */
+.what { display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: 0 var(--space-8); overflow: hidden; min-width: 0; height: 32px; padding: 0 var(--space-8) 0 0; border: 0; border-radius: var(--radius-small); background: none; color: var(--color-text-muted); font: inherit; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); white-space: nowrap; cursor: pointer; }
+.maker { display: flex; flex: none; align-items: center; height: 32px; color: var(--color-text); }
 .line[data-agent-line="at work"] .maker { animation: breathe 1.8s ease-in-out infinite; }
-.words { min-width: 0; overflow: hidden; text-overflow: ellipsis; animation: arrive 220ms ease-out; }
+.words { flex: 1 1 48px; min-width: 0; max-width: max-content; overflow: hidden; line-height: 32px; text-overflow: ellipsis; animation: arrive 220ms ease-out; }
 .words b { color: var(--color-text); font-weight: var(--weight-semibold); }
-.when { flex: none; color: var(--color-text-dim); }
+.when { flex: none; line-height: 32px; color: var(--color-text-dim); }
 .follow { display: flex; flex: none; align-items: center; gap: 7px; height: 26px; padding: 0 9px; border: 0; border-radius: var(--radius-small); background: var(--color-field); color: var(--color-text-muted); font: inherit; font-size: var(--type-small-size); line-height: var(--type-small-leading); font-weight: var(--weight-semibold); cursor: pointer; }
 .follow:hover, .follow[data-show] { color: var(--color-text); }
 .follow:hover { background: var(--color-hover); }
