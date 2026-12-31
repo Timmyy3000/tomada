@@ -65,18 +65,20 @@ impl Workspace {
         let library = self.library(&conn)?;
         let mut out = Transcript { summary: String::new(), said: Vec::new(), next_start: None, not_transcribed: Vec::new(), reused: true, credit: speech::CREDIT.into() };
         let mut words: Vec<Placed> = Vec::new();
+        let mut beside = String::new();
         if let Some(media) = &order.media {
             let info = Self::media_named(&library, media)?;
             let kept = self.heard_in(&conn, &info, &order.download, ear, &mut out.reused)?;
             words.extend(in_seconds(&kept, &info)?);
             out.said.push(Said { media: info.hash, name: info.name, clip: None, track: None, words: Vec::new() });
         } else {
-            let (_, state, _) = store::replay(&conn, order.revision)?;
+            let (_, state, _) = self.film(&conn, order.revision)?;
             let tl = timeline::of(&state)?;
             if let Some(id) = &order.clip {
                 let info = Self::media_named(&library, &sound_of(tl, id)?.media)?;
                 self.heard_in(&conn, &info, &order.download, ear, &mut out.reused).map_err(|e| Error::new(e.code, format!("clip {id:?}: {}", e.message)))?;
             }
+            beside = in_scenes(&state, order.clip.as_deref());
             let spoken = self.spoken(&conn, &state, &library, order.clip.as_deref())?;
             for clip in spoken.clips {
                 let info = Self::media_named(&library, &clip.media)?;
@@ -100,6 +102,7 @@ impl Workspace {
             words.truncate(MOST_WORDS);
             out.summary.push_str(&format!(". The first {MOST_WORDS} are here"));
         }
+        out.summary.push_str(&beside);
         for w in words {
             let (start, end) = (ms(w.start)?, ms(w.end)?);
             let (end, sure) = (end.max(start + 1), (w.sure.clamp(0.0, 1.0) * 100.0).round() as u8);
@@ -122,7 +125,7 @@ impl Workspace {
             None => {
                 let samples = timeline::duration(state)?.times(Time::int(tl.audio_rate as i64))?.ceil();
                 let heard = Self::heard(tl, library, 0, samples, None)?;
-                let mut clips: Vec<&Clip> = tl.clips.iter().filter(|c| c.stream == Stream::Audio && c.sound.is_none() && heard.spans.iter().any(|s| s.clip == c.id)).collect();
+                let mut clips: Vec<&Clip> = tl.clips.iter().filter(|c| c.stream == Stream::Audio && c.sound.is_none() && c.sequence().is_none() && heard.spans.iter().any(|s| s.clip == c.id)).collect();
                 clips.sort_by(|a, b| (a.start, a.track, &a.id).cmp(&(b.start, b.track, &b.id)));
                 clips
             }
@@ -273,9 +276,19 @@ fn played(tl: &Timeline, clip: &Clip, file: &[Placed], of: usize) -> Result<Vec<
     Ok(out)
 }
 
+/// What to add when a call was for all that is said and the film plays scenes: their words are with them.
+pub(super) fn in_scenes(state: &State, only: Option<&str>) -> String {
+    let ids: std::collections::BTreeSet<&str> = state.timeline.iter().flat_map(|tl| &tl.clips).filter(|c| c.stream == Stream::Audio && only.is_none()).filter_map(Clip::sequence).collect();
+    if ids.is_empty() {
+        return String::new();
+    }
+    format!(". What is said in the scenes of the film is not in this: call it for each with sequence, {}", ids.iter().map(|id| format!("{id:?}")).collect::<Vec<_>>().join(", "))
+}
+
 /// The sound clip `id`, or the one linked with the picture `id`.
 pub(super) fn sound_of<'a>(tl: &'a Timeline, id: &str) -> Result<&'a Clip> {
     let clip = tl.clips.iter().find(|c| c.id == id).ok_or_else(|| Error::new(Code::NotFound, format!("no clip {id:?} at this revision")))?;
+    crate::sequence::is_file(clip)?;
     if clip.stream == Stream::Audio {
         return Ok(clip);
     }

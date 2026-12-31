@@ -84,8 +84,8 @@ export function heard(seq: Sequence, trackId: Id): boolean {
 /** A part of the film that is hidden is silent, and nothing ducks under it. */
 const silenced = (seq: Sequence, c: Clip) => heldBy(seq.layerGroups, c.group, "hidden");
 
-/** Only the engine plays it: at another speed than it was recorded, made from a recipe, or with effects on its sound. */
-const byEngine = (c: Clip) => !asFilmed(c) || !!c.made || !!c.effects?.some((e) => !e.bypass);
+/** Only the engine plays it: a scene, one at another speed than it was recorded, made from a recipe, or with effects on its sound. */
+const byEngine = (c: Clip) => !!c.scene || !asFilmed(c) || !!c.made || !!c.effects?.some((e) => !e.bypass);
 
 /** Whether a clip is heard that only the engine can play. */
 export const heardByEngine = (seq: Sequence, at?: Frames): boolean =>

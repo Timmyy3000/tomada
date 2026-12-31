@@ -90,6 +90,25 @@ describe("a film with scenes", () => {
   });
 });
 
+describe("a scene that the film shows twice", () => {
+  const again = ({ film }: { film: { sequence: { clips: { id: string; start: number; duration: number; sourceIn: number; linkId?: string }[] } } }) => {
+    const first = film.sequence.clips.find((c) => c.id === "c-2")!;
+    film.sequence.clips.push({ ...first, id: "c-2b", linkId: undefined as never, start: s(900), sourceIn: s(10), duration: s(20) });
+  };
+  it("is entered and left by the place that was opened, and each has a number of its own", async () => {
+    const { now } = await setup(again as never);
+    expect(screen.getByRole("button", { name: /^Scene 2, The first boats, V1, 0:58/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Scene 17, The first boats, V1, 15:00/ })).toBeInTheDocument();
+    act(() => now().seek(s(905)));
+    fireEvent.doubleClick(document.querySelector('[data-clip-id="c-2b"]')!);
+    await waitFor(() => expect(sceneOf(now().project!.id)).toBe(sceneIdOf(2)));
+    expect(now().frame).toBe(s(15));
+    expect(screen.getByRole("button", { name: "Scene 17, The first boats" })).toBeInTheDocument();
+    await act(async () => void (await now().openScene(null)));
+    expect(now().frame).toBe(s(905));
+  });
+});
+
 describe("the files of a scene", () => {
   it("are its own at first, or all of the film's, and all where nothing is in it yet", async () => {
     const { now, user } = await setup(({ scenes }) => scenes.set(sceneIdOf(12), { ...scenes.get(sceneIdOf(12))!, clips: [], layers: [] }));
@@ -134,6 +153,18 @@ describe("a scene that is longer or shorter than its place", () => {
     await act(async () => void (await now().fitScene("c-5")));
     expect(now().toast?.text).toBe("A2 is locked, so its later clips can’t move along. Unlock it first.");
     expect(clipOf(now(), "c-5").duration).toBe(s(71));
+  });
+});
+
+describe("a scene that is locked in the film", () => {
+  it("says so inside, and nothing in it changes until it is unlocked there", async () => {
+    const { now } = await setup();
+    await act(async () => void (await now().edit({ type: "track", trackId: "t-V1", patch: { locked: true } }, "Locked V1")));
+    await act(async () => void (await now().openScene(sceneIdOf(4))));
+    expect(screen.getByRole("button", { name: "Scene 4, The market opens, locked" })).toBeInTheDocument();
+    await act(async () => void (await now().edit({ type: "delete", clipIds: ["p1"] }, "Deleted it")));
+    expect(now().toast?.text).toBe("Scene 4 can’t change: V1 is locked in the film. Unlock it there first.");
+    expect(now().project!.sequence.clips).toHaveLength(4);
   });
 });
 

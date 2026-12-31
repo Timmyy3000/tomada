@@ -2,9 +2,15 @@
 
 ## Unreleased
 
+- **A long film can be made of scenes.** Each scene is a timeline of its own, with its clips, sound, captions and graphics, and lies in the film as one clip. Two agents can work in one film at the same time, each in a scene, and undo in a scene leaves the rest as it is. See [scenes of a film](docs/film-scenes.md).
+- **A film you have becomes a scene of another one:** your agent brings in a whole project of the same size and frame rate, with its clips, sound, captions and graphics. The project itself stays as it is.
+- **Making room in one step:** your agent can move everything that comes after a point, with captions, titles and sound staying together. What lies across that point, such as music, stays.
+- **A caption with more than 512 characters in a row without a space,** as in Chinese, is broken into lines and drawn. Before, it was taken and then stopped every picture it was in.
+- **Captions take the narrow space French has before "!" and "?",** and other special spaces, also when the font has none of its own. A letter whose accent no single font has with it is refused as you write it; before, such a caption was taken and then no picture with it could be drawn.
+- **Smooth lines in an effect that draws its own picture:** with `"samples": 4` in its file, thin lines and edges are no longer jagged. Tomada 0.9.10 and older open a film that uses such an effect, but can't draw it.
 - **Characters a font lacks are named all at once,** in texts, captions and 3D words, so your agent finds the right font at the first try. A 3D word with such a character is refused now; before, the letter was missing without a word.
 - **A graph with only what you want:** the formula in words, the running point and its value can each be left out.
-- **Words and drawings at a place in a 3D scene.** Your agent can fix a label to a point of a scene. It then moves and grows with the camera and always faces you, and stays there when the camera move is changed. It is drawn over the scene: a part in front of it does not hide it yet. See [texts and drawings at a place in the scene](docs/scenes.md#texts-and-drawings-at-a-place-in-the-scene).
+- **Words and drawings at a place in a 3D scene.** Your agent can fix a label to a point of a scene. It then moves and grows with the camera and always faces you, and stays there when the camera move is changed. It is drawn over the scene: a part in front of it does not hide it yet. In the app, Properties says in which scene it is held, and lets go of it. See [texts and drawings at a place in the scene](docs/scenes.md#texts-and-drawings-at-a-place-in-the-scene).
 - **Large photos in 3D models are made ready too.** A 3D scene with photos of 17 to 38 megapixels in its models was not made ready while the preview stood still, so the first jump to it had to wait for them.
 
 ## 0.9.10 (31 December 2026)

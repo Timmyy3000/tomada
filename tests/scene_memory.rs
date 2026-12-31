@@ -623,3 +623,71 @@ fn a_large_photo_at_work_holds_nobody_up_and_does_not_stay() {
     assert!(s.ws.scene_pictures_held() <= own);
     s.ws.live_playing(false);
 }
+
+/// A 3D scene in a scene of the film is made ready with the others, once for all the clips that show it.
+#[test]
+fn a_3d_scene_in_a_scene_of_the_film_is_made_ready() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = film_of("inside", 64);
+    std::fs::write(s.root.join("inside.glb"), model(88, 256)).unwrap();
+    let hash = s.ws.asset_import(P, "inside.glb", AssetKind::Model).unwrap().hash;
+    s.edit(json!([{ "op": "set_sequence", "id": "a" }]));
+    s.ws.set_sequence(Some("a"));
+    // By the name that one of the film itself has.
+    s.edit(json!([{ "op": "set_scene", "layer": "s1", "scene": { "parts": { "thing": { "model": hash } } } }, { "op": "set_layer", "layer": "s1", "start": 0, "duration": 1 }]));
+    s.ws.set_sequence(None);
+    let end = SCENES as i64 + 2;
+    let shown = |id: &str, start: i64| json!({ "op": "add_clip", "id": id, "media": "sequence:a", "stream": "video", "track": 0, "start": start, "duration": 1 });
+    s.edit(json!([shown("one", end), shown("two", end + 1)]));
+    s.ws = Workspace::without_cache(&s.root).unwrap();
+    s.ws.watch_live();
+    s.ws.live_limit(1 << 30);
+    let film = s.ws.live_film(P, None).unwrap();
+    rested(&mut s.ws, &film, 3);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let (ready, unpacked) = (s.ws.scenes_on_card(), tomada::solid::shelf::count());
+    let one = s.ws.live_frame(&film, end * 10 + 3, (160, 90)).unwrap();
+    assert!(s.ws.live_frame(&film, end * 10 + 13, (160, 90)).unwrap() == one);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!((s.ws.scenes_on_card(), tomada::solid::shelf::count()), (ready, unpacked), "it was not ready");
+    // It is that scene that was drawn, and not the film's of the same name.
+    assert!(s.ws.live_frame(&film, 13, (160, 90)).unwrap() != one);
+}
+
+/// A large photo in a 3D scene that is in a scene of the film is made ready too, once for both clips that show it.
+#[test]
+fn a_large_photo_in_a_scene_of_the_film_is_made_ready() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = film_of("photo-inside", 64);
+    std::fs::write(s.root.join("photo.glb"), model(9, 4200)).unwrap();
+    let hash = s.ws.asset_import(P, "photo.glb", AssetKind::Model).unwrap().hash;
+    s.edit(json!([{ "op": "set_sequence", "id": "a" }]));
+    s.ws.set_sequence(Some("a"));
+    s.edit(json!([{ "op": "set_scene", "layer": "photo", "scene": { "parts": { "thing": { "model": hash } } } }, { "op": "set_layer", "layer": "photo", "start": 0, "duration": 1 }]));
+    s.ws.set_sequence(None);
+    let end = SCENES as i64 + 2;
+    let shown = |id: &str, start: i64| json!({ "op": "add_clip", "id": id, "media": "sequence:a", "stream": "video", "track": 0, "start": start, "duration": 1 });
+    s.edit(json!([shown("one", end), shown("two", end + 1)]));
+    // What it looks like where nothing was made ready.
+    let fresh = |root: &PathBuf| {
+        let mut ws = Workspace::without_cache(root).unwrap();
+        ws.watch_live();
+        ws.live_limit(1 << 30);
+        ws
+    };
+    let mut other = fresh(&s.root);
+    let film = other.live_film(P, None).unwrap();
+    let want = other.live_frame(&film, end * 10 + 3, (160, 90)).unwrap();
+    drop(film);
+    drop(other);
+    tomada::solid::shelf::clear();
+    s.ws = fresh(&s.root);
+    let film = s.ws.live_film(P, None).unwrap();
+    rested(&mut s.ws, &film, 3);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let (ready, unpacked) = (s.ws.scenes_on_card(), tomada::solid::shelf::count());
+    assert!(s.ws.live_frame(&film, end * 10 + 3, (160, 90)).unwrap() == want);
+    assert!(s.ws.live_frame(&film, end * 10 + 13, (160, 90)).unwrap() == want);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!((s.ws.scenes_on_card(), tomada::solid::shelf::count()), (ready, unpacked), "it was not ready");
+}

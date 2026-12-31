@@ -21,7 +21,7 @@
 .timecode { flex: none; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); white-space: nowrap; }
 /* 10 px from the time, 3 of them the space between the two. */
 /* In a narrow panel the name of the scene that is open (ScenePlace, before the time) needs the room more. */
-@container (max-width: 640px) { .toolbar > :first-child:not(.timecode) ~ .timecode .total { display: none; } }
+@container (max-width: 700px) { .toolbar > :first-child:not(.timecode) ~ .timecode .total { display: none; } }
 .total { margin-left: 6.8px; color: var(--color-text-dim); font-weight: var(--weight-regular); }
 /* The value and an invisible all-zero copy share one grid cell; the copy sets the width. */
 .steady { display: inline-grid; }
@@ -30,6 +30,8 @@
 .note { margin-left: var(--space-8); min-width: 0; overflow: hidden; color: var(--color-text-muted); font-size: var(--type-small-size); text-overflow: ellipsis; white-space: nowrap; }
 .toolbar .zoom { flex: 0 0 110px; margin: 0; }
 @container (max-width: 420px) { .toolbar .zoom { display: none; } }
+/* Sooner beside a scene's place in the head: zooming is in the options too. */
+@container (max-width: 570px) { .toolbar > :first-child:not(.timecode) ~ .zoom { display: none; } }
 .flex { flex: 1; }
 .optionsMenu { width: 242px; }
 .addMenu { min-width: 186px; }

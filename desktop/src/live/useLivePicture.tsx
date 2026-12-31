@@ -1,3 +1,4 @@
+import { filmOf } from "../domain/versions";
 import { useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } from "react";
 import type { Frames, Project } from "../domain/types";
 import { cancelFrame, filmSeen, nextFrame } from "../app/clock";
@@ -35,6 +36,8 @@ export function useLivePicture(project: Project, frame: Frames, playing: boolean
   const client = useEditor((s) => s.client);
   const wantsLive = useLivePreviewOn();
   const start = !!client.liveEngine && wantsLive;
+  // Into a scene and back is the same film, with the same engine: it opens the other one.
+  const filmId = filmOf(project.id);
   const quality = usePreviewQuality();
   const canvas = useRef<HTMLCanvasElement>(null);
   const live = useRef<LiveEngine | null>(null);
@@ -45,7 +48,7 @@ export function useLivePicture(project: Project, frame: Frames, playing: boolean
     const el = canvas.current;
     if (!start || !el) return;
     let said = "";
-    const engine = new LiveEngine(el, () => client.liveEngine!(project.id), () => {
+    const engine = new LiveEngine(el, () => client.liveEngine!(filmId), () => {
       setUsedQuality(engine.draws);
       // While playing, the playhead renders each frame already: only what changes for the viewer.
       const now = `${engine.covers} ${engine.blank} ${api.getState().playing ? "" : `${engine.shown?.frame} ${engine.shown?.revision}`}`;
@@ -68,10 +71,10 @@ export function useLivePicture(project: Project, frame: Frames, playing: boolean
       engine.close();
       live.current = null;
     };
-  }, [api, client, start, project.id]);
+  }, [api, client, start, filmId]);
 
   // After the engine is there, and before it is shown a place.
-  useEffect(() => live.current?.prefer(quality), [quality, start, project.id, client, api]);
+  useEffect(() => live.current?.prefer(quality), [quality, start, filmId, client, api]);
 
   useEffect(() => {
     const el = canvas.current?.parentElement;

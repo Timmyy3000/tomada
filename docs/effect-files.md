@@ -56,6 +56,7 @@ fn effect(uv: vec2f) -> vec4f {
 | `reach` | Optional: how far from the ink the effect draws, so that only that much of a frame is worked out. See [Reach](#reach). |
 | `soft` | Optional: the radius of a blurred copy of the picture, 0 to 192, or the name of a `number` param that stays within that. The code reads it with `soft(uv)`. |
 | `past_edge` | Optional, `true` with a `reach`: on a clip, the picture is empty past its edge and the effect can draw there, as a shadow does. |
+| `samples` | Optional, `4`, for a [generator](#generators): smooth lines and edges. |
 | `passes` | Optional. One pass, `{ "function": "effect" }`, is the default. |
 
 | Param `type` | Besides `name` and `label` | In the code | Keys |
@@ -85,7 +86,7 @@ Write one function that takes `uv: vec2f` and returns `vec4f`. It is called for 
 | `to_linear(rgb)`, `to_srgb(rgb)` | For adding light as light adds up. |
 | `premultiply(c)`, `unpremultiply(c)` | |
 
-Helper functions, constants, structs and private variables of your own are fine. Names with `tomada_` in them are Tomada's.
+Helper functions, constants, structs and private variables of your own are fine, the variables not in a file with [`samples`](#generators). Names with `tomada_` in them are Tomada's.
 
 Alpha below 1 lets the tracks below show, also under a clip that would otherwise hide them. On a clip the picture ends where the clip's does, unless the manifest says `past_edge`: from that effect on, the stack sees the picture with nothing round it, and draws as far past its edge as the reaches add up to. Not on a clip with a mask, which is laid on after the effects.
 
@@ -215,6 +216,7 @@ A generator draws from nothing: sparks, light, a moving background. It takes no 
 { "op": "update_effect", "layer": "burst", "id": "burst", "params": { "color": "#3a7bff" } }   // and blue
 ```
 
+- **Smooth lines and edges** (contract 0.102.0): with `"samples": 4` in the manifest the function is asked at four places of each pixel, the same in every frame, and the mean is drawn. For thin lines, rings, grids and hard edges, which are jagged without; what is soft by itself gains nothing. All four count as work, and a heavy effect takes up to four times as long. Drafts, and a preview below full quality, ask at one place. The file has no `var<private>` then: one sample would find in it what another left. What of a sample is no number counts as 0, and the other samples stay.
 - **Work everything out from `time` and `seed`.** A frame is drawn by itself, in any order: nothing is kept from the frame before. Where a spark is follows from its number, the seed and the time.
 
 `effect_read` with `sparks` returns one to learn from.
@@ -258,7 +260,7 @@ All but `blur` are effect files like any other: `effect_read` returns one, to le
 - Effects apply in the order of the stack, blurs included. On a clip they draw on the picture at its framed size; then comes the clip's mask, then its transform.
 - `effect_list` shows the built-in ones, the `.wgsl` files in the workspace's `effects` folder (`library`) and those in the project, with who uses them. `effect_read` returns a file's text. To use a library file, give its path to `effect_create`.
 - The frame cache takes in the file's hash, its values, and the time and seed when it reads them. A moved clip still finds its frames.
-- `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one, one older than 0.42.0 for an effect on a layer, and one older than 0.47.0 for a transition other than `dissolve`.
+- `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one, one older than 0.42.0 for an effect on a layer, one older than 0.47.0 for a transition other than `dissolve`, and one older than 0.102.0 for a file with `samples`, when it has to draw it: Tomada 0.9.10 is the last that opens and edits such a project but draws no frame with the effect.
 - Tomada 0.2.0 does not know `reach`, `soft` and `past_edge`. It opens a project whose clips or layers use a file with one of them, `glow`, `soft_shadow` and the newer `colour_adjust` among them, but answers `invalid_effect` when it draws it. The file is sound: a newer Tomada draws it.
 
 ## Safety

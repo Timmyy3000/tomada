@@ -1,3 +1,4 @@
+import { scenesIn } from "../../domain/scenes";
 import type { ExportQuality, ExportSettings, LackingOriginal } from "../../adapter/client";
 import type { Clip, Id, Project } from "../../domain/types";
 import { clipEnd } from "../../domain/edits";
@@ -66,6 +67,8 @@ export function missingOriginals(project: Project, lacking: LackingOriginal[] = 
     const used = [
       ...clips.filter((c: Clip) => c.assetId === m.id).map((c) => ({ start: c.start, end: clipEnd(c) })),
       ...layers.filter((l) => l.shows?.includes(m.id)),
+      // In a scene: where the film shows that.
+      ...scenesIn(project.sequence).filter((s) => s.scene.uses?.includes(m.id)).map(({ clip }) => ({ start: clip.start, end: clipEnd(clip) })),
     ].sort((a, b) => a.start - b.start);
     if (!used.length && !named) continue;
     out.push({

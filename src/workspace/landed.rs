@@ -3,7 +3,7 @@
 use super::{Assets, Workspace};
 use crate::contract::*;
 use crate::store::BeforeAfter;
-use crate::{groups, order, store, timeline};
+use crate::{groups, order, timeline};
 
 /// Most layers told of one edit.
 const MOST: usize = 20;
@@ -50,7 +50,7 @@ impl Workspace {
     pub(super) fn where_landed(&mut self, project: &str, commit: &Commit, states: Option<BeforeAfter>) -> (Vec<LandedLayer>, usize) {
         let again = |ws: &mut Workspace| -> Result<BeforeAfter> {
             let conn = ws.open(project)?;
-            Ok((store::replay(&conn, Some(commit.parent))?.1, store::replay(&conn, Some(commit.revision))?.1))
+            Ok((ws.film(&conn, Some(commit.parent))?.1, ws.film(&conn, Some(commit.revision))?.1))
         };
         let Some((was, now)) = states.or_else(|| again(self).ok()) else { return Default::default() };
         let layers = changed(&was, &now);

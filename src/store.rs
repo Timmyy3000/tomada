@@ -21,11 +21,13 @@ use sha2::{Digest, Sha256};
 
 use crate::contract::*;
 use crate::effects::builtin;
+use crate::sequence::Touched;
 use crate::state::{self, sha256_hex, state_hash, AssetCheck};
 use crate::timeline::{Library, Media};
 use crate::{image, media, shape, svg, text, timing};
 
 pub mod effects;
+pub mod brought;
 mod left;
 pub mod transcripts;
 
@@ -92,7 +94,7 @@ pub fn create(path: &Path, canvas: Canvas, timeline: Option<Timeline>) -> Result
              ops TEXT NOT NULL, inverse TEXT NOT NULL, state_hash TEXT NOT NULL);"
     ))
     .map_err(db)?;
-    let initial = State { name: None, canvas, background: None, layers: Vec::new(), timeline, layer_groups: Vec::new(), moments: Vec::new() };
+    let initial = State { name: None, canvas, background: None, layers: Vec::new(), timeline, layer_groups: Vec::new(), moments: Vec::new(), sequences: Vec::new() };
     tx.execute("INSERT INTO meta VALUES ('contract', ?1), ('canvas', ?2)", params![CONTRACT_VERSION, serde_json::to_string(&canvas).unwrap()])
         .map_err(db)?;
     if let Some(tl) = &initial.timeline {
@@ -296,12 +298,12 @@ fn first_made(all: &[Step], mut id: i64) -> i64 {
     id
 }
 
-/// The undo redo takes back, and the edit it undid: walking back from `tip`,
-/// the first undo that no redo has answered. An edit met before it means
-/// there is nothing to redo.
-fn to_redo(all: &[Step], tip: i64) -> Option<(i64, i64)> {
+/// The undo redo takes back, and the edit it undid: along `line`, the newest
+/// first, the first undo that no redo has answered. An edit met before it
+/// means there is nothing to redo.
+fn to_redo(all: &[Step], line: &[i64]) -> Option<(i64, i64)> {
     let mut answered: Vec<i64> = Vec::new();
-    for id in back_from(all, tip) {
+    for id in line.iter().copied() {
         let step = &all[id as usize];
         match step.kind {
             RevisionKind::Redo => answered.extend(step.answers),
@@ -401,7 +403,7 @@ fn branches_from(conn: &Connection, all: &[Step]) -> Result<Vec<Branch>> {
             return Err(corrupt(format!("branch {name:?} does not point into the history")));
         }
         let state_hash: String = conn.query_row("SELECT state_hash FROM revisions WHERE id = ?1", [tip], |r| r.get(0)).map_err(db)?;
-        let (undo, redo) = (to_undo(all, tip), to_redo(all, tip));
+        let (undo, redo) = (to_undo(all, tip), to_redo(all, &back_from(all, tip).collect::<Vec<_>>()));
         let label = |id: Option<i64>| id.and_then(|id| all[id as usize].label.clone());
         let (title, created) = branch_note(conn, &name);
         let changed = changed(conn, tip);
@@ -493,7 +495,7 @@ fn initial(conn: &Connection) -> Result<State> {
         Some(s) => Some(json(&s, "timeline")?),
         None => None,
     };
-    Ok(State { name: None, canvas, background: None, layers: Vec::new(), timeline, layer_groups: Vec::new(), moments: Vec::new() })
+    Ok(State { name: None, canvas, background: None, layers: Vec::new(), timeline, layer_groups: Vec::new(), moments: Vec::new(), sequences: Vec::new() })
 }
 
 pub fn revisions(conn: &Connection) -> Result<Vec<Revision>> {
@@ -695,21 +697,31 @@ fn count_again(conn: &Connection, all: &[Arc<Revision>], marks: &[[u8; 32]], cha
     Ok(out)
 }
 
-/// The edits and redos of a line whose work is there at `tip`. An undo leaves
-/// what was there before the edit it took back, a redo what that edit led to,
-/// and a step back to a revision what was there at that one.
+/// The edits and redos of a line whose work is there at `tip`: all that no
+/// undo took back, and of what lies before a step back to a revision, what was
+/// there at that one. An undo in a scene need not follow the edit it takes back.
 fn in_place(all: &[Arc<Revision>], tip: i64) -> std::collections::HashSet<i64> {
-    let mut there = std::collections::HashSet::new();
+    let (mut there, mut gone, mut answered) = (std::collections::HashSet::new(), std::collections::HashSet::new(), std::collections::HashSet::new());
     let mut at = Some(tip);
     while let Some(rev) = at.and_then(|id| all.get(id as usize)) {
-        let next = match rev.kind {
-            RevisionKind::Create => None,
-            RevisionKind::Undo => rev.undoes.and_then(|edit| all.get(edit as usize)?.parent),
-            RevisionKind::Redo => rev.redoes.and_then(|undo| all.get(undo as usize)?.undoes),
-            RevisionKind::Edit => goes_back_to(&rev.ops).or(rev.parent),
-        };
-        if rev.kind != RevisionKind::Undo {
-            there.insert(rev.revision);
+        let undone = gone.contains(&rev.revision);
+        let mut next = rev.parent;
+        match rev.kind {
+            RevisionKind::Create => drop(there.insert(rev.revision)),
+            RevisionKind::Undo if answered.contains(&rev.revision) => {}
+            RevisionKind::Undo => gone.extend(rev.undoes),
+            RevisionKind::Edit | RevisionKind::Redo if undone => {}
+            RevisionKind::Edit | RevisionKind::Redo => {
+                answered.extend(rev.redoes);
+                next = goes_back_to(&rev.ops).or(next);
+                // The edit it makes again is there with it, also when what lies between is passed over.
+                let mut id = rev.revision;
+                there.insert(id);
+                while let Some(edit) = all.get(id as usize).and_then(|r| all.get(r.redoes? as usize)?.undoes).filter(|edit| *edit < id) {
+                    there.insert(edit);
+                    id = edit;
+                }
+            }
         }
         // Always further back: a damaged row does not send this round in circles.
         at = next.filter(|id| (0..rev.revision).contains(id));
@@ -1088,7 +1100,7 @@ fn step<R: Borrow<Revision>>(state: &mut State, rev: &Revision, all: &[R]) -> Re
     if state_hash(state) != rev.state_hash {
         return Err(corrupt(format!("revision {} replays to a different state than was committed", rev.revision)));
     }
-    Ok(())
+    crate::sequence::sound(state).map_err(|e| corrupt(format!("the scenes of revision {} are not in order: {}", rev.revision, e.message)))
 }
 
 /// Revision ids count up from 0 and every parent is an earlier revision.
@@ -1150,7 +1162,7 @@ fn snapshots_on(conn: &Connection, chain: &[i64], sums: &[[u8; 32]]) -> Vec<usiz
 fn snapshot(conn: &Connection, rev: &Revision) -> Option<State> {
     let text: String = conn.query_row("SELECT state FROM snapshots WHERE revision = ?1", [rev.revision], |r| r.get(0)).ok()?;
     let state: State = serde_json::from_str(&text).ok()?;
-    (state_hash(&state) == rev.state_hash).then_some(state)
+    (state_hash(&state) == rev.state_hash && crate::sequence::sound(&state).is_ok()).then_some(state)
 }
 
 /// Store the state a new revision reached, if the nearest snapshot behind it
@@ -1212,8 +1224,10 @@ pub fn forget() {
 }
 
 fn rebuild(conn: &Connection, revision: Option<i64>, shortcuts: bool) -> Result<Rebuilt> {
+    let clock = timing::start();
     let (all, marks) = stored(conn)?;
     well_formed(&all)?;
+    timing::add("project: read its history", clock);
     rebuild_from(conn, revision, shortcuts, &all, &marks)
 }
 
@@ -1462,6 +1476,9 @@ impl AssetCheck for Check<'_> {
         text::missing_glyphs(&asset_bytes(self.0, font)?, text)
     }
     fn media(&self, hash: &str) -> Result<Option<MediaInfo>> {
+        if let Some(scene) = crate::sequence::as_media(hash) {
+            return Ok(Some(scene));
+        }
         // Without its frame index, which is long and no edit asks for.
         let info: Option<String> = self.0.query_row("SELECT info FROM media WHERE hash = ?1", [hash], |r| r.get(0)).optional().map_err(db)?;
         match info {
@@ -1495,6 +1512,58 @@ fn stale(branch: &str, expected: i64, head: i64) -> Error {
     }
 }
 
+/// The revision an edit goes on, which is the tip: where `expected` is an earlier one, only when nothing since then
+/// meets what this one touches (see [`Touched::meets`]). Second: those since then. In a film without scenes everything meets.
+fn onto(conn: &Connection, branch: &str, expected: i64, mine: &Touched) -> Result<(i64, Vec<Arc<Revision>>)> {
+    let head = tip(conn, branch)?;
+    if expected == head {
+        return Ok((head, Vec::new()));
+    }
+    let all = stored(conn)?.0;
+    let line = std::iter::successors(all.get(head as usize), |r| all.get(r.parent? as usize));
+    let between: Vec<Arc<Revision>> = line.take_while(|r| r.revision > expected).cloned().collect();
+    if between.last().is_none_or(|r| r.parent != Some(expected)) {
+        return Err(stale(branch, expected, head));
+    }
+    meet(branch, expected, head, &between, mine)?;
+    Ok((head, between))
+}
+
+/// Refuse an edit that touches what one of `between` did.
+fn meet(branch: &str, expected: i64, head: i64, between: &[Arc<Revision>], mine: &Touched) -> Result<()> {
+    let Some((met, theirs)) = between.iter().map(|r| (r, Touched::by(&r.ops, None))).find(|(_, t)| t.meets(mine)) else { return Ok(()) };
+    let mut e = stale(branch, expected, head);
+    // Without scenes there is nothing to tell apart.
+    if !mine.scenes.is_empty() || !theirs.scenes.is_empty() {
+        let what = match mine.scenes.intersection(&theirs.scenes).next() {
+            Some(id) => format!("is in sequence {id:?} too"),
+            None => "changed what is the film's and matters here".into(),
+        };
+        e.message = format!("{} {what}. {}", called(met), e.message);
+    }
+    Err(e)
+}
+
+/// A revision as it is spoken of.
+fn called(r: &Revision) -> String {
+    match &r.label {
+        Some(label) => format!("revision {} ({label:?})", r.revision),
+        None => format!("revision {}", r.revision),
+    }
+}
+
+/// What to say of edits that came in since the one that was given as the newest.
+fn came_between(between: &[Arc<Revision>]) -> Option<String> {
+    let one = |r: &Arc<Revision>| {
+        let t = Touched::by(&r.ops, None);
+        let place = if t.scenes.is_empty() { "in the film itself".to_string() } else { format!("in sequence {}", t.scenes.iter().map(|s| format!("{s:?}")).collect::<Vec<_>>().join(", ")) };
+        format!("{} {place}", called(r))
+    };
+    let some: Vec<String> = between.iter().take(3).map(one).collect();
+    let more = if between.len() > 3 { format!(" and {} more", between.len() - 3) } else { String::new() };
+    (!some.is_empty()).then(|| format!("meanwhile there was {}{more}: this went on top of it, as it touches nothing of that", some.join(", ")))
+}
+
 fn next_revision(conn: &Connection) -> Result<i64> {
     conn.query_row("SELECT max(id) + 1 FROM revisions", [], |r| r.get::<_, Option<i64>>(0)).map_err(db)?.ok_or_else(|| corrupt("project has no revisions"))
 }
@@ -1511,7 +1580,14 @@ fn advance(conn: &Connection, branch: &str, from: i64, to: i64) -> Result<()> {
 /// `author` names who made it, such as the MCP client's name; it is kept
 /// beside the history, not in it, and changes no state or hash.
 pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>, by: By) -> Result<Commit> {
-    Ok(commit_seen(conn, branch, expected, ops, None, batch_id, label, by)?.0)
+    Ok(commit_seen(conn, branch, None, expected, ops, None, batch_id, label, by)?.0)
+}
+
+/// [`commit`] in a scene of the film. The revision it expects need not be the
+/// tip where nobody touched that scene since, nor what the film gives it.
+#[allow(clippy::too_many_arguments)]
+pub fn commit_within(conn: &mut Connection, branch: &str, sequence: Option<&str>, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>, by: By) -> Result<Commit> {
+    Ok(commit_seen(conn, branch, sequence, expected, ops, None, batch_id, label, by)?.0)
 }
 
 /// The state before a commit and the one it made.
@@ -1530,26 +1606,26 @@ pub(crate) struct Measured {
     pub notes: Vec<String>,
 }
 
-/// Whether edits that are to be measured first need no measuring: a retry has
-/// its answer already. A revision that is not the tip is refused.
-pub(crate) fn answered(conn: &Connection, branch: &str, expected: i64, batch_id: Option<&str>) -> Result<bool> {
+/// The revision that edits are to be measured on. `None`: a retry, which has
+/// its answer already. A revision that they can't go on from is refused.
+pub(crate) fn measured_on(conn: &Connection, branch: &str, sequence: Option<&str>, expected: i64, ops: &[Op], batch_id: Option<&str>) -> Result<Option<i64>> {
     let made = batch_id.map(|b| conn.query_row("SELECT 1 FROM revisions WHERE batch_id = ?1", [b], |_| Ok(())).optional().map_err(db)).transpose()?.flatten();
     if made.is_some() {
-        return Ok(true);
+        return Ok(None);
     }
-    let head = tip(conn, branch)?;
-    if head == expected { Ok(false) } else { Err(stale(branch, expected, head)) }
+    // What comes in while it is measured is held to the same when it is committed.
+    onto(conn, branch, expected, &Touched::by(ops, sequence)).map(|(head, _)| Some(head))
 }
 
 /// [`commit`], with what is known of it, unless it was made earlier.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], measured: Option<&Measured>, batch_id: Option<&str>, label: Option<&str>, by: By) -> Result<(Commit, Option<Seen>)> {
-    committed(conn, branch, expected, ops, measured, batch_id, label, by, true)
+pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, sequence: Option<&str>, expected: i64, ops: &[Op], measured: Option<&Measured>, batch_id: Option<&str>, label: Option<&str>, by: By) -> Result<(Commit, Option<Seen>)> {
+    committed(conn, branch, sequence, expected, ops, measured, batch_id, label, by, true)
 }
 
 /// What [`commit`] would say to these edits, refusals too. Nothing is written.
-pub(crate) fn rehearse(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op]) -> Result<Commit> {
-    Ok(committed(conn, branch, expected, ops, None, None, None, By::default(), false)?.0)
+pub(crate) fn rehearse(conn: &mut Connection, branch: &str, sequence: Option<&str>, expected: i64, ops: &[Op]) -> Result<Commit> {
+    Ok(committed(conn, branch, sequence, expected, ops, None, None, None, By::default(), false)?.0)
 }
 
 /// Read-only answers about what a project holds, for edits that are thought through before they are made.
@@ -1557,16 +1633,28 @@ pub(crate) fn asset_check(conn: &Connection) -> impl AssetCheck + '_ {
     Check(conn)
 }
 
+/// Stored ops as they were asked for: those in a scene without its name round each.
+fn unwrapped(ops: Vec<Op>) -> Vec<Op> {
+    ops.into_iter().map(|op| if let Op::Within { edit, .. } = op { *edit } else { op }).collect()
+}
+
 #[allow(clippy::too_many_arguments)]
-fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], measured: Option<&Measured>, batch_id: Option<&str>, label: Option<&str>, by: By, write: bool) -> Result<(Commit, Option<Seen>)> {
+fn committed(conn: &mut Connection, branch: &str, sequence: Option<&str>, expected: i64, ops: &[Op], measured: Option<&Measured>, batch_id: Option<&str>, label: Option<&str>, by: By, write: bool) -> Result<(Commit, Option<Seen>)> {
     if ops.is_empty() {
         return Err(Error::new(Code::InvalidOp, "ops is empty: give the operations in ops, or in ops_file the path of a .json file that holds them"));
     }
     if label.is_some_and(|l| l.len() > 2000) || batch_id.is_some_and(|b| b.is_empty() || b.len() > 200) {
         return Err(Error::new(Code::InvalidRequest, "label is limited to 2000 bytes and batch_id to 1..200"));
     }
+    if sequence.is_some() {
+        for (i, op) in ops.iter().enumerate() {
+            crate::sequence::takes(op).map_err(|e| Error::new(e.code, format!("ops[{i}]: {} Nothing was committed", e.message)))?;
+        }
+    }
     // `main` hashes as it did in format 1, so an old retry key still matches.
-    let request_hash = if branch == MAIN {
+    let request_hash = if let Some(id) = sequence {
+        sha256_hex(&serde_json::to_vec(&(branch, id, expected, ops)).unwrap())
+    } else if branch == MAIN {
         sha256_hex(&serde_json::to_vec(&(expected, ops)).unwrap())
     } else {
         sha256_hex(&serde_json::to_vec(&(branch, expected, ops)).unwrap())
@@ -1591,18 +1679,21 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
                 Some(notes) => notes,
                 None => retried_notes(&tx, parent, revision, &ops)?,
             };
-            return Ok((Commit { revision, parent, state_hash, ops, retried: true, notes }, None));
+            return Ok((Commit { revision, parent, state_hash, ops: unwrapped(ops), retried: true, notes, stayed: Vec::new() }, None));
         }
     }
 
-    let head = tip(&tx, branch)?;
-    if expected != head {
-        return Err(stale(branch, expected, head));
-    }
+    let (head, between) = onto(&tx, branch, expected, &Touched::by(ops, sequence))?;
     let ops = measured.map_or(ops, |m| &m.ops);
-    let base = rebuild(&tx, Some(head), true)?;
+    let whole = rebuild(&tx, Some(head), true)?;
     let clock = timing::start();
-    let mut state = base.state.clone();
+    // Of an edit in a scene everything here but the hash sees that scene alone.
+    let opened = sequence.map(|id| crate::sequence::inside(&whole.state, id)).transpose()?;
+    if let Some(id) = sequence {
+        crate::locks::scene_is_free(&whole.state, id).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
+    }
+    let base = opened.as_ref().unwrap_or(&whole.state);
+    let mut state = base.clone();
     let clock = timing::add("edit: copy the state", clock);
     let revision = next_revision(&tx)?;
     let (mut stored, mut inverse) = (Vec::new(), Vec::new());
@@ -1639,6 +1730,16 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
             }
             None => op,
         };
+        let scene;
+        let op = match brought::made(&tx, &state, op).map_err(refused)? {
+            Some((made, said)) => {
+                told |= !said.is_empty();
+                notes.extend(said.into_iter().map(|n| format!("ops[{i}]: {n}")));
+                scene = made;
+                &scene
+            }
+            None => op,
+        };
         let lettered;
         let op = match with_fonts(&tx, op).map_err(refused)? {
             Some(made) => {
@@ -1651,7 +1752,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
             return Err(refused(Error::new(Code::InvalidOp, "follow_moments is what the engine stores; times that hang on a moment follow by themselves")));
         }
         let hung;
-        let op = match crate::moments::set(&state, op, &heard).and_then(|set| if set.is_some() { Ok(set) } else { crate::moments::timed(&base.state, &state, &stored, op, &heard) }).map_err(refused)? {
+        let op = match crate::moments::set(&state, op, &heard).and_then(|set| if set.is_some() { Ok(set) } else { crate::moments::timed(base, &state, &stored, op, &heard) }).map_err(refused)? {
             Some(made) => {
                 hung = made;
                 &hung
@@ -1697,7 +1798,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
                 // Asks for what is so already: left out. A refused op may have begun
                 // its change, so the state is made again from what came before it.
                 Err(e) if step.partner.is_none() && state::unchanged(&e) => {
-                    state = base.state.clone();
+                    state = base.clone();
                     for (k, op) in stored.iter().enumerate() {
                         state::apply(&mut state, op, revision, k, None)?;
                     }
@@ -1727,25 +1828,26 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
             inverse.push(inv);
         }
         if let Some((before, op)) = part {
-            for op in crate::moments::along(&base.state, &before, &state, &stored, &op, &heard).map_err(refused)? {
+            for op in crate::moments::along(base, &before, &state, &stored, &op, &heard).map_err(refused)? {
                 let (s, inv) = state::apply_new(&mut state, &op, revision, i, &Check(&tx), &mut held).map_err(refused)?;
                 stored.push(s);
                 came_of.push(i);
                 inverse.push(inv);
             }
         }
-        if let Some(op) = ties.map_or(Ok(None), |old| crate::moments::retied(&base.state, &old, &state, &stored, &heard, matches!(op, Op::TakeOut { .. }))).map_err(refused)? {
+        if let Some(op) = ties.map_or(Ok(None), |old| crate::moments::retied(base, &old, &state, &stored, &heard, matches!(op, Op::TakeOut { .. }))).map_err(refused)? {
             let (s, inv) = state::apply_new(&mut state, &op, revision, i, &Check(&tx), &mut held).map_err(refused)?;
             stored.push(s);
             came_of.push(i);
             inverse.push(inv);
         }
     }
+    let clock = timing::add("edit: make it", clock);
     // Last, when everything is where the edit puts it.
     // A clip put in whole can name a moment in a film that has none.
-    if !stored.is_empty() && (!state.moments.is_empty() || !base.state.moments.is_empty() || !crate::moments::ties(&state).is_empty()) {
+    if !stored.is_empty() && (!state.moments.is_empty() || !base.moments.is_empty() || !crate::moments::ties(&state).is_empty()) {
         let refused = |e: Error| Error::new(e.code, format!("what hangs on a moment would go along with it, and {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message));
-        let (op, said) = crate::moments::follow(&base.state, &state, &stored, &heard).map_err(refused)?;
+        let (op, said) = crate::moments::follow(base, &state, &stored, &heard).map_err(refused)?;
         told |= !said.is_empty();
         notes.extend(said);
         if let Some(op) = op {
@@ -1755,8 +1857,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
             inverse.push(inv);
         }
     }
-    let clock = timing::add("edit: make it", clock);
-    held.finish(&state).and_then(|()| crate::captions::apart(&state)).and_then(|()| crate::footage::settled(&state)).and_then(|()| crate::whole::judge(&base.state, &state)).and_then(|()| crate::effects::stored::followed(&state)).and_then(|()| crate::hold::settled(&state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
+    held.finish(&state).and_then(|()| crate::captions::apart(&state)).and_then(|()| crate::footage::settled(&state)).and_then(|()| crate::whole::judge(base, &state)).and_then(|()| crate::effects::stored::followed(&state)).and_then(|()| crate::hold::settled(&state)).and_then(|()| crate::sequence::settled(&state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
     let clock = timing::add("edit: hold it to the rules", clock);
     let left_out = nothing.is_some();
     let mut first = links.told();
@@ -1765,11 +1866,11 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
     told |= !first.is_empty();
     notes.splice(0..0, first);
     let mut said = crate::notes::few(along);
-    said.extend(crate::notes::of(&base.state, &state));
-    said.extend(crate::hold::notes(&base.state, &state));
-    said.extend(crate::notes::upside_down(&base.state, &state, |hash| Ok(std::sync::Arc::new(asset_bytes(&tx, hash)?))));
-    said.extend(crate::bare::notes(&base.state, &state, &Check(&tx)));
-    said.extend(crate::notes::few(scenes_filled(&tx, &base.state, &state)));
+    said.extend(crate::notes::of(base, &state));
+    said.extend(crate::hold::notes(base, &state));
+    said.extend(crate::notes::upside_down(base, &state, |hash| Ok(std::sync::Arc::new(asset_bytes(&tx, hash)?))));
+    said.extend(crate::bare::notes(base, &state, &Check(&tx)));
+    said.extend(crate::notes::few(scenes_filled(&tx, base, &state)));
     if let Some(m) = measured {
         said.extend(m.notes.iter().cloned());
     }
@@ -1779,34 +1880,52 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], mea
     if let Some(e) = nothing.filter(|_| stored.is_empty()) {
         return Err(e);
     }
-    inverse.reverse();
+    // Held to again by what it came to: one of the film can take along what scenes know of.
+    meet(branch, expected, head, &between, &Touched::by(&stored, sequence))?;
+    if let Some(said) = came_between(&between) {
+        (told, _) = (true, notes.push(said));
+    }
     let clock = timing::add("edit: what to say of it", clock);
-    let hash = state_hash(&state);
+    inverse.reverse();
+    let film = sequence.map(|id| {
+        let mut film = whole.state.clone();
+        crate::sequence::put(&mut film, id, state.clone()).map(|()| film)
+    });
+    let film = film.transpose()?;
+    let after = film.as_ref().unwrap_or(&state);
+    let hash = state_hash(after);
     let clock = timing::add("edit: hash the state", clock);
     if !write {
         // The transaction ends here, and with it whatever it held.
-        return Ok((Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false, notes }, None));
+        return Ok((Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false, notes, stayed: links.stayed }, None));
     }
-    let ops_json = serde_json::to_string(&stored).unwrap();
+    let silent = crate::sequence::silent(&whole.state, after);
+    told |= !silent.is_empty();
+    notes.extend(silent);
+    let within = |ops: &[Op]| match sequence {
+        Some(id) => serde_json::to_string(&ops.iter().map(|op| Op::Within { sequence: id.into(), edit: Box::new(op.clone()) }).collect::<Vec<_>>()).unwrap(),
+        None => serde_json::to_string(ops).unwrap(),
+    };
+    let ops_json = within(&stored);
     tx.execute(
         "INSERT INTO revisions (id, parent, kind, batch_id, request_hash, label, ops, inverse, state_hash) VALUES (?1, ?2, 'edit', ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![revision, head, batch_id, request_hash, label, ops_json, serde_json::to_string(&inverse).unwrap(), hash],
+        params![revision, head, batch_id, request_hash, label, ops_json, within(&inverse), hash],
     )
     .map_err(db)?;
     advance(&tx, branch, head, revision)?;
     sign(&tx)?;
     record_by(&tx, revision, by)?;
     let clock = timing::add("edit: write it", clock);
-    record_step(&tx, revision, &crate::history::changes(&base.state, &state))?;
+    record_step(&tx, revision, &crate::history::changes(&whole.state, after))?;
     let clock = timing::add("edit: count what it changed", clock);
     if (left_out || told) && batch_id.is_some() {
         keep_notes(&tx, revision, &notes)?;
     }
-    keep(&tx, &base, revision, &ops_json, &state, &hash);
+    keep(&tx, &whole, revision, &ops_json, after, &hash);
     let clock = timing::add("edit: store a snapshot", clock);
     tx.commit().map_err(db)?;
     timing::add("edit: wait for the disk", clock);
-    Ok((Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false, notes }, Some(((base.state, state), came_of))))
+    Ok((Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false, notes, stayed: links.stayed }, Some(((opened.unwrap_or(whole.state), state), came_of))))
 }
 
 /// A shape given as a path: the same op with an SVG of the project in its
@@ -2002,10 +2121,18 @@ const PAUSE: i64 = 10 * 60_000;
 const APP: &str = "tomada-desktop";
 
 /// What an undo is about to take back, the newest first, and what to say of it.
-fn asked_back(conn: &Connection, all: &[Step], branch: &str, head: i64, from: Option<i64>, by: By) -> Result<(Vec<i64>, Vec<String>)> {
-    let there: Vec<i64> = undoable(all, head).collect();
+///
+/// With a `sequence` only what was done in that scene counts, whatever was done elsewhere since.
+fn asked_back(conn: &Connection, all: &[Step], branch: &str, sequence: Option<&str>, head: i64, from: Option<i64>, by: By) -> Result<(Vec<i64>, Vec<String>)> {
+    let there: Vec<i64> = match sequence {
+        Some(id) => undoable_in(conn, all, head, id)?,
+        None => undoable(all, head).collect(),
+    };
     let Some(newest) = there.first().copied() else {
-        return Err(Error::new(Code::NothingToUndo, "there is no edit left to undo"));
+        return Err(Error::new(Code::NothingToUndo, match sequence {
+            Some(id) => format!("there is no edit left to undo in sequence {id:?}. Leave out sequence to take back what was done last in the film"),
+            None => "there is no edit left to undo".into(),
+        }));
     };
     let (marks, authors) = (marked(conn), authors(conn).into_iter().collect::<HashMap<_, _>>());
     // An edit made again is still for the request it was made for, and of who made it.
@@ -2016,7 +2143,9 @@ fn asked_back(conn: &Connection, all: &[Step], branch: &str, head: i64, from: Op
         None => format!("revision {id}"),
     };
     let me = as_kept(by.author);
-    let on = if branch == MAIN { String::new() } else { format!(", branch {branch:?}") };
+    // With `to` it is the whole film again.
+    let on_film = if branch == MAIN { String::new() } else { format!(", branch {branch:?}") };
+    let on = on_film.clone() + &sequence.map_or(String::new(), |id| format!(", sequence {id:?}"));
     let (first, others): (usize, Vec<usize>) = if let Some(from) = from {
         let Some(first) = there.iter().position(|id| *id == from || first_made(all, *id) == from) else {
             return Err(Error::new(Code::InvalidRequest, format!("from is {from}, and that is no edit in the film on branch {branch:?}: it was undone, or is of another branch, or is an undo itself. history_list with a limit lists what is")));
@@ -2038,7 +2167,7 @@ fn asked_back(conn: &Connection, all: &[Step], branch: &str, head: i64, from: Op
                 });
                 let before = mine.map_or(String::new(), |k| {
                     let start = all[there[k] as usize].parent.unwrap_or(0);
-                    format!("; edit_undo with expected_revision {head}{on} and to {start} makes the film as it was before what you did last, from {} on, without that and what others did since", named(there[k]))
+                    format!("; edit_undo with expected_revision {head}{on_film} and to {start} makes the film as it was before what you did last, from {} on, without that and what others did since", named(there[k]))
                 });
                 // The other edits that call takes back too; where it did nothing here, all there are.
                 let theirs_too: Vec<i64> = there[..mine.unwrap_or(there.len())].iter().skip(1).copied().filter(|id| author(*id) != Some(me)).collect();
@@ -2084,7 +2213,7 @@ fn asked_back(conn: &Connection, all: &[Step], branch: &str, head: i64, from: Op
         None => "there is nothing of the request after it to take back alone".into(),
     };
     let start = all[there[first] as usize].parent.unwrap_or(0);
-    Err(Error::new(Code::InvalidRequest, format!("nothing was undone: since {}, where the request begins, there is also {between}{more}. Ask the person, or choose: {after}; edit_undo with expected_revision {head}{on} and to {start} makes the film as it was before the request, without {} too", named(there[first]), if others.len() == 1 { "that edit" } else { "those edits" })))
+    Err(Error::new(Code::InvalidRequest, format!("nothing was undone: since {}, where the request begins, there is also {between}{more}. Ask the person, or choose: {after}; edit_undo with expected_revision {head}{on_film} and to {start} makes the film as it was before the request, without {} too", named(there[first]), if others.len() == 1 { "that edit" } else { "those edits" })))
 }
 
 /// Undo the newest edit on `branch` that has not been undone, as a new
@@ -2097,15 +2226,27 @@ fn asked_back(conn: &Connection, all: &[Step], branch: &str, head: i64, from: Op
 /// `from`, that edit and all since. Each by a revision of its own, all of them
 /// or none, and one redo makes them again. Nothing is undone when somebody
 /// else's edit is among them.
-pub fn undo(conn: &mut Connection, branch: &str, expected: i64, from: Option<i64>, by: By) -> Result<Undo> {
+///
+/// With a `sequence`, of the edits in that scene alone. Those made elsewhere
+/// since stay, and `expected` may be from before them.
+pub fn undo(conn: &mut Connection, branch: &str, sequence: Option<&str>, expected: i64, from: Option<i64>, by: By) -> Result<Undo> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-    let head = tip(&tx, branch)?;
-    if expected != head {
-        return Err(stale(branch, expected, head));
-    }
+    let (head, between) = within_reach(&tx, branch, sequence, expected)?;
     let steps = steps_of(&tx)?;
-    let (targets, mut notes) = asked_back(&tx, &steps, branch, head, from, by)?;
     let before = rebuild(&tx, Some(head), true)?;
+    if let Some(id) = sequence {
+        crate::sequence::find(&before.state, id)?;
+        crate::locks::scene_is_free(&before.state, id).map_err(|e| Error::new(e.code, format!("nothing was undone: {}", e.message)))?;
+    }
+    let (targets, mut notes) = asked_back(&tx, &steps, branch, sequence, head, from, by)?;
+    if let (Some(id), Some(newest)) = (sequence, targets.first().filter(|id| moved_since(&tx, head, **id).unwrap_or(true))) {
+        // It is taken back where it was made: the scene has to be as that edit left it.
+        let then = rebuild(&tx, Some(*newest), true)?;
+        if !crate::sequence::same(id, &then.state, &before.state) {
+            return Err(Error::new(Code::InvalidRequest, format!("nothing was undone: sequence {id:?} is not as revision {newest} left it any more, for the film was changed as a whole since. Leave out sequence to take back what was done last in the film first, or make an edit that sets it back")));
+        }
+    }
+    notes.extend(came_between(&between));
     let first = next_revision(&tx)?;
     let mut now = (head, before.hash.clone(), before.state.clone());
     for target in &targets {
@@ -2116,24 +2257,58 @@ pub fn undo(conn: &mut Connection, branch: &str, expected: i64, from: Option<i64
     }
     tx.commit().map_err(db)?;
     let (revision, state_hash, state) = now;
+    let clock = timing::start();
     notes.extend(crate::notes::uncovered(&before.state, &state));
+    timing::add("undo: what to say of it", clock);
+    timing::report("an undo", 1);
     let named = |id: &i64| Named { revision: *id, label: steps[*id as usize].label.clone() };
     let undone = if targets.len() > 1 { targets.iter().map(named).collect() } else { Vec::new() };
     Ok(Undo { revision, undone_revision: targets[0], undone, state_hash, label: named(&targets[0]).label, changes: crate::history::changes(&before.state, &state), notes })
 }
 
-/// Take back the edit `target`, the newest not undone behind `head`.
+/// The tip, for an undo or a redo. Of the whole film it has to be the one that was expected.
+fn within_reach(tx: &Connection, branch: &str, sequence: Option<&str>, expected: i64) -> Result<(i64, Vec<Arc<Revision>>)> {
+    if let Some(id) = sequence {
+        return onto(tx, branch, expected, &Touched::by(&[], Some(id)));
+    }
+    let head = tip(tx, branch)?;
+    if expected == head { Ok((head, Vec::new())) } else { Err(stale(branch, expected, head)) }
+}
+
+/// Whether anything after revision `since`, on the line to `head`, can have changed a scene as a whole. Without that a
+/// scene is as its newest step left it: whatever came after in the scene itself was taken back exactly.
+fn moved_since(conn: &Connection, head: i64, since: i64) -> Result<bool> {
+    let all = stored(conn)?.0;
+    let line = std::iter::successors(all.get(head as usize), |r| all.get(r.parent? as usize));
+    Ok(line.take_while(|r| r.revision > since).any(|r| Touched::by(&r.ops, None).reaches_scenes()))
+}
+
+/// Every edit in a scene behind `tip` that has not been undone, the newest
+/// first, back to where everything was made as it was at some other revision:
+/// what lies before that is not what the scene has now.
+fn undoable_in(conn: &Connection, all: &[Step], tip: i64, id: &str) -> Result<Vec<i64>> {
+    let revisions = stored(conn)?.0;
+    let of = |r: i64| &revisions[r as usize].ops;
+    let since = undoable(all, tip).take_while(|r| goes_back_to(of(*r)).is_none());
+    Ok(since.filter(|r| Touched::by(of(*r), None).scenes.contains(id)).collect())
+}
+
+/// Take back the edit `target`, the newest not undone behind `head`, or the newest of its scene.
 fn undo_one(tx: &Connection, branch: &str, head: i64, target: i64, author: Option<&str>) -> Result<(i64, String, State)> {
     let (original, inverse_json): (String, String) = tx.query_row("SELECT ops, inverse FROM revisions WHERE id = ?1", [target], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db)?;
     // Unreadable here means a newer engine wrote it, when one has; only otherwise is it damage.
     let inverse: Vec<Op> = serde_json::from_str(&inverse_json).map_err(|e| newer(tx, format!("the inverse operations of revision {target} are unreadable: {e}")))?;
     let base = rebuild(tx, Some(head), true)?;
+    let clock = timing::start();
     let mut state = base.state.clone();
     let revision = next_revision(tx)?;
     for (i, op) in inverse.iter().enumerate() {
         state::apply(&mut state, op, revision, i, None).map_err(|e| corrupt(format!("revision {target} cannot be undone: {}", e.message)))?;
     }
+    crate::sequence::sound(&state).map_err(|e| corrupt(format!("revision {target} cannot be undone: {}", e.message)))?;
+    let clock = timing::add("undo: make it", clock);
     let hash = state_hash(&state);
+    let clock = timing::add("undo: hash the state", clock);
     restores(&inverse, &hash, revision, Some(head), &stored(tx)?.0)?;
     tx.execute(
         "INSERT INTO revisions (id, parent, kind, undoes, ops, inverse, state_hash) VALUES (?1, ?2, 'undo', ?3, ?4, ?5, ?6)",
@@ -2143,8 +2318,11 @@ fn undo_one(tx: &Connection, branch: &str, head: i64, target: i64, author: Optio
     advance(tx, branch, head, revision)?;
     sign(tx)?;
     record_author(tx, revision, author)?;
+    let clock = timing::add("undo: write it", clock);
     record_step(tx, revision, &crate::history::changes(&base.state, &state))?;
+    let clock = timing::add("undo: count what it changed", clock);
     keep(tx, &base, revision, &inverse_json, &state, &hash);
+    timing::add("undo: store a snapshot", clock);
     Ok((revision, hash, state))
 }
 
@@ -2154,23 +2332,31 @@ fn undo_one(tx: &Connection, branch: &str, head: i64, target: i64, author: Optio
 /// edit met before it means there is nothing to redo. Several undos in a row
 /// are redone one at a time, the last undone first; those that were made as
 /// one, all at once.
-pub fn redo(conn: &mut Connection, branch: &str, expected: i64, by: By) -> Result<Redo> {
+///
+/// With a `sequence`, of the undos in that scene alone, whatever was done elsewhere since.
+pub fn redo(conn: &mut Connection, branch: &str, sequence: Option<&str>, expected: i64, by: By) -> Result<Redo> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-    let head = tip(&tx, branch)?;
-    if expected != head {
-        return Err(stale(branch, expected, head));
-    }
-    well_formed(&stored(&tx)?.0)?;
+    let (head, _) = within_reach(&tx, branch, sequence, expected)?;
+    let all = stored(&tx)?.0;
+    well_formed(&all)?;
     let steps = steps_of(&tx)?;
-    let Some((undo, _)) = to_redo(&steps, head) else {
-        return Err(Error::new(Code::NothingToRedo, "there is no undo to take back: nothing has been undone since the last edit"));
+    // What was done in the film or in other scenes is not looked at, nor what lies before a step back to a revision.
+    let line: Vec<i64> = match sequence {
+        Some(of) => back_from(&steps, head).take_while(|id| goes_back_to(&all[*id as usize].ops).is_none()).filter(|id| Touched::by(&all[*id as usize].ops, None).scenes.contains(of)).collect(),
+        None => back_from(&steps, head).collect(),
+    };
+    let Some((undo, edit)) = to_redo(&steps, &line) else {
+        return Err(Error::new(Code::NothingToRedo, match sequence {
+            Some(id) => format!("there is no undo to take back in sequence {id:?}: nothing has been undone there since the last edit in it"),
+            None => "there is no undo to take back: nothing has been undone since the last edit".into(),
+        }));
     };
     let together = marked(&tx).together;
     let group = together.get(&undo);
     let mut waiting: Vec<(i64, i64)> = vec![];
     // The last undone comes first. Behind it lie the others, up to an undo that is by itself.
     let mut answered = std::collections::HashSet::new();
-    for id in back_from(&steps, head) {
+    for id in line {
         let step = &steps[id as usize];
         match step.kind {
             RevisionKind::Redo => answered.extend(step.answers),
@@ -2180,6 +2366,15 @@ pub fn redo(conn: &mut Connection, branch: &str, expected: i64, by: By) -> Resul
         }
     }
     let before = rebuild(&tx, Some(head), true)?;
+    if let Some(id) = sequence {
+        crate::locks::scene_is_free(&before.state, id).map_err(|e| Error::new(e.code, format!("nothing was made again: {}", e.message)))?;
+    }
+    if let Some(id) = sequence.filter(|_| moved_since(&tx, head, undo).unwrap_or(true)) {
+        let then = rebuild(&tx, steps[edit as usize].parent, true)?;
+        if !crate::sequence::same(id, &then.state, &before.state) {
+            return Err(Error::new(Code::InvalidRequest, format!("nothing was made again: sequence {id:?} is not as it was when revision {edit} was made in it, for the film was changed as a whole since. Leave out sequence to go through the film's own steps")));
+        }
+    }
     let mut now = (head, before.hash.clone(), before.state.clone());
     for (undo, target) in &waiting {
         now = redo_one(&tx, branch, now.0, *undo, *target, by.author)?;
@@ -2202,11 +2397,14 @@ fn redo_one(tx: &Connection, branch: &str, head: i64, undo: i64, target: i64, au
     for (i, op) in again.ops.iter().enumerate() {
         state::apply(&mut state, op, revision, i, None).map_err(|e| corrupt(format!("revision {target} cannot be redone: {}", e.message)))?;
     }
+    crate::sequence::sound(&state).map_err(|e| corrupt(format!("revision {target} cannot be redone: {}", e.message)))?;
     let hash = state_hash(&state);
-    // The undo put the project where it was before the edit, so the edit must lead where it led.
-    if hash != again.state_hash {
+    // The undo put the project where it was before the edit, so the edit must lead where it led. Where the film has
+    // scenes, others can have been changed or taken back meanwhile: then what it touches must.
+    if hash != again.state_hash && !crate::sequence::led_to(&Touched::by(&again.ops, None), &rebuild(tx, Some(target), true)?.state, &state) {
         return Err(corrupt(format!("revision {target} cannot be redone: it leads to a different state than it did")));
     }
+    restores(&again.ops, &hash, revision, Some(head), &all)?;
     tx.execute(
         "INSERT INTO revisions (id, parent, kind, undoes, label, ops, inverse, state_hash) VALUES (?1, ?2, 'redo', ?3, ?4, ?5, ?6, ?7)",
         params![revision, head, undo, again.label, ops_json, inverse_json, hash],
@@ -2447,9 +2645,7 @@ fn never_placed(conn: &Connection) -> Result<Vec<AssetInfo>> {
         for column in 0..2 {
             // Whatever the operation, also of an engine that is newer: a hash stands in it as its 64 digits.
             let text = row.get_ref(column).map_err(db)?.as_bytes().map_err(|e| corrupt(format!("history is unreadable: {e}")))?;
-            for run in text.split(|b| !b.is_ascii_hexdigit()).filter(|run| run.len() >= 64) {
-                named.extend(run.windows(64).map(<[u8]>::to_vec));
-            }
+            brought::hashes_in(text, &mut named);
         }
     }
     let mut all = infos(conn, None, false)?;

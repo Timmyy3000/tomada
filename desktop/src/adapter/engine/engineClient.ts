@@ -1,8 +1,8 @@
 import { dissolveAt } from "../../domain/transitions";
 import { stackOf } from "./frameStack";
 import { rowName, type HistoryPage, type HistoryRow } from "../../domain/history";
-import { fileOf, MAIN, nameFor, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../../domain/versions";
-import { batchId, filmAt, nextRedo, PERSON, stepsOf, type Lost, type Row, type Step, type Steps } from "./steps";
+import { fileOf, filmOf, MAIN, nameFor, sceneOf, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../../domain/versions";
+import { batchId, filmAt, inOneScene, nextRedo, PERSON, stepsOf, type Lost, type Row, type Step, type Steps } from "./steps";
 import type { EditOp } from "../../domain/edits";
 import type { BroughtStep } from "../client";
 import { note } from "../host/note";
@@ -13,8 +13,8 @@ import { sequenceDuration } from "../../domain/edits";
 import { markParts } from "../../domain/parts";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
-import type { AgentSendResult, Capability, EditResult, ExportQuality, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient, FramePart, FrameParts } from "../client";
-import { CAPTION_FONT, CAPTION_LOOK, CLIP_GROUPS, CLIP_SPEED, exportOutsideRoot, graphicsEnd, pictureEnd, HELD_KEYS, LAYER_STATE, LINKS, layerGroupsOf, layersOf, mediaInLayers, mergeLocal, momentsOf, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import type { AgentSendResult, Capability, EditResult, ExportQuality, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, ProjectFit, TomadaClient, FramePart, FrameParts } from "../client";
+import { CAPTION_FONT, CAPTION_LOOK, CLIP_GROUPS, CLIP_SPEED, exportOutsideRoot, factsOf, graphicsEnd, pictureEnd, HELD_KEYS, LAYER_STATE, LINKS, layerGroupsOf, layersOf, mediaInLayers, mergeLocal, momentsOf, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, toNumber, type Rational, framesToTime } from "./time";
@@ -23,7 +23,9 @@ import { enginePeaks } from "../peakSource";
 import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
 import type { FeedbackSent, Sharing } from "../../domain/sharing";
-import type { BranchNotice, EngineBranch, EngineClip, EngineCommit, EngineGraph, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
+import type { BranchNotice, EngineBranch, EngineClip, EngineCommit, EngineFit, EngineGraph, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineSequence, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
+import { hash } from "../../domain/hash";
+import { sceneAsset, sceneIn, withScenes } from "../../domain/scenes";
 import { compareVersions, EXPECTED_ENGINE_CONTRACT, parseVersion } from "../host/engineVersion";
 
 /** The only engine contract this client speaks. */
@@ -171,6 +173,52 @@ interface Open {
 
 /** Which version a call is for. Nothing for main: the engine takes that for granted. */
 const onBranch = (id: Id): { branch?: string } => (versionOf(id) === MAIN ? {} : { branch: versionOf(id) });
+/** Which scene of the film a call is for. Nothing for the film itself. */
+const inScene = (id: Id): { sequence?: string } => (sceneOf(id) === null ? {} : { sequence: sceneOf(id)! });
+
+/** The engine's answer about a film, as it is for `id`: one of its scenes has the film's size and rates, and all else of its own. */
+function seenFrom(id: Id, status: EngineStatus): EngineStatus {
+  const { sequences = [], ...film } = status.state;
+  const of = sceneOf(id) ?? undefined;
+  const graphs = status.graphs?.filter((g) => g.sequence === of);
+  const own = graphs ? { graphs } : {};
+  if (of === undefined) return { ...status, state: { ...film, ...(sequences.length ? { sequences } : {}) }, ...own };
+  const s = sequences.find((x) => x.id === of);
+  if (!s || !film.timeline) throw new EngineError("not_found", "This scene isn’t in the film any more.");
+  const { id: _id, name: _name, layers, layer_groups, moments, clips = [], ...rest } = s;
+  const timeline: EngineTimeline = { frame_rate: film.timeline.frame_rate, audio_rate: film.timeline.audio_rate, clips, ...rest };
+  return { ...status, state: { canvas: film.canvas, ...(film.name === undefined ? {} : { name: film.name }), ...(layers ? { layers } : {}), ...(layer_groups ? { layer_groups } : {}), ...(moments ? { moments } : {}), timeline }, ...own };
+}
+
+/** Why a project can't be a scene of the film, for a person; null when it can. The engine's own reason is for agents, and stands only for what this doesn't know. */
+export function whyNot(r: EngineFit, film: { canvas: { width: number; height: number }; timeline: EngineTimeline }): string | null {
+  if (r.why === undefined) return null;
+  const { canvas, timeline } = film;
+  const rate = (t: string | number) => String(Math.round(toNumber(parseTime(t)) * 1000) / 1000);
+  if (r.frame_rate === undefined) return "It is a still picture, and a scene has to run.";
+  if (r.width !== canvas.width || r.height !== canvas.height) return `It is ${r.width} × ${r.height}, this film ${canvas.width} × ${canvas.height}.`;
+  if (rate(r.frame_rate) !== rate(timeline.frame_rate)) return `It has ${rate(r.frame_rate)} frames a second, this film ${rate(timeline.frame_rate)}.`;
+  if (r.audio_rate !== timeline.audio_rate) return `Its sound has ${r.audio_rate} Hz, this film’s ${timeline.audio_rate}.`;
+  if (/scenes? of its own/.test(r.why)) return "It has scenes of its own, and a scene can’t hold others yet.";
+  if (/background picture/.test(r.why)) return "It has a background picture, which a scene can’t have yet.";
+  if (r.missing.length) return r.missing.length === 1 ? `${r.missing[0]} in it can’t be read from here.` : `${r.missing.length} files in it can’t be read from here: ${r.missing.slice(0, 2).join(", ")}${r.missing.length > 2 ? " …" : ""}.`;
+  return `It can’t be a scene here: ${r.why.replace(/\.$/, "")}.`;
+}
+
+const markOf = (m: { id: string; hash: string }) => `${m.hash} ${m.id}`;
+/** The scenes an answer has whole, by what names their content. */
+function sent(status: EngineStatus): [string, EngineSequence][] {
+  const marks = new Map(status.scenes?.map((m) => [m.id, markOf(m)]));
+  return (status.state.sequences ?? []).flatMap((s) => (marks.has(s.id) ? [[marks.get(s.id)!, s]] : []));
+}
+
+/** What names the content of a scene: worked out once for each answer that brought it. */
+const stamps = new WeakMap<EngineSequence, string>();
+function stampOf(s: EngineSequence): string {
+  let at = stamps.get(s);
+  if (at === undefined) stamps.set(s, (at = hash([JSON.stringify(s)])));
+  return at;
+}
 
 const versionFrom = (b: EngineBranch): FilmVersion => {
   // Nothing done in it yet: what there is to say is when it was made. Its newest step is another version's.
@@ -182,6 +230,9 @@ const versionFrom = (b: EngineBranch): FilmVersion => {
 
 /** A first media_peaks decodes the whole file (later calls are cached): as long as the UI gave its own decode. */
 const PEAKS_TIMEOUT_MS = 60_000;
+
+/** How wide the picture of a scene is on the timeline and in the list, for a sharp screen. */
+const SCENE_PICTURE_PX = 320;
 
 /** A frame waits for the engine to start and for the stretch before it to stop; a stretch can be heavy. */
 const PICTURE_TIMEOUT_MS = 120_000;
@@ -244,7 +295,7 @@ interface EngineStep {
   label?: string;
   author?: string;
   at?: string;
-  changes?: NonNullable<HistoryRow["changes"]>;
+  changes?: NonNullable<HistoryRow["changes"]> & { /** The scenes it changed. */ sequences?: string[] };
   /** The branch whose state it took over (branch_to_main). */
   branch?: string;
 }
@@ -253,6 +304,9 @@ function historyRow(s: EngineStep): HistoryRow {
   const at = s.at === undefined ? NaN : Date.parse(s.at);
   return { id: s.revision, kind: s.kind, ...(s.parent === undefined ? {} : { parent: s.parent }), ...(of === undefined ? {} : { of }), ...(s.branch ? { like: s.branch } : {}), ...(s.label ? { label: s.label } : {}), ...(s.author ? { author: s.author } : {}), ...(Number.isNaN(at) ? {} : { at }), ...(s.changes ? { changes: s.changes } : {}) };
 }
+
+/** An edit inside a scene, as the engine keeps it. */
+const within = (o: unknown): { sequence: string; edit: EngineOp } | null => ((o as { op?: unknown }).op === "within" ? (o as { sequence: string; edit: EngineOp }) : null);
 
 /** The edits `steps` made, once more, in the order given. */
 const opsOf = (ops: ReadonlyMap<number, EngineOp[]>, steps: readonly Step[]): EngineOp[] => steps.flatMap((s) => ops.get(s.root) ?? []);
@@ -482,7 +536,7 @@ export class EngineClient implements TomadaClient {
     this.preview ??= new PreviewAudio(spawn, ENGINE_CONTRACT);
     const numbers = tracks?.map(parseTrackId).filter((r): r is TrackRef => r?.stream === "audio").map((r) => r.track);
     const hidden = ((o.state.layer_groups as EngineLayerGroup[] | undefined) ?? []).filter((g) => g.hidden).map((g) => g.group);
-    return { engine: this.preview, pin: pinOf(o.rel, o.head, o.timeline, numbers, hidden, o.state.layers) };
+    return { engine: this.preview, pin: { ...pinOf(o.rel, o.head, this.told(o).timeline, numbers, hidden, o.state.layers), ...inScene(o.id) } };
   }
 
   /** The film's length in frames, its rate, and the name it was given. */
@@ -495,10 +549,51 @@ export class EngineClient implements TomadaClient {
     return this.films.get(fileOf(projectId)) ?? 0;
   }
 
-  livePicture(projectId: Id): { project: string; revision: number; copy?: number } | null {
+  /** The state for what is drawn or heard from it: a clip that shows a scene changes when the scene does. */
+  private told(o: Open): { state: Record<string, unknown>; timeline: EngineTimeline } {
+    const { sequences, ...state } = o.state as { sequences?: EngineSequence[] };
+    if (!sequences) return { state, timeline: o.timeline };
+    const known = new Map(sequences.map((s) => [s.id, s]));
+    const clips = o.timeline.clips.map((c) => {
+      const s = known.get(sceneIn(c.media) ?? "");
+      return s ? { ...c, scene: stampOf(s) } : c;
+    });
+    return { state, timeline: { ...o.timeline, clips } };
+  }
+
+  async projectFits(projectId: Id, file: string): Promise<ProjectFit> {
+    const p = await this.require(projectId);
+    const r = await this.mcp.callTool<EngineFit>("project_fits", { project: p.rel, file: relativeTo(this.root, file) ?? file }).catch((e: unknown) => {
+      const code = e instanceof EngineError ? e.code : "";
+      if (code === "unsafe_path") throw EngineError.own(code, "It lies outside the folder this film works in, so it can’t be read from here. Copy it in beside the film first.");
+      throw code === "corrupt" ? EngineError.own(code, "It is no Tomada project, or it is damaged.") : e;
+    });
+    return { seconds: r.duration === undefined ? 0 : toNumber(parseTime(r.duration)), layers: r.layers, clips: r.clips, sounds: r.sounds, ...(r.master_gain_db ? { gainDb: r.master_gain_db } : {}), why: whyNot(r, p) };
+  }
+
+  /** A small picture of a scene as it is now, from a third into it: by then most have begun. Drawn once for each `stamp`, and kept. */
+  async scenePicture(projectId: Id, scene: Id, stamp: string, signal?: AbortSignal): Promise<string | null> {
+    const o = this.open.get(filmOf(projectId));
+    const [folder, url] = [this.options.previewFolder, this.options.mediaUrl];
+    const s = o?.seq.scenes?.find((x) => x.id === scene);
+    if (!o || !folder || !url || !s || s.stamp !== stamp || s.runs === 0 || this.held(o)) return null;
+    this.previewStore ??= folder().then((f) => new PreviewStore(f));
+    const store = await this.previewStore;
+    const file = `scene-${stamp}.png`;
+    if (!store.has(file)) {
+      const engine = this.closing ? null : await this.sideEngine("layers", "layers’ engine");
+      if (!engine) return null;
+      const scale = Math.min(1, SCENE_PICTURE_PX / o.canvas.width);
+      await engine.callTool("render_png", { project: o.rel, sequence: scene, revision: o.head, frame: Math.floor(s.runs / 3), scale, output: `${store.folder}/${file}`, overwrite: true }, { timeoutMs: PICTURE_TIMEOUT_MS, ...(signal ? { signal } : {}) });
+      await store.added(file);
+    }
+    return url(joinRoot(this.root, `${store.folder}/${file}`)) ?? null;
+  }
+
+  livePicture(projectId: Id): { project: string; revision: number; copy?: number; sequence?: string } | null {
     const o = this.open.get(projectId);
     const copy = this.filmsAt(projectId);
-    return o && !this.held(o) ? { project: o.rel, revision: o.head, ...(copy ? { copy } : {}) } : null;
+    return o && !this.held(o) ? { project: o.rel, revision: o.head, ...(copy ? { copy } : {}), ...inScene(o.id) } : null;
   }
 
   private previewStore: Promise<PreviewStore> | null = null;
@@ -510,9 +605,11 @@ export class EngineClient implements TomadaClient {
     const url = this.options.mediaUrl;
     if (!o || !folder || !url || !this.options.exportEngine) return null;
     const { rel, head: revision, fps } = o;
+    const told = this.told(o);
+    const state = { ...told.state, canvas: o.canvas, timeline: told.timeline };
     if (this.held(o)) {
       const refuse = () => Promise.reject(EngineError.own("media", "Parts of the picture are missing until you allow this project’s files from outside its folder. Choose Allow in Media."));
-      return { state: { ...o.state, canvas: o.canvas, timeline: o.timeline }, fps, frame: refuse, stretch: refuse, drawn: async () => new Map(), room: async () => ({ fits: true, removed: [] }), prune: async () => {} };
+      return { state, fps, frame: refuse, stretch: refuse, drawn: async () => new Map(), room: async () => ({ fits: true, removed: [] }), prune: async () => {} };
     }
     const store = () => {
       this.previewStore ??= folder().then((f) => new PreviewStore(f));
@@ -528,7 +625,7 @@ export class EngineClient implements TomadaClient {
       if (this.closing) throw new EngineError("cancelled", "The client is closed.");
       const s = await store();
       const engine = await this.sideEngine("picture", "preview engine")!;
-      await engine.callTool(tool, { project: rel, revision, output: `${s.folder}/${file}`, overwrite: true, ...args }, call);
+      await engine.callTool(tool, { project: rel, ...inScene(o.id), revision, output: `${s.folder}/${file}`, overwrite: true, ...args }, call);
       await s.added(file);
       return urlOf(s, file);
     };
@@ -537,7 +634,7 @@ export class EngineClient implements TomadaClient {
     const file = (key: string) => `${prefix}${key}.mp4`;
     const files = (keys: readonly string[]) => new Set(keys.map(file));
     return {
-      state: { ...o.state, canvas: o.canvas, timeline: o.timeline },
+      state,
       fps,
       frame: (frame, name, signal) => draw("render_png", `${name}.png`, { frame }, { signal, timeoutMs: PICTURE_TIMEOUT_MS }),
       drawn: async (keys) => {
@@ -566,7 +663,7 @@ export class EngineClient implements TomadaClient {
     const o = this.open.get(projectId);
     const engine = await this.partsEngine();
     if (!o || !engine) return null;
-    const { items } = await engine.callTool<{ items: EngineItemBox[] }>("layer_inspect", { project: o.rel, revision: o.head, frame });
+    const { items } = await engine.callTool<{ items: EngineItemBox[] }>("layer_inspect", { project: o.rel, ...inScene(o.id), revision: o.head, frame });
     const known = new Map((o.seq.layers ?? []).map((l) => [l.id, l]));
     return new Map(
       items.flatMap((i): [Id, Rect & { mid?: { x: number; y: number } }][] => {
@@ -608,16 +705,16 @@ export class EngineClient implements TomadaClient {
     if (!engine) return null;
     this.previewStore ??= folder().then((f) => new PreviewStore(f));
     const store = await this.previewStore;
-    const { items } = await engine.callTool<{ items: EngineItemBox[] }>("layer_inspect", { project: o.rel, revision: o.head, frame }, signal ? { signal } : {});
+    const { items } = await engine.callTool<{ items: EngineItemBox[] }>("layer_inspect", { project: o.rel, ...inScene(o.id), revision: o.head, frame }, signal ? { signal } : {});
     const dissolve = dissolveAt(o.seq, frame);
     const stack = stackOf(items, ids, dissolve ? [dissolve.from, dissolve.to] : []);
     // Never an empty `only`: that is the whole frame.
     if (!stack?.length) return null;
     const set = (this.dragFiles.set = 1 - this.dragFiles.set);
-    const what = nameOf([o.rel, String(o.head), String(frame), ...ids]);
+    const what = nameOf([o.id, String(o.head), String(frame), ...ids]);
     const draw = async (part: string, args: object): Promise<FramePart | null> => {
       const file = `drag-${this.dragFiles.mine}-${set}-${part}.png`;
-      const r = await engine.callTool<{ region?: Rect }>("render_png", { project: o.rel, revision: o.head, frame, output: `${store.folder}/${file}`, overwrite: true, ...args }, { timeoutMs: PICTURE_TIMEOUT_MS, ...(signal ? { signal } : {}) });
+      const r = await engine.callTool<{ region?: Rect }>("render_png", { project: o.rel, ...inScene(o.id), revision: o.head, frame, output: `${store.folder}/${file}`, overwrite: true, ...args }, { timeoutMs: PICTURE_TIMEOUT_MS, ...(signal ? { signal } : {}) });
       await store.added(file);
       const url = this.options.mediaUrl!(joinRoot(this.root, `${store.folder}/${file}`));
       const { x0, y0, x1, y1 } = r.region ?? { x0: 0, y0: 0, x1: o.canvas.width, y1: o.canvas.height };
@@ -643,7 +740,7 @@ export class EngineClient implements TomadaClient {
     const o = this.open.get(projectId);
     const engine = this.closing ? null : this.sideEngine("layers", "layers’ engine");
     if (!o || !engine) return new Map();
-    const { parts = [] } = await (await engine).callTool<{ parts?: { id: string; materials?: Record<string, { color?: string }> }[] }>("layer_inspect", { project: o.rel, revision: o.head, layer });
+    const { parts = [] } = await (await engine).callTool<{ parts?: { id: string; materials?: Record<string, { color?: string }> }[] }>("layer_inspect", { project: o.rel, ...inScene(o.id), revision: o.head, layer });
     return new Map(parts.map((p) => [p.id, Object.entries(p.materials ?? {}).flatMap(([name, m]) => (m.color ? [{ name, color: m.color }] : []))]));
   }
 
@@ -651,7 +748,7 @@ export class EngineClient implements TomadaClient {
     const o = this.open.get(projectId);
     const engine = this.closing ? null : this.sideEngine("layers", "layers’ engine");
     if (!o || !engine) return { mid: null };
-    const r = await (await engine).callTool<{ ink_bounds?: Rect | null; line_box?: Rect | null }>("layer_inspect", { project: o.rel, revision: o.head, layer, ...(frame === undefined ? {} : { frame }) });
+    const r = await (await engine).callTool<{ ink_bounds?: Rect | null; line_box?: Rect | null }>("layer_inspect", { project: o.rel, ...inScene(o.id), revision: o.head, layer, ...(frame === undefined ? {} : { frame }) });
     // It turns about its anchor, which is the middle of its box unless an agent moved it.
     const { x, y } = (o.state.layers as { id: string; anchor?: { x: number; y: number } }[] | undefined)?.find((l) => l.id === layer)?.anchor ?? { x: 0.5, y: 0.5 };
     const b = r.line_box;
@@ -693,12 +790,21 @@ export class EngineClient implements TomadaClient {
    * the file's folder before it refuses one outside its root.
    */
   private held(p: Open): boolean {
-    const files = p.timeline.clips.filter((c) => !this.isMade(p, c)).map((c) => c.media);
-    const mattes = p.timeline.clips.map((c) => (c.mask as { matte?: unknown } | undefined)?.matte).filter((m) => typeof m === "string");
-    return [...files, ...mattes, ...mediaInLayers(p.state.layers)].some((hash) => {
+    return this.filesOf(p).some((hash) => {
       const m = p.media.get(hash);
       return !m || this.unlooked(p, m);
     });
+  }
+
+  /** Every file that drawing or playing it needs, by hash: of its clips, their mattes and its 3D scenes, and the same of each scene of the film. */
+  private filesOf(p: Open): string[] {
+    const scenes = (p.state.sequences as EngineSequence[] | undefined) ?? [];
+    const known = new Set(scenes.map((s) => sceneAsset(s.id)));
+    const clips = [...p.timeline.clips, ...scenes.flatMap((s) => s.clips ?? [])];
+    // A scene is no file, but only one that is there. A matte on its clip is one all the same.
+    const files = clips.filter((c) => !known.has(c.media) && !this.isMade(p, c)).map((c) => c.media);
+    const mattes = clips.map((c) => (c.mask as { matte?: unknown } | undefined)?.matte).filter((m) => typeof m === "string");
+    return [...new Set([...files, ...mattes, ...[p.state.layers, ...scenes.map((s) => s.layers)].flatMap(mediaInLayers)])];
   }
 
   /**
@@ -760,6 +866,14 @@ export class EngineClient implements TomadaClient {
         return this.setsSpeed ? null : CLIP_SPEED;
       case "heldKeys":
         return this.olderThan("0.56.0") ? HELD_KEYS : null;
+      case "addScene":
+      case "fitScene":
+      case "nameScene":
+      case "sceneSound":
+      case "makeScene":
+      case "apartScene":
+      case "importScenes":
+        return this.olderThan("0.999.0") ? "This Tomada’s engine has no scenes yet." : null;
       case "group":
       case "renameGroup":
       case "moveGroup":
@@ -860,11 +974,14 @@ export class EngineClient implements TomadaClient {
     const project = await this.read(id, options);
     const [w, head] = [this.watches.get(id), this.open.get(id)?.head ?? 0];
     const from = left?.head ?? head;
+    // The notices don't say in which scene a step was made; the history does.
+    const hasScenes = !!(project.film ?? project.sequence).scenes?.length;
     // Of a film that took the last one's place no step is news, and none of its past is this one's.
     const other = films !== this.filmsAt(id);
-    this.brought.set(id, other ? undefined : (this.madeBy(w, from, head) ?? (w?.live && head > from ? await this.toldBy(project, from, head) : undefined)));
+    this.brought.set(id, other ? undefined : ((hasScenes ? undefined : this.madeBy(w, from, head)) ?? (w?.live && head > from ? ((await this.toldBy(project, from, head)) ?? this.madeBy(w, from, head)) : undefined)));
     if (w) w.seen = w.seen.filter((n) => n.revision > head);
-    if (id !== this.shown) this.opened(id, other ? undefined : left);
+    // Into a scene or back out of one is no opening: the film is still the one that is shown.
+    if (this.shown === null || filmOf(id) !== filmOf(this.shown)) this.opened(id, other ? undefined : left);
     return project;
   }
 
@@ -886,14 +1003,14 @@ export class EngineClient implements TomadaClient {
   /** Another film is in this file's place: what is known of any version of the last one goes. */
   private forget(file: string): void {
     this.films.set(file, (this.films.get(file) ?? 0) + 1);
-    for (const kept of [this.visits, this.open]) for (const id of [...kept.keys()]) if (fileOf(id) === file) kept.delete(id);
+    for (const kept of [this.visits, this.open, this.whole]) for (const id of [...kept.keys()]) if (fileOf(id) === file) kept.delete(id);
     this.branches.delete(file);
   }
 
   /** Opened, not read again: Undo starts from here, unless it is as this client last showed it (`left`). */
   private opened(id: Id, left: { head: number; hash: string } | undefined): void {
     const p = this.open.get(id)!;
-    const v = this.visits.get(id)!;
+    const v = this.visits.get(filmOf(id))!;
     const known = v.rows.get(p.head)?.state_hash;
     // Another file in its place: none of what is known is its history.
     if (p.head < v.floor || (known && known !== p.hash)) v.rows.clear();
@@ -904,7 +1021,7 @@ export class EngineClient implements TomadaClient {
     await this.connect();
     const open = this.open.get(id);
     const watch = this.watches.get(id);
-    if (open && watch?.live && !watch.reload && (watch.notice || watch.media.length)) {
+    if (open && sceneOf(id) === null && watch?.live && !watch.reload && (watch.notice || watch.media.length)) {
       try {
         const caught = await this.catchUp(open, watch);
         if (caught) return caught;
@@ -912,12 +1029,14 @@ export class EngineClient implements TomadaClient {
         // The diff failed (a timeout, a revision the file lacks): the whole read below covers what it would have.
       }
     }
+    // Into a scene or back: all of it is known already.
+    const known = watch ? undefined : this.fresh(id);
     // Cleared before the read: a notice that arrives during it is newer and stays.
     const replaced = watch?.replaced ?? false;
     if (watch) Object.assign(watch, { reload: false, replaced: false, notice: undefined, media: [] });
     let status: EngineStatus;
     try {
-      status = await this.mcp.callTool<EngineStatus>("project_status", { project: fileOf(id), detail: "full", ...onBranch(id) });
+      status = known ?? (await this.ask(id));
     } catch (e) {
       // It may lack this version: whatever of it is shown instead is another film's.
       if (replaced) this.films.set(fileOf(id), this.filmsAt(id) + 1);
@@ -930,7 +1049,8 @@ export class EngineClient implements TomadaClient {
       throw e;
     }
     if (replaced || this.otherFilm(id, status)) this.forget(fileOf(id));
-    const project = await this.load(id, status, quick);
+    this.keep(id, status);
+    const project = await this.load(id, seenFrom(id, status), quick);
     this.remember(project);
     return project;
   }
@@ -1064,6 +1184,7 @@ export class EngineClient implements TomadaClient {
     const commit = await this.mcp.callTool<EngineCommit>("edit_apply", {
       project: p.rel,
       ...onBranch(p.id),
+      ...inScene(p.id),
       expected_revision: p.head,
       batch_id: batch,
       ops,
@@ -1090,12 +1211,21 @@ export class EngineClient implements TomadaClient {
 
   /** This client's own commit, as a row of the history. */
   private note(projectId: Id, row: Row): void {
-    this.visits.get(projectId)?.rows.set(row.revision, { ...row, author: PERSON });
+    const scene = sceneOf(projectId);
+    this.visits.get(filmOf(projectId))?.rows.set(row.revision, { ...row, ...(scene !== null && row.kind === "edit" ? { scene } : {}), author: PERSON });
   }
 
   private stepsAt(p: Open): Steps | null {
-    const v = this.visits.get(p.id);
-    return v ? stepsOf(v.floor, p.head, v.rows) : null;
+    const v = this.visits.get(filmOf(p.id));
+    const own = this.lineOf(p);
+    return v && own ? stepsOf(v.floor, own.head, own.rows) : null;
+  }
+
+  /** The history as Undo sees it: of the film all of it, in a scene only what was done there. Null while something in it isn't known. */
+  private lineOf(p: Open): { rows: ReadonlyMap<number, Row>; head: number } | null {
+    const v = this.visits.get(filmOf(p.id));
+    const scene = sceneOf(p.id);
+    return !v ? null : scene === null ? { rows: v.rows, head: p.head } : inOneScene(v.floor, p.head, v.rows, scene);
   }
 
   /** The steps up to the head shown. Asks the engine only when something it doesn't know came in between. */
@@ -1112,12 +1242,19 @@ export class EngineClient implements TomadaClient {
    */
   private async learn(p: Open, mcp: McpClient = this.mcp): Promise<Map<number, EngineOp[]>> {
     const { revisions } = await mcp.callTool<{ revisions: (Row & { ops?: EngineOp[] })[] }>("history_list", { project: p.rel });
-    const { rows } = this.visits.get(p.id)!;
+    const { rows } = this.visits.get(filmOf(p.id))!;
     for (const { ops, ...row } of revisions) {
       const back = ops?.find((o) => (o as { op: string }).op === "restore_state") as unknown as { revision: number } | undefined;
-      rows.set(row.revision, back && row.kind === "edit" ? { ...row, restores: back.revision } : row);
+      const [scene, another] = [...new Set((ops ?? []).map((o) => within(o)?.sequence ?? null))];
+      rows.set(row.revision, { ...row, ...(back && row.kind === "edit" ? { restores: back.revision } : {}), ...(scene && another === undefined ? { scene } : {}) });
     }
-    return new Map(revisions.map((r) => [r.revision, r.ops ?? []]));
+    // In a scene its edits are made again as they were asked for there.
+    const here = sceneOf(p.id);
+    const asked = (o: EngineOp) => {
+      const w = within(o);
+      return w && w.sequence === here ? w.edit : o;
+    };
+    return new Map(revisions.map((r) => [r.revision, (r.ops ?? []).map(asked)]));
   }
 
   /**
@@ -1126,14 +1263,19 @@ export class EngineClient implements TomadaClient {
    */
   async readHistory(projectId: Id): Promise<History> {
     const p = await this.require(projectId);
-    if (!this.stepsAt(p) || (p.head > 0 && !this.visits.get(p.id)?.rows.size)) await this.learn(p, (await this.sideEngine("peaks", "waveform engine")?.catch(() => undefined)) ?? this.mcp).catch(() => {});
+    if (!this.stepsAt(p) || (p.head > 0 && !this.visits.get(filmOf(p.id))?.rows.size)) await this.learn(p, (await this.sideEngine("peaks", "waveform engine")?.catch(() => undefined)) ?? this.mcp).catch(() => {});
     return this.historyOf(this.open.get(projectId) ?? p);
   }
 
   /** What can be taken back and made again: the engine's word, and what the steps since the opening add to it. */
   private historyOf(p: Open): History {
     const s = this.stepsAt(p);
-    const v = this.visits.get(p.id);
+    const v = this.visits.get(filmOf(p.id));
+    // The engine tells it of the whole film: in a scene only the steps say.
+    if (sceneOf(p.id) !== null) {
+      const last = s?.done.at(-1);
+      return { canUndo: s ? !!last : p.head !== v?.floor, canRedo: !!s?.undone.length, ...(last?.label ? { undoLabel: last.label } : {}) };
+    }
     const { undoLabel, ...h } = p.history;
     // Undo goes no further than the opening: it names nothing there, and says so when pressed.
     const start = s ? s.done.length === 0 : p.head === v?.floor;
@@ -1170,7 +1312,7 @@ export class EngineClient implements TomadaClient {
     }
     // From 0.49.0 on that is no refusal: the revision is the one there was.
     if (r.revision === p.head) return null;
-    const rows = this.visits.get(p.id)?.rows ?? new Map<number, Row>();
+    const rows = this.visits.get(filmOf(p.id))?.rows ?? new Map<number, Row>();
     const then = filmAt(rows, revision).edits;
     const tookOut = [...filmAt(rows, p.head).edits].some((e) => !then.has(e) && rows.get(e)?.restores === undefined);
     this.note(projectId, { revision: r.revision, parent: p.head, kind: "edit", label: null, batch_id: batch, restores: revision, state_hash: r.state_hash });
@@ -1181,7 +1323,7 @@ export class EngineClient implements TomadaClient {
 
   /** A step of this version's own history that left the film as `revision` did: that is another version's where this one was made like it. */
   private ownStep(p: Open, revision: number): number {
-    const rows = this.visits.get(p.id)?.rows;
+    const rows = this.visits.get(filmOf(p.id))?.rows;
     const line: number[] = [];
     for (let at: number | null | undefined = p.head; at != null; at = rows?.get(at)?.parent) line.push(at);
     return line.includes(revision) ? revision : (line.find((at) => rows?.get(at)?.restores === revision) ?? revision);
@@ -1192,7 +1334,7 @@ export class EngineClient implements TomadaClient {
       const p = await this.require(projectId);
       if (this.historyOf(p).canRedo) await this.steps(p).catch(() => null);
       // Redo makes the step of the newest undo again. Only when that is this very one is it the same as going there.
-      if (p.history.canRedo && nextRedo(this.visits.get(p.id)!.rows, p.head)?.edit === revision) {
+      if (p.history.canRedo && nextRedo(this.visits.get(filmOf(p.id))!.rows, p.head)?.edit === revision) {
         const from = p.head;
         const r = await this.redoNow(projectId);
         const now = this.open.get(projectId) ?? p;
@@ -1260,7 +1402,7 @@ export class EngineClient implements TomadaClient {
       // The edit that put them out of reach has itself been undone, as asked: all is as it was then, and they fit.
       const top = now.undone.at(-1);
       const cleared = top && now.lost.find((g) => g.by === top.root);
-      const v = this.visits.get(p.id)!;
+      const v = this.visits.get(filmOf(p.id))!;
       const refused = v.refused;
       v.refused = false;
       const got = cleared && (await bring(cleared));
@@ -1288,11 +1430,11 @@ export class EngineClient implements TomadaClient {
     // Not to be read just now: the engine still undoes, and says how far back that went.
     const known = await this.steps(p).catch(() => null);
     const step = known?.done.at(-1);
-    const { floor } = this.visits.get(p.id)!;
+    const { floor } = this.visits.get(filmOf(p.id))!;
     if (known ? !step : p.head === floor) return null;
     let undo: EngineUndo;
     try {
-      undo = await this.mcp.callTool<EngineUndo>("edit_undo", { project: p.rel, ...onBranch(p.id), expected_revision: p.head });
+      undo = await this.mcp.callTool<EngineUndo>("edit_undo", { project: p.rel, ...onBranch(p.id), ...inScene(p.id), expected_revision: p.head });
     } catch (e) {
       if (e instanceof EngineError && e.code === "nothing_to_undo") {
         // No refresh: that would move the head past a timeline the UI hasn't shown.
@@ -1324,7 +1466,7 @@ export class EngineClient implements TomadaClient {
 
   private async redoNow(projectId: Id): Promise<EditResult | null> {
     const p = await this.require(projectId);
-    if (!p.history.canRedo) {
+    if (!p.history.canRedo && sceneOf(p.id) === null) {
       // The engine's redo ended with a setting of an empty track. The next step is made again here; one that would
       // change nothing, as that setting made again, is passed over.
       const undone = (await this.steps(p))?.undone ?? [];
@@ -1334,12 +1476,12 @@ export class EngineClient implements TomadaClient {
         const r = step.restores === undefined ? await this.commitRest(projectId, p, opsOf(ops, [step]), step.label, mark) : await this.restore(projectId, p, step.restores, mark);
         if (r) return r;
       }
-      this.visits.get(p.id)!.idle = p.head;
+      this.visits.get(filmOf(p.id))!.idle = p.head;
       if (undone.length) return null;
     }
     let redo: EngineRedo;
     try {
-      redo = await this.mcp.callTool<EngineRedo>("edit_redo", { project: p.rel, ...onBranch(p.id), expected_revision: p.head });
+      redo = await this.mcp.callTool<EngineRedo>("edit_redo", { project: p.rel, ...onBranch(p.id), ...inScene(p.id), expected_revision: p.head });
     } catch (e) {
       if (e instanceof EngineError && e.code === "nothing_to_redo") {
         p.history = { ...p.history, canRedo: false };
@@ -1350,7 +1492,8 @@ export class EngineClient implements TomadaClient {
     const several = (redo.redone?.length ?? 0) > 1;
     if (several) await this.learn(p).catch(() => {});
     else {
-      const undo = nextRedo(this.visits.get(p.id)?.rows ?? new Map(), p.head)?.undo;
+      const own = this.lineOf(p);
+      const undo = own ? nextRedo(own.rows, own.head)?.undo : undefined;
       this.note(projectId, { revision: redo.revision, parent: p.head, kind: "redo", redoes: undo ?? null, state_hash: redo.state_hash });
     }
     const fps = p.seq.fps;
@@ -1393,7 +1536,7 @@ export class EngineClient implements TomadaClient {
       }
       return w.reload || (!this.linking && w.media.length > 0) || (w.notice !== undefined && w.notice.revision > p.head);
     }
-    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel, detail: "full", ...onBranch(p.id) });
+    const status = await this.ask(p.id);
     return status.head_revision !== p.head || status.state_hash !== p.hash;
   }
 
@@ -1410,7 +1553,10 @@ export class EngineClient implements TomadaClient {
     const steps = (page?.steps ?? []).filter((s) => s.revision > from);
     // All of them: from the one shown now back to the one shown before.
     if (steps[0]?.revision !== to || !((steps.at(-1)!.parent ?? to) <= from) || !steps.every((s) => s.author)) return undefined;
-    return steps.filter((s) => s.author !== PERSON).map((s) => ({ revision: s.revision, author: s.author! }));
+    return steps.filter((s) => s.author !== PERSON).map((s) => {
+      const [scene, another] = s.changes?.sequences ?? [];
+      return { revision: s.revision, author: s.author!, ...(scene !== undefined && another === undefined ? { scene } : {}) };
+    });
   }
 
   /** Who made the steps after `from` up to `to`, from the notices of them. Known only when those leave no gap. */
@@ -1460,7 +1606,7 @@ export class EngineClient implements TomadaClient {
     if (sequenceDuration(p.seq) === 0) throw new EngineError("invalid_request", "There’s nothing on the timeline to export yet.");
     const revision = p.head;
     // A missing original is named before anything starts, as Media names it.
-    for (const hash of new Set([...p.seq.clips.map((c) => c.assetId), ...mediaInLayers(p.state.layers)])) {
+    for (const hash of this.filesOf(p)) {
       const m = p.media.get(hash);
       if (!m) continue;
       // Not "missing": the engine would refuse it as not found, though it is there (it's outside this app's root).
@@ -1637,15 +1783,65 @@ export class EngineClient implements TomadaClient {
 
   private async require(projectId: Id): Promise<Open> {
     const p = this.open.get(projectId);
-    if (p) return p;
+    if (p) return this.caughtUp(p);
     await this.openProject(projectId);
     return this.open.get(projectId)!;
   }
 
   /** `moves`: the tracks this client knows moved since the last read (its own move, undo or redo). */
   private async refresh(projectId: Id, p: Open, moves?: Map<Id, Id>) {
-    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel, detail: "full", ...onBranch(p.id) });
-    this.apply(projectId, p, status, moves);
+    const status = await this.ask(p.id);
+    this.keep(p.id, status);
+    this.apply(projectId, p, seenFrom(p.id, status), moves);
+  }
+
+  /**
+   * All there is of a film, now. Of a long one that is megabytes, nearly all of it in scenes that are as they were: with
+   * those at hand from the last answer only the open scene is asked for, and then what else has another hash. One that
+   * is listed and wasn't sent is still there.
+   */
+  private async ask(id: Id): Promise<EngineStatus> {
+    const call = (scenes?: Id[]) => this.mcp.callTool<EngineStatus>("project_status", { project: fileOf(id), detail: "full", ...onBranch(id), ...(scenes ? { scenes } : {}) });
+    const last = this.whole.get(filmOf(id));
+    if (!last?.scenes?.length) return call();
+    const here = last.scenes.filter((s) => s.id === sceneOf(id)).map((s) => s.id);
+    let now: EngineStatus;
+    try {
+      now = await call(here);
+    } catch (e) {
+      // The open scene is gone, or an older engine doesn't know the question: the whole answer says it as ever.
+      if (e instanceof EngineError) return call();
+      throw e;
+    }
+    const at = new Map([...sent(last), ...sent(now)]);
+    const lacks = (now.scenes ?? []).filter((m) => !at.has(markOf(m))).map((m) => m.id);
+    if (lacks.length) {
+      const more = await call(lacks);
+      // Something came in between the two: they are of different films.
+      if (more.state_hash !== now.state_hash) return call();
+      for (const [mark, s] of sent(more)) at.set(mark, s);
+    }
+    const sequences = (now.scenes ?? []).map((m) => at.get(markOf(m))!);
+    const { sequences: _some, ...state } = now.state;
+    return { ...now, state: { ...state, ...(sequences.length ? { sequences } : {}) } };
+  }
+
+  /** The newest whole answer about each film: what its scenes, and the film around them, are opened from. */
+  private readonly whole = new Map<Id, EngineStatus>();
+  private keep(id: Id, status: EngineStatus): void {
+    this.whole.set(filmOf(id), status);
+  }
+  /** That answer, while nothing came since that it lacks: the film is watched, and no news is waiting. */
+  private fresh(id: Id): EngineStatus | undefined {
+    const status = this.whole.get(filmOf(id));
+    const watched = status && [...this.watches].some(([of, w]) => filmOf(of) === filmOf(id) && w.live && !w.reload && !w.notice && !w.media.length && this.open.get(of)?.head === status.head_revision);
+    return watched ? status : undefined;
+  }
+  /** What is open of the same film, brought to the newest answer: an edit in a scene moves the film's head as well. */
+  private caughtUp(p: Open): Open {
+    const status = this.whole.get(filmOf(p.id));
+    if (status && status.head_revision > p.head) this.apply(p.id, p, seenFrom(p.id, status));
+    return p;
   }
 
   private apply(projectId: Id, p: Open, status: EngineStatus, moves?: Map<Id, Id>) {
@@ -1702,7 +1898,7 @@ export class EngineClient implements TomadaClient {
       return path && basename(path);
     });
     if (moments.length) p.seq.moments = moments;
-    p.seq = markParts(p.seq);
+    p.seq = markParts(withScenes(p.seq, ((p.state.sequences as EngineSequence[] | undefined) ?? []).map((s) => ({ id: s.id, name: s.name, stamp: stampOf(s), ...factsOf(s, p.fps) }))));
     for (const { id, assetId, made } of p.seq.clips) {
       const [url, c] = [made?.asset.url, p.clips.get(id)];
       if (url && c && this.isMade(p, c)) enginePeaks.set(url, () => this.mediaPeaks(p.rel, assetId, Number(url.split("/").at(-1))));
@@ -1881,7 +2077,7 @@ export class EngineClient implements TomadaClient {
       // ponytail: an engine without "moments" in `sections` changes them without a word. This line can go once none is in use.
       if ((p.state.moments as unknown[] | undefined)?.length) return null;
       const d = await this.mcp.callTool<TimelineDiff>("timeline_diff", { project: p.rel, from_revision: p.head, to_revision: notice.revision });
-      if (d.reset || d.sections.length > 0) return null;
+      if (d.reset || d.sections.length > 0 || d.sequences?.length) return null;
       const changed = new Map(d.clips.changed.map((c) => [c.id, c]));
       const removed = new Set(d.clips.removed);
       const tracks = new Map((p.timeline.audio_tracks ?? []).map((t) => [t.track, t]));
@@ -1894,6 +2090,7 @@ export class EngineClient implements TomadaClient {
         clips: [...p.timeline.clips.filter((c) => !removed.has(c.id)).map((c) => changed.get(c.id) ?? c), ...d.clips.added].sort(engineOrder),
         ...(audio.length ? { audio_tracks: audio } : {}),
       };
+      this.whole.delete(p.id);
       this.followMoves(p, next);
       p.timeline = next;
       p.head = notice.revision;
@@ -1910,6 +2107,17 @@ export class EngineClient implements TomadaClient {
   }
 
   private async load(id: Id, status: EngineStatus, quick = false): Promise<Project> {
+    const p = this.opening(id, status);
+    this.open.set(id, p);
+    // A scene has one history with its film, and Undo goes no further back in it.
+    if (!this.visits.has(filmOf(id))) this.visits.set(filmOf(id), { floor: p.head, rows: new Map() });
+    // A reload (an agent's edit, a stale edit) builds a new Open: the head it shows may have moved.
+    if (id === this.shown) this.reportShown(this.shownProject());
+    return this.projectOf(p, quick);
+  }
+
+  /** `id` as this answer has it. */
+  private opening(id: Id, status: EngineStatus): Open {
     const timeline = status.state.timeline;
     if (!timeline) {
       throw new EngineError("unsupported", "This project has no video timeline (it was made without a frame rate), so the editor can’t open it.");
@@ -1936,11 +2144,7 @@ export class EngineClient implements TomadaClient {
       trackMoves: this.open.get(id)?.trackMoves ?? new Map(),
     };
     this.apply(id, p, status);
-    this.open.set(id, p);
-    if (!this.visits.has(id)) this.visits.set(id, { floor: p.head, rows: new Map() });
-    // A reload (an agent's edit, a stale edit) builds a new Open: the head it shows may have moved.
-    if (id === this.shown) this.reportShown(this.shownProject());
-    return this.projectOf(p, quick);
+    return p;
   }
 
   private async projectOf(p: Open, quick = false): Promise<Project> {
@@ -1955,7 +2159,18 @@ export class EngineClient implements TomadaClient {
       media,
       folders: [],
       sequence: structuredClone(p.seq),
+      ...(sceneOf(p.id) === null ? {} : { film: structuredClone(this.filmAround(p).seq) }),
     };
+  }
+
+  /** The film that the open scene `p` is in. */
+  private filmAround(p: Open): Open {
+    const id = filmOf(p.id);
+    const o = this.open.get(id);
+    if (o) return this.caughtUp(o);
+    const film = this.opening(id, seenFrom(id, this.whole.get(id)!));
+    this.open.set(id, film);
+    return film;
   }
 
   /** A media file's sound as 1000 peak levels a second, read by the engine (0.26 media_peaks): the whole file, cached there. Of a sound that is made, the first `seconds`. */

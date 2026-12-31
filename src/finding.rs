@@ -1,7 +1,7 @@
 //! `timeline_inspect` with `find`: the layers, captions and 3D words that hold a text, and when they show, so
 //! that nobody has to read a whole film to change a word in it.
 
-use crate::contract::{Code, Error, FoundKind, FoundText, FoundTexts, Layer, Result, State, Time};
+use crate::contract::{Code, Error, FoundKind, FoundText, FoundTexts, Layer, Result, State, Stream, Time};
 use crate::{groups, pose, timeline};
 
 /// Most characters asked for, and most places said at once.
@@ -44,8 +44,41 @@ impl Plain {
     }
 }
 
-/// Everything in `state` that holds `find` and shows on a frame of `range`, by when it shows first.
-pub(crate) fn find(state: &State, find: &str, range: Option<(i64, i64)>) -> Result<FoundTexts> {
+/// Everything in a film that holds `find` and shows on a frame of `range`, by when it shows first, in its scenes too:
+/// each where a clip shows it, and one that none does by the clock of its scene, as hidden.
+pub(crate) fn find(film: &State, find: &str, revision: i64, range: Option<(i64, i64)>) -> Result<FoundTexts> {
+    let mut found = of(film, find, range)?;
+    let tl = timeline::of(film)?;
+    for s in &film.sequences {
+        for f in of(&crate::sequence::inside(film, &s.id)?, find, None)? {
+            let f = FoundText { sequence: Some(s.id.clone()), ..f };
+            let mut seen = false;
+            for c in tl.clips.iter().filter(|c| c.stream == Stream::Video && c.sequence() == Some(&s.id)) {
+                let (by, until) = (c.start.minus(c.source_in)?, c.start.plus(c.duration)?);
+                let (start, end) = (f.start.plus(by)?.max(c.start), f.end.map_or(Ok(until), |e| e.plus(by))?.min(until));
+                if start >= end {
+                    continue;
+                }
+                seen = true;
+                let first_frame = timeline::frame_at_or_after(tl, start)?;
+                if range.is_none_or(|(a, b)| first_frame < b && timeline::frame_at_or_after(tl, end).is_ok_and(|e| e > a)) {
+                    let shut = crate::footage::hidden(film, &c.group) || tl.video_tracks.iter().any(|t| t.track == c.track && t.hidden);
+                    found.push(FoundText { start, end: Some(end), first_frame, hidden: f.hidden || shut, ..f.clone() });
+                }
+            }
+            if !seen && range.is_none() {
+                found.push(FoundText { hidden: true, ..f });
+            }
+        }
+    }
+    found.sort_by_key(|f| f.start);
+    let total = found.len();
+    found.truncate(MOST);
+    Ok(FoundTexts { revision, found, total })
+}
+
+/// What of it is in `state` itself, in no order.
+fn of(state: &State, find: &str, range: Option<(i64, i64)>) -> Result<Vec<FoundText>> {
     let what = Plain::new(find);
     if what.letters.is_empty() || what.shown.len() > MAX_FIND {
         return Err(Error::new(Code::InvalidRequest, format!("find is the words to look for, 1 to {MAX_FIND} characters")));
@@ -53,7 +86,7 @@ pub(crate) fn find(state: &State, find: &str, range: Option<(i64, i64)>) -> Resu
     let tl = timeline::of(state)?;
     let mut found = Vec::new();
     let mut add = |kind, id: &str, part: Option<&str>, until: Option<&str>, text: String, (start, end): (Time, Option<Time>), hidden: bool| -> Result<()> {
-        found.push(FoundText { kind, id: id.into(), part: part.map(Into::into), until: until.map(Into::into), text, start, end, first_frame: timeline::frame_at_or_after(tl, start)?, hidden });
+        found.push(FoundText { kind, sequence: None, id: id.into(), part: part.map(Into::into), until: until.map(Into::into), text, start, end, first_frame: timeline::frame_at_or_after(tl, start)?, hidden });
         Ok(())
     };
     let shows = |a: i64, b: Option<i64>| range.is_none_or(|(first, end)| a < end && b.is_none_or(|b| b > first));
@@ -110,10 +143,7 @@ pub(crate) fn find(state: &State, find: &str, range: Option<(i64, i64)>) -> Resu
             add(FoundKind::Caption, &a.id, None, (last > first).then_some(b.id.as_str()), round, (a.start, Some(b.end)), hidden)?;
         }
     }
-    found.sort_by_key(|f| f.start);
-    let total = found.len();
-    found.truncate(MOST);
-    Ok(FoundTexts { found, total })
+    Ok(found)
 }
 
 #[cfg(test)]

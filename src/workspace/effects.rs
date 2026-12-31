@@ -83,9 +83,9 @@ fn shaper_info(s: &sounds::shape::Shaper) -> EffectInfo {
 }
 
 /// The clips whose sound is made, with the sound's name.
-fn sounds_used(state: &State) -> Vec<(String, EffectUse)> {
+fn sounds_in(state: &State) -> Vec<(String, EffectUse)> {
     let clips = state.timeline.iter().flat_map(|tl| &tl.clips);
-    clips.filter_map(|c| c.sound.as_ref().map(|s| (s.name.clone(), EffectUse { clip: Some(c.id.clone()), layer: None, group: None, transition: None, id: c.id.clone(), hash: s.hash.clone() }))).collect()
+    clips.filter_map(|c| c.sound.as_ref().map(|s| (s.name.clone(), EffectUse { clip: Some(c.id.clone()), layer: None, group: None, transition: None, sequence: None, id: c.id.clone(), hash: s.hash.clone() }))).collect()
 }
 
 fn broken(name: String, origin: Origin, why: String) -> EffectInfo {
@@ -318,6 +318,7 @@ impl Workspace {
     /// one is not allowed here, or was stopped before.
     pub(super) fn effect_files(&mut self, conn: &Connection, state: &State, stacks: &[Stack], range: Option<(i64, i64)>, these: Option<&HashSet<i64>>) -> Result<look::Files> {
         let mut out = look::Files::default();
+        out.quick = matches!(self.coarse, Some(crate::solid::draw::Coarse::Draft(_) | crate::solid::draw::Coarse::Sample(_)));
         let users = effect_users(state, stacks, range, these)?;
         self.read_together(conn, users.iter().flat_map(|(.., effects)| effects).map(|(_, hash)| hash.as_str()));
         for (what, transition, effects) in users {
@@ -512,7 +513,7 @@ impl Workspace {
         let notes = self.allow_effect(&file).into_iter().collect();
         self.effects.files.insert(file.hash.clone(), file.clone());
         let name = file.manifest.name.clone();
-        let older_in_use = uses(&store::replay(&conn, None)?.1)
+        let older_in_use = everywhere(&store::replay(&conn, None)?.1, uses_in)?
             .into_iter()
             .filter(|(n, u)| *n == name && u.hash != file.hash)
             .map(|(_, u)| u)
@@ -533,7 +534,7 @@ impl Workspace {
     fn sound_create(&mut self, conn: &mut Connection, source: &str) -> Result<EffectCreated> {
         let sound = Sound::parse(source)?;
         let already = store::effects::keep_sound(conn, &sound)?;
-        let older_in_use = sounds_used(&store::replay(conn, None)?.1).into_iter().filter(|(n, u)| *n == sound.recipe.name && u.hash != sound.hash).map(|(_, u)| u).collect();
+        let older_in_use = everywhere(&store::replay(conn, None)?.1, sounds_in)?.into_iter().filter(|(n, u)| *n == sound.recipe.name && u.hash != sound.hash).map(|(_, u)| u).collect();
         Ok(EffectCreated { name: sound.recipe.name.clone(), version: sound.recipe.version.clone(), hash: sound.hash.clone(), already, work: 0, params: sound.told(), older_in_use, notes: Vec::new() })
     }
 
@@ -556,7 +557,7 @@ impl Workspace {
         }
         if let Some(project) = project {
             let conn = self.open(project)?;
-            let uses = uses(&store::replay(&conn, None)?.1);
+            let uses = everywhere(&store::replay(&conn, None)?.1, uses_in)?;
             for shown in effects.iter_mut().filter(|e| e.origin == Origin::BuiltIn && e.hash.is_some()) {
                 shown.used_by = uses
                     .iter()
@@ -564,7 +565,7 @@ impl Workspace {
                     .map(|(_, u)| u.clone())
                     .collect();
             }
-            let played = sounds_used(&store::replay(&conn, None)?.1);
+            let played = everywhere(&store::replay(&conn, None)?.1, sounds_in)?;
             for shown in effects.iter_mut().filter(|e| e.kind == Some(Kind::Sound)) {
                 shown.used_by = played.iter().filter(|(_, u)| Some(&u.hash) == shown.hash.as_ref()).map(|(_, u)| u.clone()).collect();
             }
@@ -1019,8 +1020,9 @@ impl Workspace {
             let mut screens = self.screens(&scene, &library, &[frame], |_, _| true, false, &mut HashMap::new())?;
             self.show_films(&scene, &library, &mut screens, 0, &[false], true)?;
             // What shows of white behind it is what it lets through.
-            let on_black = self.composite(&scene, None, &[], &[Some(0)], Some(frame), &Default::default())?;
-            let on_white = self.composite(&scene, Some((&white).into()), &[], &[Some(0)], Some(frame), &Default::default())?;
+            let seats = super::Seats { layers: vec![Some(0)], scenes: Vec::new() };
+            let on_black = self.composite(&scene, None, &[], &seats, Some(frame), &Default::default())?;
+            let on_white = self.composite(&scene, Some((&white).into()), &[], &seats, Some(frame), &Default::default())?;
             let data = on_black.chunks_exact(3).zip(on_white.chunks_exact(3)).flat_map(|(b, w)| {
                 let through = (0..3).map(|c| w[c].saturating_sub(b[c]) as u32).sum::<u32>() / 3;
                 let a = 255 - through.min(255);
@@ -1032,7 +1034,7 @@ impl Workspace {
                 height,
                 data: Arc::new(data.collect()),
             }));
-            let drawn = &scene.layers[0];
+            let drawn = &scene.layers[0].drawn;
             let pose = drawn.pose(frame)?.map_or(crate::svg::IDENTITY, |p| p.map());
             places.push(Place::layer(drawn.line_box(&layer), pose));
             moments.push(drawn.poser.as_ref().map(|p| p.seconds(frame)).transpose()?.map_or(0.0, |t| t.as_f64()));
@@ -1096,8 +1098,17 @@ fn read_effect(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).map_err(|e| Error::new(Code::Io, format!("reading {}: {e}", path.display())))
 }
 
+/// What `of` finds in the film and in each of its scenes.
+fn everywhere(film: &State, of: fn(&State) -> Vec<(String, EffectUse)>) -> Result<Vec<(String, EffectUse)>> {
+    let mut out = Vec::new();
+    for (sequence, state) in crate::sequence::each(film)? {
+        out.extend(of(&state).into_iter().map(|(name, u)| (name, EffectUse { sequence: sequence.clone(), ..u })));
+    }
+    Ok(out)
+}
+
 /// Every use of an effect file in a state, with the file's name.
-fn uses(state: &State) -> Vec<(String, EffectUse)> {
+fn uses_in(state: &State) -> Vec<(String, EffectUse)> {
     let clips = state.timeline.iter().flat_map(|tl| &tl.clips).filter(|c| c.stream == Stream::Video).map(|c| (Some(&c.id), None, &c.effects));
     let transitions = state.timeline.iter().flat_map(|tl| &tl.transitions).filter_map(|t| {
         let used = EffectUse {
@@ -1105,13 +1116,14 @@ fn uses(state: &State) -> Vec<(String, EffectUse)> {
             layer: None,
             group: None,
             transition: Some(t.id.clone()),
+            sequence: None,
             id: t.id.clone(),
             hash: t.hash.clone()?,
         };
         Some((t.transition.as_str().to_string(), used))
     });
     let layers = state.layers.iter().filter_map(|l| Some((None, Some(l.id()), &l.staging()?.effects)));
-    let groups = state.layer_groups.iter().flat_map(|g| g.effects.iter().filter_map(|e| Some((e.effect.as_str().to_string(), EffectUse { clip: None, layer: None, transition: None, group: Some(g.group.clone()), id: e.id.clone(), hash: e.hash.clone()? }))));
+    let groups = state.layer_groups.iter().flat_map(|g| g.effects.iter().filter_map(|e| Some((e.effect.as_str().to_string(), EffectUse { clip: None, layer: None, transition: None, sequence: None, group: Some(g.group.clone()), id: e.id.clone(), hash: e.hash.clone()? }))));
     clips
         .chain(layers)
         .flat_map(|(clip, layer, effects)| {
@@ -1121,6 +1133,7 @@ fn uses(state: &State) -> Vec<(String, EffectUse)> {
                     layer: layer.map(String::from),
                     group: None,
                     transition: None,
+                    sequence: None,
                     id: e.id.clone(),
                     hash: e.hash.clone()?,
                 };

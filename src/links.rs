@@ -71,6 +71,8 @@ pub(crate) struct Links<'a> {
     pub said: Vec<String>,
     /// Clips that went on through what was taken out, whatever number of times.
     pub on: Vec<crate::shorten::On>,
+    /// Clips that lie across a time that room was made at.
+    pub stayed: Vec<String>,
 }
 
 /// The other clips that `clip` is linked with.
@@ -114,7 +116,7 @@ fn free_track(tl: &Timeline, stream: Stream, start: Time, duration: Time) -> Res
 
 impl<'a> Links<'a> {
     pub fn new(batch: &'a [Op]) -> Links<'a> {
-        Links { batch, behind: HashMap::new(), carried: HashMap::new(), said: Vec::new(), on: Vec::new() }
+        Links { batch, behind: HashMap::new(), carried: HashMap::new(), said: Vec::new(), on: Vec::new(), stayed: Vec::new() }
     }
 
     /// All that is to be told first, once for the whole batch.
@@ -176,13 +178,23 @@ impl<'a> Links<'a> {
                 let effect = Op::AddEffect { clip: None, layer: Some(own), group: None, effect: *asked, hash: None, radius: None, params: params.clone(), follow: follow.clone(), id: Some(called), index: None, bypass: false, keyframes: Vec::new() };
                 Ok(vec![Step { op: layer, partner: None }, Step { op: effect, partner: None }])
             }
+            Op::ShiftFrom { at, by } => {
+                let room = crate::room::from(state, *at, *by)?;
+                if !room.stayed.is_empty() {
+                    let some: Vec<String> = room.stayed.iter().take(5).map(|id| format!("{id:?}")).collect();
+                    let more = if room.stayed.len() > 5 { format!(" and {} more", room.stayed.len() - 5) } else { String::new() };
+                    self.said.push(format!("shift_from left what lies across {at} s where it is: {} {}{more}", if room.stayed.len() == 1 { "clip" } else { "clips" }, some.join(", ")));
+                }
+                self.stayed.extend(room.stayed);
+                Ok(room.ops.into_iter().map(|op| Step { op, partner: None }).collect())
+            }
             Op::TakeOut { .. } => {
                 let (steps, said, on) = crate::shorten::spread(state, op, rev, nth, check)?;
                 self.said.extend(said);
                 self.on.extend(on);
                 Ok(steps)
             }
-            Op::AddClip { sound: Some(sound), .. } if *sound != Sound::On(false) => self.placed(tl, op, *sound, rev, nth, check),
+            Op::AddClip { sound: Some(sound), .. } if *sound != Sound::On(false) => self.placed(state, tl, op, *sound, rev, nth, check),
             Op::MoveClip { id, start, delta_frames, alone: false, .. } => {
                 let Some(clip) = find(id) else { return Ok(only(op.clone())) };
                 let to = match (start, delta_frames) {
@@ -344,7 +356,8 @@ impl<'a> Links<'a> {
     }
 
     /// The picture of a file and its sound, linked.
-    fn placed(&self, tl: &Timeline, op: &Op, sound: Sound, rev: i64, nth: usize, check: &dyn AssetCheck) -> Result<Vec<Step>> {
+    #[allow(clippy::too_many_arguments)]
+    fn placed(&self, state: &State, tl: &Timeline, op: &Op, sound: Sound, rev: i64, nth: usize, check: &dyn AssetCheck) -> Result<Vec<Step>> {
         let Op::AddClip { id, media, stream, track, start, source_in, duration, gains, .. } = op else { return Ok(Vec::new()) };
         let info = check.media(media)?;
         let name = info.as_ref().map_or(media.as_str(), |m| m.name.as_str());
@@ -352,7 +365,10 @@ impl<'a> Links<'a> {
         if *stream != Stream::Video || info.as_ref().is_some_and(|m| m.video.is_none()) {
             return Err(invalid("sound goes with stream video: it puts the picture of a file and its sound down as two linked clips"));
         }
-        if info.is_some() && heard.is_none() {
+        // A scene that has none yet is put down as a picture alone.
+        let mute = media.strip_prefix(crate::sequence::MEDIA).is_some_and(|id| state.sequences.iter().any(|s| s.id == id && !s.clips.iter().any(|c| c.stream == Stream::Audio)));
+        let heard = heard.filter(|_| !mute);
+        if info.is_some() && heard.is_none() && !mute {
             return Err(invalid(format!("{name:?} has no sound; leave sound out")));
         }
         let picture = id.clone().unwrap_or_else(|| format!("clip-{rev}-{nth}"));

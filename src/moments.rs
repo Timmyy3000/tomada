@@ -423,7 +423,7 @@ pub(crate) fn set(state: &State, op: &Op, heard: &dyn Heard) -> Result<Option<Op
 }
 
 /// The op that keeps a moment as it is.
-fn put(moment: Moment) -> Op {
+pub(crate) fn put(moment: Moment) -> Op {
     Op::SetMoment { id: moment.id.clone(), word: None, nth: None, clip: None, edge: None, source: None, at: None, found: Some(Box::new(moment)) }
 }
 

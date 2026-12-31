@@ -90,7 +90,7 @@ impl Who<'_> {
 impl Workspace {
     /// The ops with every `follow` in them worked out, and what to say of it.
     /// `None`: there is none, or this is a retry of an edit that was made.
-    pub(super) fn followed(&mut self, project: &str, branch: &str, revision: i64, ops: &[Op], batch_id: Option<&str>) -> Result<Option<store::Measured>> {
+    pub(super) fn followed(&mut self, project: &str, branch: &str, sequence: Option<&str>, revision: i64, ops: &[Op], batch_id: Option<&str>) -> Result<Option<store::Measured>> {
         let asks = |op: &Op| matches!(op, Op::SetLayer { follow: Some(Some(Follow::Clip(_))), .. } | Op::SetGroup { follow: Some(Some(Follow::Clip(_))), .. });
         if !ops.iter().any(asks) {
             return Ok(None);
@@ -99,10 +99,11 @@ impl Workspace {
             return Err(invalid("follow is measured on the film as it is: send it in an edit of its own, once the clip and what is to follow it are there. Nothing was committed"));
         }
         let conn = self.open(project)?;
-        if store::answered(&conn, branch, revision, batch_id)? {
-            return Ok(None);
-        }
+        let Some(revision) = store::measured_on(&conn, branch, sequence, revision, ops, batch_id)? else { return Ok(None) };
         let (_, mut state, _) = store::replay(&conn, Some(revision))?;
+        if let Some(id) = sequence {
+            state = crate::sequence::inside(&state, id)?;
+        }
         let library = self.library(&conn)?;
         drop(conn);
         let (mut out, mut of, mut notes) = (Vec::new(), Vec::new(), Vec::new());

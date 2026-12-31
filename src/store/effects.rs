@@ -118,6 +118,34 @@ fn put_text(conn: &Connection, hash: &str, name: &str, source: &str) -> Result<b
     Ok(already)
 }
 
+/// How many files the project holds.
+pub(super) fn held(conn: &Connection) -> Result<i64> {
+    if !has_table(conn)? {
+        return Ok(0);
+    }
+    conn.query_row("SELECT count(*) FROM effects", [], |r| r.get(0)).map_err(db)
+}
+
+/// Store a checked file as the oldest there is, so that its name goes on meaning what it did in this project.
+/// Returns whether the name means another file.
+pub(super) fn put_behind(conn: &Connection, hash: &str, name: &str, source: &str, sound: bool) -> Result<bool> {
+    conn.execute_batch(TABLE).map_err(db)?;
+    // Tomada's own comes in first, or this one would stand for it.
+    let own = if sound { file::own(name).map(|s| (s.hash.clone(), s.source.clone())) } else { crate::effects::builtin::find(name).map(|f| (f.hash.clone(), f.source.clone())) };
+    let kind = if sound { SOUND } else { PICTURE };
+    let there = |hash: &str| conn.query_row("SELECT 1 FROM effects WHERE hash = ?1", [hash], |_| Ok(())).optional().map_err(db);
+    let named = conn.query_row(&format!("SELECT 1 FROM effects WHERE name = ?1 AND {kind}"), [name], |_| Ok(())).optional().map_err(db)?;
+    if let Some((own, text)) = own.filter(|(own, _)| named.is_none() && own != hash) {
+        put_text(conn, &own, name, &text)?;
+    }
+    if there(hash)?.is_none() {
+        let first: i64 = conn.query_row("SELECT coalesce(min(added), 1) - 1 FROM effects", [], |r| r.get(0)).map_err(db)?;
+        conn.execute("INSERT INTO effects VALUES (?1, ?2, ?3, ?4)", params![first, hash, name, source]).map_err(db)?;
+    }
+    let meant: String = conn.query_row(&format!("SELECT hash FROM effects WHERE name = ?1 AND {kind} ORDER BY added DESC LIMIT 1"), [name], |r| r.get(0)).map_err(db)?;
+    Ok(meant != hash)
+}
+
 /// [`put`] on its own. Older versions of the name which no revision ever used go.
 pub fn keep(conn: &mut Connection, file: &File) -> Result<bool> {
     keep_text(conn, (&file.hash, &file.manifest.name, &file.source), PICTURE)

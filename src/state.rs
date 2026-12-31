@@ -12,6 +12,9 @@ use crate::staging::{self, Staging};
 use crate::easing::valid_ease;
 use crate::{shape, svg};
 
+mod anew;
+pub(crate) use anew::anew;
+
 /// What validation needs to know about embedded assets. Absent during replay.
 pub trait AssetCheck {
     fn kind(&self, hash: &str) -> Result<Option<AssetKind>>;
@@ -101,9 +104,16 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// SHA-256 of the state's canonical JSON (fixed field order, shortest
-/// round-trip floats).
+/// round-trip floats). Of a scene its own hash stands there, so an edit in one
+/// writes out that one alone.
 pub fn state_hash(state: &State) -> String {
-    sha256_hex(&serde_json::to_vec(state).expect("state serialises"))
+    if state.sequences.is_empty() {
+        return sha256_hex(&serde_json::to_vec(state).expect("state serialises"));
+    }
+    // Every field by name: a new one has to be put here too.
+    let State { name, canvas, background, layers, timeline, layer_groups, moments, sequences } = state;
+    let scenes: Vec<&str> = sequences.iter().map(|s| s.hash()).collect();
+    sha256_hex(&serde_json::to_vec(&((name, canvas, background, layers), (timeline, layer_groups, moments), scenes)).expect("state serialises"))
 }
 
 pub fn parse_color(s: &str) -> Option<[u8; 3]> {
@@ -482,6 +492,41 @@ fn new_layer_id(state: &State, id: &Option<String>, prefix: &str, rev: i64, inde
     Ok((id, index))
 }
 
+/// A 3D scene as it may be stored, with whether it is a large one.
+fn checked_scene(state: &State, mut new: crate::solid::Space, old: &crate::solid::Space, check: Option<&dyn AssetCheck>) -> Result<crate::solid::Space> {
+    new.valid()?;
+    if let Some(check) = check {
+        for (name, part) in &new.parts {
+            for (hash, kind) in part.files() {
+                if check.kind(hash)? != Some(kind) {
+                    return Err(invalid(format!("part {name:?}: {hash:?} is not an imported file of kind {}; call asset_import with that kind first", format!("{kind:?}").to_lowercase())));
+                }
+            }
+        }
+        let mut pixels = 0;
+        for (name, video) in new.videos() {
+            let said = |m: String| invalid(format!("part {name:?}: {m}"));
+            if state.timeline.is_none() {
+                return Err(said("a video needs a timeline, and this project has none. Create the project with frame_rate".into()));
+            }
+            let media = check.media(&video.media)?.ok_or_else(|| said(format!("media {:?} is not imported; call media_import with the file first", video.media)))?;
+            let of = media.video.as_ref().ok_or_else(|| said(format!("{:?} has no picture", media.name)))?;
+            if of.still.is_some() {
+                return Err(said(format!("{:?} is a picture: import it with asset_import, kind image, and give it as picture", media.name)));
+            }
+            if video.from >= of.end {
+                return Err(said(format!("video.from is {} s, and {:?} ends at {} s", video.from, media.name, of.end)));
+            }
+            pixels += of.width as u64 * of.height as u64;
+        }
+        crate::solid::videos_fit(new.videos().count(), pixels)?;
+        crate::unwritten::words(old, &new, |font, word| check.missing_glyphs(font, word))?;
+        let past = check.lay_scene(&new)?;
+        (new.large, new.more_pictures) = (past.large, past.more_pictures);
+    }
+    Ok(new)
+}
+
 /// What a motion needs of the project and of the kind of layer it is put on.
 fn validate_motion(state: &State, motion: &Option<Motion>, kind: LayerKind) -> Result<()> {
     let Some(m) = motion else { return Ok(()) };
@@ -632,6 +677,22 @@ fn put_audio_track(tl: &mut Timeline, after: AudioTrack) {
         tl.audio_tracks.push(after);
         tl.audio_tracks.sort_by_key(|t| t.track);
     }
+}
+
+/// A duck as it is stored: its roles in order, each once.
+fn valid_duck(mut d: Duck) -> Result<Duck> {
+    d.by.sort();
+    d.by.dedup();
+    if d.by.is_empty() {
+        return Err(invalid("set_duck needs at least one role in by: the track ducks under the clips of tracks with those roles. Give tracks a role with set_track"));
+    }
+    if !d.depth_db.is_finite() || d.depth_db >= 0.0 || d.depth_db < GAIN_DB.0 {
+        return Err(invalid(format!("depth_db must be below 0 and no lower than {}; it is how far the track goes down", GAIN_DB.0)));
+    }
+    if [d.attack, d.recovery].iter().any(|t| *t < Time::ZERO || *t > Time::int(MAX_DUCK_RAMP)) {
+        return Err(invalid(format!("attack and recovery must be between 0 and {MAX_DUCK_RAMP} seconds")));
+    }
+    Ok(d)
 }
 
 /// A transform is kept only when it changes something, on a video clip,
@@ -928,9 +989,17 @@ fn says_what_it_plays(clip: &mut Clip, check: &dyn AssetCheck) -> Result<()> {
 
 /// Rules that need the media index. Skipped during replay. Fills in the
 /// clip's resampler: the engine's own when the source is at another rate.
-/// A clip marked `clear` stays so only where its media has transparency.
+/// A clip marked `clear` stays so only where its media has transparency, and
+/// whether it is `still` is what its media says.
 fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result<()> {
     let clear = std::mem::take(&mut clip.clear);
+    clip.still = false;
+    // Whether there is such a scene is asked when the edit is done: it may be made in the same one.
+    if clip.sequence().is_some() {
+        clip.clear = clip.stream == Stream::Video;
+        clip.resampler = None;
+        return Ok(());
+    }
     says_what_it_plays(clip, check)?;
     let Some(media) = check.media(&clip.media)? else {
         let asset = check.kind(&clip.media)?.map(|_| "that is an asset, and a clip plays media: ").unwrap_or_default();
@@ -947,6 +1016,7 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
             if v.still.is_some() {
                 // The same picture at every time: as long as it is wanted.
                 clip.still = true;
+                clip.resampler = None;
                 return Ok(());
             }
             clip.clear = clear && v.clear == Some(true);
@@ -1071,6 +1141,9 @@ fn apply_whole(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, chec
         let back = crate::history::between(state, &was).ok_or_else(|| invalid("restore_state changes nothing"))?;
         // The store names the revision before it when it keeps this.
         return Ok((op.clone(), Op::RestoreState { revision: rev, branch: None, patch: Box::new(back) }));
+    }
+    if let Some(done) = crate::sequence::apply(state, op, rev, index_in_batch, check.is_some())? {
+        return Ok(done);
     }
     let before = state.timeline.as_ref().map(|t| t.transitions.clone()).unwrap_or_default();
     let (stored, inverse) = apply_one(state, op, rev, index_in_batch, check)?;
@@ -1699,39 +1772,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             Ok((op.clone(), Op::SetRange { layer: layer.clone(), range: r.id, start: r.start, end: r.end }))
         }
         Op::SetScene { layer: id, scene, index } => {
-            let checked = |mut new: crate::solid::Space, old: &crate::solid::Space| -> Result<crate::solid::Space> {
-                new.valid()?;
-                if let Some(check) = check {
-                    for (name, part) in &new.parts {
-                        for (hash, kind) in part.files() {
-                            if check.kind(hash)? != Some(kind) {
-                                return Err(invalid(format!("part {name:?}: {hash:?} is not an imported file of kind {}; call asset_import with that kind first", format!("{kind:?}").to_lowercase())));
-                            }
-                        }
-                    }
-                    let mut pixels = 0;
-                    for (name, video) in new.videos() {
-                        let said = |m: String| invalid(format!("part {name:?}: {m}"));
-                        if state.timeline.is_none() {
-                            return Err(said("a video needs a timeline, and this project has none. Create the project with frame_rate".into()));
-                        }
-                        let media = check.media(&video.media)?.ok_or_else(|| said(format!("media {:?} is not imported; call media_import with the file first", video.media)))?;
-                        let of = media.video.as_ref().ok_or_else(|| said(format!("{:?} has no picture", media.name)))?;
-                        if of.still.is_some() {
-                            return Err(said(format!("{:?} is a picture: import it with asset_import, kind image, and give it as picture", media.name)));
-                        }
-                        if video.from >= of.end {
-                            return Err(said(format!("video.from is {} s, and {:?} ends at {} s", video.from, media.name, of.end)));
-                        }
-                        pixels += of.width as u64 * of.height as u64;
-                    }
-                    crate::solid::videos_fit(new.videos().count(), pixels)?;
-                    crate::unwritten::words(old, &new, |font, word| check.missing_glyphs(font, word))?;
-                    let past = check.lay_scene(&new)?;
-                    (new.large, new.more_pictures) = (past.large, past.more_pictures);
-                }
-                Ok(new)
-            };
+            let checked = |new, old: &crate::solid::Space| checked_scene(state, new, old, check);
             // Whether it is large is worked out here and stored with the edit: whoever makes the project again
             // from its edits has no files to work it out from.
             let stored = |was: &crate::solid::Space, is: &crate::solid::Space| {
@@ -2578,19 +2619,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if *track > MAX_TRACK {
                 return Err(invalid(format!("track must be between 0 and {MAX_TRACK}")));
             }
-            let mut by = by.clone();
-            by.sort();
-            by.dedup();
-            if by.is_empty() {
-                return Err(invalid("set_duck needs at least one role in by: the track ducks under the clips of tracks with those roles. Give tracks a role with set_track"));
-            }
-            if !depth_db.is_finite() || *depth_db >= 0.0 || *depth_db < GAIN_DB.0 {
-                return Err(invalid(format!("depth_db must be below 0 and no lower than {}; it is how far the track goes down", GAIN_DB.0)));
-            }
-            if [attack, recovery].iter().any(|t| **t < Time::ZERO || **t > Time::int(MAX_DUCK_RAMP)) {
-                return Err(invalid(format!("attack and recovery must be between 0 and {MAX_DUCK_RAMP} seconds")));
-            }
-            let duck = Duck { by, depth_db: *depth_db, attack: *attack, recovery: *recovery };
+            let duck = valid_duck(Duck { by: by.clone(), depth_db: *depth_db, attack: *attack, recovery: *recovery })?;
             let before = audio_track(tl, *track);
             if before.duck.as_ref() == Some(&duck) {
                 return Err(invalid("set_duck changes nothing"));
@@ -2858,6 +2887,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
         }
         Op::LoadKeys { .. } => Err(invalid("load_keys comes to other edits; it is not one itself")),
         Op::SetPlot { .. } => Err(invalid("set_plot comes to other edits; it is not one itself")),
+        Op::ShiftFrom { .. } => Err(invalid("shift_from comes to other edits; it is not one itself")),
         Op::TakeOut { .. } => Err(invalid("take_out comes to other edits; it is not one itself")),
         Op::ReplaceMedia { .. } => Err(invalid("replace_media comes to another edit; it is not one itself")),
         Op::SetSpeed { .. } => Err(invalid("set_speed comes to other edits; it is not one itself")),
@@ -2917,6 +2947,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
         Op::SetShutter { .. } => unreachable!("shutter::apply answers it first"),
         Op::SetGroup { .. } | Op::MoveGroup { .. } | Op::TrimGroup { .. } | Op::RenameGroup { .. } | Op::RemoveGroup { .. } | Op::ShiftBeside { .. } | Op::GroupRange { .. } | Op::RestoreLayers { .. } => unreachable!("groups::apply answers these first"),
         Op::SetMoment { .. } | Op::RemoveMoment { .. } | Op::FollowMoments { .. } => crate::moments::apply(state, op),
+        Op::SetSequence { .. } | Op::RemoveSequence { .. } | Op::RestoreSequence { .. } | Op::Within { .. } => unreachable!("apply_whole gave it to crate::sequence"),
         Op::RestoreState { .. } => unreachable!("apply_whole answers it"),
     }
 }
@@ -3053,7 +3084,7 @@ mod tests {
             }).collect());
         }
         for layers in cases {
-            let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new() }), layer_groups: vec![], moments: Vec::new() };
+            let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new(), placed: Vec::new(), scenes: Vec::new(), lasts: None }), layer_groups: vec![], moments: Vec::new(), sequences: Vec::new() };
             s.layers = layers;
             let whole = state_hash(&s);
             for id in ["a", "b", "c"] {
@@ -3077,8 +3108,8 @@ mod tests {
     /// another part of the track still works.
     #[test]
     fn stored_cue_times_past_the_bound_replay_and_only_live_edits_are_refused() {
-        let tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: vec![], captions: None, around: Vec::new(), began: Vec::new() };
-        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(tl), layer_groups: vec![], moments: Vec::new() };
+        let tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: vec![], captions: None, around: Vec::new(), began: Vec::new(), placed: Vec::new(), scenes: Vec::new(), lasts: None };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(tl), layer_groups: vec![], moments: Vec::new(), sequences: Vec::new() };
         let far = Time::new(9_000_000_000_000_000_000, 1).unwrap();
         let big = Cue { id: "big".into(), start: Time::ZERO, end: far, text: "Far".into(), heard: None, style: None, group: None, words: Vec::new() };
         let stored = Op::SetCaptions { captions: Some(Captions { cues: vec![big], locked: true, ..Default::default() }) };
@@ -3102,7 +3133,7 @@ mod tests {
 
     #[test]
     fn every_op_is_undone_by_its_inverse() {
-        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![], moments: Vec::new() };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![], moments: Vec::new(), sequences: Vec::new() };
         let ops = [
             add("A"),
             add("B"),
@@ -3142,7 +3173,7 @@ mod tests {
 
     #[test]
     fn invalid_ops_are_refused() {
-        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![], moments: Vec::new() };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![], moments: Vec::new(), sequences: Vec::new() };
         assert!(apply(&mut s, &add(""), 1, 0, None).is_err());
         assert!(apply(&mut s, &add("two\nlines"), 1, 0, None).is_err());
         assert!(apply(&mut s, &Op::RemoveLayer { id: "nope".into() }, 1, 0, None).is_err());
@@ -3175,7 +3206,7 @@ mod tests {
     #[test]
     fn text_and_vector_ops_are_undone_by_their_inverses() {
         let r = |id: &str, start, end| TextRange { id: id.into(), start, end };
-        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![], moments: Vec::new() };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![], moments: Vec::new(), sequences: Vec::new() };
         let update = |text: Option<&str>, ranges: Option<Vec<TextRange>>, x: Option<f64>| Op::UpdateText { number: None, word_times: None, 
             id: "t".into(),
             text: text.map(str::to_string),
@@ -3269,8 +3300,8 @@ mod tests {
     /// 0.4.0 began a picture's clock again at each cut and said nothing of it.
     #[test]
     fn a_picture_cut_by_an_older_engine_keeps_its_clock_as_it_was() {
-        let timeline = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new() };
-        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(timeline), layer_groups: Vec::new(), moments: Vec::new() };
+        let timeline = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new(), placed: Vec::new(), scenes: Vec::new(), lasts: None };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(timeline), layer_groups: Vec::new(), moments: Vec::new(), sequences: Vec::new() };
         let clocks = |s: &State| s.timeline.as_ref().unwrap().clips.iter().map(|c| c.source_in).collect::<Vec<_>>();
         let mut undo = Vec::new();
         for op in [
@@ -3302,8 +3333,9 @@ mod tests {
             canvas: Canvas { width: 64, height: 64 },
             background: None,
             layers: vec![],
-            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new() }),
+            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new(), placed: Vec::new(), scenes: Vec::new(), lasts: None }),
             layer_groups: Vec::new(),
+            sequences: Vec::new(),
         };
         let clip = |id: &str, stream, track: u32, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track: Some(track), start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None };
         apply(&mut s, &clip("talk", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)), 1, 0, None).unwrap();
@@ -3323,15 +3355,15 @@ mod tests {
         assert!(apply(&mut copy, &Op::MoveClip { id: "next".into(), start: Some(t(12, 5)), delta_frames: None, track: None, alone: false }, 5, 0, None).is_err());
         assert!(apply(&mut s, &Op::MoveClip { id: "insert".into(), start: Some(t(-1, 2)), delta_frames: None, track: None, alone: false }, 5, 0, None).is_err());
         assert!(apply(&mut s.clone(), &Op::MoveClip { id: "next".into(), start: None, delta_frames: None, track: None, alone: false }, 5, 0, None).is_err());
-        let mut still = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![], moments: Vec::new() };
+        let mut still = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![], moments: Vec::new(), sequences: Vec::new() };
         assert!(apply(&mut still, &clip("x", Stream::Audio, 0, Time::ZERO, Time::ZERO, Time::int(1)), 1, 0, None).is_err(), "no timeline, no clips");
     }
 
     /// A cut that a half of it has no room for puts the clip back where it was, with all that is on it.
     #[test]
     fn a_refused_split_leaves_the_state_as_it_was() {
-        let tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: vec![], captions: None, around: Vec::new(), began: Vec::new() };
-        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(tl), layer_groups: vec![], moments: Vec::new() };
+        let tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: vec![], captions: None, around: Vec::new(), began: Vec::new(), placed: Vec::new(), scenes: Vec::new(), lasts: None };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(tl), layer_groups: vec![], moments: Vec::new(), sequences: Vec::new() };
         let op = |json: &str| serde_json::from_str::<Op>(json).unwrap();
         for (k, json) in [
             r#"{ "op": "add_clip", "id": "a", "media": "m", "stream": "video", "track": 0, "start": 0, "duration": 4 }"#,
