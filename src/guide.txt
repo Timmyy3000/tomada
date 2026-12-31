@@ -264,7 +264,7 @@ A 3D scene is a layer: camera, light and parts, over the footage.
 - **A part** is one of: `model` (hash of a .glb from `asset_import` with `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
 - **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, these three 0 to 1, and `glow`. `round`, `corner`: edges of a box; `depth`: of a word or outline.
 - **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front, as wide and high as the part: leave room round a logo. `wrap` true: all round a cup, can or ball. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
-- **`camera`:** `eye`, `at`, `fov`, and `blur` for a soft background (0.02). Without `eye` and `at` all is in view.
+- **`camera`:** `eye`, `at`, `fov`, and `blur` for a soft background (0.02). Without `eye` and `at` all is in view. `roll`: degrees the picture is turned. Once over the top it is upside down: `camera.roll` 0 to 180 on the way rights it.
 - **`ground`:** `kind` `none`, `shadow` (on the footage) or `table` (a round white slab, `size`, `color`). **`light`:** `strength`, `color`, `turn`.
 - **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `cup.turn`. `set_shutter` 180 blurs what is fast.
 

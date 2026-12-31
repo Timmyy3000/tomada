@@ -598,3 +598,124 @@ fn a_smaller_picture_has_the_mean_of_every_four_pixels() {
         assert!((half.width, half.height) == (w, h) && half.data == right, "{width} x {height}");
     }
 }
+
+/// A scene whose camera has these keys: seconds, where it stands, and how it comes there.
+fn filmed(eyes: &[(f64, V3)], at: V3) -> Laid {
+    let scene = patched(&Space::default(), &json!({ "camera": { "at": at }, "parts": { "a": { "shape": "box" } } })).unwrap();
+    let keys: Vec<Value> = eyes.iter().map(|(t, eye)| json!({ "at": format!("{}/1000", (t * 1000.0) as i64), "value": eye })).collect();
+    let lane: Keyframes = serde_json::from_value(json!({ "property": "scene", "param": "camera.eye", "keys": keys })).unwrap();
+    Laid::new(&scene, &[lane], none).unwrap()
+}
+
+/// To the right, up and back, as the camera has them at frame `k` of 30 in a second.
+fn held(laid: &Laid, k: i64) -> [V3; 3] {
+    let frame = laid.frame(Time::new(k, 30).unwrap(), None, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &BTreeMap::new()).unwrap();
+    let m = &frame.moments[0];
+    let back = unit(sub(m.eye, m.at));
+    let (u, v) = math::beside(back, m.up);
+    [u, v, back]
+}
+
+/// Degrees from one way to hold a camera to another, about whatever axis.
+fn apart(a: [V3; 3], b: [V3; 3]) -> f64 {
+    let cosine = ((0..3).map(|i| dot(a[i], b[i])).sum::<f64>() - 1.0) / 2.0;
+    math::degrees((1.0 - cosine * cosine).max(0.0).sqrt(), cosine)
+}
+
+/// The most it turns from one frame to the next beyond what it is turned to look at the same place, and the most
+/// it did when up was swapped at 8 degrees from upright.
+fn whirl(laid: &Laid, frames: i64) -> (f64, f64) {
+    let all: Vec<[V3; 3]> = (0..=frames).map(|k| held(laid, k)).collect();
+    let old: Vec<[V3; 3]> = all.iter().map(|h| (math::across(h[2]), h[2])).map(|((u, v), back)| [u, v, back]).collect();
+    let most = |of: &[[V3; 3]]| {
+        of.windows(2)
+            .map(|w| {
+                let looks = math::cross(w[0][2], w[1][2]);
+                apart(w[0], w[1]) - math::degrees(dot(looks, looks).sqrt(), dot(w[0][2], w[1][2]))
+            })
+            .fold(0.0, f64::max)
+    };
+    (most(&all), most(&old))
+}
+
+#[test]
+fn a_camera_that_comes_to_look_straight_down_does_not_whirl() {
+    let round = |n: i64, wide: fn(f64) -> f64| -> Vec<(f64, V3)> { (0..=n).map(|i| i as f64 / n as f64).map(|p| (p * 4.0, [wide(p) * math::sine(p * 720.0), 6.0, wide(p) * math::cosine(p * 720.0)])).collect() };
+    let ways: Vec<(&str, Vec<(f64, V3)>)> = vec![
+        ("from the front to straight above", vec![(0.0, [0.0, 3.0, 6.0]), (4.0, [0.0, 8.0, 0.0])]),
+        ("from the side to straight above, and there it stays", vec![(0.0, [5.0, 3.0, 2.0]), (3.0, [0.0, 8.0, 0.0]), (4.0, [0.0, 8.0, 0.0])]),
+        ("from straight above to a slant", vec![(0.0, [0.0, 8.0, 0.0]), (4.0, [-5.0, 3.0, 2.0])]),
+        ("over the top", vec![(0.0, [0.0, 5.0, 6.0]), (4.0, [0.0, 5.0, -6.0])]),
+        ("over the top, a hair beside the middle", vec![(0.0, [0.01, 5.0, 6.0]), (4.0, [0.01, 5.0, -6.0])]),
+        ("over the top, well beside the middle", vec![(0.0, [0.4, 5.0, 6.0]), (4.0, [0.4, 5.0, -6.0])]),
+        ("over the top and back again", vec![(0.0, [0.0, 5.0, 6.0]), (2.0, [0.3, 5.0, -4.0]), (4.0, [-0.1, 5.0, 6.0])]),
+        ("under it, looking up", vec![(0.0, [0.0, -5.0, 6.0]), (4.0, [0.0, -5.0, -6.0])]),
+        ("in a spiral to the middle", round(64, |p| 3.0 * (1.0 - p))),
+        ("round above, in and out of the region", round(64, |p| 0.85 + 0.3 * math::sine(p * 1080.0))),
+    ];
+    for (name, keys) in ways {
+        let laid = filmed(&keys, [0.0; 3]);
+        let (now, old) = whirl(&laid, 120);
+        println!("{name}: {now:.2} degrees in a frame, {old:.2} before");
+        assert!(now < 13.0, "{name}: turns by {now} degrees in one frame");
+        assert!(old > 25.0, "{name}: shows nothing, as it was {old} degrees before");
+    }
+}
+
+#[test]
+fn a_camera_away_from_upright_is_held_as_ever() {
+    // Never near: the very same numbers, whatever else its way does.
+    let laid = filmed(&[(0.0, [0.0, 3.0, 6.0]), (2.0, [5.0, 6.0, 1.0]), (4.0, [-3.0, 0.2, -6.0])], [0.0, 0.5, 0.0]);
+    let slab = |t: i64| laid.frame(Time::new(t, 30).unwrap(), None, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &BTreeMap::new()).unwrap();
+    for k in 0..=120 {
+        let frame = slab(k);
+        let m = &frame.moments[0];
+        assert_eq!((m.up, math::seen_by(m.eye, m.at, math::beside(unit(sub(m.eye, m.at)), m.up))), ([0.0, 1.0, 0.0], math::looking(m.eye, m.at)));
+    }
+    // Only ever near, still or moving: as it was too.
+    for eyes in [vec![(0.0, [0.0, 8.0, 0.0])], vec![(0.0, [0.2, 8.0, 0.0]), (4.0, [-0.3, 7.0, 0.2])]] {
+        let laid = filmed(&eyes, [0.0; 3]);
+        for k in 0..=120 {
+            let [u, v, back] = held(&laid, k);
+            assert_eq!((u, v), math::across(back));
+        }
+    }
+    // Before and after it comes near, level to the last bit. What went over the top is so upside down.
+    let laid = filmed(&[(0.0, [0.0, 5.0, 6.0]), (4.0, [0.2, 5.0, -6.0])], [0.0; 3]);
+    for k in 0..=120 {
+        let [u, v, back] = held(&laid, k);
+        if back[1].abs() <= path::STEEP {
+            let (eu, ev) = math::across(back);
+            assert_eq!((u, v), if back[2] > 0.0 { (eu, ev) } else { (times(eu, -1.0), times(ev, -1.0)) }, "frame {k}");
+        }
+    }
+}
+
+#[test]
+fn a_camera_put_elsewhere_begins_level() {
+    // Over the top, then a cut to the front.
+    let mut lane = json!({ "property": "scene", "param": "camera.eye", "keys": [
+        { "at": 0, "value": [0, 5, 6] }, { "at": 2, "value": [0, 5, -6] }, { "at": "61/30", "value": [0, 5, 6], "ease": "hold" }, { "at": 4, "value": [1, 5, 6] }] });
+    let scene = patched(&Space::default(), &json!({ "camera": { "at": [0, 0, 0] }, "parts": { "a": { "shape": "box" } } })).unwrap();
+    let made = |lane: &Value| Laid::new(&scene, &[serde_json::from_value(lane.clone()).unwrap()], none).unwrap();
+    let laid = made(&lane);
+    assert!(held(&laid, 59)[1][1] < 0.0 && held(&laid, 61)[1][1] > 0.0 && held(&laid, 120)[1][1] > 0.0);
+    // Roll turns the picture to the right, and takes keys: down on the far side the right way up.
+    lane["keys"] = json!([{ "at": 0, "value": [0, 5, 6] }, { "at": 4, "value": [0, 5, -6] }]);
+    let roll = json!({ "property": "scene", "param": "camera.roll", "keys": [{ "at": 0, "value": 0 }, { "at": 4, "value": 180 }] });
+    let laid = Laid::new(&scene, &[serde_json::from_value(lane).unwrap(), serde_json::from_value(roll).unwrap()], none).unwrap();
+    assert!(held(&laid, 0)[1][1] > 0.0 && held(&laid, 120)[1][1] > 0.6);
+    assert!(whirl(&laid, 120).0 < 3.0);
+    let [u, ..] = { let mut s = scene.clone(); s.camera.eye = Some([0.0, 0.0, 6.0]); s.camera.roll = 90.0; held(&Laid::new(&s, &[], none).unwrap(), 0) };
+    // What was up is to the right now.
+    assert!((u[1] - 1.0).abs() < 1e-9, "{u:?}");
+}
+
+#[test]
+fn an_angle_comes_back_from_its_sine_and_cosine() {
+    for k in -1799..=1800 {
+        let a = k as f64 / 10.0;
+        assert!((math::degrees(math::sine(a) * 3.0, math::cosine(a) * 3.0) - a).abs() < 1e-9, "{a}");
+    }
+    assert_eq!(math::degrees(0.0, 0.0), 0.0);
+}

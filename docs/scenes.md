@@ -22,7 +22,7 @@ Lengths are in units of the scene's own: y is up, z comes towards the viewer. Mo
 
 | | |
 | --- | --- |
-| `camera` | `eye` and `at`, points; left out, everything is in view. `fov`, 1 to 120 degrees from top to bottom, 30 by default. `blur`, how wide the lens is open: 0 keeps all sharp, 0.02 is a soft background for things about 1 high. `at` is what is sharp. |
+| `camera` | `eye` and `at`, points; left out, everything is in view. `fov`, 1 to 120 degrees from top to bottom, 30 by default. `blur`, how wide the lens is open: 0 keeps all sharp, 0.02 is a soft background for things about 1 high. `at` is what is sharp. `roll` (contract 0.999.0), degrees the picture is turned to the right: see [straight down](#straight-down-and-over-the-top). |
 | `light` | A photo studio: `strength` (1), `color`, and `turn`, degrees it is turned round the scene. A large light up on the left casts the shadows. |
 | `ground` | `kind`: `none`, `shadow` (the shadow alone, on what is below the layer) or `table`, a round slab that glows and mirrors a little, with `size`, from its middle to its edge, and `color`. |
 | `parts` | Up to 64, each by a name of its own. |
@@ -56,9 +56,21 @@ Each takes `color`, `metal`, `rough` and `glow`, and goes before what the part s
 
 ## Keys
 
-`property` is `scene`, and `param` names the thing and its value: `camera.eye`, `camera.at`, `camera.fov`, `camera.blur`, `light.strength`, `light.turn`, `light.color`, `ground.color`, and of a part `at`, `turn`, `scale`, `color`, `metal`, `rough`, `coat` and `glow`. Points and turns are three numbers, `[x, y, z]`. Times and easings are those of every key, [moments](moments.md) too.
+`property` is `scene`, and `param` names the thing and its value: `camera.eye`, `camera.at`, `camera.fov`, `camera.blur`, `camera.roll`, `light.strength`, `light.turn`, `light.color`, `ground.color`, and of a part `at`, `turn`, `scale`, `color`, `metal`, `rough`, `coat` and `glow`. Points and turns are three numbers, `[x, y, z]`. Times and easings are those of every key, [moments](moments.md) too.
 
 The layer's own keys of position, scale, rotation and opacity move the finished picture on the canvas. It is drawn at the size it then has, so it stays sharp. [`set_shutter`](effects-keyframes-transitions.md#motion-blur) on the layer blurs what moves in the scene; what the layer's own keys move is not blurred with it.
+
+## Straight down, and over the top
+
+The world's up is up in the picture, and a camera that looks straight down has none. So from about 8 degrees from there on the picture is carried along the camera's way, and doesn't turn or jump.
+
+- **From a slant to straight above,** the picture stays as it was on the way: what was far is at the top. Down again on the same side, it is level.
+- **Over the top** and down on the far side the picture is upside down, as from a crane that goes over backwards. To come down the right way up, turn it on the way: keys of `camera.roll` from 0 to 180, over as long as you like.
+- **Round above** the scene the picture turns with the camera, and less the nearer the camera is to the middle.
+- **A camera that looks straight down all the time** has the scene's front, z, at the top. With `roll` 180 it is at the bottom, as after a move from the front. For a street seen from above, turn it with `roll` until the street lies as you want it.
+- After a cut to another place, by a key with `hold`, the picture is level again.
+
+Any other camera is held level, as ever. How it is held comes from the keys of `camera.eye` and `camera.at` and the time alone, so a frame is the same alone and in a range.
 
 ## A video on a surface
 
@@ -115,4 +127,4 @@ A `.glb` of glTF 2.0: triangles with their materials' colour, metal, roughness, 
 
 Another layer on a part, animation inside models, lights of your own, glass, and one part held by another. Render people, liquids and full realism in a 3D program such as Blender, and import the clip.
 
-An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials. One that has none is stored as before.
+An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.999.0 to one with a `roll`. One that has none is stored as before.
