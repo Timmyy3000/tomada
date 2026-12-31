@@ -40,7 +40,7 @@ jobs:
           path: C:/out/*
           retention-days: 5
   app:
-    if: ${{ !contains(github.event.head_commit.message, '[colour]') && !contains(github.event.head_commit.message, '[scenes]') && !contains(github.event.head_commit.message, '[replace]') }}
+    if: ${{ contains(github.event.head_commit.message, '[engines]') || (!contains(github.event.head_commit.message, '[colour]') && !contains(github.event.head_commit.message, '[scenes]') && !contains(github.event.head_commit.message, '[replace]')) }}
     runs-on: windows-latest
     timeout-minutes: 40
     strategy:
@@ -65,7 +65,7 @@ jobs:
       - name: In the installed app
         run: |
           $env:TOMADA_TELEMETRY = "0"
-          C:\in\node.exe C:\in\sand.mjs ${{ matrix.who }} start "offers=C:/Films/All.toma" "otherexport=C:/Films/real/Long.toma,C:/Films/Texts.toma" "quickclose=C:/Films/All.toma" close
+          C:\in\node.exe C:\in\sand.mjs ${{ matrix.who }} start "offers=C:/Films/All.toma" "otherexport=C:/Films/real/Long.toma,C:/Films/Texts.toma" "quickclose=C:/Films/All.toma" close start "engines=C:/Films" close
           Get-Content C:\out\${{ matrix.who }}.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}

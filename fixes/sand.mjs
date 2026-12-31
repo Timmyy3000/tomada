@@ -578,6 +578,16 @@ const pick = (to) => execSync(`powershell -NoProfile -ExecutionPolicy Bypass -Fi
     const s = Math.round((Date.now() - t) / 1000); await wait(1500); await shot("chatlong"); const said = (await text(panel)).slice(0, 420); await set("Disconnect Claude Code");
     return `${s} s${s < 61 ? " (TOO SHORT to prove anything)" : ""}; file: ${fs.existsSync(f) ? fs.statSync(f).size + " bytes" : "none"}; settings: ${state}; panel: ${said}`;
   },
+  /** Four projects in four folders, one after the other, then the start page for two minutes: which engines are left, and how much memory they hold. */
+  engines: async (from) => {
+    for (const n of [1, 2, 3, 4]) fs.cpSync(from, `C:/Four/${n}`, { recursive: true, filter: (f) => !/home|real|\.tomada-cache/.test(f.slice(from.length)) });
+    const look = () => JSON.parse(ps("ConvertTo-Json -Compress @(Get-CimInstance Win32_Process -Filter \\\"name='tomada-mcp.exe'\\\" | ForEach-Object { @{ mb = [int]($_.PrivatePageCount/1MB); line = ($_.CommandLine -replace '^.*tomada-mcp.exe.? *', '') } })") || "[]");
+    const said = (l) => `${l.length} engines, ${l.reduce((n, x) => n + x.mb, 0)} MB`; const seen = [];
+    for (const n of [1, 2, 3, 4]) { await S.file(`C:/Four/${n}/All.toma`); await wait(4000); seen.push(said(look())); }
+    await shot("engines-fourth"); await p.getByLabel("Back to projects").first().click(); await wait(3000); const first = look(); await wait(120000); const end = look();
+    const four = end.filter((x) => /Four/.test(x.line)), per = [1, 2, 3, 4].map((n) => four.filter((x) => new RegExp(`Four.${n}\\b`).test(x.line)).length);
+    return `while they were opened: ${seen.join("; ")}; on the start page after 3 s ${said(first)}, after 2 minutes ${said(end)}; for the four folders ${per.join(" ")}: ${per.every((n) => n <= 1) && per[0] === 0 ? "good  at most one for each of the last three folders" : "MORE THAN ONE A FOLDER"}; ${end.map((x) => x.mb + " MB " + x.line).join(" ; ").slice(0, 900)}`;
+  },
   /** What the Export window offers: a fast export only where a card has shown that it can. */
   offers: async (path) => {
     await S.file(path); await p.getByRole("button", { name: "Export", exact: true }).first().click(); await wait(9000); await shot("offers"); const t = await text(p.getByRole("dialog", { name: "Export" })); await p.keyboard.press("Escape"); await wait(500);
