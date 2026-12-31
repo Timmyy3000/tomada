@@ -240,6 +240,9 @@ describe("an Editable project copy's refusals (0.37.0)", () => {
     expect(said('clip "c7" is drawn over layer "title" at 187/2 s, and would be under the whole scene. Name it too, or take it below video track 0 with move_clip')).toBe("A clip that isn’t selected lies between them in the picture at 1:33. Select it too, or move it away.");
     expect(said('clip "c7" lies on video track 1 at 12 s, where the scene would. Name it too, or take it to another track with move_clip')).toBe("Another clip is on V2 at 0:12, where the scene would lie. Select it too, or move it to another track.");
     expect(said('layer "a" is drawn under clip "b" at 3 s, and would be over it with the scene between them. Give both the same below_track with set_layer first')).toBe("Two things that lie over each other at 0:03 would change places in the picture. Move one of them away first.");
+    expect(said('caption "q1" would go into the scene, and the caption track is locked; unlock it with set_caption_track first')).toBe("The captions are locked. Unlock them first.");
+    expect(said('the caption track of sequence "one" is locked, and its captions would come into the film; unlock it with set_caption_track first, in the scene')).toBe("The captions in this scene are locked. Open the scene and unlock them first.");
+    expect(said('the captions of sequence "one" would come into the film, whose caption track is locked; unlock it with set_caption_track first')).toBe("The film’s captions are locked. Unlock them first.");
     expect(said('transition "t1" goes from clip "a" to clip "b", and only "a" would go into the scene. Name "b" too, or remove the transition first')).toMatch(/^A transition joins one of these clips/);
     expect(said('layer "x" follows clip "a", which does not. Name both, or neither')).toBe("Something here moves along with something that isn’t selected. Select both, or neither.");
   });
