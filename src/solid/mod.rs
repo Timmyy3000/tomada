@@ -13,6 +13,7 @@ pub mod glb;
 pub mod math;
 pub mod mesh;
 mod path;
+pub mod prints;
 pub mod seen;
 pub mod shelf;
 
@@ -30,7 +31,8 @@ use copies::{Copies, Crowd, Sheet, MAX_COPIES, MAX_DRAWN};
 use math::{add, dot, point, sub, times, unit, M4, V3};
 use mesh::Mesh;
 use seen::{Fine, Seen};
-use shelf::{Files, How, Leaf};
+use prints::Print;
+use shelf::{Files, Kind, Leaf};
 
 /// Most things in a scene.
 pub const MAX_PARTS: usize = 64;
@@ -65,6 +67,17 @@ pub struct Space {
     /// know no such field: they refuse the project at once, and don't fail when they draw it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub large: bool,
+    /// The same for its pictures: more than an engine before 0.96.0 has room for, which used them larger than they
+    /// are seen.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub more_pictures: bool,
+}
+
+/// What is said of a scene for engines that have no room for it: see [`Space::large`] and [`Space::more_pictures`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Past {
+    pub large: bool,
+    pub more_pictures: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -654,7 +667,9 @@ pub struct Shape {
 
 /// A model of the project as scenes show it: one, however many of them do.
 struct Model {
+    /// Their pictures are counted from the first of its own.
     pieces: Vec<Piece>,
+    prints: Vec<Print>,
     /// What it takes of a scene's room.
     takes: glb::Room,
 }
@@ -670,7 +685,14 @@ pub fn canvas(state: &crate::contract::State, layer: &crate::contract::Scene) ->
 
 impl Used {
     fn full(&self) -> Option<String> {
-        self.coarser.then(|| "its triangles fill what there is for them, so round things are coarser than they are seen. Take the largest away, or show many alike as copies of one".into())
+        let pictures = format!("its pictures fill the {} million pixels there are for them, so the largest are used smaller than they are seen and may look soft. Keep the camera farther from them, show fewer, or make two scenes that aren't seen at the same time", prints::ROOM / 1_000_000);
+        let shapes = "its triangles fill what there is for them, so round things are coarser than they are seen. Take the largest away, or show many alike as copies of one".to_string();
+        match (self.smaller, self.coarser) {
+            (false, false) => None,
+            (true, false) => Some(pictures),
+            (false, true) => Some(shapes),
+            (true, true) => Some(format!("{pictures}. And {shapes}")),
+        }
     }
 
     pub fn told(&self) -> crate::contract::SceneUse {
@@ -682,7 +704,7 @@ impl Used {
             copies: self.copies,
             copies_left: MAX_COPIES.saturating_sub(self.copies),
             picture_pixels: self.pixels,
-            picture_pixels_left: glb::Room::default().kept.saturating_sub(self.pixels),
+            picture_pixels_left: prints::ROOM.saturating_sub(self.pixels),
             full: self.full(),
         }
     }
@@ -692,7 +714,7 @@ impl Used {
         if let Some(full) = self.full() {
             return Some(format!("3D scene {id:?}: {full}"));
         }
-        let pixels = glb::Room::default().kept;
+        let pixels = prints::ROOM;
         let much = 2 * self.triangles > MAX_TRIANGLES || 2 * self.drawn > MAX_DRAWN || 2 * self.copies > MAX_COPIES || 2 * self.pixels > pixels;
         much.then(|| {
             let copies = if self.copies > 0 { format!(", {} of {MAX_COPIES} copies with {} of {MAX_DRAWN} triangles drawn", self.copies, self.drawn) } else { String::new() };
@@ -710,6 +732,11 @@ struct Piece {
     full: usize,
     /// What it took to fill its outline.
     work: usize,
+    /// Its pictures, by their place among the scene's, and how long one pixel of each is on it at most.
+    prints: [Option<usize>; 4],
+    spans: [f64; 4],
+    /// How deep its sides are that have the picture's edge drawn out along them.
+    deep: f64,
     /// Within the part.
     place: M4,
     base: [f64; 4],
@@ -737,8 +764,7 @@ pub struct Laid {
     /// Those it shows are known for as long as it is there.
     _models: Vec<Arc<Model>>,
     pub used: Used,
-    /// See [`Space::large`].
-    pub large: bool,
+    pub past: Past,
 }
 
 /// What a scene takes of what there is for one.
@@ -752,6 +778,8 @@ pub struct Used {
     pub pixels: u64,
     /// Shapes are coarser than they are seen: there was no room for more.
     pub coarser: bool,
+    /// Pictures are smaller than they are seen, for the same reason.
+    pub smaller: bool,
 }
 
 /// From when on, in seconds of its layer, the camera of a scene shows it upside down, as it went over the top and
@@ -799,7 +827,7 @@ impl Laid {
         scene.valid_with(keyframes)?;
         let mut pieces: BTreeMap<String, Vec<Piece>> = BTreeMap::new();
         let mut room = glb::Room::default();
-        let (mut pictures, mut models): (Pictures, Vec<Arc<Model>>) = Default::default();
+        let (mut prints, mut models): (Vec<Print>, Vec<Arc<Model>>) = Default::default();
         // Triangles as they were counted when all was as fine as can be.
         let mut once = 0;
         let mut work = 0;
@@ -813,7 +841,7 @@ impl Laid {
                     (room.triangles, room.pieces) = left.ok_or_else(|| invalid(format!("the scene has more than {MAX_TRIANGLES} triangles or 1000 pieces with part {name:?}")))?;
                     there.clone()
                 }
-                None => p.pieces(&mut read, &mut room, &mut pictures, files, &mut models).map_err(|e| Error::new(e.code, format!("part {name:?}: {}", e.message)))?,
+                None => p.pieces(&mut read, &mut room, &mut prints, files, &mut models).map_err(|e| Error::new(e.code, format!("part {name:?}: {}", e.message)))?,
             };
             if let Some(unknown) = p.materials.keys().find(|n| !made.iter().any(|q| q.material == **n)) {
                 let mut names: Vec<&str> = made.iter().map(|q| q.material.as_str()).collect();
@@ -842,30 +870,32 @@ impl Laid {
         let (middle, radius) = ball_round(scene, &lanes, &pieces, &crowds);
         let seen = Seen::new(scene, &lanes, canvas, middle, radius);
         // Pixels that a length of 1 of each part has where it is seen largest.
-        let pixels: BTreeMap<&String, f64> = pieces.iter().map(|(name, made)| {
+        let pixels: BTreeMap<String, f64> = pieces.iter().map(|(name, made)| {
             let one = reach(made);
             let (reach, larger) = crowds.get(name).map_or((one, 1.0), |c| (c.reach(one), c.largest()));
-            (scene.parts.get_key_value(name).expect("made for each part").0, seen.most(scene, name, reach, larger))
+            (name.clone(), seen.most(scene, name, reach, larger))
         }).collect();
         let wanted: Vec<(&String, Fine)> = scene.parts.iter().filter(|(_, p)| p.model.is_none()).map(|(name, p)| {
             // However near the camera comes, no more pieces are made than ever.
             (name, Fine(seen::fine(pixels[name]).0.max(p.finest())))
         }).collect();
-        let large = once > OLD_TRIANGLES || scene.videos().count() > OLD_VIDEOS;
+        let past = Past { large: once > OLD_TRIANGLES || scene.videos().count() > OLD_VIDEOS, more_pictures: prints.iter().map(Print::before).sum::<u64>() > prints::ROOM };
         let fine = fitted(scene, &mut pieces, &crowds, &wanted, room.triangles, work > MUCH_WORK, &mut read)?;
+        let kept = prints::laid(&mut pieces, &mut prints, &pixels, files)?;
         let count = |made: &Vec<Piece>| made.iter().map(|q| q.shape.mesh.index.len() / 3).sum::<usize>();
         let used = Used {
             // A model in several parts counts each time, as it always did.
             triangles: pieces.values().map(count).sum(),
             drawn: pieces.iter().map(|(name, made)| crowds.get(name).map_or(1, |c| c.rows.len()) * count(made)).sum(),
             copies: crowds.values().map(|c| c.rows.len()).sum(),
-            pixels: glb::Room::default().kept - room.kept,
+            pixels: kept.pixels,
+            smaller: kept.smaller,
             coarser: wanted.iter().zip(&fine).any(|((_, asked), is)| is.0 > asked.0),
         };
         // How fine its shapes are comes from all keys and the size of the picture.
-        let made = crate::state::sha256_hex(&[serde_json::to_vec(scene).expect("a scene serialises"), fine.iter().flat_map(|f| f.0.to_le_bytes()).collect()].concat());
+        let made = crate::state::sha256_hex(&[serde_json::to_vec(scene).expect("a scene serialises"), fine.iter().flat_map(|f| f.0.to_le_bytes()).chain(prints.iter().map(|p| p.halved as u8)).collect()].concat());
         let path = path::Path::new(scene, &lanes, middle);
-        Ok(Laid { scene: scene.light(), made, lanes, path, pieces, crowds, slab, middle, radius, used, large, _models: models })
+        Ok(Laid { scene: scene.light(), made, lanes, path, pieces, crowds, slab, middle, radius, used, past, _models: models })
     }
 
     /// Its pictures, each once.
@@ -874,9 +904,9 @@ impl Laid {
         self.pieces.values().flatten().flat_map(|p| p.shape.pics.iter().flatten()).filter(|s| seen.insert(Arc::as_ptr(s))).cloned().collect()
     }
 
-    /// Bytes of its triangles, but for shapes that are among those `seen`, as another scene has them too.
-    pub fn shapes(&self, seen: &mut std::collections::HashSet<*const Shape>) -> usize {
-        self.pieces.values().flatten().filter(|p| seen.insert(Arc::as_ptr(&p.shape))).map(|p| p.shape.mesh.bytes()).sum()
+    /// Bytes of its triangles, but for those `seen` before, as another scene has them too.
+    pub fn shapes(&self, seen: &mut std::collections::HashSet<*const Mesh>) -> usize {
+        self.pieces.values().flatten().filter(|p| seen.insert(Arc::as_ptr(&p.shape.mesh))).map(|p| p.shape.mesh.bytes()).sum()
     }
 
     /// The same for the same shapes: also how fine they are, which keys of the layer's groups can change.
@@ -1233,9 +1263,6 @@ fn ball_round(scene: &Space, lanes: &[Keyframes], pieces: &BTreeMap<String, Vec<
     (middle, radius.clamp(1e-3, 4.0 * FAR))
 }
 
-/// Those of the parts, each unpacked once: by its file and how it is divided.
-type Pictures = BTreeMap<(String, Option<(u32, u32)>), (Arc<Leaf>, glb::Cells)>;
-
 type Models = std::collections::HashMap<(String, String), std::sync::Weak<Model>>;
 static MODELS: std::sync::Mutex<Option<Models>> = std::sync::Mutex::new(None);
 
@@ -1247,8 +1274,8 @@ impl Model {
     }
 
     /// It is known from now on, for as long as a scene has it.
-    fn keep(files: &Files, hash: &str, pieces: &[Piece], takes: glb::Room) -> Arc<Model> {
-        let model = Arc::new(Model { pieces: pieces.to_vec(), takes });
+    fn keep(files: &Files, hash: &str, pieces: &[Piece], prints: &[Print], takes: glb::Room) -> Arc<Model> {
+        let model = Arc::new(Model { pieces: pieces.to_vec(), prints: prints.to_vec(), takes });
         let mut models = MODELS.lock().unwrap_or_else(|e| e.into_inner());
         let models = models.get_or_insert_default();
         models.retain(|_, m| m.strong_count() > 0);
@@ -1350,21 +1377,25 @@ impl Part {
         })
     }
 
-    fn pieces(&self, read: &mut impl FnMut(&str) -> Result<Arc<Vec<u8>>>, room: &mut glb::Room, pictures: &mut Pictures, files: Option<&Arc<Files>>, models: &mut Vec<Arc<Model>>) -> Result<Vec<Piece>> {
+    fn pieces(&self, read: &mut impl FnMut(&str) -> Result<Arc<Vec<u8>>>, room: &mut glb::Room, prints: &mut Vec<Print>, files: Option<&Arc<Files>>, models: &mut Vec<Arc<Model>>) -> Result<Vec<Piece>> {
         if let Some(hash) = &self.model {
+            // Its own pictures are counted from the first of the scene's that are free.
+            let first = prints.len();
+            let put = |pieces: &[Piece]| pieces.iter().cloned().map(|q| Piece { prints: q.prints.map(|k| k.map(|k| first + k)), ..q }).collect::<Vec<_>>();
             let known = files.and_then(|f| Model::known(f, hash));
             if let Some(model) = known.filter(|m| room.takes(&m.takes)) {
                 models.push(model.clone());
-                return Ok(model.pieces.clone());
+                prints.extend(model.prints.iter().cloned());
+                return Ok(put(&model.pieces));
             }
             let before = room.clone();
             let bytes = read(hash)?;
-            let wrong = |e: String| invalid(format!("the model cannot be used: {e}"));
-            let (parts, pics) = match files {
-                None => glb::read(&bytes, room).map(|(parts, pics)| (parts, pics.into_iter().map(|p| p.map(Leaf::there)).collect::<Vec<_>>())),
-                Some(files) => glb::open(&bytes, room).map(|(parts, images)| (parts, images.into_iter().map(|i| i.map(|i| Leaf::packed(files, hash, &bytes, i.at, How::Model, i.whole))).collect())),
+            let (parts, images) = glb::open(&bytes, room).map_err(|e| invalid(format!("the model cannot be used: {e}")))?;
+            let (mut own, mut at): (Vec<Print>, Vec<Option<usize>>) = Default::default();
+            for image in images {
+                at.push(image.as_ref().map(|_| own.len()));
+                own.extend(image.map(|i| Print::new(hash, &bytes, i.at, Kind::Model, i.whole, files)));
             }
-            .map_err(wrong)?;
             let mut whole = Mesh::default();
             // The box of all of it, as eight corners.
             for (lo, hi) in parts.iter().map(|p| p.mesh.bounds()) {
@@ -1376,12 +1407,16 @@ impl Part {
                 .enumerate()
                 .map(|(i, p)| {
                     let (low, high) = p.mesh.bounds();
-                    Piece { material: p.material, shape: Arc::new(Shape { key: format!("model {hash} {i}"), pics: p.pics.map(|k| pics.get(k?)?.clone()), mesh: p.mesh.into(), passing: false, cells: WHOLE }), full: 0, work: 0, place, base: p.base, metal: p.metal, rough: p.rough, glow: p.glow, low, high }
+                    let prints: [Option<usize>; 4] = p.pics.map(|k| *at.get(k?)?);
+                    let spans = prints.map(|k| k.map_or(0.0, |k| prints::stretched(&p.mesh, (own[k].whole.0 as f64, own[k].whole.1 as f64), false)));
+                    Piece { material: p.material, shape: Arc::new(Shape { key: format!("model {hash} {i}"), pics: Default::default(), mesh: p.mesh.into(), passing: false, cells: WHOLE }), full: 0, work: 0, prints, spans, deep: 0.0, place, base: p.base, metal: p.metal, rough: p.rough, glow: p.glow, low, high }
                 })
                 .collect();
             if let Some(files) = files {
-                models.push(Model::keep(files, hash, &pieces, before.less(room)));
+                models.push(Model::keep(files, hash, &pieces, &own, before.less(room)));
             }
+            let pieces = put(&pieces);
+            prints.extend(own);
             return Ok(pieces);
         }
         let mesh = self.mesh(read, Fine::FULL)?;
@@ -1389,35 +1424,38 @@ impl Part {
             return Err(invalid("nothing of it can be drawn: its outline encloses no area"));
         }
         let sheet = self.sheet.as_ref().map(|s| (s.columns, s.rows));
-        let (pic, cells) = match &self.picture {
-            None => (None, WHOLE),
-            Some(hash) => match pictures.get(&(hash.clone(), sheet)) {
-                Some((there, cells)) => (Some(there.clone()), *cells),
+        // A sheet is many pictures, each of them small.
+        let kind = sheet.map_or(Kind::Alone, |(columns, rows)| Kind::Cells(columns, rows));
+        let print = match &self.picture {
+            None => None,
+            Some(hash) => Some(match prints.iter().position(|p| (&p.file, p.kind) == (hash, kind)) {
+                Some(there) => there,
                 None => {
-                    let unusable = || invalid("its picture is not a usable PNG image of at most 8192 pixels a side");
                     let bytes = read(hash)?;
-                    let whole = glb::measured(&bytes).ok_or_else(unusable)?;
-                    // A sheet is many pictures, each of them small.
-                    let (how, cells) = match sheet {
-                        Some((columns, rows)) => (How::Cells(columns, rows), glb::cells(whole, columns, rows).1),
-                        None => (How::Alone, WHOLE),
-                    };
-                    room.keep(how.size(whole)).map_err(invalid)?;
-                    let leaf = match files {
-                        Some(files) => Leaf::packed(files, hash, &bytes, 0..bytes.len(), how, whole),
-                        None => Leaf::there(Arc::new(how.unpacked(&bytes).ok_or_else(unusable)?)),
-                    };
-                    pictures.insert((hash.clone(), sheet), (leaf.clone(), cells));
-                    (Some(leaf), cells)
+                    let whole = glb::measured(&bytes).ok_or_else(|| invalid("its picture is not a usable PNG image of at most 8192 pixels a side"))?;
+                    prints.push(Print::new(hash, &bytes, 0..bytes.len(), kind, whole, files));
+                    prints.len() - 1
                 }
-            },
+            }),
         };
+        let whole = print.map_or((1, 1), |k| prints[k].whole);
+        let cells = if let (Some(_), Some((columns, rows))) = (print, sheet) { glb::cells(whole, columns, rows).1 } else { WHOLE };
         room.pieces = room.pieces.checked_sub(1).ok_or_else(|| invalid("the scene has more than 1000 pieces with it"))?;
         let (place, low, high) = stood(&mesh, self.outline.is_some());
+        // One pixel of the picture, or of the cell that lies there.
+        let (across, down) = sheet.map_or((whole.0 as f64, whole.1 as f64), |(columns, rows)| (whole.0 as f64 / columns as f64, whole.1 as f64 / rows as f64));
+        let round = self.profile.is_some() || matches!(self.shape, Some(Solid::Ball | Solid::Cylinder));
+        let span = match (self.wrap, round) {
+            (true, _) => prints::stretched(&mesh, (across, down), true),
+            // It lies as it is seen from the front, and is drawn out where the surface turns away: seen from the side
+            // it is up to so many times as long.
+            (_, true) => 4.0 * ((high[0] - low[0]) / across).max((high[1] - low[1]) / down),
+            _ => ((high[0] - low[0]) / across).max((high[1] - low[1]) / down),
+        };
         let made = (&self.word, &self.font, &self.outline, &self.profile, &self.shape, self.size, self.depth, self.round, self.corner, &self.picture, self.wrap, &sheet, self.copies.is_some());
         // Its triangles follow once it is known how large it is seen: see [`fitted`].
-        let shape = Shape { key: serde_json::to_string(&made).expect("it serialises"), mesh: Default::default(), pics: [pic, None, None, None], passing: false, cells };
-        Ok(vec![Piece { material: String::new(), shape: Arc::new(shape), full: (mesh.index.len() / 3).max(mesh.before).max(SHARP), work: mesh.work, place, base: [0.7, 0.7, 0.7, 1.0], metal: 0.0, rough: 0.4, glow: [0.0; 3], low, high }])
+        let shape = Shape { key: serde_json::to_string(&made).expect("it serialises"), mesh: Default::default(), pics: Default::default(), passing: false, cells };
+        Ok(vec![Piece { material: String::new(), shape: Arc::new(shape), full: (mesh.index.len() / 3).max(mesh.before).max(SHARP), work: mesh.work, prints: [print, None, None, None], spans: [span, 0.0, 0.0, 0.0], deep: if round { 0.0 } else { high[2] - low[2] }, place, base: [0.7, 0.7, 0.7, 1.0], metal: 0.0, rough: 0.4, glow: [0.0; 3], low, high }])
     }
 }
 

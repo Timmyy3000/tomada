@@ -1424,8 +1424,8 @@ impl AssetCheck for Check<'_> {
     fn svg(&self, hash: &str) -> Result<Vec<u8>> {
         asset_bytes(self.0, hash)
     }
-    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<bool> {
-        crate::solid::Laid::with(scene, &[], crate::solid::seen::Canvas::LARGE, |hash| Ok(std::sync::Arc::new(asset_bytes(self.0, hash)?)), Some(&crate::solid::shelf::Files::nowhere())).map(|laid| laid.large)
+    fn lay_scene(&self, scene: &crate::solid::Space) -> Result<crate::solid::Past> {
+        crate::solid::Laid::with(scene, &[], crate::solid::seen::Canvas::LARGE, |hash| Ok(std::sync::Arc::new(asset_bytes(self.0, hash)?)), Some(&crate::solid::shelf::Files::nowhere())).map(|laid| laid.past)
     }
     fn effect(&self, name: &str) -> Result<Option<(String, crate::effects::file::Manifest)>> {
         let row = effects::find(self.0, name)?;

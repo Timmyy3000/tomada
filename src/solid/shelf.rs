@@ -26,9 +26,9 @@ impl Files {
     }
 }
 
-/// How a picture is made of its bytes.
+/// What a picture is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum How {
+pub enum Kind {
     /// One in a model's file.
     Model,
     /// A file of its own, laid on a part.
@@ -37,23 +37,33 @@ pub enum How {
     Cells(u32, u32),
 }
 
+/// How a picture is made of its bytes: `halved` so many times more than it always is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct How {
+    pub kind: Kind,
+    pub halved: u32,
+}
+
 impl How {
     /// The size it is used at, of one that is `whole` in its file.
     pub fn size(self, whole: (u32, u32)) -> (u32, u32) {
-        match self {
-            How::Model => glb::smaller(whole, glb::USED_SIDE),
-            How::Alone => glb::smaller(whole, ALONE_SIDE),
-            How::Cells(columns, rows) => glb::cells(whole, columns, rows).0,
-        }
+        let (width, height) = match self.kind {
+            Kind::Model => glb::smaller(whole, glb::USED_SIDE),
+            Kind::Alone => glb::smaller(whole, ALONE_SIDE),
+            Kind::Cells(columns, rows) => glb::cells(whole, columns, rows).0,
+        };
+        let half = |side: u32| side.checked_shr(self.halved).unwrap_or(0).max(1);
+        (half(width), half(height))
     }
 
     pub fn unpacked(self, bytes: &[u8]) -> Option<Pic> {
         let pic = glb::picture(bytes, u64::MAX)?;
-        Some(match self {
-            How::Model => glb::small(pic, glb::USED_SIDE),
-            How::Alone => glb::small(glb::filled(pic), ALONE_SIDE),
-            How::Cells(columns, rows) => glb::tiled(glb::filled(pic), columns, rows).0,
-        })
+        let pic = match self.kind {
+            Kind::Model => glb::small(pic, glb::USED_SIDE),
+            Kind::Alone => glb::small(glb::filled(pic), ALONE_SIDE),
+            Kind::Cells(columns, rows) => glb::tiled(glb::filled(pic), columns, rows).0,
+        };
+        Some((0..self.halved).fold(pic, |pic, _| pic.half()))
     }
 }
 
@@ -87,8 +97,9 @@ enum From {
         /// Where it can be had, the newest last: a project may be gone by now, or be another one of that name.
         homes: Mutex<Vec<Home>>,
         how: How,
-        /// Bytes it takes while it is unpacked, before it is made smaller.
+        /// Bytes it takes while it is unpacked, before it is made smaller, and once it is as large as it ever is used.
         work: usize,
+        laid: usize,
         pic: Mutex<Weak<Pic>>,
     },
 }
@@ -104,12 +115,11 @@ impl Leaf {
     }
 
     /// The picture that the bytes `at` of a file of the project are: `whole` as it lies there, and made as
-    /// large as it is used. One that is known by what is in it is that one, whichever file it was in.
-    pub fn packed(files: &Arc<Files>, file: &str, bytes: &[u8], at: Range<usize>, how: How, whole: (u32, u32)) -> Arc<Leaf> {
+    /// large as it is used. One that is known by `name`, the hash of those bytes, is that one, whichever file it was in.
+    pub fn packed(files: &Arc<Files>, file: &str, name: [u8; 32], at: Range<usize>, how: How, whole: (u32, u32)) -> Arc<Leaf> {
         type Known = HashMap<(How, [u8; 32]), Weak<Leaf>>;
         static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
-        use sha2::{Digest, Sha256};
-        let name = (how, Sha256::digest(&bytes[at.clone()]).into());
+        let name = (how, name);
         let home = Home { files: files.clone(), file: file.to_string(), at };
         let mut known = held(&KNOWN);
         let known = known.get_or_insert_default();
@@ -123,10 +133,12 @@ impl Leaf {
         }
         known.retain(|_, leaf| leaf.strong_count() > 0);
         let (width, height) = how.size(whole);
+        // As it is before it is halved.
+        let laid = How { halved: 0, ..how }.size(whole);
         // A picture without transparency is there twice while it gets some, and one of cells while they are parted.
         let pixels = whole.0 as usize * whole.1 as usize;
-        let work = (pixels * 7).max((pixels + width as usize * height as usize) * 4);
-        let new = Arc::new(Leaf { width, height, from: From::Packed { homes: Mutex::new(vec![home]), how, work, pic: Mutex::default() } });
+        let work = (pixels * 7).max((pixels + laid.0 as usize * laid.1 as usize) * 4);
+        let new = Arc::new(Leaf { width, height, from: From::Packed { homes: Mutex::new(vec![home]), how, work, laid: laid.0 as usize * laid.1 as usize * 4, pic: Mutex::default() } });
         known.insert(name, Arc::downgrade(&new));
         new
     }
@@ -134,6 +146,11 @@ impl Leaf {
     /// Bytes it takes unpacked.
     pub fn bytes(&self) -> usize {
         self.width as usize * self.height as usize * 4
+    }
+
+    /// What it counts for where some are unpacked in one go: that takes as long however small it is made after it.
+    fn load(&self) -> usize {
+        if let From::Packed { laid, .. } = &self.from { *laid } else { self.bytes() }
     }
 
     fn now(&self) -> Option<Arc<Pic>> {
@@ -262,10 +279,10 @@ fn made(leaves: &[Arc<Leaf>], cleared: u64, open: &mut Option<(Home, Arc<Vec<u8>
                 continue;
             }
             let Some(here) = homes(i).into_iter().find(|h| h.same_file(&home)) else { continue };
-            if !some.is_empty() && leaves[i].bytes() > room {
+            if !some.is_empty() && leaves[i].load() > room {
                 break;
             }
-            room = room.saturating_sub(leaves[i].bytes());
+            room = room.saturating_sub(leaves[i].load());
             some.push((i, here.at, *how, *work));
         }
         let largest = some.iter().map(|(.., work)| *work).max().unwrap_or(1).max(1);
@@ -321,7 +338,7 @@ fn some_by_some(mut leaves: &[Arc<Leaf>], cleared: u64) -> Result<()> {
             return Ok(());
         }
         let mut bytes = 0;
-        let count = leaves.iter().take_while(|l| { bytes += l.bytes(); bytes <= AT_ONCE }).count().max(1);
+        let count = leaves.iter().take_while(|l| { bytes += l.load(); bytes <= AT_ONCE }).count().max(1);
         made(&leaves[..count], cleared, &mut open)?;
         leaves = &leaves[count..];
     }
@@ -367,10 +384,15 @@ mod tests {
         Arc::new(out)
     }
 
-    fn one(name: &str, bytes: &Arc<Vec<u8>>, how: How) -> Arc<Leaf> {
+    fn one(name: &str, bytes: &Arc<Vec<u8>>, kind: Kind) -> Arc<Leaf> {
+        halved(name, bytes, How { kind, halved: 0 })
+    }
+
+    fn halved(name: &str, bytes: &Arc<Vec<u8>>, how: How) -> Arc<Leaf> {
+        use sha2::{Digest, Sha256};
         let there = bytes.clone();
         let files = Arc::new(Files { whose: name.into(), read: Box::new(move |_| Ok(there.clone())) });
-        Leaf::packed(&files, "f", bytes, 0..bytes.len(), how, glb::measured(bytes).unwrap())
+        Leaf::packed(&files, "f", Sha256::digest(&bytes[..]).into(), 0..bytes.len(), how, glb::measured(bytes).unwrap())
     }
 
     /// What a picture is said to be before it is unpacked is what it then is, for the room of a scene and the card.
@@ -378,23 +400,26 @@ mod tests {
     fn a_picture_is_as_large_as_was_said_before_it_was_unpacked() {
         for (width, height) in [(1, 1), (61, 34), (640, 366), (2050, 3), (4099, 5), (8192, 2)] {
             let bytes = picture(width, height);
-            for how in [How::Model, How::Alone, How::Cells(1, 1), How::Cells(10, 2), How::Cells(7, 3), How::Cells(100, 100)] {
-                let leaf = one("sizes", &bytes, how);
+            for (kind, times) in [Kind::Model, Kind::Alone, Kind::Cells(1, 1), Kind::Cells(10, 2), Kind::Cells(7, 3), Kind::Cells(100, 100)].into_iter().flat_map(|kind| [0, 1, 3].map(|times| (kind, times))) {
+                let how = How { kind, halved: times };
+                let leaf = halved("sizes", &bytes, how);
                 let pic = unpacked(&[leaf.clone()]).unwrap().remove(0);
                 assert_eq!((pic.width, pic.height, pic.data.len()), (leaf.width, leaf.height, leaf.bytes()), "{width}x{height} {how:?}");
                 assert_eq!(how.size((width, height)), (leaf.width, leaf.height));
             }
         }
-        // Whole and as cells it is two on the card.
+        // So it is at another size, and whole and as cells: two on the card.
         let bytes = picture(640, 366);
-        let (whole, cells) = (one("sizes", &bytes, How::Alone), one("sizes", &bytes, How::Cells(10, 2)));
-        assert!(!Arc::ptr_eq(&whole, &cells) && Arc::ptr_eq(&cells, &one("another project", &bytes, How::Cells(10, 2))));
+        let (whole, cells) = (one("sizes", &bytes, Kind::Alone), one("sizes", &bytes, Kind::Cells(10, 2)));
+        let small = halved("sizes", &bytes, How { kind: Kind::Alone, halved: 1 });
+        assert!(!Arc::ptr_eq(&whole, &small) && small.width == 320);
+        assert!(!Arc::ptr_eq(&whole, &cells) && Arc::ptr_eq(&cells, &one("another project", &bytes, Kind::Cells(10, 2))));
     }
 
     /// What was begun before a rest and is done after it is not kept.
     #[test]
     fn a_rest_is_not_undone_by_what_was_begun_before_it() {
-        let leaf = one("rest", &picture(33, 21), How::Alone);
+        let leaf = one("rest", &picture(33, 21), Kind::Alone);
         let begun = held(&SHELF).cleared;
         clear();
         assert_eq!(made(&[leaf.clone()], begun, &mut None).unwrap().len(), 1);
