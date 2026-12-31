@@ -75,7 +75,7 @@ export function chosenFor(film: Sequence, clipIds: readonly Id[], group?: string
 }
 
 /** Why these can't become a scene, in words for a person; null when they can. */
-export function makeProblem(film: Sequence, { clips, layers, start, end }: Chosen, name: (c: Clip) => string): string | null {
+export function makeProblem(film: Sequence, { clips, layers }: Chosen, name: (c: Clip) => string): string | null {
   if (!clips.length && !layers.length) return "Select what is to become a scene first.";
   const inside = clips.find((c) => c.scene);
   if (inside) return "A scene can’t hold another scene yet. Leave the scenes out of the selection.";
@@ -84,10 +84,13 @@ export function makeProblem(film: Sequence, { clips, layers, start, end }: Chose
   const locked = clips.map((c) => film.tracks.find((t) => t.id === c.trackId)).find((t) => t?.locked);
   if (locked) return `${locked.ref} is locked. Unlock it first.`;
   // The film would look different: what stays between two of them would come to lie over both or under both.
-  const rows = pictures.map((c) => rank(film, c));
-  const [top, bottom] = [Math.min(...rows), Math.max(...rows)];
+  // Only what the engine is sure to refuse as well: it knows more, such as what lies where at each moment.
   const chosen = new Set(clips);
-  const between = film.clips.find((c) => !chosen.has(c) && isPicture(film, c) && rank(film, c) >= top && rank(film, c) <= bottom && c.start < end && clipEnd(c) > start);
+  const between = film.clips.find((c) => {
+    if (chosen.has(c) || !isPicture(film, c)) return false;
+    const met = pictures.filter((p) => p.start < clipEnd(c) && clipEnd(p) > c.start).map((p) => rank(film, p) - rank(film, c));
+    return met.some((by) => by < 0) && met.some((by) => by > 0);
+  });
   return between ? `${name(between)} lies among them and isn’t selected. Select it too, or move it away.` : null;
 }
 
