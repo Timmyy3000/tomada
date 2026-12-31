@@ -289,6 +289,9 @@ export interface EngineFit {
   sounds: number;
   /** The level of its whole mix. Absent: 0. */
   master_gain_db?: number;
+  target_duration?: Time;
+  /** Names of its effects that wait for the person's word on this computer. */
+  effects_not_allowed?: string[];
   /** Names of the files it plays that can't be read from here. */
   missing: string[];
   /** Why it can't be a scene, for an agent. Absent: it can. */

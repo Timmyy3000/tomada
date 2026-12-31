@@ -76,6 +76,19 @@ describe("effect files (docs/effect-files.md)", () => {
     await vi.waitFor(() => expect(document.querySelector('img[src^="asset://still"]')).not.toBeNull());
   });
 
+  it("are asked about as soon as a project with them was brought in, and no more once one goes on", async () => {
+    const { store } = await setup(true);
+    render(<StoreContext.Provider value={store}><Viewer /></StoreContext.Provider>);
+    const { project, frame } = store.getState();
+    act(() => store.setState({ effectsAsk: { projectId: project!.id, frame } }));
+    expect(screen.getByRole("button", { name: "Allow effects" })).toBeInTheDocument();
+    act(() => store.getState().seek(frame + 1));
+    expect(screen.queryByRole("button", { name: "Allow effects" })).toBeNull();
+    act(() => store.getState().seek(frame));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Allow effects" }));
+    await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Allow effects" })).toBeNull());
+  });
+
   it("say so on the spot when the permission couldn't be saved", async () => {
     const { client, store } = await setup();
     client.allowEffects = async () => Promise.reject(EngineError.own("io", "Tomada couldn’t save that these effects are allowed."));

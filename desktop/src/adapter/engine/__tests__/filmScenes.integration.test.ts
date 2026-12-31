@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { chosenFor, makeProblem } from "../../../domain/sceneEdits";
+import { chosenFor, formatOf, makeProblem } from "../../../domain/sceneEdits";
 import { partsOf } from "../../../domain/parts";
 import { plainError } from "../errors";
 import { sceneLock, scenesIn, unheard } from "../../../domain/scenes";
@@ -226,7 +226,8 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
     const { width, height } = film.sequence.frame;
     const files = [await part("part 1", { width, height }, "2", { op: "set_master_gain", gain_db: -6 }), await part("part 2", { width, height }, "4")];
     const fits = await Promise.all(files.map((f) => client.projectFits(id, f)));
-    expect(fits).toEqual([{ seconds: 2, layers: 1, clips: 1, sounds: 1, gainDb: -6, why: null }, { seconds: 4, layers: 1, clips: 1, sounds: 1, why: null }]);
+    const format = formatOf(film.sequence);
+    expect(fits).toEqual([{ seconds: 2, layers: 1, clips: 1, sounds: 1, gainDb: -6, format, why: null, whyElse: null }, { seconds: 4, layers: 1, clips: 1, sounds: 1, format, why: null, whyElse: null }]);
     expect((await client.projectFits(id, await part("slow", { width, height, frame_rate: "25" }, "2"))).why).toBe("It has 25 frames a second, this film 30.");
     expect((await client.projectFits(id, await part("small", { width: 640, height: 360 }, "2"))).why).toBe(`It is 640 × 360, this film ${width} × ${height}.`);
     await expect(client.projectFits(id, "/tmp/elsewhere.toma")).rejects.toThrow(/^It lies outside the folder this film works in/);
@@ -288,6 +289,30 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
     expect(await why({ type: "apartScene", clipId: "shown" })).toBe("The picture and the sound of this scene show different parts of it. Give both the same start and end first.");
     await edit(id, { type: "trim", clipId: "shown-sound", edge: "start", delta: 30 });
     expect(await why({ type: "apartScene", clipId: "shown" })).toMatch(/^The film shows only a part of this scene, and something in it can’t be cut off there\./);
+  });
+
+  it("starts an empty film with a project of another size and rate, as long as that plays by itself, in one step", async () => {
+    const { client, mcp, media, root } = await setup();
+    const project = "own.toma";
+    await mcp.callTool("project_create", { project, width: 640, height: 360, frame_rate: "24" });
+    await mcp.callTool("media_import", { project, path: "a.mp4" });
+    // Its target is 1 s, and it plays for 2.
+    await mcp.callTool("edit_apply", { project, expected_revision: 0, batch_id: "fill", ops: [{ op: "add_clip", id: "v", media, stream: "video", track: 0, start: "0", source_in: "0", duration: "2" }, { op: "set_target_duration", duration: "1" }] });
+    const { id } = await client.createProject({ name: "Whole", folder: client.defaultFolder });
+    const film = await client.openProject(id);
+    client.showing(id);
+    const fit = await client.projectFits(id, `${root}/${project}`);
+    expect(fit).toMatchObject({ seconds: 2, over: 1, format: { width: 640, height: 360, rate: "24", audioRate: 48000 }, whyElse: null });
+    expect(fit.why).toMatch(/^It is 640 × 360, this film /);
+    const r = await client.applyEdit(id, { type: "importScenes", at: 0, format: fit.format!, scenes: [{ id: "own", clipId: "c-own", name: "Own", file: project, duration: 48, sound: false }] }, "Bring in Own");
+    expect([r.sequence.fps, r.sequence.frame.width, r.sequence.frame.height]).toEqual([24, 640, 360]);
+    expect(scenesIn(r.sequence).map(({ scene, clip }) => [scene.runs, clip.start, clip.duration])).toEqual([[48, 0, 48]]);
+    // Exported by itself it is as long: a target is a goal, and cuts nothing.
+    const fs = await nodeModule<{ mkdir(p: string): Promise<void> }>("node:fs/promises");
+    await fs.mkdir(`${root}/exports`);
+    expect((await client.exportVideo(project)).frames).toBe(48);
+    const back = await client.undo(id);
+    expect([back!.sequence.fps, back!.sequence.frame, back!.sequence.clips]).toEqual([film.sequence.fps, film.sequence.frame, []]);
   });
 
   it("asks only for the scenes that are others now, and has all of them", async () => {

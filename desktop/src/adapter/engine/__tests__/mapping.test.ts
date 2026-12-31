@@ -1061,6 +1061,16 @@ describe("links the engine keeps (0.50.0)", () => {
     expect(out[2]).toEqual({ op: "link_clips", clips: ["c", "c-sound"] });
   });
 
+  it("gives an empty film their size and rates first, and counts in those", () => {
+    const out = ops({ type: "importScenes", at: 0, format: { width: 1280, height: 720, rate: "24", audioRate: 48000 }, scenes: [{ id: "one", clipId: "c-one", name: "One", file: "/one.toma", duration: 48, sound: false }] }, []);
+    expect(out).toEqual([
+      { op: "set_canvas", width: 1280, height: 720 },
+      { op: "set_timeline_rates", frame_rate: "24" },
+      { op: "set_sequence", id: "one", name: "One", file: "/one.toma" },
+      { op: "add_clip", id: "c-one", media: "sequence:one", stream: "video", track: 0, start: "0", source_in: "0", duration: "2" },
+    ]);
+  });
+
   it("brings several projects in with room made once, each behind the one before it", () => {
     const from = (id: string, duration: number, sound: boolean) => ({ id, clipId: `c-${id}`, name: id, file: `/parts/${id}.toma`, duration, sound });
     const out = ops({ type: "importScenes", at: 30, scenes: [{ ...from("one", 45, true), gainDb: -3 }, from("two", 60, false)] }, [clip("v", "video", 0, "0", "1"), clip("w", "video", 0, "1", "1")]);

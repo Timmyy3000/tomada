@@ -1,4 +1,4 @@
-import { clipEnd } from "./edits";
+import { applyEdit, clipEnd, rateValue } from "./edits";
 import { cuesOf } from "./captions";
 import { within } from "./layers";
 import { nameProblem } from "./parts";
@@ -17,7 +17,25 @@ export type SceneMaking =
   /** What is in it goes back to the film, as a group with its name. */
   | { type: "apartScene"; clipId: Id }
   /** The films of other projects, one after the other from `at` on, with room made for them all. */
-  | { type: "importScenes"; at: Frames; scenes: SceneImport[] };
+  | { type: "importScenes"; at: Frames; scenes: SceneImport[]; /** An empty film takes their size and rates first, in the same step. */ format?: FilmFormat };
+
+/** What a scene has in common with its film. `rate` is exact: "30", "30000/1001". */
+export interface FilmFormat {
+  width: number;
+  height: number;
+  rate: string;
+  audioRate: number;
+}
+/** What of `mine` isn't as `other` has it, in words that end with whose it is ("this film", "the others"); null when all is. */
+export function formatProblem(mine: FilmFormat, other: FilmFormat, whose: string): string | null {
+  const rate = (r: string) => String(Math.round(rateValue(r) * 1000) / 1000);
+  if (mine.width !== other.width || mine.height !== other.height) return `It is ${mine.width} × ${mine.height}, ${whose} ${other.width} × ${other.height}.`;
+  if (rate(mine.rate) !== rate(other.rate)) return `It has ${rate(mine.rate)} frames a second, ${whose} ${rate(other.rate)}.`;
+  return mine.audioRate === other.audioRate ? null : `Its sound has ${mine.audioRate} Hz, ${whose} ${other.audioRate}.`;
+}
+export const formatOf = (film: Sequence): FilmFormat => ({ width: film.frame.width, height: film.frame.height, rate: film.rate ?? String(film.fps), audioRate: film.audioRate ?? 48000 });
+/** Nothing is in it yet, so nothing would look different in another size. */
+export const isEmpty = (film: Sequence): boolean => !film.clips.length && !film.layers?.length && !cuesOf(film).length;
 
 /** Another project's film on its way in. `file` is the path of the project. */
 export interface SceneImport {
@@ -210,7 +228,8 @@ export function takeSceneApart(film: Sequence, clip: Clip, inside: Sequence, gro
 }
 
 /** The film with room for other projects' films, and their clips there. What is in them is the scenes'. */
-export function placeImports(film: Sequence, op: ImportScenes, name: (clip: Clip) => string | undefined = () => undefined) {
+export function placeImports(was: Sequence, op: ImportScenes, name: (clip: Clip) => string | undefined = () => undefined) {
+  const film = op.format ? applyEdit(was, { type: "settings", patch: op.format }, () => Number.MAX_SAFE_INTEGER) : was;
   // Room for all of them is made once, as for one that is as long as they are together.
   const all = "all of them";
   const plan = planScene(film, { type: "addScene", id: all, clipId: all, name: "", at: op.at, duration: op.scenes.reduce((sum, s) => sum + s.duration, 0) }, name);
