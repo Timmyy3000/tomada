@@ -193,7 +193,7 @@ CASES = {
     "another version, with a title and an edit": (True, version),
     "another version used as the main one": (True, lambda e, f: version(e, f, main=True)),
     # For 0.9.8. Left out, and said so, where the new engine doesn't have it yet.
-    "LATER a camera that is rolled": (False, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"camera": {"eye": [0, 5, 7], "at": [0, 0, 0], "roll": 90}, "parts": {"road": {"shape": "box", "size": [2.2, 0.05, 9]}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})),
+    "a camera that is rolled": (False, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"camera": {"eye": [0, 5, 7], "at": [0, 0, 0], "roll": 90}, "parts": {"road": {"shape": "box", "size": [2.2, 0.05, 9]}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})),
     "LATER more than 4,096 keys in a layer": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "set_keyframes", "layer": "label", "property": "position", "keys": [{"at": f"{i}/1200", "value": {"x": 10 + i % 300, "y": 100}} for i in range(5000)]}))),
     "LATER more than 64 MB of pictures": (False, lambda e, f: many_pictures(e, f)),
     "a version without changes of its own used as the main one": (True, lambda e, f: version(e, f, main=True, own=False)),
