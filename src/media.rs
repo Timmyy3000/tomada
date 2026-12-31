@@ -42,6 +42,48 @@ fn input(c: &mut Command, file: &Path) {
     c.args(["-format_whitelist", FORMATS, "-protocol_whitelist", "file", "-i"]).arg(file);
 }
 
+/// [`input`] for a program that reads `file` for long, with nothing else on its standard input. FFmpeg opens a file on
+/// Windows so that nobody can rename or delete it meanwhile. There it is given the file open already, by the engine, which
+/// allows both. Elsewhere, and where that can't be done, it is [`input`].
+fn long_input(c: &mut Command, file: &Path) {
+    c.stdin(Stdio::null());
+    #[cfg(windows)]
+    if by_what_it_holds(file) && takes_open_files() {
+        // A file that can't be opened is told about by FFmpeg.
+        if let Ok(open) = std::fs::File::open(file) {
+            c.stdin(open).args(["-format_whitelist", FORMATS, "-protocol_whitelist", "fd", "-fd", "0", "-i", "fd:"]);
+            return;
+        }
+    }
+    input(c, file);
+}
+
+/// Whether FFmpeg knows such a file without its name, which an open one doesn't have for it.
+#[cfg(windows)]
+fn by_what_it_holds(file: &Path) -> bool {
+    file.extension().and_then(|e| e.to_str()).is_some_and(|e| ["mp4", "mov", "m4v", "m4a", "mkv", "webm"].iter().any(|known| e.eq_ignore_ascii_case(known)))
+}
+
+/// Whether this FFmpeg reads files that are open already and can seek in them: from 6.1 on. Asked once.
+#[cfg(windows)]
+fn takes_open_files() -> bool {
+    static TAKES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TAKES.get_or_init(|| {
+        let mut c = ffmpeg();
+        c.arg("-protocols");
+        output(c, "asking FFmpeg what it reads from").is_ok_and(|said| {
+            let said = String::from_utf8_lossy(&said);
+            said.split("Output:").next().is_some_and(|reads| reads.lines().any(|l| l.trim() == "fd"))
+        })
+    })
+}
+
+/// Ask that aside, so that the first picture of a preview does not wait for it.
+pub(crate) fn ask_early() {
+    #[cfg(windows)]
+    let _ = std::thread::Builder::new().name("tomada-ffmpeg-asked".into()).spawn(takes_open_files);
+}
+
 /// An ffprobe command that reads `file`.
 fn ffprobe(args: &[&str], file: &Path) -> Command {
     let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
@@ -1068,8 +1110,10 @@ pub struct SoundReader {
 impl SoundReader {
     /// A decoder whose first sample is `first`, at least 0.
     pub fn open(file: &Path, channels: u32, first: i64) -> Result<SoundReader> {
-        let mut c = audio_command(file, Some(format!("atrim=start_sample={}", first.max(0))));
-        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut c = ffmpeg();
+        long_input(&mut c, file);
+        c.args(["-map", "0:a:0", "-af", &format!("atrim=start_sample={}", first.max(0)), "-f", "f32le", "-"]);
+        c.stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
         let stdout = child.stdout.take().unwrap();
         Ok(SoundReader { child, stdout, file: file.to_path_buf(), channels, at: first.max(0), tail: Vec::new(), samples: None })
@@ -1104,9 +1148,9 @@ impl SoundReader {
         let mut c = ffmpeg();
         // Timestamps as the file has them, so the trim below counts from the stream's own first sample.
         c.args(["-ss", &format!("{at:.6}"), "-copyts"]);
-        input(&mut c, file);
+        long_input(&mut c, file);
         c.args(["-map", "0:a:0", "-af", &format!("atrim=start_pts={}", offset + first), "-f", "f32le", "-"]);
-        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        c.stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
         let stdout = child.stdout.take().unwrap();
         Ok(SoundReader { child, stdout, file: file.to_path_buf(), channels, at: first, tail: Vec::new(), samples: Some(samples) })
@@ -1263,9 +1307,9 @@ impl Index {
     }
 }
 
-/// Name `file` as an input of `c`, and give the filter that passes its
+/// Say how the next input of `c` is read, and give the filter that passes its
 /// frames `first ..= last` and no others.
-fn pick(c: &mut Command, file: &Path, first: i64, last: i64, seek: Option<&Seek>) -> String {
+fn pick(c: &mut Command, first: i64, last: i64, seek: Option<&Seek>) -> String {
     c.arg("-noautorotate");
     let pick = match seek {
         // Timestamps as the file has them, and a seek to one of them, not to an offset from the file's start.
@@ -1275,7 +1319,6 @@ fn pick(c: &mut Command, file: &Path, first: i64, last: i64, seek: Option<&Seek>
         }
         None => format!("select='between(n\\,{first}\\,{last})'"),
     };
-    input(c, file);
     pick
 }
 
@@ -1294,7 +1337,7 @@ fn any(these: &[String]) -> String {
 
 /// [`pick`] for the frames `wanted` alone, in rising order: what lies between
 /// them is decoded and neither converted nor passed on.
-fn pick_among(c: &mut Command, file: &Path, wanted: &[(i64, i64)], seek: Option<&Seek>) -> String {
+fn pick_among(c: &mut Command, wanted: &[(i64, i64)], seek: Option<&Seek>) -> String {
     c.arg("-noautorotate");
     let is = |v: &str, of: &dyn Fn(&(i64, i64)) -> i64| any(&wanted.iter().map(|f| format!("eq({v}\\,{})", of(f))).collect::<Vec<_>>());
     let pick = match seek {
@@ -1306,7 +1349,6 @@ fn pick_among(c: &mut Command, file: &Path, wanted: &[(i64, i64)], seek: Option<
         }
         None => format!("select='{}'", is("n", &|f| f.0)),
     };
-    input(c, file);
     pick
 }
 
@@ -1428,7 +1470,8 @@ fn stacked(wanted: &[&Wanted]) -> Option<Vec<u8>> {
     for (i, w) in wanted.iter().enumerate() {
         c.args(["-threads", "1"]);
         keep_clear(&mut c, w.clear.as_deref());
-        let pick = pick(&mut c, &w.file, w.frame, w.frame, w.seek.as_ref());
+        let pick = pick(&mut c, w.frame, w.frame, w.seek.as_ref());
+        input(&mut c, &w.file);
         // At one time, so that the stack has them all in its first picture.
         graph += &format!("[{i}:v:0]{pick},{},setpts=0[v{i}];", to_rgb_of(read_as(w.height, w.matrix.as_deref()), w.clear.is_some(), w.to));
         names += &format!("[v{i}]");
@@ -1551,9 +1594,10 @@ impl Run {
         }
         keep_clear(&mut c, self.clear.as_deref());
         let pick = match &self.among {
-            Some(wanted) => pick_among(&mut c, &self.file, wanted, seek),
-            None => pick(&mut c, &self.file, self.first, self.last, seek),
+            Some(wanted) => pick_among(&mut c, wanted, seek),
+            None => pick(&mut c, self.first, self.last, seek),
         };
+        long_input(&mut c, &self.file);
         // The count matters: without it FFmpeg holds the last selected frame
         // until another arrives, which is the end of the file.
         let count = self.among.as_ref().map_or((self.last - self.first + 1).max(1), |a| a.len() as i64).to_string();
@@ -1566,7 +1610,7 @@ impl Run {
             c.args(["-threads", "1", "-thread_queue_size", &budget::queue(threads).to_string()]);
         }
         c.args(["-f", "rawvideo", "-"]);
-        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(if self.planes.is_some() { Stdio::piped() } else { Stdio::null() });
+        c.stdout(Stdio::piped()).stderr(if self.planes.is_some() { Stdio::piped() } else { Stdio::null() });
         c
     }
 }
@@ -1974,7 +2018,8 @@ impl Jpegs {
         let mut c = ffmpeg();
         // Aside there is time, and otherwise a film that waits for it.
         c.args(["-threads", if aside { "2" } else { "4" }]);
-        let pick = pick(&mut c, file, first, last, seek);
+        let pick = pick(&mut c, first, last, seek);
+        input(&mut c, file);
         let read_as = read_as(lines, matrix).map(|m| format!("in_color_matrix={m}:")).unwrap_or_default();
         c.args(["-map", "0:v:0", "-vf", &format!("{pick},scale={width}:{height}:{read_as}out_color_matrix=bt601:out_range=pc:flags=bilinear,format=yuvj420p"), "-fps_mode", "passthrough"]);
         c.args(["-frames:v", &(last - first + 1).max(1).to_string(), "-c:v", "mjpeg", "-q:v", "4", "-huffman", "default", "-f", "image2pipe", "-"]);
@@ -2101,7 +2146,8 @@ pub fn picked_frames(file: &Path, width: u32, height: u32, index: &Index, wanted
     // The second go is for a seek that did not arrive, as in `FrameReader`.
     for seek in [seek.as_ref(), None] {
         let mut c = ffmpeg();
-        let pick = pick_among(&mut c, file, &wanted.iter().map(|f| (*f, index.pts[*f as usize])).collect::<Vec<_>>(), seek);
+        let pick = pick_among(&mut c, &wanted.iter().map(|f| (*f, index.pts[*f as usize])).collect::<Vec<_>>(), seek);
+        input(&mut c, file);
         c.args(["-map", "0:v:0", "-vf", &format!("{pick},{}", to_rgb(read_as(height, index.matrix.as_deref()), false)), "-fps_mode", "passthrough", "-frames:v", &wanted.len().to_string(), "-f", "rawvideo", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
@@ -2557,10 +2603,12 @@ mod probe_tests {
             }
         }
         let encoder = media.find("impl Encoder").unwrap();
-        assert_eq!(media[..encoder].matches("\"-i\"").count(), 4, "`input`, `still_input`, the trial frame the engine makes itself, on a pipe, and the test picture the card's encoder is tried with");
+        assert_eq!(media[..encoder].matches("\"-i\"").count(), 5, "`input`, `long_input`, `still_input`, the trial frame the engine makes itself, on a pipe, and the test picture the card's encoder is tried with");
         // That one is made by FFmpeg and is no file: only its size and rate are the project's, and those are numbers.
         assert_eq!(media[..encoder].matches("\"-f\", \"lavfi\", \"-i\", &format!(\"testsrc2=size={width}x{height}:rate={}/{}\", frame_rate.num(), frame_rate.den()), ").count(), 1);
         assert_eq!(media[..encoder].matches("\"-f\", \"rawvideo\", \"-pix_fmt\", &says.pix_fmt, \"-s\", \"162x91\", \"-protocol_whitelist\", \"pipe,fd\", \"-i\", \"-\"").count(), 1);
+        // The file the engine has opened itself, with the same formats, and nothing else that could be opened.
+        assert_eq!(media[..encoder].matches("\"-format_whitelist\", FORMATS, \"-protocol_whitelist\", \"fd\", \"-fd\", \"0\", \"-i\", \"fd:\"]").count(), 1);
         // Both read from the disk and from nowhere else, and a picture as what was found in it.
         assert_eq!(media[..encoder].matches("\"-protocol_whitelist\", \"file\", \"-i\"]").count(), 2);
         assert_eq!(media[..encoder].matches("\"-max_pixels\", \"64000000\", \"-f\", demuxer, \"-protocol_whitelist\"").count(), 1);
