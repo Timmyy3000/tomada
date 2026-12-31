@@ -482,12 +482,13 @@ fn stamp(ms: i64, vtt: bool) -> String {
 }
 
 /// Every cue's times in whole milliseconds: starts down, ends up, and an end
-/// that would pass the next start brought back to it.
+/// that would pass the next start brought back to it, unless the two do overlap,
+/// as one of the film and one of a scene can.
 fn millis(cues: &[Cue]) -> Result<Vec<(i64, i64)>> {
     let thousand = Time::int(1000);
     let mut out: Vec<(i64, i64)> = cues.iter().map(|c| Ok((c.start.times(thousand)?.floor(), c.end.times(thousand)?.ceil()))).collect::<Result<_>>()?;
     for i in 1..out.len() {
-        if out[i - 1].1 > out[i].0 {
+        if out[i - 1].1 > out[i].0 && cues[i - 1].end <= cues[i].start {
             out[i - 1].1 = out[i].0;
         }
     }

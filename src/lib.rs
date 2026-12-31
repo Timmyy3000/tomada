@@ -61,6 +61,7 @@ mod paths;
 mod peaks;
 mod pose;
 pub mod picture;
+pub mod placed;
 pub mod pictures;
 mod ramp;
 pub mod render;
@@ -71,6 +72,8 @@ pub fn shots_available() -> bool {
     shots::available()
 }
 pub mod resample;
+pub(crate) mod room;
+pub mod sequence;
 pub mod session;
 pub mod speech;
 pub mod spoken;

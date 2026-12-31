@@ -514,8 +514,12 @@ pub struct State {
     /// Names for times, in order of name. See [`Moment`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moments: Vec<Moment>,
+    /// The scenes of the film, in the order they were made. See [`Sequence`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sequences: Vec<crate::sequence::Shared>,
 }
 
+pub use crate::sequence::Sequence;
 pub use crate::moments::{Follows, Moment, Tie};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -560,7 +564,8 @@ pub enum HoldSound {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Clip {
     pub id: String,
-    /// SHA-256 of an imported media file.
+    /// SHA-256 of an imported media file, or `sequence:<id>`: a scene of the
+    /// film, see [`Sequence`].
     pub media: String,
     pub stream: Stream,
     /// Video: the highest track with a clip at a given time is on top. It
@@ -1094,6 +1099,17 @@ pub struct Timeline {
     /// its effects read the time from there. Kept and left out as `around` is.
     #[serde(skip)]
     pub began: Vec<(String, Time)>,
+    /// Where the scenes of the film lie whose clips and layers are among its
+    /// own here. Only in the state as it is drawn, from
+    /// [`crate::placed::seen`]; never stored.
+    #[serde(skip)]
+    pub placed: Vec<std::sync::Arc<crate::placed::Placed>>,
+    /// The scenes whose sound its clips play, by id. As `placed`.
+    #[serde(skip)]
+    pub scenes: Vec<(String, std::sync::Arc<State>)>,
+    /// How long the film is, where that can't be told from what is here. As `placed`.
+    #[serde(skip)]
+    pub lasts: Option<Time>,
 }
 
 /// The timeline's caption track: cues on timeline time, in time order and
@@ -1747,6 +1763,8 @@ pub enum Op {
         /// Assigned by the engine when omitted.
         #[serde(default)]
         id: Option<String>,
+        /// The hash of an imported file, or `sequence:<id>` for a scene of
+        /// the film, whose source time is its own.
         media: String,
         stream: Stream,
         /// Default 0; with `sound`, the lowest that is free.
@@ -2591,6 +2609,17 @@ pub enum Op {
         stretches: Vec<[Time; 2]>,
         clips: Vec<String>,
     },
+    /// Make room in the film, or close it with `by` below 0: everything that
+    /// begins at `at` or later moves by `by` seconds, on all tracks, layers
+    /// and captions too. What belongs together goes by its earliest start:
+    /// linked clips, whole groups, captions with their voice, and what hangs
+    /// on a moment. A clip that lies across `at` stays. Never stored: it
+    /// comes to moves.
+    ShiftFrom {
+        /// Timeline seconds.
+        at: Time,
+        by: Time,
+    },
     /// Link clips that belong together, or with `linked` false separate them:
     /// each then has a link of its own. No clip moves. A linked clip that is
     /// linked anew leaves those it was with. Clips linked at a distance keep it.
@@ -2919,6 +2948,34 @@ pub enum Op {
     FollowMoments {
         patch: Box<crate::history::Patch>,
     },
+    /// Makes a scene of the film, a timeline of its own that is empty, or
+    /// gives the one with this `id` another `name`. `edit_apply` with
+    /// `sequence` works inside it, and [`Op::AddClip`] with the media
+    /// `sequence:<id>` places it in the film.
+    SetSequence {
+        id: String,
+        /// What people call it. Default: its id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Set by the engine where it was new. Leave out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        made: bool,
+    },
+    /// Removes a scene and all that is in it. Refused while a clip shows it.
+    RemoveSequence {
+        id: String,
+    },
+    /// Puts a scene back as it was. What the engine stores to undo.
+    RestoreSequence {
+        index: usize,
+        sequence: crate::sequence::Shared,
+    },
+    /// An edit inside a scene. What the engine stores of `edit_apply` with
+    /// `sequence`.
+    Within {
+        sequence: String,
+        edit: Box<Op>,
+    },
 }
 
 // ------------------------------------------------------------------ requests
@@ -3150,6 +3207,9 @@ pub enum Request {
         /// Default `main`.
         #[serde(default)]
         branch: Option<String>,
+        /// Work in this scene of the film alone, by its id. See [`Sequence`].
+        #[serde(default)]
+        sequence: Option<String>,
     },
     EditUndo {
         project: String,
@@ -3167,12 +3227,18 @@ pub enum Request {
         /// that were made for one request.
         #[serde(default)]
         from: Option<i64>,
+        /// Work in this scene of the film alone, by its id. See [`Sequence`].
+        #[serde(default)]
+        sequence: Option<String>,
     },
     EditRedo {
         project: String,
         expected_revision: i64,
         #[serde(default)]
         branch: Option<String>,
+        /// Work in this scene of the film alone, by its id. See [`Sequence`].
+        #[serde(default)]
+        sequence: Option<String>,
     },
     HistoryList {
         project: String,
@@ -3223,6 +3289,9 @@ pub enum Request {
         /// Draw the frame from the project alone, neither reading nor filling the frame cache.
         #[serde(default)]
         clean: bool,
+        /// Work in this scene of the film alone, by its id. See [`Sequence`].
+        #[serde(default)]
+        sequence: Option<String>,
     },
     /// Frames of a timeline as small pictures on one sheet, each with its time.
     RenderSheet {
@@ -3261,6 +3330,9 @@ pub enum Request {
         overwrite: bool,
         #[serde(default)]
         clean: bool,
+        /// Work in this scene of the film alone, by its id. See [`Sequence`].
+        #[serde(default)]
+        sequence: Option<String>,
     },
     /// One embedded asset of the project, by hash.
     AssetRead { project: String, asset: String },
@@ -3286,6 +3358,9 @@ pub enum Request {
         /// Measure these texts, which are in no layer yet, as [`TextSizes`].
         #[serde(default)]
         measure: Option<Vec<TextAsked>>,
+        /// Work in this scene of the film alone, by its id. See [`Sequence`].
+        #[serde(default)]
+        sequence: Option<String>,
     },
     ProjectReplay { project: String },
     TimelineInspect {
@@ -3299,6 +3374,9 @@ pub enum Request {
         start: Option<Time>,
         #[serde(default)]
         end: Option<Time>,
+        /// Work in this scene of the film alone, by its id. See [`Sequence`].
+        #[serde(default)]
+        sequence: Option<String>,
     },
     RenderRange {
         project: String,
@@ -3340,6 +3418,9 @@ pub enum Request {
         /// clearly would take longer is refused, with about how long that is. One that is running is not stopped. 0: whatever it takes, without an estimate.
         #[serde(default)]
         minutes: Option<u32>,
+        /// Work in this scene of the film alone, by its id. See [`Sequence`].
+        #[serde(default)]
+        sequence: Option<String>,
     },
     /// Render a range twice, once reusing cached frames and once from the
     /// project alone, and compare the two frame by frame.
@@ -3535,6 +3616,9 @@ pub enum Request {
         /// Decode every source for this mix, neither reading nor filling the cache.
         #[serde(default)]
         clean: bool,
+        /// Work in this scene of the film alone, by its id. See [`Sequence`].
+        #[serde(default)]
+        sequence: Option<String>,
     },
     /// A window of a pinned revision's mix as raw samples in the reply, for
     /// a player that schedules sound itself. See [`PcmWindow`].
@@ -3582,6 +3666,9 @@ pub enum Request {
         master_gain_db: Option<f64>,
         #[serde(default)]
         clean: bool,
+        /// Work in this scene of the film alone, by its id. See [`Sequence`].
+        #[serde(default)]
+        sequence: Option<String>,
     },
     /// Check an effect file, compile it and store it in the project. Give
     /// its text as `source`, or the `path` of a `.wgsl` file. Not an edit.
@@ -3628,6 +3715,25 @@ pub enum Request {
         #[serde(default)]
         effect: Option<String>,
     },
+}
+
+impl Request {
+    /// The scene it is for, taken out of it.
+    pub(crate) fn take_sequence(&mut self) -> Option<String> {
+        match self {
+            Request::EditApply { sequence, .. }
+            | Request::EditUndo { sequence, .. }
+            | Request::EditRedo { sequence, .. }
+            | Request::RenderPng { sequence, .. }
+            | Request::RenderSheet { sequence, .. }
+            | Request::LayerInspect { sequence, .. }
+            | Request::TimelineInspect { sequence, .. }
+            | Request::RenderRange { sequence, .. }
+            | Request::RenderAudio { sequence, .. }
+            | Request::AudioMeasure { sequence, .. } => sequence.take(),
+            _ => None,
+        }
+    }
 }
 
 /// A part of the guide for agents. See [`Request::Guide`].
@@ -3909,6 +4015,9 @@ pub struct Commit {
     /// a trim shortened. Empty for most edits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// With `shift_from`, the clips that lie across its time and stayed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stayed: Vec<String>,
 }
 
 /// What `edit_apply` answers: the commit, and where what it changed came to lie.
@@ -4029,6 +4138,9 @@ pub struct Changes {
     pub cues: Change,
     #[serde(default, skip_serializing_if = "Change::is_none")]
     pub transitions: Change,
+    /// The scenes it made, removed or changed, by id. What it did in them is counted with the rest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sequences: Vec<String>,
     /// Other parts that differ: name, canvas, background, layer_groups,
     /// layer_order, timeline (rates, master level, target duration),
     /// audio_tracks, video_tracks, caption_track.
@@ -5639,11 +5751,35 @@ pub struct TimelineInspection {
     /// Every group of layers, outer ones first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<GroupState>,
+    /// The scenes of the film, in the order they were made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sequences: Vec<SequenceState>,
     /// What is drawn over what in the inspected range, for a project with
     /// text or vector layers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub order: Vec<DrawnSpan>,
     pub warnings: Vec<String>,
+}
+
+/// A scene of the film and how much is in it. What is in it is read with
+/// `sequence`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SequenceState {
+    pub id: String,
+    pub name: String,
+    /// How long it goes on by itself, in seconds. A clip can show less.
+    pub duration: Time,
+    pub layers: usize,
+    /// Video clips and audio clips.
+    pub clips: usize,
+    pub sounds: usize,
+    pub cues: usize,
+    /// The files it plays, by hash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<String>,
+    /// The clips of the film that show or play it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placed: Vec<String>,
 }
 
 /// Something drawn, by id. In JSON `{"clip": id}` or `{"layer": id}`.
@@ -5958,6 +6094,9 @@ pub struct TimelineDiff {
     /// or its frame rate, sample rate, master level or target duration differs),
     /// `transitions` (read `timeline.transitions` again).
     pub sections: Vec<String>,
+    /// The scenes that were made, removed or changed, by id: each to be read again whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sequences: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]

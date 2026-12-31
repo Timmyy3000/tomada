@@ -72,8 +72,37 @@ fn stay<'a>(s: &'a State, other: &State) -> Vec<&'a str> {
     layers(s).map(|l| l.0).filter(|id| there.contains(id)).collect()
 }
 
+/// The scenes that are not the same in both, by id: those of `after` first.
+pub(crate) fn scenes(before: &State, after: &State) -> Vec<String> {
+    let find = |s: &State, id: &str| s.sequences.iter().find(|s| s.id == id).cloned();
+    let changed = after.sequences.iter().filter(|s| find(before, &s.id).is_none_or(|was| !was.same(s) && was != **s));
+    let gone = before.sequences.iter().filter(|s| find(after, &s.id).is_none());
+    changed.chain(gone).map(|s| s.id.clone()).collect()
+}
+
 /// How much differs between two states.
 pub(crate) fn changes(before: &State, after: &State) -> Changes {
+    let mut out = own_changes(before, after);
+    out.sequences = scenes(before, after);
+    for id in &out.sequences {
+        // One that is not there is as an empty one.
+        let of = |film: &State| crate::sequence::inside(film, id).or_else(|_| crate::sequence::opened(film, Default::default()));
+        let (Ok(a), Ok(b)) = (of(before), of(after)) else { continue };
+        let inner = own_changes(&a, &b);
+        for (sum, more) in [(&mut out.video_clips, inner.video_clips), (&mut out.audio_clips, inner.audio_clips), (&mut out.layers, inner.layers), (&mut out.cues, inner.cues), (&mut out.transitions, inner.transitions)] {
+            (sum.added, sum.removed, sum.changed) = (sum.added + more.added, sum.removed + more.removed, sum.changed + more.changed);
+        }
+        // The size and rates are the film's, and counted there.
+        for name in inner.other {
+            if !["canvas", "timeline"].contains(&name.as_str()) && !out.other.contains(&name) {
+                out.other.push(name);
+            }
+        }
+    }
+    out
+}
+
+fn own_changes(before: &State, after: &State) -> Changes {
     let (a, b) = (before.timeline.as_ref(), after.timeline.as_ref());
     let rates = |t: &Timeline| (t.frame_rate, t.audio_rate, t.master_gain_db, t.target_duration);
     let captions = |t: &Timeline| t.captions.as_ref().map(|c| (c.style.clone(), c.hidden, c.locked));
@@ -95,6 +124,7 @@ pub(crate) fn changes(before: &State, after: &State) -> Changes {
         layers: count(layers(before), layers(after)),
         cues: count(cues(before), cues(after)),
         transitions: count(transitions(before), transitions(after)),
+        sequences: Vec::new(),
         other: other.into_iter().filter(|(_, differs)| *differs).map(|(name, _)| name.to_string()).collect(),
     }
 }

@@ -29,7 +29,7 @@ pub(super) fn ops(asked: &[Op], commit: &Commit, seen: Option<&Seen>) -> Option<
         }
         _ => json!(op),
     };
-    if !asked.iter().any(|op| matches!(op, Op::TakeOut { .. } | Op::SetPlot { .. })) {
+    if !asked.iter().any(|op| matches!(op, Op::TakeOut { .. } | Op::SetPlot { .. } | Op::ShiftFrom { .. })) {
         let keys: usize = commit.ops.iter().map(|op| if let Op::SetKeyframes { keys, .. } = op { keys.len() } else { 0 }).sum();
         if keys > KEYS || commit.ops.iter().any(|op| matches!(op, Op::FollowMoments { .. })) {
             return Some(commit.ops.iter().map(row).collect());
@@ -51,6 +51,25 @@ pub(super) fn ops(asked: &[Op], commit: &Commit, seen: Option<&Seen>) -> Option<
             let made: Vec<&String> = steps.iter().filter_map(|op| if let Op::AddText { id: Some(id), .. } | Op::AddVector { id: Some(id), .. } = op { Some(id) } else { None }).collect();
             let mut one = row(&asked[i]);
             one["layers"] = json!(made);
+            out.push(one);
+            out.extend(steps.iter().filter(|op| matches!(op, Op::FollowMoments { .. })).map(row));
+            continue;
+        }
+        if matches!(asked[i], Op::ShiftFrom { .. }) {
+            // All of a long film can move.
+            let (mut clips, mut captions, mut layers, mut in_groups) = (0, 0, 0, Vec::new());
+            for op in steps {
+                match op {
+                    Op::ShiftClips { clips: all, .. } => clips += all.len(),
+                    Op::ShiftBeside { cues, layers: all, groups, .. } => {
+                        (captions, layers) = (captions + cues.len(), layers + all.len());
+                        in_groups.extend(groups.iter().take(10).cloned());
+                    }
+                    _ => {}
+                }
+            }
+            let mut one = row(&asked[i]);
+            one["moved"] = json!({ "clips": clips, "captions": captions, "layers": layers, "groups": in_groups });
             out.push(one);
             out.extend(steps.iter().filter(|op| matches!(op, Op::FollowMoments { .. })).map(row));
             continue;
