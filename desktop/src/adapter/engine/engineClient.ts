@@ -1101,21 +1101,29 @@ export class EngineClient implements TomadaClient {
     if (!own) this.linked.set(rel, (own = new Map()));
     return own;
   }
-  private async link(p: Open, rel: string): Promise<EngineMedia> {
+  private linkedHere(rel: string, m: EngineMedia): void {
+    const own = this.linkedIn(rel);
+    own.set(m.hash, [...(own.get(m.hash) ?? []).filter((at) => at !== m.path), m.path]);
+  }
+  private async whileLinking<T>(work: () => Promise<T>): Promise<T> {
     this.linking++;
     try {
-      const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
-      // Read again meanwhile, the project is another object.
-      (this.open.get(p.id) ?? p).media.set(m.hash, m);
-      p.media.set(m.hash, m);
-      const own = this.linkedIn(p.rel);
-      own.set(m.hash, [...(own.get(m.hash) ?? []).filter((at) => at !== m.path), m.path]);
-      return m;
+      return await work();
     } finally {
       this.linking--;
       // What came meanwhile was left: now it can be told whose it is.
       if (!this.linking) for (const w of this.watches.values()) if (w.media.length) w.changed();
     }
+  }
+  private link(p: Open, rel: string): Promise<EngineMedia> {
+    return this.whileLinking(async () => {
+      const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
+      // Read again meanwhile, the project is another object.
+      (this.open.get(p.id) ?? p).media.set(m.hash, m);
+      p.media.set(m.hash, m);
+      this.linkedHere(p.rel, m);
+      return m;
+    });
   }
 
   /** Where `assetId`'s file is, as an absolute path, or null when the project has no such media. */
@@ -1188,6 +1196,18 @@ export class EngineClient implements TomadaClient {
   }
 
   private async commit(projectId: Id, p: Open, ops: EngineOp[], label: string | undefined, batch: string, local: Map<Id, LocalTrack> = new Map()): Promise<EditResult> {
+    // A project that is brought in links its files here: those are this app's own doing too, and not news from elsewhere.
+    const brings = ops.some((o) => o.op === "set_sequence" && "file" in o && o.file !== undefined);
+    if (!brings) return this.commitNow(projectId, p, ops, label, batch, local);
+    const had = new Set([...p.media.values()].map((m) => `${m.hash} ${m.path}`));
+    return this.whileLinking(async () => {
+      const r = await this.commitNow(projectId, p, ops, label, batch, local);
+      for (const m of p.media.values()) if (!had.has(`${m.hash} ${m.path}`)) this.linkedHere(p.rel, m);
+      return r;
+    });
+  }
+
+  private async commitNow(projectId: Id, p: Open, ops: EngineOp[], label: string | undefined, batch: string, local: Map<Id, LocalTrack>): Promise<EditResult> {
     // Never retried here: a stale head is thrown for the UI to reload.
     const commit = await this.mcp.callTool<EngineCommit>("edit_apply", {
       project: p.rel,
