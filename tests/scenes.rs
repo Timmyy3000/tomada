@@ -833,3 +833,18 @@ fn forty_one_photographs_fit_into_one_scene() {
     s.edit(json!([{ "op": "set_scene", "layer": "wall", "scene": { "parts": none } }]));
     assert!(!s.call("project_status", json!({ "detail": "full" })).unwrap()["state"].to_string().contains("more_pictures"));
 }
+
+/// A page that lies on a table shows its picture on top, the right way up, and has its own colour elsewhere.
+#[test]
+fn a_page_on_a_table_shows_its_picture_on_top() {
+    let mut s = Studio::new("page");
+    // Red above blue.
+    ffmpeg(&s.root, &["-f", "lavfi", "-i", "color=red:s=64x32", "-f", "lavfi", "-i", "color=blue:s=64x32", "-filter_complex", "[0][1]vstack", "-frames:v", "1", "-pix_fmt", "rgb24", "page.png"]);
+    let page = s.call("asset_import", json!({ "path": "page.png", "kind": "image" })).unwrap()["hash"].as_str().unwrap().to_string();
+    s.edit(json!([{ "op": "set_scene", "layer": "desk", "scene": { "camera": { "eye": [0, 3, 3], "at": [0, 0, 0], "fov": 40 },
+        "parts": { "page": { "shape": "box", "size": [2, 0.4, 2], "round": 0, "glow": 1, "color": "#00ff00", "picture": page, "side": "top" } } } }, { "op": "set_layer", "layer": "desk", "start": 0, "duration": 2 }]));
+    let px = s.frame(3).1;
+    let main = |x: usize, y: usize| { let c = at(&px, x, y); (0..3).max_by_key(|i| c[*i]).unwrap() };
+    // Far from the viewer the upper half, near the lower one, and below it the front of the box in its colour.
+    assert_eq!([main(96, 36), main(96, 60), main(96, 80)], [0, 2, 1], "{:?}", [at(&px, 96, 36), at(&px, 96, 60), at(&px, 96, 80)]);
+}

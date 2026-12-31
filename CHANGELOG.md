@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A page that lies on a table:** in a 3D scene a picture or video can be on any one side of a box, such as its top.
+
 ## 0.9.9 (31 December 2026)
 
 Rain, dust or an endless floor can move with the camera of a 3D scene, and more pictures fit into a scene. On Windows, you can rename a video while its film is open.

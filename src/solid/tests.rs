@@ -1174,3 +1174,58 @@ fn a_hundred_thousand_keys_are_soon_gone_through() {
     Laid::new(&scene, &lanes, none).unwrap();
     assert!(began.elapsed().as_secs() < 20, "{:?}", began.elapsed());
 }
+
+/// The corners of a picture on each side, seen from outside with that side turned to the viewer.
+#[test]
+fn a_picture_lies_on_the_side_of_a_box_that_is_named() {
+    let of = |side: &str, more: Value| -> Laid {
+        let mut p = json!({ "shape": "box", "size": [4, 2, 3], "round": 0, "picture": "p", "side": side });
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        Laid::new(&patched(&Space::default(), &json!({ "parts": { "a": p } })).unwrap(), &[], |_| Ok(four())).unwrap()
+    };
+    // Where the upper left, upper right and lower left corner of the picture are.
+    for (side, corners) in [
+        ("front", [[-2.0, 1.0, 1.5], [2.0, 1.0, 1.5], [-2.0, -1.0, 1.5]]),
+        ("back", [[2.0, 1.0, -1.5], [-2.0, 1.0, -1.5], [2.0, -1.0, -1.5]]),
+        ("right", [[2.0, 1.0, 1.5], [2.0, 1.0, -1.5], [2.0, -1.0, 1.5]]),
+        ("left", [[-2.0, 1.0, -1.5], [-2.0, 1.0, 1.5], [-2.0, -1.0, -1.5]]),
+        // Its lower edge is the one near the viewer.
+        ("top", [[-2.0, 1.0, -1.5], [2.0, 1.0, -1.5], [-2.0, 1.0, 1.5]]),
+        ("bottom", [[-2.0, -1.0, 1.5], [2.0, -1.0, 1.5], [-2.0, -1.0, -1.5]]),
+    ] {
+        for (round, slack) in [(0.0, 1e-4), (0.2, 0.21)] {
+            let laid = of(side, json!({ "round": round }));
+            let mesh = &laid.pieces["a"][0].shape.mesh;
+            for (uv, at) in [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].iter().zip(corners) {
+                let off = |v: &&[f32; 8]| (v[6] - uv[0]).hypot(v[7] - uv[1]);
+                let near = mesh.verts.iter().filter(|v| v[6] > -5.0).min_by(|a, b| off(a).total_cmp(&off(b))).unwrap();
+                assert!((0..3).all(|i| (near[i] as f64 - at[i]).abs() < slack), "{side} {uv:?}: {near:?}");
+            }
+            // Never mirrored, and on that side alone.
+            let mut area = 0.0;
+            for t in mesh.index.chunks_exact(3) {
+                let v = [0, 1, 2].map(|k| mesh.verts[t[k] as usize]);
+                let with = v.iter().filter(|v| v[6] > -5.0).count();
+                assert!(with == 0 || with == 3);
+                if with == 3 {
+                    area += ((v[1][6] - v[0][6]) * (v[2][7] - v[0][7]) - (v[2][6] - v[0][6]) * (v[1][7] - v[0][7])).abs() / 2.0;
+                }
+            }
+            // A round edge shows it as far as its middle, where the next side begins.
+            assert!((area - 1.0).abs() < 0.001 + round * 0.6, "{side}: {area}");
+        }
+    }
+    // As large as it is seen on that side, whose proportions a video keeps too.
+    let wide = of("top", json!({ "size": [2, 0.01, 1] }));
+    assert_eq!(wide.scene.parts["a"].face([0.0; 3], [2.0, 0.01, 1.0]), [2.0, 1.0]);
+    let film = patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "size": [2, 0.01, 1], "round": 0, "side": "top", "video": { "media": "m" } } } })).unwrap();
+    let shown = BTreeMap::from([("a".to_string(), Shown { media: "m".into(), frame: 0, picture: Arc::new(glb::Pic { width: 20, height: 10, data: vec![0; 800] }) })]);
+    let shape = Laid::new(&film, &[], none).unwrap().frame(Time::ZERO, None, crate::svg::IDENTITY, &shown).unwrap().moments[0].things[0].shape.clone();
+    let most = shape.mesh.verts.iter().filter(|v| v[6] > -5.0).fold([0.0f32; 2], |m, v| [m[0].max(v[6]), m[1].max(v[7])]);
+    assert!((most[0] - 1.0).abs() < 1e-3 && (most[1] - 1.0).abs() < 1e-3, "all of it: {most:?}");
+    for (part, says) in [(json!({ "shape": "ball", "picture": "p", "side": "top" }), "names one of a box"), (json!({ "shape": "box", "side": "top" }), "there is none"), (json!({ "shape": "box", "picture": "p", "side": "under" }), "unknown variant")] {
+        let said = patched(&Space::default(), &json!({ "parts": { "a": part } })).and_then(|s| s.valid()).unwrap_err().message;
+        assert!(said.contains(says), "{said}");
+    }
+    assert!(!serde_json::to_string(&patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "picture": "p" } } })).unwrap()).unwrap().contains("side"));
+}
