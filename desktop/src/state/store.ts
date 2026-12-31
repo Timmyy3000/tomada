@@ -1902,9 +1902,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const apart = !!client.backgroundExport;
         const abort = apart ? new AbortController() : null;
         exportAbort = abort;
+        // Said now: once another project is open, its versions aren't known any more.
+        const film = filmName(p);
         exportToast = apart
-          ? { id: ++toastId, text: "Later edits won’t be included.", undoable: false, startedAt: Date.now(), cancellable: true, from: p.id, elsewhere: `Exporting ${filmName(p)}.` }
-          : { id: ++toastId, text: `Exporting ${filmName(p)}… Edits wait until it’s done.`, undoable: false, startedAt: Date.now() };
+          ? { id: ++toastId, text: "Later edits won’t be included.", undoable: false, startedAt: Date.now(), cancellable: true, from: p.id, elsewhere: `Exporting ${film}.` }
+          : { id: ++toastId, text: `Exporting ${film}… Edits wait until it’s done.`, undoable: false, startedAt: Date.now() };
         set({ exporting: true, exportJob: { project: p, asked: options ?? {} }, exportProgress: null, exportStartedAt: null, lastExport: null, toast: exportToast });
         try {
           const onProgress = (progress: ExportProgress) =>
@@ -1926,7 +1928,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           // The generic render/timeout sentences talk about a frame or a change; an export needs its own.
           const words = apart ? EXPORT_FAILED_APART : EXPORT_FAILED;
           const text = typeof code === "string" && code in words ? words[code]! : plain.own ? plain.text : `Couldn’t export. ${plain.text}`;
-          sayOutcome(code === "cancelled" ? "ok" : "failed", p.id, text, code === "cancelled" ? text : `${p.name}: ${text}`, plain.detail ? { detail: plain.detail } : {});
+          sayOutcome(code === "cancelled" ? "ok" : "failed", p.id, text, code === "cancelled" ? text : `${film}: ${text}`, plain.detail ? { detail: plain.detail } : {});
           return null;
         } finally {
           if (exportAbort === abort) exportAbort = null;

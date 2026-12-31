@@ -711,7 +711,7 @@ function SaveTo({ parts, path }: { parts: string[]; path: string | undefined }) 
 }
 
 /** The first picture on the timeline, as the summary's still. */
-function firstPoster(project: Project): string | undefined {
+export function firstPoster(project: Project): string | undefined {
   const clips = [...project.sequence.clips].sort((a, b) => a.start - b.start);
   for (const c of clips) {
     const asset = project.media.find((m) => m.id === c.assetId);
