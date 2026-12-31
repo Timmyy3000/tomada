@@ -97,4 +97,55 @@ describe("waveform levels from the engine (media_peaks)", () => {
     expect(levelAt(peaks, 0.1, 0.16)).toBe(0);
     expect(levelAt(peaks, 0.15, 0.1605)).toBeCloseTo(1, 6);
   });
+
+  it("lets the engines beside its own go a while after its project was left, once they are done, and starts them again", async () => {
+    vi.useFakeTimers();
+    try {
+      const { t } = engine({});
+      const sides: FakeTransport[] = [];
+      let answers = true;
+      const spawn = async () => {
+        const side = new FakeTransport();
+        side.responder = (msg) => {
+          if (msg.method === "initialize") return initResult(msg.id!);
+          return answers && msg.params?.name === "media_peaks" ? toolResult(msg.id!, { has_audio: true, bins_per_second: 1000, peaks: base64([1]) }) : undefined;
+        };
+        sides.push(side);
+        return side;
+      };
+      const client = new EngineClient(t, "/ws", { mediaUrl: (abs) => `asset://${abs}`, exportEngine: spawn });
+      const project = await client.openProject("p.toma");
+      client.showing("p.toma");
+      const levels = () => enginePeaks.get(project.media[0]!.url!)!();
+      await levels();
+      // Looked at, it keeps them however long, and so does one that is left and opened again at once.
+      await vi.advanceTimersByTimeAsync(60_000);
+      client.showing(null);
+      await vi.advanceTimersByTimeAsync(5_000);
+      client.showing("p.toma");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(sides.map((s) => s.closed)).toEqual([false]);
+
+      client.showing(null);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sides.map((s) => s.closed)).toEqual([true]);
+      expect(t.closed).toBe(false);
+
+      // One at work ends it first.
+      answers = false;
+      const last = levels();
+      await vi.advanceTimersByTimeAsync(0);
+      client.showing(null);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(sides.map((s) => s.closed)).toEqual([true, false]);
+      const asked = sides[1]!.sent.find((m) => m.params?.name === "media_peaks")!;
+      sides[1]!.emit(toolResult(asked.id!, { has_audio: true, bins_per_second: 1000, peaks: base64([1]) }));
+      await last;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sides.map((s) => s.closed)).toEqual([true, true]);
+      client.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

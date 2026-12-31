@@ -206,6 +206,11 @@ export class McpClient {
     }
   }
 
+  /** Whether a call waits for its answer. */
+  get busy(): boolean {
+    return this.pending.size > 0;
+  }
+
   close(): void {
     this.transport.close();
   }
