@@ -12,6 +12,9 @@ struct Look {
     ground_color: vec4f, // and the part of the picture's height the looks are drawn at
     middle: vec4f, // of the scene, and the part of the picture's width
     count: vec4f, // boxes, share of the frame, exposure, whether this is the mirror image
+    // Places in this look's share of the key light, and of the sky: how far to the side each is seen in the
+    // map of what the light meets, for one of its depth between that and what is lit.
+    share: array<vec4f, 16>,
 }
 struct Thing {
     model: mat4x4f,
@@ -47,18 +50,48 @@ struct Out {
 @vertex fn vs_key(@location(0) p: vec3f) -> @builtin(position) vec4f { return look.key_view * thing.model * vec4f(p, 1.0); }
 @vertex fn vs_sky(@location(0) p: vec3f) -> @builtin(position) vec4f { return look.sky_view * thing.model * vec4f(p, 1.0); }
 
-fn seen(map: texture_depth_2d, view: mat4x4f, at: vec3f) -> f32 {
+// How much of a look's share of a light comes to `at`, which faces `n`. One point of the light alone would draw an
+// edge, and a frame as many of them as it has looks. The farther what is in the way, the softer.
+fn seen(map: texture_depth_2d, view: mat4x4f, at: vec3f, n: vec3f, to: vec3f, key: bool) -> f32 {
     let c = view * vec4f(at, 1.0);
     let p = c.xyz / c.w;
     let uv = vec2f(p.x, -p.y) * 0.5 + 0.5;
-    let px = 1.0 / vec2f(textureDimensions(map));
-    var s = 0.0;
-    for (var i = 0; i < 4; i++) {
-        let o = vec2f(f32(i & 1), f32(i >> 1)) * 1.5 - 0.75;
-        s += textureSampleCompareLevel(map, nearer, uv + o * px, p.z);
+    if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) { return 1.0; }
+    // Nothing stands farther up that way than where it leaves the scene.
+    let off = at - look.middle.xyz;
+    let b = dot(off, to);
+    let room = b * b - dot(off, off) + 2.6 * look.ground.w * look.ground.w;
+    if room <= 0.0 { return 1.0; }
+    let out = sqrt(room) - b;
+    if out <= 0.0 { return 1.0; }
+    let e = view * vec4f(at + to * out, 1.0);
+    let most = clamp(p.z - e.z / e.w, 0.0, 1.0);
+    // How the depth of the surface itself goes on to the side.
+    let side = normalize(select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 0.0, 1.0), abs(n.x) > 0.7) - n * select(n.x, n.z, abs(n.x) > 0.7));
+    let by = 0.01 * look.ground.w;
+    let c1 = view * vec4f(at + side * by, 1.0);
+    let c2 = view * vec4f(at + cross(n, side) * by, 1.0);
+    let d1 = c1.xyz / c1.w - p;
+    let d2 = c2.xyz / c2.w - p;
+    let area = d1.x * d2.y - d1.y * d2.x;
+    var slope = vec2f(d1.z * d2.y - d2.z * d1.y, d2.z * d1.x - d1.z * d2.x) / select(area, 1e-12, abs(area) < 1e-12);
+    slope = clamp(slope, vec2f(-4.0), vec2f(4.0)) * vec2f(2.0, -2.0);
+
+    let size = vec2f(textureDimensions(map));
+    var met = 0.0;
+    var far = 0.0;
+    for (var i = 0; i < 16; i++) {
+        let o = select(look.share[i].zw, look.share[i].xy, key) * most;
+        let d = textureLoad(map, vec2i(clamp((uv + o) * size, vec2f(0.0), size - 1.0)), 0);
+        if d < p.z + dot(slope, o) { met += 1.0; far += p.z - d; }
     }
-    let outside = any(uv < vec2f(0.0)) || any(uv > vec2f(1.0));
-    return select(s * 0.25, 1.0, outside);
+    let soft = clamp(far / max(met, 1.0), 0.0, most);
+    var s = 0.0;
+    for (var i = 0; i < 16; i++) {
+        let o = select(look.share[i].zw, look.share[i].xy, key) * soft + (vec2f(f32(i & 3), f32(i >> 2)) * 0.5 - 0.75) / size;
+        s += textureSampleCompareLevel(map, nearer, uv + o, p.z + dot(slope, o));
+    }
+    return s / 16.0;
 }
 
 fn sky(d: vec3f) -> vec3f { return look.sky_color.rgb * mix(0.3, 1.0, smoothstep(-0.15, 0.9, d.y)); }
@@ -119,8 +152,8 @@ fn lit(at: vec3f, n: vec3f) -> vec4f {
     let l = to / sqrt(far);
     let off = at + n * 0.004 * look.ground.w;
     let key = max(dot(n, l), 0.0) * max(dot(-l, look.key_faces.xyz), 0.0) * look.key_at.w / far;
-    let key_seen = seen(key_depth, look.key_view, off);
-    let open = seen(sky_depth, look.sky_view, off);
+    let key_seen = seen(key_depth, look.key_view, off, n, l, true);
+    let open = seen(sky_depth, look.sky_view, off, n, look.sky_dir.xyz, false);
     let from_sky = 2.0 * max(dot(n, look.sky_dir.xyz), 0.0) * open;
     return vec4f(look.key_color.rgb * key * key_seen / 3.14159 + look.sky_color.rgb * from_sky, 0.35 + 0.65 * mix(key_seen, open, 0.5));
 }
