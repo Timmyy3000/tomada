@@ -2954,7 +2954,10 @@ pub enum Op {
     /// `sequence` works inside it, and [`Op::AddClip`] with the media
     /// `sequence:<id>` places it in the film. With `file` the new scene is
     /// what another project is now: its layers, clips and captions, held to
-    /// all that an edit is held to.
+    /// all that an edit is held to. With `clips`, `layers`, `cues` or `group`
+    /// it is made of what these name in the film, and a clip that shows it
+    /// takes their place; refused when anything would look or sound
+    /// different.
     SetSequence {
         id: String,
         /// What people call it. Default: its id, or the name of the project it is made of.
@@ -2963,19 +2966,47 @@ pub enum Op {
         /// A `.toma` project of the film's size and rates, which is only read.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file: Option<String>,
+        /// Clips of the film that go into it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        clips: Vec<String>,
+        /// Layers of the film that go into it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<String>,
+        /// Captions of the film that go into it, by the id of the cue.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cues: Vec<String>,
+        /// A group of the film: all that is in it goes into it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+        /// The id of the clip that shows it then. Default: the scene's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
         /// Set by the engine where it was new. Leave out.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         made: bool,
         /// All that was in it from the start. Set by the engine. Leave out.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         holds: Option<crate::sequence::Shared>,
+        /// What changed in the film when it was made of a part of it. Set by
+        /// the engine. Leave out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        patch: Option<Box<crate::history::Patch>>,
         /// What `file` is, once it was read.
         #[serde(skip)]
         brought: Option<std::sync::Arc<crate::store::brought::Brought>>,
     },
     /// Removes a scene and all that is in it. Refused while a clip shows it.
+    /// With `apart` what is in it takes the place of that clip, in a group
+    /// called as the scene is; refused when anything would look or sound
+    /// different.
     RemoveSequence {
         id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        apart: bool,
+        /// What changed in the film when it was taken apart. Set by the
+        /// engine. Leave out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        patch: Option<Box<crate::history::Patch>>,
     },
     /// Puts a scene back as it was. What the engine stores to undo.
     RestoreSequence {

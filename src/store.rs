@@ -1891,7 +1891,8 @@ fn committed(conn: &mut Connection, branch: &str, sequence: Option<&str>, expect
         // The transaction ends here, and with it whatever it held.
         return Ok((Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false, notes, stayed: links.stayed }, None));
     }
-    let silent = crate::sequence::silent(&whole.state, after);
+    let mut silent = crate::sequence::silent(&whole.state, after);
+    silent.extend(crate::sequence::parted(&whole.state, after));
     told |= !silent.is_empty();
     notes.extend(silent);
     let within = |ops: &[Op]| match sequence {

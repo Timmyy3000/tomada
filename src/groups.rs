@@ -247,6 +247,12 @@ fn check(g: &LayerGroup) -> Result<()> {
     Ok(())
 }
 
+/// What is set on all groups of a state that was put together.
+pub(crate) fn check_all(groups: &[LayerGroup]) -> Result<()> {
+    groups.iter().try_for_each(check)?;
+    few(groups)
+}
+
 /// Put `layers` and `groups` in place of what the state has: the op that takes it back.
 fn swap(state: &mut State, layers: Vec<Layer>, groups: Vec<LayerGroup>) -> Op {
     let (was, had) = (std::mem::replace(&mut state.layers, layers), std::mem::replace(&mut state.layer_groups, groups));
