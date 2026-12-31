@@ -79,7 +79,7 @@ export function animationOf(motion: RawMotion | undefined, lanes: RawLane[] | un
   for (const l of lanes ?? []) {
     const n = l.keys?.length ?? 0;
     // One key is a fixed value. What a number counts has a section of its own.
-    if (n > 1 && l.property !== "number") say(`${String(l.param ?? (l.part ? `${l.part} ${l.property}` : l.property)).replace(/[._-]/g, " ").replace(/^./, (c) => c.toUpperCase())}, ${n} keyframes`, l.keys![0]!.at);
+    if (n > 1 && l.property !== "number") say(`${String(l.param ?? (l.part ? `${l.part} ${l.property}` : l.property === "color" ? "colour" : l.property)).replace(/[._-]/g, " ").replace(/^./, (c) => c.toUpperCase())}, ${n} keyframes`, l.keys![0]!.at);
   }
   return out.sort((a, b) => a.at - b.at);
 }

@@ -58,6 +58,8 @@ export interface EngineNumber {
 
 export type EngineEase = "linear" | "ease_in" | "ease_out" | "smooth" | "back" | "spring" | "hold" | "jump" | { cubic_bezier: [number, number, number, number] };
 export type EngineKeyValue = number | { x: number; y: number };
+/** A layer's can be a colour too: "#rrggbb", in the lanes color, fill and stroke. */
+export type EngineLayerKeyValue = EngineKeyValue | string;
 /** A lane's property: position is { x, y }; effect names one effect's param; gain is an audio clip's level in dB. Values in the static transform's units. */
 export interface EngineLaneRef {
   property: "position" | "scale" | "rotation" | "opacity" | "effect" | "mask" | "gain";
@@ -376,7 +378,7 @@ export type EngineOp =
   | { op: "rename_group"; group: string; to: string | null }
   | { op: "remove_layer"; id: string }
   | { op: "set_motion"; layer: string; motion: object | null }
-  | { op: "set_keyframes"; layer: string; property: string; part?: string; effect?: string; param?: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }
+  | { op: "set_keyframes"; layer: string; property: string; part?: string; effect?: string; param?: string; keys: { at: Time; value: EngineLayerKeyValue; ease?: EngineEase; on?: EngineTie }[] }
   | { op: "clear_keyframes"; layer: string; property: "scale" | "rotation" | "opacity" }
   | { op: "set_project_name"; name?: string }
   | { op: "set_canvas"; width: number; height: number }
