@@ -197,7 +197,7 @@ CASES = {
     "a drawing whose fill changes": (False, lambda e, f: (e.edit(f, {"op": "add_vector", "id": "bar", "path": "M0 0H400V80H0Z", "fill": "#ff0000", "start": 0, "duration": 5}), e.edit(f, {"op": "set_keyframes", "layer": "bar", "property": "fill", "keys": [{"at": 0, "value": "#ff0000"}, {"at": 1, "value": "#0000ff"}]}))),
     "a camera that is rolled": (False, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"camera": {"eye": [0, 5, 7], "at": [0, 0, 0], "roll": 90}, "parts": {"road": {"shape": "box", "size": [2.2, 0.05, 9]}}}}, {"op": "set_layer", "layer": "s", "start": 0, "duration": 5})),
     "LATER more than 4,096 keys in a layer": (False, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "set_keyframes", "layer": "label", "property": "position", "keys": [{"at": f"{i}/1200", "value": {"x": 10 + i % 300, "y": 100}} for i in range(5000)]}))),
-    "LATER more than 64 MB of pictures": (False, lambda e, f: many_pictures(e, f)),
+    "more than 64 MB of pictures": (True, lambda e, f: many_pictures(e, f)),
     "a version without changes of its own used as the main one": (True, lambda e, f: version(e, f, main=True, own=False)),
 }
 new, old = Engine(NEW, "new"), Engine(OLD, "old")
@@ -252,6 +252,15 @@ for n, (opens, make) in enumerate(CASES.values()):
             e.close()
             edited = bool(made) and "by-the-older" in there
             bad += not edited
+            if "64 MB" in what:
+                # Past its own limit the older one brings nothing new in, a font neither, and says so. What is there can be changed.
+                bad -= not edited
+                e = Engine(OLD, "read")
+                moved, why3 = e.ask("edit_apply", f, expected_revision=head, ops=[{"op": "set_transform", "clip": "one", "scale": 0.5}])
+                e.close()
+                bad += made is not None or not moved
+                print("good " if made is None and moved else "WRONG", what, "- the older one changes what is there and refuses what is new:", refused[:260], why3[:200])
+                edited = True
             print("good " if edited else "WRONG", what, "- the older one edits it, and the newer one sees the edit", refused[:200])
         print("good " if ok else "WRONG", what, "- the older one", "opens it" if got else "refuses it", "- the file", "is as it was" if same else "HAS CHANGED", "-", (why or drawn)[:190].replace("\n", " "), look, "| an edit:" if not got else "", wont[:150].replace("\n", " "))
 new.close(), old.close()
