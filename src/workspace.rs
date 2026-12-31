@@ -13,7 +13,9 @@ use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
 use crate::contract::*;
+use crate::effects::Rgb;
 use crate::frames::Frames;
+use crate::ink::{self, Tint};
 use crate::live::budget;
 use crate::media::{Ahead, Encoder, Format, FrameReader, SoundReader};
 use crate::pose::{self, Pose, Poser};
@@ -1596,6 +1598,9 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         if layer.figure.is_some() {
             field(&mut h, "its parts at frame", &frame.to_le_bytes());
         }
+        if let Some(tint) = layer.tint(frame)? {
+            field(&mut h, "coloured", &tint.bits());
+        }
         let smear = layer.smear(frame, &plan.carried)?;
         if !smear.is_empty() {
             field(&mut h, "while the shutter is open", &smear.iter().flatten().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
@@ -1808,6 +1813,8 @@ struct Drawn {
     figure: Option<crate::figure::Rig>,
     /// What its text comes to over time, on a timeline, when that changes.
     telling: Option<Telling>,
+    /// The keys of its own colours, on a timeline: [`crate::ink`].
+    inks: Vec<Keyframes>,
     /// When the layer is on screen. `None`: at every frame.
     span: Option<rig::Span>,
     /// How the layer lies as a whole at a frame. Present on a timeline.
@@ -1881,6 +1888,16 @@ fn painted(ink: &svg::Painted, alpha: f64) -> ([f32; 4], Option<svg::Brush>) {
     }
 }
 
+/// The same with the colour that keys give it, when they do.
+fn painted_as(ink: &svg::Painted, over: Option<Rgb>, alpha: f64) -> ([f32; 4], Option<svg::Brush>) {
+    over.map_or_else(|| painted(ink, alpha), |c| (tinted(c, alpha), None))
+}
+
+fn tinted(c: Rgb, alpha: f64) -> [f32; 4] {
+    let [r, g, b] = c.0.map(|v| (v / 255.0) as f32);
+    [r, g, b, alpha as f32]
+}
+
 const MASK: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 
 impl Drawn {
@@ -1946,9 +1963,17 @@ impl Drawn {
         telling.at(poser.seconds(frame)?).map(Some)
     }
 
+    /// The colours its keys give it at an output frame. `None`: it has no such keys.
+    fn tint(&self, frame: i64) -> Result<Option<Tint>> {
+        match (&self.poser, self.inks.is_empty()) {
+            (Some(poser), false) => ink::tint(&self.inks, poser.seconds(frame)?).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     /// Whether the layer is not the same at every frame it is on screen.
     fn changes(&self) -> bool {
-        self.rig.is_some() || self.figure.is_some() || self.telling.is_some() || self.poser.as_ref().is_some_and(|p| p.keyed()) || matches!(&self.laid, Laid::Scene(laid, _) if laid.moves())
+        self.rig.is_some() || !self.inks.is_empty() || self.figure.is_some() || self.telling.is_some() || self.poser.as_ref().is_some_and(|p| p.keyed()) || matches!(&self.laid, Laid::Scene(laid, _) if laid.moves())
     }
 
     /// What the layer's effects do at an output frame, or at rest. `None`: it
@@ -2022,7 +2047,8 @@ impl Drawn {
         }
         let keyed = self.pose_in(frame, lifted)?;
         let told = self.told(frame)?;
-        if self.rig.is_none() && self.figure.is_none() && keyed.is_none() && told.is_none() {
+        let tint = self.tint(frame)?;
+        if self.rig.is_none() && self.figure.is_none() && keyed.is_none() && told.is_none() && tint.is_none() {
             return Ok(None);
         }
         if keyed.is_some_and(|p| p.flat()) {
@@ -2032,7 +2058,8 @@ impl Drawn {
         let alpha = keyed.filter(|_| self.stack.is_none()).map_or(self.color[3], |p| p.opacity as f32) as f64;
         // A layer its keys have back where it rests is drawn as at rest, to the bit.
         let keyed = keyed.filter(|p| !p.at_rest());
-        let [r, g, b, _] = self.color;
+        let tint = tint.unwrap_or_default();
+        let [r, g, b, _] = tint.fill.map_or(self.color, |c| tinted(c, 1.0));
         let shown = told.as_ref().and_then(|t| t.shown.as_deref());
         // The line as it reads now, and the motion made for it.
         let laid = match (&told, &self.laid, &self.rig) {
@@ -2083,30 +2110,31 @@ impl Drawn {
                         if size <= 0.0 || at.opacity <= 0.0 {
                             continue;
                         }
-                        let made = |shape, ink: &svg::Painted, opacity: f64, even_odd| {
-                            let (color, brush) = painted(ink, opacity * at.opacity * alpha);
+                        let tint = at.tint.or(tint);
+                        let made = |shape, ink: &svg::Painted, over: Option<Rgb>, opacity: f64, even_odd| {
+                            let (color, brush) = painted_as(ink, over, opacity * at.opacity * alpha);
                             Made { shapes: vec![shape], color, even_odd, brush: brush.map(|b| b.moved(map)), folds: p.folds.clone() }
                         };
                         if let Some(fill) = &p.fill {
-                            out.push(made(p.fill_through(at.cmds.as_deref(), map, size, view, &mut making)?, fill, p.opacity, p.even_odd));
+                            out.push(made(p.fill_through(at.cmds.as_deref(), map, size, view, &mut making)?, fill, tint.fill, p.opacity, p.even_odd));
                         }
                         if let Some((s, ink)) = p.stroke.as_ref().and_then(|s| Some((s, s.ink.as_ref()?))) {
                             let own = trims.as_ref().and_then(|(rig, pose)| rig.paths.iter().position(|at| *at == i).map(|n| pose.states[n].fraction));
-                            out.push(made(p.stroke_through(at.cmds.as_deref(), map, size, at.trim * own.unwrap_or(1.0), view, &mut making)?, ink, s.opacity, false));
+                            out.push(made(p.stroke_through(at.cmds.as_deref(), map, size, at.trim * own.unwrap_or(1.0), view, &mut making)?, ink, tint.stroke, s.opacity, false));
                         }
                     }
                     return Ok(Some(Posed { made: out, blur: trims.and_then(|(_, pose)| pose.blur).unwrap_or(0.0) }));
                 }
                 for (i, p) in paths.iter().enumerate() {
                     // A gradient goes where its path goes.
-                    let made = |shape, ink: &svg::Painted, opacity: f64, even_odd| {
-                        let (color, brush) = painted(ink, opacity * alpha);
+                    let made = |shape, ink: &svg::Painted, over: Option<Rgb>, opacity: f64, even_odd| {
+                        let (color, brush) = painted_as(ink, over, opacity * alpha);
                         let brush = brush.map(|b| keyed.map_or(b.clone(), |at| b.moved(at.map())));
                         Made { shapes: vec![shape], color, even_odd, brush, folds: p.folds.clone() }
                     };
                     if let Some(fill) = &p.fill {
                         let shape = keyed.map_or_else(|| Ok(p.shape.clone()), |at| p.fill_at(&at, view, &mut making))?;
-                        out.push(made(shape, fill, p.opacity, p.even_odd));
+                        out.push(made(shape, fill, tint.fill, p.opacity, p.even_odd));
                     }
                     let Some((s, ink)) = p.stroke.as_ref().and_then(|s| Some((s, s.ink.as_ref()?))) else { continue };
                     let state = trims.as_ref().and_then(|(rig, pose)| rig.paths.iter().position(|at| *at == i).map(|n| pose.states[n]));
@@ -2116,7 +2144,7 @@ impl Drawn {
                         // A whole stroke is the stroke at rest, to the bit.
                         _ => s.shape.clone(),
                     };
-                    out.push(made(shape, ink, s.opacity, false));
+                    out.push(made(shape, ink, tint.stroke, s.opacity, false));
                 }
                 Posed { made: out, blur: trims.and_then(|(_, pose)| pose.blur).unwrap_or(0.0) }
             }
@@ -3913,7 +3941,7 @@ impl Workspace {
         let json = serde_json::to_vec(&order::pictured(layer)).expect("a layer serialises");
         let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
         let mut drawn = match layer {
-            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&assets.bytes(&t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, figure: None, telling: None, span, poser: None, stack: None, stored: json },
+            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&assets.bytes(&t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, figure: None, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json },
             Layer::Text(t) => {
                 let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| assets.font(hash)).collect::<Result<Vec<_>>>()?;
                 let rest = crate::telling::at_rest(t);
@@ -3924,7 +3952,7 @@ impl Workspace {
                 };
                 let arrives = Self::arrives(layer, state, rate)?;
                 let telling = rate.and_then(|rate| Telling::new(t, fonts, t.motion.clone().zip(span).map(|(m, span)| (m, span, canvas, rate)), arrives));
-                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, figure: None, telling, span, poser: None, stack: None, stored: json }
+                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, figure: None, telling, inks: Vec::new(), span, poser: None, stack: None, stored: json }
             }
             Layer::Vector(v) => {
                 let doc = svg::parse(&assets.bytes(&v.svg)?)?;
@@ -3934,14 +3962,17 @@ impl Workspace {
                     _ => None,
                 };
                 let figure = if rate.is_some() { crate::figure::Rig::new(&doc, v, &paths)? } else { None };
-                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, figure, telling: None, span, poser: None, stack: None, stored: json }
+                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, figure, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json }
             }
             Layer::Scene(s) => {
                 let laid = crate::solid::Laid::new(&s.scene, &s.staging.keyframes, |hash| assets.bytes(hash))?;
-                Drawn { id, laid: Laid::Scene(laid, canvas), color: [0.0, 0.0, 0.0, 1.0], rig: None, figure: None, telling: None, span, poser: None, stack: None, stored: json }
+                Drawn { id, laid: Laid::Scene(laid, canvas), color: [0.0, 0.0, 0.0, 1.0], rig: None, figure: None, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json }
             }
         };
         let bounds = drawn.line_box(layer);
+        if rate.is_some() {
+            drawn.inks = layer.staging().into_iter().flat_map(|s| &s.keyframes).filter(|l| ink::colours(l.property)).cloned().collect();
+        }
         drawn.poser = rate.map(|rate| Poser::new(layer, bounds, rate).grouped(state, layer));
         if let Some(s) = layer.staging().filter(|s| s.effects.iter().any(|e| !e.bypass) || !s.blend.is_normal()) {
             let opacity = std::mem::replace(&mut drawn.color[3], 1.0);

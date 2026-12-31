@@ -185,6 +185,18 @@ describe("a number that counts", () => {
     expect(document.body.textContent).not.toContain("{number}");
   });
 
+  it("keeps a line break beside the number, and takes a new one", async () => {
+    const { user, layer } = await counting();
+    const before = screen.getByLabelText("Words before the number");
+    await user.type(before, "Sales{Shift>}{Enter}{/Shift}{Enter}");
+    await waitFor(() => expect(layer().words).toBe("Sales\n10,000 views"));
+    const again = screen.getByLabelText<HTMLTextAreaElement>("Words before the number");
+    expect(again).toHaveValue("Sales\n");
+    await user.click(again);
+    await user.type(again, "All {Enter}", { initialSelectionStart: 0, initialSelectionEnd: 0 });
+    await waitFor(() => expect(layer().words).toBe("All Sales\n10,000 views"));
+  });
+
   it("takes each of them by hand, as one undo each", async () => {
     const { store, user, layer } = await counting();
     const type = async (label: string, text: string) => {
@@ -220,6 +232,26 @@ describe("a number that counts", () => {
     for (const label of ["Words before the number", "From", "To", "Takes in seconds", "Decimals"]) expect(screen.getByLabelText(label)).toBeDisabled();
     expect(screen.queryByRole("button", { name: /^Thousands/ })).toBeNull();
   });
+});
+
+it("says that a colour in keys is animated, and has no field for the one that isn't seen", async () => {
+  const client = new FixtureClient();
+  const project = (client as unknown as { projects: Map<string, Project> }).projects.get("p-walkthrough")!;
+  const text = { kind: "text" as const, start: 30, end: 150, x: 960, y: 600, size: 90, color: "#ffffff", opacity: 100 };
+  project.sequence.layers = [{ ...text, id: "still", words: "one" }, { ...text, id: "moves", words: "two", colorMoves: true }];
+  const store = createEditorStore(client);
+  await store.getState().openProject("p-walkthrough");
+  render(
+    <StoreContext.Provider value={store}>
+      <PropertiesPanel />
+    </StoreContext.Provider>,
+  );
+  act(() => store.getState().selectLayers(["still"]));
+  expect(screen.getByText("Colour")).toBeInTheDocument();
+  expect(screen.queryByText("Animated")).toBeNull();
+  act(() => store.getState().selectLayers(["moves"]));
+  expect(screen.getByText("Colour")).toBeInTheDocument();
+  expect(screen.getByText("Animated")).toBeInTheDocument();
 });
 
 it("switches a text between all at once and word by word, and lists when each word is there", async () => {

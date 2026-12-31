@@ -12,7 +12,6 @@ use crate::contract::{Animated, Clip, Code, Edge, Effect, Error, Gain, KeyEase, 
 use crate::effects::stored;
 use crate::links::{end, free_id, Step};
 use crate::state::{self, AssetCheck};
-use crate::timeline::value_at;
 use crate::{easing, groups, locks};
 
 fn invalid(msg: impl Into<String>) -> Error {
@@ -190,7 +189,7 @@ fn keys(lane: &Keyframes, from: Time, gone: &Gone, rate: Time, held: &dyn Fn(Key
         let (mut at, mut went) = (piece, piece);
         if let Some(p) = piece {
             // Its value there, for what goes on from it.
-            let value = held(value_at(&lane.keys, p)?)?;
+            let value = held(lane.value_at(p)?)?;
             let same = out.last().map_or(p < first.at, |l| l.value == value);
             if !(same && stands(&lane.keys, p)) {
                 out.push(Keyframe { at: local(p)?, value, ease: KeyEase::Hold, on: tie(p) });
@@ -206,8 +205,8 @@ fn keys(lane: &Keyframes, from: Time, gone: &Gone, rate: Time, held: &dyn Fn(Key
         let Some(u) = until else { break };
         // The value it has come to at the cut, unless it stands still up to there.
         let edge = u.minus(hair())?;
-        let value = held(value_at(&lane.keys, edge)?)?;
-        let after = held(value_at(&lane.keys, cuts[i][1].minus(from)?)?)?;
+        let value = held(lane.value_at(edge)?)?;
+        let after = held(lane.value_at(cuts[i][1].minus(from)?)?)?;
         let stood = out.last().map_or(value == after, |l| l.value == value && stands(&lane.keys, edge));
         let goes_from = went.unwrap_or(edge);
         if !stood && edge > goes_from {
@@ -243,7 +242,7 @@ fn part(lane: &Keyframes, p: Time, q: Time, gone: &Gone, from: Time, rate: Time,
     let start = gone.now(from)?;
     let local = |at: Time| gone.now(from.plus(at)?)?.minus(start);
     let j = lane.keys.partition_point(|k| k.at < q);
-    let raw = lane.keys.get(j).filter(|k| k.at == q).map_or_else(|| value_at(&lane.keys, q), |k| Ok(k.value))?;
+    let raw = lane.keys.get(j).filter(|k| k.at == q).map_or_else(|| lane.value_at(q), |k| Ok(k.value))?;
     let value = held(raw)?;
     // A key that was there hangs on what it hung on.
     let on = lane.keys.get(j).filter(|k| k.at == q).and_then(|k| k.on.clone());
@@ -253,8 +252,10 @@ fn part(lane: &Keyframes, p: Time, q: Time, gone: &Gone, from: Time, rate: Time,
     };
     let span = b.at.minus(a.at)?.as_f64();
     let place = |t: Time| Ok::<_, Error>((t.minus(a.at)?.as_f64() / span).clamp(0.0, 1.0));
-    let begins = value_at(&lane.keys, p)?;
-    let kept = raw == value && begins == held(begins)?;
+    let begins = lane.value_at(p)?;
+    // A colour cut off where no screen shows it isn't on the curve any more.
+    let beyond = |t: Time| Ok::<_, Error>(crate::ink::colours(lane.property) && crate::ink::beyond(&lane.keys, t)?);
+    let kept = raw == value && begins == held(begins)? && !beyond(p)? && !beyond(q)?;
     match easing::part(b.ease, place(p)?, place(q)?).filter(|_| kept) {
         Some(ease) => out.push(Keyframe { at: local(q)?, value, ease, on }),
         None if begins == raw && a.value == b.value => out.push(Keyframe { at: local(q)?, value, ease: KeyEase::Linear, on }),
@@ -269,7 +270,7 @@ fn part(lane: &Keyframes, p: Time, q: Time, gone: &Gone, from: Time, rate: Time,
                     break;
                 }
                 let t = film.minus(from)?;
-                out.push(Keyframe { at: local(t)?, value: held(value_at(&lane.keys, t)?)?, ease: KeyEase::Linear, on: None });
+                out.push(Keyframe { at: local(t)?, value: held(lane.value_at(t)?)?, ease: KeyEase::Linear, on: None });
                 n += 1;
             }
             out.push(Keyframe { at: local(q)?, value, ease: KeyEase::Linear, on });
@@ -355,6 +356,16 @@ fn by_name(keys: &[Keyframe], from: Time, gone: &Gone) -> Result<Vec<Keyframe>> 
     Ok(out)
 }
 
+/// A colour that is come to between two keys, as a key can say it.
+fn whole_colours(mut lane: Keyframes) -> Keyframes {
+    for k in &mut lane.keys {
+        if let KeyValue::Color(c) = &mut k.value {
+            c.0 = c.0.map(f64::round);
+        }
+    }
+    lane
+}
+
 /// A layer's new time and keys.
 fn layer(l: &Layer, gone: &Gone, rate: Time, check: &dyn AssetCheck, out: &mut Vec<Op>) -> Result<()> {
     // One without a time of its own is there from the start on.
@@ -364,11 +375,11 @@ fn layer(l: &Layer, gone: &Gone, rate: Time, check: &dyn AssetCheck, out: &mut V
     let id = l.id().to_string();
     let retimed = (start, duration) != (from, lasts);
     if retimed {
-        out.push(Op::SetLayer { layer: id.clone(), start: Some(start), start_on: None, duration: lasts.map(|_| duration), end_on: None, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: None });
+        out.push(Op::SetLayer { layer: id.clone(), start: Some(start), start_on: None, duration: lasts.map(|_| duration), end_on: None, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: None, index: None });
     }
     if let Some(s) = l.staging() {
         for lane in &s.keyframes {
-            let new = keys(lane, from, gone, rate, &|v| held(&s.effects, lane, v, check))?;
+            let new = whole_colours(keys(lane, from, gone, rate, &|v| held(&s.effects, lane, v, check))?);
             if new != *lane {
                 out.push(Op::SetKeyframes { clip: None, layer: Some(id.clone()), property: lane.property, effect: lane.effect.clone(), param: lane.param, keys: new.keys, part: None, repeat: None });
             }
@@ -378,7 +389,7 @@ fn layer(l: &Layer, gone: &Gone, rate: Time, check: &dyn AssetCheck, out: &mut V
         for (part, lane) in f.lanes() {
             let new = match lane.property {
                 Animated::Pose | Animated::Shape => by_name(&lane.keys, from, gone)?,
-                _ => keys(&lane, from, gone, rate, &|v| held(&[], &lane, v, check))?.keys,
+                _ => whole_colours(keys(&lane, from, gone, rate, &|v| held(&[], &lane, v, check))?).keys,
             };
             if new != lane.keys {
                 out.push(Op::SetKeyframes { clip: None, layer: Some(id.clone()), property: lane.property, effect: None, param: None, keys: new, part, repeat: None });

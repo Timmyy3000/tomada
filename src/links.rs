@@ -135,6 +135,9 @@ impl<'a> Links<'a> {
     pub fn spread(&mut self, state: &State, op: &Op, rev: i64, nth: usize, check: &dyn AssetCheck) -> Result<Vec<Step>> {
         let only = |op: Op| vec![Step { op, partner: None }];
         let set = |field: &str| Err(invalid(format!("{field} is set by the engine; to link clips use sound in add_clip, or link_clips")));
+        if let Some(steps) = placed_in_order(state, op, rev, nth, check) {
+            return Ok(steps);
+        }
         let Some(tl) = &state.timeline else { return Ok(only(op.clone())) };
         let find = |id: &String| tl.clips.iter().find(|c| c.id == *id);
         match op {
@@ -452,3 +455,29 @@ pub(crate) fn apply(tl: &mut Timeline, clips: &[String], linked: Option<bool>, l
     let op = |links: Vec<Option<String>>| Op::LinkClips { clips: clips.to_vec(), linked: None, links: Some(links) };
     Ok((op(new), op(was)))
 }
+
+/// A change of a layer that also says its place in the paint order: the change, and the move, which comes
+/// first where the change locks it. `None`: it says none, or nothing else, or the layer is new.
+fn placed_in_order(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn AssetCheck) -> Option<Vec<Step>> {
+    let mut rest = op.clone();
+    let (layer, to) = match &mut rest {
+        Op::SetLayer { layer, index, .. } | Op::SetScene { layer, index, .. } => (layer.clone(), index.take()?),
+        _ => return None,
+    };
+    let now = state.layers.iter().position(|l| l.id() == layer)?;
+    let moved = |index: Option<usize>| Op::SetLayer { layer: layer.clone(), start: None, start_on: None, duration: None, end_on: None, anchor: None, below_track: None, hidden: None, locked: None, group: None, blend: None, follow: None, index };
+    if rest == moved(None) {
+        return None;
+    }
+    let mut ops = vec![rest];
+    if now != to {
+        // Where all else is so already, only the move is left.
+        if crate::state::apply(&mut state.clone(), &ops[0], rev, nth, Some(check)).is_err_and(|e| crate::state::unchanged(&e)) {
+            ops.clear();
+        }
+        let first = matches!(ops.first(), Some(Op::SetLayer { locked: Some(true), .. }));
+        ops.insert(if first { 0 } else { ops.len() }, moved(Some(to)));
+    }
+    Some(ops.into_iter().map(|op| Step { op, partner: None }).collect())
+}
+

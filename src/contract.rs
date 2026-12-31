@@ -169,6 +169,9 @@ pub enum VectorKind {
     Vector,
 }
 
+/// The distance from one line of a text to the next, in times its size, when it says none.
+pub const LINE_HEIGHT: f64 = 1.2;
+
 /// One line of shaped text: bidirectional order, script runs, font fallback,
 /// OpenType substitution and positioning. `x`, `y` position the baseline in
 /// canvas pixels, origin top-left, y down.
@@ -196,6 +199,11 @@ pub struct Text {
     /// Extra space between clusters, in pixels. Any value other than 0 also
     /// turns optional ligatures off.
     pub tracking_px: f64,
+    /// From one baseline to the next where the text has more than one line, in times `size_px`.
+    /// Always there when it has more than one, and [`LINE_HEIGHT`] when none was given. `y` is the first
+    /// baseline, and each line is aligned to `x`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f64>,
     /// Named character ranges, sorted by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ranges: Vec<TextRange>,
@@ -691,6 +699,14 @@ pub enum Animated {
     Trim,
     Shape,
     Pose,
+    /// The colour of a text layer: what [`Text::color`] is without keys. Between
+    /// two keys it goes through OKLab, as `fill` and `stroke` do: see [`crate::ink`].
+    Color,
+    /// The colour everything filled in a vector layer, or in a part of it, is
+    /// filled with, in place of its own, a gradient included.
+    Fill,
+    /// The same of its strokes.
+    Stroke,
 }
 
 /// How a value changes on its way into a key, over the progress `p` from 0
@@ -798,6 +814,16 @@ pub struct Keyframes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub param: Option<EffectParam>,
     pub keys: Vec<Keyframe>,
+}
+
+impl Keyframes {
+    /// What it has at `at`, in the seconds of its keys.
+    pub fn value_at(&self, at: Time) -> Result<KeyValue> {
+        match crate::ink::colours(self.property) {
+            true => crate::ink::colour_at(&self.keys, at).map(KeyValue::Color),
+            false => crate::timeline::value_at(&self.keys, at),
+        }
+    }
 }
 
 /// Keys one clip may hold in all its lanes.
@@ -1575,6 +1601,10 @@ pub enum Op {
         /// they came from; the keys stay. See [`Follow`].
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         follow: Option<Option<Follow>>,
+        /// Its new place in the paint order, a title's too: 0 is the lowest, and the
+        /// others keep their order. Stored as an op of its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
     },
     /// Hides or locks everything in a group, or moves it as one with
     /// keyframes. Only the fields given change. See [`LayerGroup`].
@@ -2584,6 +2614,9 @@ pub enum Op {
         opacity: f64,
         #[serde(default)]
         tracking_px: f64,
+        /// See [`Text::line_height`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line_height: Option<f64>,
         #[serde(default)]
         ranges: Vec<TextRange>,
         /// See [`Text::number`].
@@ -2642,6 +2675,8 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tracking_px: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        line_height: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         ranges: Option<Vec<TextRange>>,
         /// `null` takes it away.
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
@@ -2675,7 +2710,14 @@ pub enum Op {
     /// Makes a 3D scene as a layer named `layer`, or changes the one there is:
     /// `scene` is laid over what it is now, `null` takes a thing away, and what
     /// is not named stays. See [`crate::solid::Space`].
-    SetScene { layer: String, scene: serde_json::Value },
+    SetScene {
+        layer: String,
+        scene: serde_json::Value,
+        /// Position in paint order. Of a new scene the top when omitted; one there
+        /// is moves there, which is stored as [`Op::SetLayer`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
+    },
     /// Places an imported SVG. Its paths become selectable by id.
     AddVector {
         /// Assigned by the engine when omitted.
@@ -2792,6 +2834,10 @@ pub enum Op {
         color: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ink: Option<String>,
+        /// Position in paint order of the lowest of its layers; the others come
+        /// right over it. Of a new graph the top when omitted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
     },
     /// Gives a text or vector layer a motion, replaces the one it has, or
     /// with `null` removes it. The whole motion is replaced: read it from

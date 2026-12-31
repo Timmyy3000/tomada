@@ -1365,6 +1365,7 @@ impl AssetCheck for Check<'_> {
             svg::judge(&doc, &Vector { scale: v.scale * largest, ..v.clone() })?;
         }
         crate::figure::judge(&doc, v, largest.max(1.0))?;
+        crate::figure::coloured(&doc, v)?;
         if v.motion.as_ref().is_some_and(|m| m.trim.is_some()) && !placed.iter().any(|p| p.stroke.is_some()) {
             return Err(Error::new(Code::InvalidOp, format!("motion.trim draws strokes over time, and the SVG of layer {:?} has no stroked path. Give a path a stroke and stroke-width in the SVG", v.id)));
         }
@@ -1770,10 +1771,10 @@ fn with_file(tx: &Connection, state: &State, op: &Op) -> Result<Option<Op>> {
 
 /// The edits a graph comes to, with its drawings in the project. `None`: the op is something else.
 fn plotted(tx: &Connection, state: &State, op: &Op) -> Result<Option<Vec<crate::links::Step>>> {
-    let Op::SetPlot { group, y, x, range, frame, start, draw, duration, color, ink } = op else { return Ok(None) };
+    let Op::SetPlot { group, y, x, range, frame, start, draw, duration, color, ink, index } = op else { return Ok(None) };
     let asked = crate::plot::Asked { y: y.clone(), x: x.clone(), range: range.clone(), frame: *frame, start: *start, draw: *draw, duration: *duration, color: color.clone(), ink: ink.clone() };
     let embed = |file: &str| Ok(embed(tx, "graph.svg", AssetKind::Svg, file.as_bytes())?.hash);
-    let ops = crate::plot::steps(state, group, &asked, |hash| asset_bytes(tx, hash), embed)?;
+    let ops = crate::plot::steps(state, group, &asked, *index, |hash| asset_bytes(tx, hash), embed)?;
     let steps = ops.into_iter().map(|op| {
         let op = with_file(tx, state, &op)?.unwrap_or(op);
         Ok(crate::links::Step { op: with_fonts(tx, &op)?.unwrap_or(op), partner: None })
