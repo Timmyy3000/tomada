@@ -135,9 +135,9 @@ def parted(text):
     return "".join(title).strip("\n"), "\n".join(news).splitlines(), "".join(released)
 
 
-def changelog(base, theirs, ours):
+def changelog(base, theirs, ours, say=lambda what: None):
     """What a branch did to the changelog, done to ours. What it adds is unreleased, whatever was released meanwhile: it goes
-    under one heading, above the newest version. The released ones stay as they are in ours."""
+    under one heading, above the newest version. The released ones stay as they are in ours. `say` is told what to look at."""
     (title_was, was, old), (title_theirs, wanted, theirs_old), (title, news, released) = map(parted, (base, theirs, ours))
     if theirs_old.rstrip() != old.rstrip():
         raise Clash(f"it changes a released version in {CHANGES}: those stay as they are, and what is new goes under \"{UNRELEASED}\" at the top")
@@ -145,15 +145,34 @@ def changelog(base, theirs, ours):
         if title != title_was:
             raise Clash(f"it clashes in {CHANGES}, in its title")
         title = title_theirs
-    news = wanted if news == was else added(was, wanted, news)
+    news = wanted if news == was else added(was, wanted, news, say)
     heading = news or any(line.strip() == UNRELEASED for line in ours.splitlines())
     top = [title, *([UNRELEASED] if heading else []), *(["\n".join(news)] if news else [])]
     return "\n\n".join(top) + ("\n\n" + released if released else "\n")
 
 
-def added(was, wanted, news):
+def entries(lines):
+    """Where each entry of a changelog begins and ends: a point with the lines that belong to it."""
+    begins = [i for i, line in enumerate(lines) if line.strip() and (line.startswith(("- ", "* ", "#")) or not line[0].isspace() and (not i or not lines[i - 1].strip()))]
+    # What a comparison cut off from its first line is no entry of its own, and stays with nothing left out.
+    begins = [0, *begins] if lines and 0 not in begins else begins
+    return list(zip(begins, [*begins[1:], len(lines)]))
+
+
+def words(lines):
+    """An entry without the empty lines round and in it."""
+    return [line for line in lines if line.strip()]
+
+
+def alike(one, other):
+    """Whether two entries are one that was reworded. Those in the changelog that aren't share a third of their words at most."""
+    return difflib.SequenceMatcher(None, " ".join(one).split(), " ".join(other).split(), autojunk=False).ratio() >= 0.5
+
+
+def added(was, wanted, news, say=lambda what: None):
     """The unreleased lines of ours with what a branch did to them."""
     out = list(news)
+    known = [words(was[a:b]) for a, b in entries(was)]
     for what, i1, i2, j1, j2 in difflib.SequenceMatcher(None, was, wanted, autojunk=False).get_opcodes():
         old, new = was[i1:i2], wanted[j1:j2]
         # Empty lines are no reason to keep anything out.
@@ -163,18 +182,25 @@ def added(was, wanted, news):
             found = [i for i in range(len(out) - len(old) + 1) if out[i:i + len(old)] == old]
             if len(found) != 1:
                 raise Clash(f"it clashes in {CHANGES}: it changes a line that isn't there as it was, or is released by now")
-            out[found[0]:found[0] + len(old)] = new
-            continue
-        # The same on both sides is once. A line that is only like another one stays.
-        same = [line for line in new if line.strip()]
-        if any(out[i:i + len(same)] == same for i in range(len(out))):
-            continue
-        # After the line it came after, or else at the end.
+            out[found[0]:found[0] + len(old)] = []
+        # After the line it came after, or else at the end. What takes the place of another goes where that was.
         before = next((line for line in reversed(wanted[:j1]) if line.strip()), None)
-        at = 0 if before is None else out.index(before) + 1 if before in out else len(out)
-        if j1 and not wanted[j1 - 1].strip() and at < len(out) and not out[at].strip():
+        at = found[0] if old else 0 if before is None else out.index(before) + 1 if before in out else len(out)
+        if not old and j1 and not wanted[j1 - 1].strip() and at < len(out) and not out[at].strip():
             at += 1
-        out[at:at] = new
+        # Each on its own: a branch that has another one in it brings that one's too, and they can be here already.
+        for a, b in entries(new):
+            entry, there = words(new[a:b]), [(words(out[c:d]), c) for c, d in entries(out)]
+            # The same on both sides is once, and what came after it still does. One that is only like another one stays.
+            same = [c for other, c in there if other == entry]
+            if same:
+                at = same[0] + len(entry)
+                continue
+            for other, _ in there:
+                if other not in known and alike(entry, other):
+                    say(f"{CHANGES} has two entries that may be one, reworded. Both are kept: {entry[0][:80]!r} and {other[0][:80]!r}")
+            out[at:at] = new[a:b]
+            at += b - a
     return "\n".join(out).strip("\n").splitlines()
 
 
@@ -259,7 +285,7 @@ class Repo:
         if was and ours and not theirs:
             raise Clash(f"it takes {CHANGES} away")
         if was and theirs and ours and theirs != was:
-            (self.folder / CHANGES).write_bytes(changelog(was, theirs, ours).encode("utf-8", "surrogateescape"))
+            (self.folder / CHANGES).write_bytes(changelog(was, theirs, ours, lambda what: self.notes.append(f"{mark.branch}: {what}")).encode("utf-8", "surrogateescape"))
             clashed = [file for file in clashed if file != CHANGES]
         for file in clashed:
             self.settle(file)
