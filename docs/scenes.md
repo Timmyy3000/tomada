@@ -32,7 +32,7 @@ A part is exactly one of these:
 | | |
 | --- | --- |
 | `model` | The hash of a `.glb` from `asset_import` with `kind` `model`. Its longest side is made 1. |
-| `word`, `font` | Up to 64 characters, one em being 1, `depth` deep. The font by name, as in `add_text`, or by hash. |
+| `word`, `font` | Up to 64 characters, one em being 1, `depth` deep. The font by name, as in `add_text`, or by hash. It has to have every character: an edit that sets a word it can't write is refused and names them. |
 | `outline` | SVG path data, `depth` deep. A hole goes round the other way than what it is in, as always in SVG. Its longest side is made 1. |
 | `profile` | 2 to 256 points `[radius, height]`, turned round the upright axis: a cup, a vase, a lamp. |
 | `shape`, `size` | `box`, `ball` or `cylinder`, so wide, high and deep. |

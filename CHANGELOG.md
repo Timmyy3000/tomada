@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Characters a font lacks are named all at once,** in texts, captions and 3D words, so your agent finds the right font at the first try. A 3D word with such a character is refused now; before, the letter was missing without a word.
+
 ## 0.9.10 (31 December 2026)
 
 Long films with many texts and graphics are quicker to work on. Your agent finds words in a film at once. And in a 3D scene, a picture or video can lie on top of a box, like a page on a table.

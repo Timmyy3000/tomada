@@ -27,7 +27,7 @@ The frames come from `scripts/editable_type.py`, which drives the real server ov
 
 `x`, `y` is a point on the baseline. `align` says whether that point is the left end, the middle or the right end of the line, whatever the direction of the text. `direction` is `auto` (from the first strongly directional character), `ltr` or `rtl`.
 
-**Nothing is drawn wrong in silence.** If no font in the chain has a character, the edit is refused and the message names the character; there is never a missing-glyph box. A glyph with no outline (a colour or bitmap glyph) is refused too. `layer_inspect` reports `clipped` when outlines leave the canvas.
+**Nothing is drawn wrong in silence.** If no font in the chain has a character, the edit is refused and the message names all such characters at once, up to 20 for each operation, and those of texts, captions and 3D words further on in the edit, as far as they can be told before the edit is made; there is never a missing-glyph box. A glyph with no outline (a colour or bitmap glyph) is refused too. `layer_inspect` reports `clipped` when outlines leave the canvas.
 
 `add_title` from M0 is still there and unchanged: it places glyphs one by one with no shaping. It now refuses text that needs shaping and points to `add_text`.
 

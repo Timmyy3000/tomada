@@ -237,7 +237,7 @@ fn validate_title(t: &Title, check: Option<&dyn AssetCheck>) -> Result<()> {
         }
         let missing = check.missing_glyphs(&t.font, &t.text)?;
         if !missing.is_empty() {
-            return Err(invalid(format!("the font has no glyph for {missing:?}")));
+            return Err(crate::unwritten::refused("the font has no", "Use a font that covers them", &missing));
         }
         // A title is drawn one character at a time. Text that only reads
         // correctly when shaped would come out wrong without any error.
@@ -1694,7 +1694,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             Ok((op.clone(), Op::SetRange { layer: layer.clone(), range: r.id, start: r.start, end: r.end }))
         }
         Op::SetScene { layer: id, scene, index } => {
-            let checked = |mut new: crate::solid::Space| -> Result<crate::solid::Space> {
+            let checked = |mut new: crate::solid::Space, old: &crate::solid::Space| -> Result<crate::solid::Space> {
                 new.valid()?;
                 if let Some(check) = check {
                     for (name, part) in &new.parts {
@@ -1721,6 +1721,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                         pixels += of.width as u64 * of.height as u64;
                     }
                     crate::solid::videos_fit(new.videos().count(), pixels)?;
+                    crate::unwritten::words(old, &new, |font, word| check.missing_glyphs(font, word))?;
                     let past = check.lay_scene(&new)?;
                     (new.large, new.more_pictures) = (past.large, past.more_pictures);
                 }
@@ -1742,7 +1743,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             };
             let Some(i) = state.layers.iter().position(|l| l.id() == id) else {
                 let (id, index) = new_layer_id(state, &Some(id.clone()), "scene", rev, index_in_batch, index)?;
-                let made = checked(crate::solid::patched(&Default::default(), scene)?)?;
+                let made = checked(crate::solid::patched(&Default::default(), scene)?, &Default::default())?;
                 let told = stored(&Default::default(), &made);
                 let layer = Layer::Scene(crate::contract::Scene { kind: crate::contract::SceneKind::Scene, id: id.clone(), scene: made, staging: Default::default() });
                 staging::check(&layer)?;
@@ -1756,7 +1757,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 return Err(invalid(format!("layer {id:?} is a {:?} layer, not a 3D scene; give the scene a name of its own", state.layers[i].kind())));
             };
             let (old, mut new) = (old.clone(), old.clone());
-            new.scene = checked(crate::solid::patched(&old.scene, scene)?)?;
+            new.scene = checked(crate::solid::patched(&old.scene, scene)?, &old.scene)?;
             // The keys of a part go with it.
             let gone = |l: &Keyframes| l.param.as_ref().and_then(|p| p.as_str().split_once('.')).is_some_and(|(part, _)| old.scene.parts.contains_key(part) && !new.scene.parts.contains_key(part));
             let keyframes = new.staging.keyframes.iter().filter(|l| l.property != Animated::Scene || !gone(l)).cloned().collect();
