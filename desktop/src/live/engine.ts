@@ -26,6 +26,8 @@ export interface LiveTransport {
 export interface LivePlace {
   /** The project's file, from the engine's root. */
   project: string;
+  /** One scene of the film, shown alone with its own first frame; absent for the film. */
+  sequence?: string;
   revision: number;
   /** Another one when another film has taken the file's place: its revisions are not the last one's. */
   copy?: number;
@@ -55,6 +57,9 @@ const MOST_FAILURES = 3;
 
 /** The last id given to a request. An engine goes from project to project and only listens to ids that go up. */
 let ids = 0;
+
+/** What is shown: the film, or one of its scenes. */
+const shownIn = (p: LivePlace) => (p.sequence === undefined ? p.project : `${p.project}?${p.sequence}`);
 
 const even = (v: number) => Math.max(2, Math.round(v / 2) * 2);
 const fit = (w: number, h: number, scale: number) => ({ width: even(w * Math.min(1, scale)), height: even(h * Math.min(1, scale)) });
@@ -140,7 +145,7 @@ export class LiveEngine {
 
   /** Whether the canvas has the picture to show: the newest right one there is. */
   get covers(): boolean {
-    return !this.closed && !!this.engine && !!this.wanted && !!this.shown && this.of === this.wanted.project && this.failures === 0 && !!this.view?.works;
+    return !this.closed && !!this.engine && !!this.wanted && !!this.shown && this.of === shownIn(this.wanted) && this.failures === 0 && !!this.view?.works;
   }
 
   /** Whether tick has anything to do: it plays, or a picture asked for is still to come. */
@@ -180,10 +185,10 @@ export class LiveEngine {
       return this.changed();
     }
     // An edit, or another project, may well draw what the last one could not.
-    if (was?.revision !== place.revision || was.project !== place.project) this.failures = 0;
+    if (was?.revision !== place.revision || shownIn(was) !== shownIn(place)) this.failures = 0;
     // What was too much for the last film need not be for this one.
     if (was && was.project !== place.project) this.pace = new Pace();
-    if (this.of !== null && this.of !== place.project) this.drop();
+    if (this.of !== null && this.of !== shownIn(place)) this.drop();
     if (was?.project === place.project && was.copy !== place.copy) {
       this.failures = 0;
       this.asked = null;
@@ -235,7 +240,7 @@ export class LiveEngine {
       this.counts.shown++;
       this.shown = f;
       this.blank = false;
-      this.of = w.project;
+      this.of = shownIn(w);
       // Frames drawn before the one that can't be don't make it right.
       if (!this.asked?.failed) this.failures = 0;
       if (this.asked?.id === f.request) Object.assign(this.asked, { answered: true, since: this.now() });
@@ -311,8 +316,8 @@ export class LiveEngine {
     if (!w || this.closed || this.failures >= MOST_FAILURES) return;
     if (!this.engine) return void this.begin();
     const { most, asked } = sizes(w.film, w.view);
-    const film = `${w.project} ${most.width}x${most.height}`;
-    if (this.opened?.key !== film) return void this.open(film, w.project, most);
+    const film = `${shownIn(w)} ${most.width}x${most.height}`;
+    if (this.opened?.key !== film) return void this.open(film, w, most);
     // Without a canvas to draw on nothing is asked for: its return asks.
     if (!this.opened.ready || !this.source || !this.view?.works) return;
     const quality = PART[this.draws];
@@ -385,14 +390,14 @@ export class LiveEngine {
     this.stream?.abort();
   }
 
-  private async open(key: string, project: string, size: { width: number; height: number }) {
+  private async open(key: string, { project, sequence }: LivePlace, size: { width: number; height: number }) {
     const engine = this.engine!;
     const id = ++ids;
     const mine = { key, id, ready: false };
     this.opened = mine;
     this.asked = null;
     this.opens.set(id, setTimeout(() => this.stuck(engine), OPEN_MS));
-    const memory = await engine.open(id, JSON.stringify({ do: "open", id, project, ...size }), layout(size.width, size.height)?.bytes ?? 0).catch(() => null);
+    const memory = await engine.open(id, JSON.stringify({ do: "open", id, project, ...(sequence === undefined ? {} : { sequence }), ...size }), layout(size.width, size.height)?.bytes ?? 0).catch(() => null);
     if (this.opened !== mine || this.closed) return void (memory && engine.release?.(memory));
     if (memory) {
       this.use(new SharedFrames(memory), "shared memory");

@@ -171,7 +171,11 @@ export function useTimelineCommands(
         void f();
       };
       if (e.ctrlKey || e.metaKey) {
-        if (e.altKey) return;
+        if (e.altKey) {
+          // AltGr is Ctrl and Alt on many keyboards: there it types a letter, and this is none.
+          if (k === "g" && !e.shiftKey && !e.getModifierState?.("AltGraph") && !s.unsupported("makeScene")) run(() => s.makeScene());
+          return;
+        }
         if (k === "k" || k === "b") run(e.shiftKey ? splitAll : split);
         else if (k === "l" && !e.shiftKey) run(pair);
         else if (k === "g") run(e.shiftKey ? ungroup : group);

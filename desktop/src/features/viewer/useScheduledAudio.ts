@@ -21,7 +21,7 @@ import { trace } from "./trace";
  * elements as before. On (`localStorage["tomada.scheduledAudio"] = "1"`, or a build with VITE_SCHEDULED_AUDIO=1):
  * the timeline's sound comes mixed from the engine, and the picture follows it. Source preview and reverse play
  * keep their element behaviour. Whatever the switch says, a film with a heard clip that a media element can't play
- * (at another speed, made from a recipe, with effects on its sound) plays this way.
+ * (a scene, at another speed, made from a recipe, with effects on its sound) plays this way.
  */
 export function scheduledAudioSwitch(): boolean {
   if (import.meta.env.VITE_SCHEDULED_AUDIO === "1") return true;

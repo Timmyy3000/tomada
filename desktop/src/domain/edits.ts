@@ -6,6 +6,7 @@ import type { LevelChange } from "./mix";
 import { carried, movedMoments } from "./moments";
 import { applyPartOp, layersOnly, layerTargets, markParts, type PartOp } from "./parts";
 import { applyHold, applySpeed, goingOn, holds, room, type HoldOp, type SpeedOp } from "./speed";
+import type { SceneMaking } from "./sceneEdits";
 import { planScene, type SceneOp } from "./scenes";
 import { settleTransitions, transitionProblem, transitionsOf } from "./transitions";
 import type { CaptionStyle, CaptionTrack, Clip, Ease, Effect, KeyTarget, KeyValue, Transition, FrameSettings, Frames, Id, Sequence, Track } from "./types";
@@ -110,6 +111,8 @@ export type EditOp =
   | PartOp
   /** A scene of the film: made, named, or given the place it needs (domain/scenes.ts). */
   | SceneOp
+  /** Scenes made of a selection, taken apart, or brought in from another project (domain/sceneEdits.ts). Only a client can do them: they change what is in a scene too. */
+  | SceneMaking
   /** Several ops committed as one undoable step (e.g. new rows + picture + its linked sound). */
   | { type: "batch"; ops: EditOp[] };
 
@@ -316,9 +319,14 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
     case "groupState":
     case "removeGroup":
       return applyPartOp(seq, op);
+    case "makeScene":
+    case "apartScene":
+    case "importScenes":
+      throw new Error("A client makes scenes of what is there, and takes them apart.");
     case "fitScene":
     case "addScene":
-    case "nameScene": {
+    case "nameScene":
+    case "sceneSound": {
       const { film, problem } = planScene(seq, op);
       if (problem) throw new Error(problem);
       return film;

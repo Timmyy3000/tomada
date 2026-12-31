@@ -330,6 +330,45 @@ fn a_sound_that_is_left_behind_is_told() {
     assert!(made.notes.is_empty(), "{:?}", made.notes);
 }
 
+/// What holds on to a 3D scene and the scene go together, there and back, also under another name.
+#[test]
+fn what_holds_on_to_a_scene_goes_with_it() {
+    let mut s = Studio::new("holds");
+    let text = |id: &str, x: i64| json!({ "op": "add_text", "id": id, "text": id, "font": "DM Sans 700", "size_px": 16, "x": x, "y": 40, "start": 1, "duration": 3 });
+    let room = |color: &str| json!({ "op": "set_scene", "layer": "room", "scene": { "parts": { "box": { "shape": "box", "color": color } } } });
+    s.edit(None, vec![
+        room("#c08020"),
+        json!({ "op": "set_layer", "layer": "room", "start": 1, "duration": 3 }),
+        json!({ "op": "set_keyframes", "layer": "room", "property": "scene", "param": "camera.eye", "keys": [{ "at": 0, "value": [0, 0, 9] }, { "at": 3, "value": [3, 1, 5] }] }),
+        text("label", 5), text("sign", 60), text("free", 100),
+        json!({ "op": "set_layer", "layer": "label", "follow": { "scene": "room", "at": [1, 0, 0] } }),
+        json!({ "op": "group_range", "group": "board", "layers": ["sign"], "clips": [] }),
+        json!({ "op": "set_group", "group": "board", "follow": { "scene": "room", "at": [-1, 0, 0] } }),
+    ]);
+    let into = |layers: &[&str]| json!({ "op": "set_sequence", "id": "a", "name": "Part", "layers": layers });
+    for (layers, says) in [
+        (&["label"][..], &["layer \"label\" goes into the scene and follows layer \"room\""][..]),
+        (&["sign"], &["group \"board\" goes into the scene and follows layer \"room\""]),
+        (&["room"], &["stays in the film and follows layer \"room\""]),
+        (&["room", "label"], &["group \"board\" stays in the film and follows layer \"room\""]),
+        (&["room", "sign"], &["layer \"label\" stays in the film and follows layer \"room\""]),
+    ] {
+        let said = s.refused(None, json!([into(layers)]));
+        assert!(says.iter().all(|says| said.contains(says)), "{layers:?}: {said}");
+    }
+    let was = s.all(4);
+    s.keeps("into a scene", &was, vec![into(&["room", "label", "sign"])]);
+    // Another `room` and `label` in the film by then: those that come out get other names, and hold on to their own.
+    s.edit(None, vec![room("#20c080"), json!({ "op": "set_layer", "layer": "room", "start": 0, "duration": 1 }), json!({ "op": "add_text", "id": "label", "text": "other", "font": "DM Sans 700", "size_px": 16, "x": 5, "y": 80, "start": 0, "duration": 1 })]);
+    let was = s.all(4);
+    let now = s.keeps("and out again", &was, vec![json!({ "op": "remove_sequence", "id": "a", "apart": true })]);
+    let layers = now["layers"].as_array().unwrap();
+    let label = layers.iter().find(|l| l["id"] == "label-2").unwrap();
+    assert!(label["follow"]["scene"] == "room-2" && layers.iter().any(|l| l["id"] == "room-2"), "{label}");
+    let board = now["layer_groups"].as_array().unwrap().iter().find(|g| g["group"] == "Part/board").unwrap();
+    assert_eq!(board["follow"]["scene"], "room-2", "{board}");
+}
+
 /// A locked caption track is held, whichever way its captions would go.
 #[test]
 fn locked_captions_stay_where_they_are() {
@@ -474,6 +513,19 @@ fn any_part_of_any_film_stays_as_it_was_or_is_refused() {
             ops.push(json!({ "op": "set_group", "group": "g", "keyframes": [{ "property": "position", "keys": [{ "at": 1, "value": { "x": 0, "y": 0 } }, { "at": 6, "value": { "x": 30, "y": -10 } }] }] }));
         }
         ops.push(json!({ "op": "add_cue", "id": "q", "text": "Said", "start": dice.below(4), "end": 5 }));
+        // In half of them a 3D scene whose camera goes, with texts and a group that hold on to it. Dice of its own: the
+        // rest of each film is as it was before there were such.
+        let mut also = Dice(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
+        if also.below(2) == 0 {
+            let start = also.below(4);
+            ops.push(json!({ "op": "set_scene", "layer": "room", "scene": { "parts": { "box": { "shape": "box", "color": "#c08020" } } } }));
+            ops.push(json!({ "op": "set_layer", "layer": "room", "start": start, "duration": 3 + also.below(3), "index": also.below(6), "below_track": (if also.below(2) == 0 { json!(also.below(4)) } else { Value::Null }) }));
+            ops.push(json!({ "op": "set_keyframes", "layer": "room", "property": "scene", "param": "camera.eye", "keys": [{ "at": 0, "value": [0, 0, 9] }, { "at": 3, "value": [3, 1, 5] }] }));
+            let mut point = |unit: i64| json!({ "scene": "room", "at": [also.below(3) - 1, also.below(3) - 1, 0], "unit": unit });
+            ops.push(json!({ "op": "set_layer", "layer": "t0", "follow": point(20) }));
+            ops.push(json!({ "op": "group_range", "group": "sign", "layers": ["t4", "t5"], "clips": [] }));
+            ops.push(json!({ "op": "set_group", "group": "sign", "follow": point(25) }));
+        }
         s.edit(None, ops);
         let state = s.state();
         let was = s.pictures();

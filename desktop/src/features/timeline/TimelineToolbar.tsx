@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Ellipsis, Film, FoldHorizontal, FoldVertical, MousePointerClick, Music, Plus, Rows3 } from "lucide-react";
+import { Ellipsis, FileInput, Film, FoldHorizontal, FoldVertical, MousePointerClick, Music, Plus, Rows3 } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Menu, MenuItem, MenuSeparator } from "../../components/Menu";
 import { Popover } from "../../components/Popover";
@@ -211,6 +211,11 @@ function NewScene({ onDone }: { onDone: () => void }) {
       <MenuItem icon={<Plus size={16} />} {...(after ? { detail: `after ${after}` } : {})} onClick={() => (onDone(), void api.getState().newScene())}>
         New scene
       </MenuItem>
+      {!api.getState().unsupported("importScenes") && (
+        <MenuItem icon={<FileInput size={16} />} {...(after ? { detail: `after ${after}` } : {})} onClick={() => (onDone(), api.setState({ sceneImport: true }))}>
+          Scene from a project…
+        </MenuItem>
+      )}
       <MenuSeparator />
     </>
   );

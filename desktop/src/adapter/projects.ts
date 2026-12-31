@@ -1,7 +1,7 @@
 import type { Answers, ProviderEvent, Reply } from "../../agent-host/events";
 import { sequenceDuration } from "../domain/edits";
 import type { Frames, Id, Project, RecentProject } from "../domain/types";
-import { fileOf, MAIN, versionId, versionOf } from "../domain/versions";
+import { fileOf, MAIN, sceneId, sceneOf, versionId, versionOf } from "../domain/versions";
 import type { FolderProblem, NewProject, TomadaClient } from "./client";
 import type { DesktopEngineClient } from "./desktop";
 import type { Host } from "./host/host";
@@ -156,9 +156,9 @@ class Projects {
     const open = same && isElsewhere(id) ? this.at(id) : null;
     if (open) return this.openIn(open.folder, id, options);
     if (same) return this.base.openProject(id, options);
-    if (versionOf(id) !== MAIN) {
+    if (versionOf(id) !== MAIN || sceneOf(id) !== null) {
       // The file first: that says where it is, and which engine has it.
-      const to = versionId((await this.openProject(fileOf(id), { quick: true })).id, versionOf(id));
+      const to = sceneId(versionId((await this.openProject(fileOf(id), { quick: true })).id, versionOf(id)), sceneOf(id));
       const at = isElsewhere(to) ? this.at(to) : null;
       return at ? this.openIn(at.folder, to, options) : this.base.openProject(to, options);
     }
@@ -197,7 +197,7 @@ class Projects {
   }
 
   private named(project: Project, path: string): Project {
-    if (versionOf(path) === MAIN) this.seen.set(keyOf(path), { duration: sequenceDuration(project.sequence), fps: project.sequence.fps });
+    if (versionOf(path) === MAIN && sceneOf(path) === null) this.seen.set(keyOf(path), { duration: sequenceDuration(project.sequence), fps: project.sequence.fps });
     return { ...project, id: path };
   }
 
@@ -272,7 +272,7 @@ class Projects {
   /** Home's picture of a project: `url` is the engine's picture of `frame`, where the playhead stands. */
   async keepPicture(id: Id, url: string, frame: Frames, signal: AbortSignal): Promise<void> {
     // Home shows the film as its main version is.
-    if (versionOf(id) !== MAIN) return;
+    if (versionOf(id) !== MAIN || sceneOf(id) !== null) return;
     const at = isElsewhere(id) ? this.at(id) : { folder: { client: this.base }, id };
     const project = at?.folder.client.enginePicture(at.id);
     if (!at || !project) return;

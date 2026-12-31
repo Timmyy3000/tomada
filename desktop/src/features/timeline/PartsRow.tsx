@@ -1,3 +1,4 @@
+import { sceneOf } from "../../domain/versions";
 import { createContext, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { ChevronRight, EyeOff, Group, Lock } from "lucide-react";
 import { MenuHeading, MenuItem, MenuSeparator } from "../../components/Menu";
@@ -107,6 +108,8 @@ export function PartMenu({ path, at, back, hands, onClose }: { path: string; at:
   const api = useEditorApi();
   const part = useEditor((s) => partNamed(s.project!.sequence, path));
   const open = useEditor((s) => s.openedPart === path);
+  /** In a scene none can be made. */
+  const inside = useEditor((s) => sceneOf(s.project!.id) !== null);
   if (!part) return null;
   const locked = part.locked ? "It’s locked." : null;
   const run = (f: () => unknown) => () => {
@@ -126,6 +129,11 @@ export function PartMenu({ path, at, back, hands, onClose }: { path: string; at:
       <MenuItem keys="Ctrl+Shift+G" reason={locked} onClick={run(() => takeApart(api, path))}>
         Ungroup
       </MenuItem>
+      {!api.getState().unsupported("makeScene") && !inside && (
+        <MenuItem keys="Ctrl+Alt+G" reason={locked} onClick={run(() => (api.getState().selectPart(path), api.getState().makeScene()))}>
+          Make a scene
+        </MenuItem>
+      )}
       <MenuSeparator />
       <MenuItem keys="Del" danger reason={locked} onClick={run(() => removePart(api, part))}>
         Delete all of it

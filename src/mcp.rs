@@ -199,7 +199,7 @@ fn misfit_of(tool: &str, args: &Value, e: &serde_json::Error) -> String {
         let name = op.get("op").and_then(Value::as_str).map(|n| format!(" ({n})")).unwrap_or_default();
         // What is tried first for a clip: the same field that a layer has.
         if let (Some(follow), Some(clip)) = (op.get("follow").filter(|f| f.is_object()), op.get("clip").or(op.get("id")).and_then(Value::as_str)) {
-            if !matches!(op.get("op").and_then(Value::as_str), Some("set_layer" | "set_group")) {
+            if follow.get("scene").is_none() && !matches!(op.get("op").and_then(Value::as_str), Some("set_layer" | "set_group")) {
                 return format!("ops[{i}]{name}: {}", crate::follow::instead(clip, None, follow));
             }
         }

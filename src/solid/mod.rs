@@ -46,7 +46,7 @@ const MOST_MADE: usize = 16_000_000;
 /// What it takes to fill all outlines once, from when on they aren't made at many levels to see what fits.
 const MUCH_WORK: usize = 60_000_000;
 /// Farthest anything is from the middle of the world.
-const FAR: f64 = 1_000.0;
+pub(crate) const FAR: f64 = 1_000.0;
 
 /// Triangles of a box without a round edge before 0.94.0: nothing was made of fewer.
 const SHARP: usize = 2_796;

@@ -5,6 +5,7 @@
 
 use crate::contract::{Animated, Clip, Code, Error, Layer, MediaInfo, Op, Result, State, Stream, Time};
 use crate::links::{end, partners, Step};
+use crate::staging::Follow;
 use crate::state::AssetCheck;
 use crate::timeline;
 
@@ -111,11 +112,11 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
         crate::speed::shortened(now, until)?;
         said.push(format!("{:?} is shorter than what clip {:?} showed, so it ends at {until} s and not at {was} s. What comes after it stayed where it was", new.name, now.id));
     }
-    let follows = |l: &&Layer| l.staging().and_then(|s| s.follow.as_ref()).is_some_and(|f| group.iter().any(|g| g.id == f.clip)) && l.staging().is_some_and(|s| s.keyframes.iter().any(|k| k.property == Animated::Position));
+    let follows = |l: &&Layer| l.staging().and_then(|s| s.follow.as_ref()).is_some_and(|f| matches!(f, Follow::Clip(f) if group.iter().any(|g| g.id == f.clip))) && l.staging().is_some_and(|s| s.keyframes.iter().any(|k| k.property == Animated::Position));
     for l in state.layers.iter().filter(follows) {
         said.push(format!("layer {:?} follows a point of the old file and keeps those keys: clear_keyframes of its position, put it where it belongs, and send follow again", l.id()));
     }
-    for g in state.layer_groups.iter().filter(|g| g.keyframes.iter().any(|k| k.property == Animated::Position) && g.follow.as_ref().is_some_and(|f| group.iter().any(|c| c.id == f.clip))) {
+    for g in state.layer_groups.iter().filter(|g| g.keyframes.iter().any(|k| k.property == Animated::Position) && g.follow.as_ref().is_some_and(|f| matches!(f, Follow::Clip(f) if group.iter().any(|c| c.id == f.clip)))) {
         said.push(format!("group {:?} follows a point of the old file and keeps those keys: clear its position keys, put it where it belongs, and send follow again", g.group));
     }
     for l in &state.layers {

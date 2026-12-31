@@ -210,7 +210,9 @@ impl<'a> Film<'a> {
             clips.push(Shown { clip, drawn, first: grid(from, tl.frame_rate)?, end: grid(until, tl.frame_rate)?, size: OnceCell::new() });
         }
         let mut drawings = Vec::new();
-        for layer in state.layers.iter().filter(|l| matches!(l, Layer::Vector(v) if v.staging.blend.is_normal()) && !groups::hidden(state, l)) {
+        // One that goes with the camera of a 3D scene covers nothing for sure.
+        let held = |l: &Layer| crate::hold::of_layer(l).is_some() || groups::around(state, groups::of(l)).any(|g| crate::hold::of_group(g).is_some());
+        for layer in state.layers.iter().filter(|l| matches!(l, Layer::Vector(v) if v.staging.blend.is_normal()) && !groups::hidden(state, l) && !held(l)) {
             let span = pose::span(layer, tl.frame_rate)?;
             drawings.push(Drawing { layer, first: span.map_or(0, |s| s.first), end: span.and_then(|s| s.end).unwrap_or(i64::MAX), made: OnceCell::new() });
         }

@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use super::{find, invalid, opened, put, Sequence, Shared, MEDIA, MOST};
 use crate::contract::{AudioTrack, Captions, Clip, Code, Cue, Edge, Effect, Error, Keyframes, Layer, LayerGroup, Op, Result, Role, State, Stream, Tie, Time, Timeline, VideoTrack};
 use crate::moments::Follows;
+use crate::staging::Follow;
 use crate::state::{audio_track, place_clip, put_audio_track, AssetCheck, MAX_TRACK};
 use crate::{footage, groups, locks, placed, timeline};
 
@@ -216,21 +217,26 @@ fn carrier(f: &mut Follows) -> &mut String {
     clip
 }
 
-/// Every name in `state` that means a layer (true) or a clip of it: what an effect takes its camera from, and what a
-/// layer or group is held on.
+/// Every name in `state` that means a layer (true) or a clip of it: what an effect takes its camera from, the clip that a
+/// layer or group follows, and the 3D scene it holds on to.
 fn meant(state: &mut State, mut each: impl FnMut(&str, bool, &mut String)) {
     let camera = |name: &str, effects: &mut [Effect], each: &mut dyn FnMut(&str, bool, &mut String)| effects.iter_mut().filter_map(|e| e.follow.as_mut()).for_each(|f| each(name, true, f));
+    let held = |name: &str, follow: &mut Option<Follow>, each: &mut dyn FnMut(&str, bool, &mut String)| match follow {
+        Some(Follow::Clip(f)) => each(name, false, &mut f.clip),
+        Some(Follow::Scene(p)) => each(name, true, &mut p.scene),
+        None => {}
+    };
     for l in &mut state.layers {
         let name = format!("layer {:?}", l.id());
         if let Some(s) = l.staging_mut() {
             camera(&name, &mut s.effects, &mut each);
-            s.follow.iter_mut().for_each(|f| each(&name, false, &mut f.clip));
+            held(&name, &mut s.follow, &mut each);
         }
     }
     for g in &mut state.layer_groups {
         let name = format!("group {:?}", g.group);
         camera(&name, &mut g.effects, &mut each);
-        g.follow.iter_mut().for_each(|f| each(&name, false, &mut f.clip));
+        held(&name, &mut g.follow, &mut each);
     }
     for c in state.timeline.iter_mut().flat_map(|tl| &mut tl.clips) {
         let name = format!("clip {:?}", c.id);
@@ -490,6 +496,7 @@ fn whole(before: &State, state: &State) -> Result<()> {
     state.layers.iter().try_for_each(crate::staging::check)?;
     crate::captions::apart(state)?;
     footage::settled(state)?;
+    crate::hold::settled(state)?;
     crate::whole::judge(before, state)
 }
 
