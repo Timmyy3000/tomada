@@ -7,6 +7,7 @@ permissions:
   contents: read
 jobs:
   windows:
+    if: ${{ !contains(github.event.head_commit.message, '[same machine]') }}
     runs-on: windows-latest
     timeout-minutes: 20
     env:
@@ -62,7 +63,11 @@ jobs:
           $run = if ("${{ matrix.which }}" -eq "first") { "52063416587" } else { Get-Content compat/run.txt -TotalCount 1 }
           gh run download $run -R $env:R -n tomada-windows-installer -D new
           7z x -y -bso0 -bsp0 -oC:\new (Get-Item new\*setup.exe).FullName
-          python compat/draft.py C:\new C:\work
+          gh run download 52592243030 -R $env:R -n tomada-windows-installer -D old
+          7z x -y -bso0 -bsp0 -oC:\old (Get-Item old\*setup.exe).FullName
+          "SAME MACHINE: $((Get-CimInstance Win32_Processor).Name)"
+          "SAME MACHINE 0.9.6 first"; python compat/draft.py C:\old C:\work-old
+          "SAME MACHINE then 0.9.7"; python compat/draft.py C:\new C:\work
   # Only whether the script for the real card runs through: here a processor draws, so it is small.
   estimate:
     if: contains(github.event.head_commit.message, '[estimate]')
