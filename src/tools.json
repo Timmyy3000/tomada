@@ -302,6 +302,7 @@
       "properties": {
         "branch": {"type": "string"},
         "end": {"type": ["string", "integer"], "description": "Exclusive"},
+        "find": {"type": "string", "description": "Only texts, captions, 3D words with these words: id, when"},
         "project": {"type": "string"},
         "revision": {"type": "integer"},
         "start": {"type": ["string", "integer"]} } } },
