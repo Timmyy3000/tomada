@@ -247,6 +247,7 @@ timeline_inspect {"project":"film.toma"}
 - `add_text`: `x`, `y` is a point on its baseline, in canvas pixels from the top left; `align` says which part of the line sits there. Fonts go by name: `DM Sans 700`, `Noto Sans 400`, or a font file you imported.
 - **New wording:** `update_text` with `text`. `edit_text` only replaces characters `start` to `end`.
 - **Movement:** `set_keyframes`. `at` counts from the moment the layer appears. A `position` key is the layer's own `x` and `y`, not a step from there, so the last key usually repeats them. `ease` belongs to the key it leads to; `spring` and `back` overshoot, `hold` jumps there at its time.
+- **Movement from motion capture or a script:** `load_keys` reads a `.csv` such as `frame,x,y,arm.rotation`, a row for each frame, with `fps`. `arm` is a part of an SVG; see topic characters.
 - **Motion blur:** `set_shutter` with `shutter` 180, for a clip, a layer or a whole `group`. What its keys of position, scale and rotation move fast then looks filmed: a car driving past, a title flying in. Not `blur` in `set_motion`, which is softness, and not for letters that `set_motion` moves.
 - **A counter:** `number`, `{number}` in the text and keys of property `number`. `separator` `","` writes 12,500.
 - **What lies over what:** a new layer is on top, or at `index` from 0, the lowest: also `set_scene` and generators. `set_layer` with `index` moves one.

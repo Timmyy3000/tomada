@@ -109,6 +109,11 @@ impl<'de> Deserialize<'de> for EffectParam {
 }
 
 impl EffectParam {
+    /// `None` when `text` can't be the name of one.
+    pub fn new(text: &str) -> Option<EffectParam> {
+        Name::read(text, true).map(EffectParam)
+    }
+
     #[allow(non_upper_case_globals)]
     pub const Radius: EffectParam = match Name::new("radius") {
         Some(name) => EffectParam(name),

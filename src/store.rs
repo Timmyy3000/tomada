@@ -1782,6 +1782,10 @@ fn with_file(tx: &Connection, state: &State, op: &Op) -> Result<Option<Op>> {
 
 /// The edits a graph comes to, with its drawings in the project. `None`: the op is something else.
 fn plotted(tx: &Connection, state: &State, op: &Op) -> Result<Option<Vec<crate::links::Step>>> {
+    if let Op::LoadKeys { .. } = op {
+        let steps = crate::keysheet::steps(state, op, &Check(tx))?;
+        return Ok(Some(steps.into_iter().map(|op| crate::links::Step { op, partner: None }).collect()));
+    }
     let Op::SetPlot { group, y, x, range, frame, start, draw, duration, color, ink, index } = op else { return Ok(None) };
     let asked = crate::plot::Asked { y: y.clone(), x: x.clone(), range: range.clone(), frame: *frame, start: *start, draw: *draw, duration: *duration, color: color.clone(), ink: ink.clone() };
     let embed = |file: &str| Ok(embed(tx, "graph.svg", AssetKind::Svg, file.as_bytes())?.hash);

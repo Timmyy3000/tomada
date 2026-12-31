@@ -1068,6 +1068,8 @@ fn apply_whole(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, chec
     }
     let before = state.timeline.as_ref().map(|t| t.transitions.clone()).unwrap_or_default();
     let (stored, inverse) = apply_one(state, op, rev, index_in_batch, check)?;
+    staging::count_keys(state);
+    let inverse = staging::lighter(state, inverse);
     if let (Some(check), Some(clip)) = (check, sets_effects(op)) {
         // Every value is one its effect file takes. Replay trusts what was stored.
         let tl = timeline(state)?;
@@ -1535,7 +1537,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     Op::AddTitle { id: Some(id), index: Some(i), text, font, size_px, x, y, align, color, opacity, tracking_px }
                 }
                 // The add ops of the others cannot say everything, so they are put back whole.
-                layer => Op::RestoreLayer { index: i, layer: Box::new(layer) },
+                layer => Op::RestoreLayer { index: i, layer: Box::new(layer), keys_kept: false },
             };
             Ok((op.clone(), inverse))
         }
@@ -1745,7 +1747,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let layer = Layer::Scene(new);
             staging::check(&layer)?;
             state.layers[i] = layer;
-            Ok((op.clone(), Op::RestoreLayer { index: i, layer: Box::new(Layer::Scene(old)) }))
+            Ok((op.clone(), Op::RestoreLayer { index: i, layer: Box::new(Layer::Scene(old)), keys_kept: false }))
         }
         Op::AddVector { path, fill, .. } if path.is_some() || fill.is_some() => Err(invalid("a path is made into an SVG of the project before it is added")),
         Op::AddVector { effect, params, .. } if effect.is_some() || params.is_some() => Err(invalid("a layer needs a timeline to have effects: create the project with frame_rate")),
@@ -2826,6 +2828,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             };
             Ok((Op::RemoveClip { id: id.clone(), alone: false }, inverse))
         }
+        Op::LoadKeys { .. } => Err(invalid("load_keys comes to other edits; it is not one itself")),
         Op::SetPlot { .. } => Err(invalid("set_plot comes to other edits; it is not one itself")),
         Op::TakeOut { .. } => Err(invalid("take_out comes to other edits; it is not one itself")),
         Op::ReplaceMedia { .. } => Err(invalid("replace_media comes to another edit; it is not one itself")),
@@ -2967,6 +2970,7 @@ mod tests {
             group: Some("a/b".into()),
             effects: vec![serde_json::from_str(r#"{ "id": "e", "effect": "blur", "radius": 3 }"#).unwrap()],
             keyframes: vec![crate::contract::Keyframes { property: Animated::Opacity, effect: None, param: None, keys: vec![Keyframe { at: Time::ZERO, value: KeyValue::Number(0.5), ease: Default::default(), on: None }] }],
+            many_keys: false,
         };
         let motion = || serde_json::from_str::<Option<Motion>>(r#"{ "blur": { "base": 3 } }"#).unwrap();
         let layers = [

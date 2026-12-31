@@ -25,7 +25,7 @@
         "path": {"type": "string"},
         "project": {"type": "string"} } } },
   { "name": "edit_apply",
-    "description": "Commit ops (or ops_file) as one revision, all or none. Returns revision, ids, notes, boxes. New wording: update_text. Times: seconds, 2 or \"1/5\", no decimal.",
+    "description": "Commit ops (or ops_file) as one revision or none. Returns revision, ids, notes, boxes. New wording: update_text. Times in s: 2 or \"1/5\", no decimal.",
     "inputSchema": { "type": "object", "required": ["project", "expected_revision"],
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Seconds: 2 or \"1/5\", no decimals"},
@@ -115,6 +115,7 @@
           {"description": "Change one path only; null restores the SVG's value.", "properties": {"op": {"const": "update_path"}, "d": {"type": ["string", "null"], "description": "Path data in the path's own coordinates"}, "fill": {"type": ["string", "null"], "description": "#rrggbb or none"}, "layer": {"type": "string"}, "opacity": {"maximum": 1, "minimum": 0, "type": ["number", "null"]}, "path": {"type": "string", "description": "Path id"}}, "required": ["layer", "path"]},
           {"description": "Name a time that keys, layer starts and ends hang on and follow. One of: word (+clip, nth, edge), clip+source, clip+edge, at. More: guide moments.", "properties": {"op": {"const": "set_moment"}, "at": {"$ref": "#/$defs/t"}, "clip": {"type": "string"}, "edge": {"enum": ["start", "end"]}, "id": {"type": "string"}, "nth": {"$ref": "#/$defs/index"}, "source": {"$ref": "#/$defs/t"}, "word": {"type": "string"}}, "required": ["id"]},
           {"properties": {"op": {"const": "remove_moment"}, "id": {"type": "string"}}, "required": ["id"]},
+          {"description": "Many keys of a layer from a .csv: first column time (s) or frame (with fps), then x, y, arm.rotation (SVG part), ball.turn.x (3D)", "properties": {"op": {"const": "load_keys"}, "file": {"type": "string"}, "fps": {"type": ["integer", "string"]}, "layer": {"type": "string"}, "start": {"type": ["integer", "string"]}}, "required": ["op", "layer", "file"]},
           {"description": "Formula y in x (sin(2*x)) as a self-drawing graph: layers of group. Again: only what changes. Also x [from, to], range, frame, start, draw, duration, color, ink, index. First: guide maths", "properties": {"op": {"const": "set_plot"}, "group": {"type": "string"}}, "required": ["group"]},
           {"description": "Joints, shapes and poses of an SVG layer's parts (elements with an id); set_keyframes with part moves them. First: guide characters", "properties": {"op": {"const": "set_figure"}, "layer": {"type": "string"}, "parts": {"type": "object", "description": "{arm: {pivot, shapes}}"}, "poses": {"type": "object", "description": "{up: {arm: {rotation}}}"}}, "required": ["layer"]}
         ] } },

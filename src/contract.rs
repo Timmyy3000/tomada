@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.92.0";
+pub const CONTRACT_VERSION: &str = "0.93.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -826,8 +826,14 @@ impl Keyframes {
     }
 }
 
-/// Keys one clip may hold in all its lanes.
+/// Keys one clip or one group may hold in all its lanes.
 pub const MAX_KEYS: usize = 4096;
+/// Keys one property of a layer, or of one of its parts, may hold: a value for every frame of
+/// ten minutes of film.
+pub const MAX_LANE_KEYS: usize = 16_384;
+/// Keys a layer may hold in its own lanes, and once more in those of its parts: a minute of
+/// movement of 26 joints, three values each, at 24 a second is 112,320.
+pub const MAX_LAYER_KEYS: usize = 131_072;
 
 /// One effect in a video clip's stack. Its id is the clip's own name for it
 /// and stays the same while it exists.
@@ -1729,6 +1735,10 @@ pub enum Op {
     RestoreLayer {
         index: usize,
         layer: Box<Layer>,
+        /// Its keys are left out: they are those the layer has now. Of a layer with very many, whose
+        /// every other edit would store all of them again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keys_kept: bool,
     },
     AddClip {
         /// Assigned by the engine when omitted.
@@ -2810,6 +2820,21 @@ pub enum Op {
         parts: std::collections::BTreeMap<String, Option<crate::figure::PartSet>>,
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         poses: std::collections::BTreeMap<String, Option<std::collections::BTreeMap<String, crate::figure::Held>>>,
+    },
+    /// The keys of many properties of a layer out of a table: a `.csv` file inside the roots.
+    /// See [`crate::keysheet`]. Never stored: it comes to a `set_keyframes` for each property.
+    LoadKeys {
+        layer: String,
+        file: String,
+        /// Rows a second, when the first column is `frame`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fps: Option<Time>,
+        /// Added to every time, in seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Time>,
+        /// What the file holds, once it was read.
+        #[serde(skip)]
+        table: Option<std::sync::Arc<Vec<u8>>>,
     },
     /// A formula as a graph that draws itself: layers in `group`, which are made anew when it
     /// is asked for again, with what is left out as it was. Never stored: it comes to those

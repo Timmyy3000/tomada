@@ -21,7 +21,7 @@ pub const MOST: u64 = 4 << 20;
 /// The operations in the file at `path`.
 pub(crate) fn read(root: &Root, path: &str) -> Result<Vec<Op>> {
     let wrong = |why: String| Error::new(Code::InvalidRequest, format!("ops_file {path:?}: {why}. Nothing was committed"));
-    let bytes = held(&root.existing(path, "json")?).map_err(|why| wrong(why.to_string()))?;
+    let bytes = held(&root.existing(path, "json")?, MOST, "put the edits in several files").map_err(|why| wrong(why.to_string()))?;
     // Some editors put a mark in front of what they write.
     let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
     let all: Value = serde_json::from_slice(text).map_err(|e| wrong(format!("it is not JSON at line {}, column {}", e.line(), e.column())))?;
@@ -30,8 +30,9 @@ pub(crate) fn read(root: &Root, path: &str) -> Result<Vec<Op>> {
 }
 
 /// What the file at `real` holds. It was judged by its path; what is opened is looked
-/// at once more, since another program may put something else there in between.
-fn held(real: &Path) -> std::io::Result<Vec<u8>> {
+/// at once more, since another program may put something else there in between. `instead` is
+/// what to do when it is larger than `most` bytes.
+pub(crate) fn held(real: &Path, most: u64, instead: &str) -> std::io::Result<Vec<u8>> {
     let other = |why: String| std::io::Error::other(why);
     let mut how = std::fs::OpenOptions::new();
     how.read(true);
@@ -46,13 +47,19 @@ fn held(real: &Path) -> std::io::Result<Vec<u8>> {
         std::os::windows::fs::OpenOptionsExt::custom_flags(&mut how, 0x0020_0000);
     }
     let file = how.open(real)?;
-    if !file.metadata()?.is_file() {
+    let about = file.metadata()?;
+    if !about.is_file() {
         return Err(other("it is not a regular file".into()));
     }
+    let large = || other(format!("it is larger than {} MB, the most that is read; {instead}", most >> 20));
+    if about.len() > most {
+        return Err(large());
+    }
+    // It may have grown since.
     let mut bytes = Vec::new();
-    file.take(MOST + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MOST {
-        return Err(other(format!("it is larger than {} MB, the most that is read; put the edits in several files", MOST >> 20)));
+    file.take(most + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most {
+        return Err(large());
     }
     Ok(bytes)
 }

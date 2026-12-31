@@ -249,7 +249,7 @@ fn a_scene_has_limits_for_all_its_parts_together() {
     assert!(Laid::new(&many(15), &[], |_| Ok(file.clone())).is_ok());
     assert!(Laid::new(&many(16), &[], |_| Ok(file.clone())).is_err());
     // More keys than a layer may have, in a project nobody checked.
-    let keys: Vec<Value> = (0..=crate::contract::MAX_KEYS).map(|i| json!({ "at": i, "value": 1 })).collect();
+    let keys: Vec<Value> = (0..=crate::contract::MAX_LAYER_KEYS).map(|i| json!({ "at": i, "value": 1 })).collect();
     let lane: Keyframes = serde_json::from_value(json!({ "property": "scene", "param": "p0.scale", "keys": keys })).unwrap();
     assert!(Laid::new(&of(1), &[lane], model(&good)).err().unwrap().message.contains("at most"));
     // Pictures: as many as there is room for, and one more.

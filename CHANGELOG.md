@@ -14,6 +14,7 @@
 - A text layer can have several lines, with the space between them set and each aligned to the left, the middle or the right. Letters and words that come one by one go on from line to line. See [several lines](docs/editable-type.md#several-lines).
 - A new 3D scene or a graph no longer has to lie on top of everything: your agent can put it under the titles as it makes it, and move any layer up or down in one step.
 - Your agent can ask how wide a word will be before it places it, so words that stand side by side are spaced right the first time. See [measuring text](docs/editable-type.md#measuring-text).
+- A layer can hold a minute of motion capture and more: 131,072 keys instead of 4,096, 16,384 for one property. Your agent can hand them over as a table, a `.csv` in the project's folder. See [keys out of a table](docs/moving-graphics.md#keys-out-of-a-table).
 - A film you open again shows a picture at once wherever you go in it, also right after opening and with many large clips. Before, the preview had to rest for a moment first.
 - Projects you have left no longer keep up to eight small helper programs running until Tomada is closed: those for waveforms, sound and pictures end a minute later, or once they are done with their work, and start again when they are needed.
 - A text whose colour changes by keyframes says so in **Properties**, with the colours it goes through. Changing its words or its length keeps them.
