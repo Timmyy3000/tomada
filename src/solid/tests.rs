@@ -1215,7 +1215,39 @@ fn a_picture_lies_on_the_side_of_a_box_that_is_named() {
             assert!((area - 1.0).abs() < 0.001 + round * 0.6, "{side}: {area}");
         }
     }
-    // As large as it is seen on that side, whose proportions a video keeps too.
+    // Its border runs along a round edge and never across it, also where a strip of that lies across the middle, as in
+    // a bend of 17 pieces.
+    let camera = json!({ "eye": [0, 3, 3], "at": [0, 0, 0], "fov": 40 });
+    let mut odd = 0;
+    for bend in [json!({ "corner": 0.15 }), json!({ "corner": 0.18 }), json!({ "corner": 0.2 }), json!({ "round": 0.01 })] {
+        for side in ["front", "back", "left", "right", "top", "bottom"] {
+            let mut p = json!({ "shape": "box", "size": [2, 0.4, 2], "picture": "p", "side": side });
+            p.as_object_mut().unwrap().extend(bend.as_object().unwrap().clone());
+            let laid = Laid::with(&patched(&Space::default(), &json!({ "camera": camera, "parts": { "a": p } })).unwrap(), &[], HD, |_| Ok(four()), None).unwrap();
+            let mesh = &laid.pieces["a"][0].shape.mesh;
+            for strip in mesh.index.chunks_exact(6) {
+                let v = [0, 1, 2, 3, 4, 5].map(|k| mesh.verts[strip[k] as usize]);
+                let with = v.iter().filter(|v| v[6] > -5.0).count();
+                assert!(with == 0 || with == 6, "{side} {bend}: {v:?}");
+                let mut faces: [f32; 3] = [3, 4, 5].map(|i| v.iter().map(|v| v[i]).sum::<f32>().abs());
+                faces.sort_by(f32::total_cmp);
+                odd += (faces[2] - faces[1] < 1e-3) as usize;
+            }
+        }
+    }
+    assert!(odd > 0, "none of them has a strip across the middle");
+    // As large as it is seen on that side: one that lies has as many pixels as one that stands.
+    let large = plain(4096, 4096);
+    let pixels = |part: Value| {
+        let mut p = json!({ "shape": "box", "round": 0, "picture": "p" });
+        p.as_object_mut().unwrap().extend(part.as_object().unwrap().clone());
+        let scene = patched(&Space::default(), &json!({ "camera": { "eye": [0, 0.5, 8], "at": [0, 0.5, 0] }, "parts": { "a": p } })).unwrap();
+        Laid::with(&scene, &[], HD, |_| Ok(large.clone()), Some(&Files::nowhere())).unwrap().used.pixels
+    };
+    let stands = pixels(json!({ "size": [0.2, 1, 0.01], "side": "front" }));
+    assert!(stands < 4096 * 4096);
+    assert_eq!(pixels(json!({ "size": [0.2, 0.01, 1], "side": "top" })), stands);
+    // A video keeps the proportions of that side too.
     let wide = of("top", json!({ "size": [2, 0.01, 1] }));
     assert_eq!(wide.scene.parts["a"].face([0.0; 3], [2.0, 0.01, 1.0]), [2.0, 1.0]);
     let film = patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "size": [2, 0.01, 1], "round": 0, "side": "top", "video": { "media": "m" } } } })).unwrap();

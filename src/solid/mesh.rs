@@ -331,16 +331,18 @@ pub fn lathe(line: &[P], wrap: bool, fine: Fine) -> Mesh {
 }
 
 /// A box with its picture on one side alone, the one across `axis` at that end of it. `along`: the axes the picture goes
-/// along, to the right and down, and which way. Half of a round edge belongs to each of the sides that meet in it.
+/// along, to the right and down, and which way. Half of a round edge belongs to each of the sides that meet in it, and a
+/// strip that lies across its middle goes with the picture as a whole: cut along its diagonal the border would run crooked.
+/// `m` is one that [`extrude`] made, all of it in pairs of triangles.
 pub fn on_side(m: Mesh, axis: (usize, f64), along: [(usize, f64); 2]) -> Mesh {
     let (lo, hi) = m.bounds();
     let mut out = Mesh { before: m.before, work: m.work, ..Default::default() };
     // Each corner may be there twice: with the picture and without.
     let mut there = vec![[u32::MAX; 2]; m.verts.len()];
-    for t in m.index.chunks_exact(3) {
+    for t in m.index.chunks_exact(6) {
         let faces: V3 = std::array::from_fn(|i| t.iter().map(|k| m.verts[*k as usize][3 + i] as f64).sum());
         let most = (0..3).fold(0.0, |most: f64, i| most.max(faces[i].abs()));
-        let shown = faces[axis.0] * axis.1 >= most - 1e-6;
+        let shown = faces[axis.0] * axis.1 >= most - 1e-3;
         for k in t {
             let at = &mut there[*k as usize][shown as usize];
             if *at == u32::MAX {
