@@ -8,6 +8,7 @@ import { formatCompact } from "../../domain/time";
 import { sceneOf } from "../../domain/versions";
 import { keyLabel } from "../../platform";
 import { useEditor, useEditorApi } from "../../state/store";
+import { shortName, useAgentWork } from "../timeline/agentWork";
 import css from "./Scenes.module.css";
 
 /**
@@ -19,6 +20,8 @@ export function ScenePlace() {
   const project = useEditor((s) => s.project);
   const naming = useEditor((s) => s.namingScene);
   const [open, setOpen] = useState(false);
+  const busy = useAgentWork((s) => (s.quiet || !s.by ? undefined : s.steps[0]?.scene));
+  const by = useAgentWork((s) => s.by);
   if (!project) return null;
   const film = wholeFilm(project);
   const scenes = scenesIn(film);
@@ -65,7 +68,7 @@ export function ScenePlace() {
                 <b>{n}</b>
                 <i style={scene.picture ? { backgroundImage: `url("${scene.picture}")` } : undefined} />
                 <span>{scene.name}</span>
-                <em>{formatCompact(clip.start, film.fps)}</em>
+                {by && busy === scene.id ? <em data-at-work>{shortName(by)}</em> : <em>{formatCompact(clip.start, film.fps)}</em>}
               </button>
             ))}
           </Menu>

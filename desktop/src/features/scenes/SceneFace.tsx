@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { LogIn } from "lucide-react";
 import { beyond, type PlacedScene } from "../../domain/scenes";
 import { timeToX } from "../timeline/timelineMath";
@@ -19,7 +19,7 @@ export const fitSays = (more: number, fps: number) => `Fit: moves what comes aft
  * With room for it, lines show where things lie inside. Shorter than its place is said in amber, for the film shows
  * nothing there; longer is said quietly, for that is a choice as often as not.
  */
-export function SceneFace({ of, dur, ppf, width, height, fps, lively, onOpen, onFit }: { of: PlacedScene; dur: number; ppf: number; width: number; height: number; fps: number; /** Pointed at or selected: it shows how to go in. */ lively: boolean; onOpen: () => void; onFit: () => void }) {
+export function SceneFace({ of, dur, ppf, width, height, fps, lively, lit, onOpen, onFit }: { of: PlacedScene; dur: number; ppf: number; width: number; height: number; fps: number; /** Pointed at or selected: it shows how to go in. */ lively: boolean; lit?: ReactNode; onOpen: () => void; onFit: () => void }) {
   const { scene, n, clip } = of;
   const empty = scene.runs === 0;
   // As the place is while it is being trimmed.
@@ -29,10 +29,6 @@ export function SceneFace({ of, dur, ppf, width, height, fps, lively, onOpen, on
   const button = (act: () => void) => ({ type: "button" as const, tabIndex: -1, onPointerDown: (e: React.PointerEvent) => e.stopPropagation(), onDoubleClick: (e: React.MouseEvent) => e.stopPropagation(), onClick: act });
   return (
     <span className={css.face} data-empty={empty || undefined}>
-      <span className={css.head} data-slim={width < 34 || undefined}>
-        {width >= NUMBER_PX && <span className={css.n}>{n}</span>}
-        {width >= NAME_PX && <span className={css.name}>{scene.name}</span>}
-      </span>
       <span className={css.body} aria-hidden>
         {scene.picture && !empty && <span className={css.picture} data-fills={!wide || undefined} style={{ backgroundImage: `url("${scene.picture}")` }} />}
         {empty && width >= 60 && <span className={css.none}>Empty</span>}
@@ -63,6 +59,12 @@ export function SceneFace({ of, dur, ppf, width, height, fps, lively, onOpen, on
           </button>
         )
       )}
+      {/* What an agent just changed turns the name's row white, and the name after it dark: so it comes last here, and first to the eye. */}
+      {lit}
+      <span className={css.head} data-slim={width < 34 || undefined}>
+        {width >= NUMBER_PX && <span className={css.n}>{n}</span>}
+        {width >= NAME_PX && <span className={css.name}>{scene.name}</span>}
+      </span>
     </span>
   );
 }
