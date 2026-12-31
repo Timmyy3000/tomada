@@ -273,6 +273,7 @@ render_sheet {"project":"film.toma","of":"card"}
 How to place text and give it new wording is in topic titles. This is what a line can do besides.
 
 - **Several lines:** `\n` in `text` breaks it. `y` is the first baseline, each line is aligned to `x`, and the next lies `line_height` times `size_px` lower (1.2). Nothing wraps by itself.
+- **Colour:** keys of property `color` for text, `fill` and `stroke` for a drawing or one `part` of it, as `"#ff8800"`. One layer is enough, not two that fade into each other.
 - **Words one by one:** `word_times`, one time for each word, in one layer. Not a layer for each word.
 - **Letters one by one, strokes that draw themselves, a zoom on a letter:** `set_motion`. `ease` there is `"linear"`, `{"in":3}`, `{"out":3}`, `{"in_out":3}` or `{"wobble":{"cycles":2}}`; `stagger` is the delay from letter to letter.
 
@@ -280,7 +281,8 @@ Here `film.toma` is at revision 1 and lasts at least 6 s.
 
 ```
 edit_apply {"project":"film.toma","expected_revision":1,"label":"A line as it is spoken","ops":[
-  {"op":"add_text","id":"line","text":"Cut the film","font":"DM Sans 700","size_px":120,"x":960,"y":560,"align":"center","start":1,"duration":4,"word_times":[0,"1/2",1]}]}
+  {"op":"add_text","id":"line","text":"Cut the film","font":"DM Sans 700","size_px":120,"x":960,"y":560,"align":"center","start":1,"duration":4,"word_times":[0,"1/2",1]},
+  {"op":"set_keyframes","layer":"line","property":"color","keys":[{"at":2,"value":"#ffffff"},{"at":"5/2","value":"#ffb020"}]}]}
 render_sheet {"project":"film.toma","of":"line"}
 ```
 

@@ -98,6 +98,8 @@ With the background clip on track 0 and the other clip on track 1, the order is 
 | `scale` | 0 to 100, or `{ "x", "y" }` for each direction. 1 is the size the layer is placed at | |
 | `rotation` | degrees clockwise, within ±36,000 | |
 | `opacity` | 0 to 1 | the layer's `opacity` is not used |
+| `color` | `"#rrggbb"`, of a text layer | its `color` is not used |
+| `fill`, `stroke` | `"#rrggbb"`, of a vector layer | everything filled, or every stroke, takes this colour |
 
 - For a vector layer, `scale` 1 is its own `scale`, not one pixel per viewBox unit.
 - For a fixed rotation or stretch, give the property one key.
@@ -105,6 +107,21 @@ With the background clip on track 0 and the other clip on track 1, the order is 
 - `effect` sets a value of an effect on the layer, as on a clip: see [effect files](effect-files.md#on-words-and-graphics). The motion has a blur channel of its own.
 - Outlines are drawn again at every size, so a small layer scaled up stays sharp.
 - A layer holds at most 4,096 keys. Titles (`add_title`) take no time and no keys; use `add_text`.
+
+### Colour
+
+```json
+[
+  { "op": "set_keyframes", "layer": "title", "property": "color", "keys": [{ "at": 0, "value": "#ffffff" }, { "at": 1, "value": "#ff8800", "ease": "smooth" }] },
+  { "op": "set_keyframes", "layer": "logo", "part": "leaf", "property": "fill", "keys": [{ "at": 0, "value": "#208040" }, { "at": 2, "value": "#c04020" }] }
+]
+```
+
+- With `part`, an element of the SVG with an `id`, only that part and what is inside it changes. Of several keys the ones nearest to a path count: its own, those of a group round it, those of the whole layer.
+- A gradient gives way to the colour while there are keys. A path without a fill has none to key, and the edit says so.
+- Between two keys the colour goes straight through [OKLab](https://bottosson.github.io/posts/oklab/), where equal steps look equal, so the middle is neither dark nor washed out. Colours of effects and of 3D scenes go through sRGB, as before.
+- Easings, `hold` and moments work as for every other key. One that runs past its key stops at the strongest colour there is.
+- A project with such keys answers `newer_format` in an engine older than contract 0.999.0.
 
 ### The anchor
 

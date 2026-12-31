@@ -234,6 +234,26 @@ describe("a number that counts", () => {
   });
 });
 
+it("says that a colour in keys is animated, and has no field for the one that isn't seen", async () => {
+  const client = new FixtureClient();
+  const project = (client as unknown as { projects: Map<string, Project> }).projects.get("p-walkthrough")!;
+  const text = { kind: "text" as const, start: 30, end: 150, x: 960, y: 600, size: 90, color: "#ffffff", opacity: 100 };
+  project.sequence.layers = [{ ...text, id: "still", words: "one" }, { ...text, id: "moves", words: "two", colorMoves: true }];
+  const store = createEditorStore(client);
+  await store.getState().openProject("p-walkthrough");
+  render(
+    <StoreContext.Provider value={store}>
+      <PropertiesPanel />
+    </StoreContext.Provider>,
+  );
+  act(() => store.getState().selectLayers(["still"]));
+  expect(screen.getByText("Colour")).toBeInTheDocument();
+  expect(screen.queryByText("Animated")).toBeNull();
+  act(() => store.getState().selectLayers(["moves"]));
+  expect(screen.getByText("Colour")).toBeInTheDocument();
+  expect(screen.getByText("Animated")).toBeInTheDocument();
+});
+
 it("switches a text between all at once and word by word, and lists when each word is there", async () => {
   const client = new FixtureClient();
   const project = (client as unknown as { projects: Map<string, Project> }).projects.get("p-walkthrough")!;
