@@ -339,6 +339,49 @@ def scenes():
         e.close()
 
 
+def copies():
+    """Six boxes of six colours from one part, each where it belongs, and a wheel of 3,900 that is drawn at all, and turns."""
+    root = f"{WORK}/copies"
+    os.makedirs(root)
+    e = Engine(NEW, root)
+    e.call("project_create", width=960, height=540, frame_rate="24")
+    six = ["#ff0000", "#00c000", "#0040ff", "#ffd000", "#ff00ff", "#00d0d0"]
+    got, why = e.edit({"op": "set_scene", "layer": "g", "scene": {"camera": {"eye": [0, 0.75, 9], "at": [0, 0.75, 0], "fov": 24}, "ground": {"kind": "none"}, "parts": {"b": {"shape": "box", "size": [0.6, 0.6, 0.1], "round": 0, "rough": 1, "copies": {"grid": {"count": [3, 2, 1], "step": [1, 0.9, 1]}, "colors": six}}}}}, {"op": "set_layer", "layer": "g", "start": 0, "duration": 1},
+                      {"op": "set_scene", "layer": "w", "scene": {"camera": {"eye": [0.6, 0.8, 8.2], "at": [0, 0, 0], "fov": 38}, "ground": {"kind": "none"}, "parts": {"wheel": {"shape": "box", "size": [0.09, 0.44, 0.002], "round": 0, "copies": {"ring": {"axis": "x", "count": 39, "along": 100, "radius": 3, "step": 0.1}, "colors": six}}}}}, {"op": "set_layer", "layer": "w", "start": 1, "duration": 2},
+                      {"op": "set_keyframes", "layer": "w", "property": "scene", "param": "wheel.turn", "keys": [{"at": 0, "value": [0, 0, 0]}, {"at": 2, "value": [90, 0, 0], "ease": "linear"}]})
+    say(got is not None, "one part at six places, and one at 3,900, are taken", why)
+    if got is None:
+        return
+    t = time.time()
+    for f in (12, 30, 31, 60):
+        e.call("render_png", frame=f, output=f"k{f}.png", overwrite=True)
+    print(f"      four pictures in {time.time() - t:.1f} s, drawn by the processor")
+    raw = subprocess.run([NEW + "/ffmpeg.exe", "-v", "error", "-i", root + "/k12.png", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
+    names = []
+    for y in range(0, 540, 6):
+        for x in range(0, 960, 6):
+            p = raw[3 * (y * 960 + x):3 * (y * 960 + x) + 3]
+            if max(p) > 60:
+                want = [tuple(int(c[k:k + 2], 16) for k in (1, 3, 5)) for c in six]
+                scaled = [v * 255 / max(p) for v in p]
+                names.append((min(range(6), key=lambda i: sum((scaled[k] - want[i][k]) ** 2 for k in range(3))), x, y))
+    where = {}
+    for i in range(6):
+        at = [(x, y) for j, x, y in names if j == i]
+        where[i] = (round(sum(x for x, _ in at) / len(at)), round(sum(y for _, y in at) / len(at)), len(at)) if len(at) > 20 else None
+    say(all(where.values()), "all six colours are there", where)
+    if all(where.values()):
+        say(where[0][0] < where[1][0] < where[2][0] and where[3][0] < where[4][0] < where[5][0] and max(where[i][1] for i in (0, 1, 2)) < min(where[i][1] for i in (3, 4, 5)), "from the top left to the right, then the row below", where)
+    light = [float(re.findall(r"YAVG=([\d.]+)", ff("-i", f"{root}/k{f}.png", "-vf", "signalstats,metadata=print", "-frames:v", "1", "-f", "null", "-")[1])[-1]) for f in (30, 60)]
+    turned = ff("-i", root + "/k30.png", "-i", root + "/k60.png", "-lavfi", "psnr", "-f", "null", "-")[1]
+    say(min(light) > 20 and "average:inf" not in turned, "the wheel of 3,900 is to be seen, and turns", light)
+    os.makedirs("C:/out", exist_ok=True)
+    import shutil
+    for f in (12, 30, 60):
+        shutil.copy(f"{root}/k{f}.png", f"C:/out/copies-{f}.png")
+    e.close()
+
+
 def colour():
     """A graphic that goes from red to blue: both ends to the number, a clean middle, and the same in an export."""
     root = f"{WORK}/colour"

@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(contains(github.event.head_commit.message, '[colour]') && '["colour", "scenes"]' || contains(github.event.head_commit.message, '[replace]') && '["fast"]' || contains(github.event.head_commit.message, '[scenes]') && '["scenes"]' || '["long", "sound", "groups", "captions", "fast", "scenes", "colour"]') }}
+        part: ${{ fromJSON(contains(github.event.head_commit.message, '[colour]') && '["colour", "scenes", "copies"]' || contains(github.event.head_commit.message, '[replace]') && '["fast"]' || contains(github.event.head_commit.message, '[scenes]') && '["scenes"]' || '["long", "sound", "groups", "captions", "fast", "scenes", "colour", "copies"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -34,9 +34,9 @@ jobs:
           7z x -y -bso0 -bsp0 -oC:\new (Get-Item new\*setup.exe).FullName; 7z x -y -bso0 -bsp0 -oC:\old (Get-Item old\*setup.exe).FullName
       - run: New-Item -ItemType Directory -Force C:\out | Out-Null; python fixes/fixes.py ${{ matrix.part }} C:\new C:\old C:\work
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ !cancelled() && matrix.part == 'scenes' }}
+        if: ${{ !cancelled() && (matrix.part == 'scenes' || matrix.part == 'copies') }}
         with:
-          name: scenes
+          name: ${{ matrix.part }}
           path: C:/out/*
           retention-days: 5
   app:
