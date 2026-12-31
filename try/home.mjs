@@ -41,15 +41,17 @@ const jank = await p.evaluate(() => { globalThis.gaps = []; let last = performan
 const start = Date.now(), at = await calm(100000); let all = await cards(); await shot("looked"); console.log("PAGE looked for", at - start, "ms; longest standstill", jank && (await p.evaluate(() => Math.round(Math.max(...gaps)))), "ms"); console.log("PAGE", JSON.stringify(all.filter((x) => x.seen || x.img)));
 if (which !== "old") {
   const of = (n) => all.find((x) => x.name === n) ?? {}, seen = all.filter((x) => x.seen);
-  for (const n of ["Low tide", "Evening swim", "Paper boats", "test"]) check(`${n} has its picture`, of(n).img, JSON.stringify(of(n)));
+  for (const n of ["Low tide", "Evening swim", "By the sea", "Paper boats"]) check(`${n} has its picture`, of(n).img, JSON.stringify(of(n)));
   for (const [n, w] of [["nothing", "Empty project"], ["torn", "Can’t be opened"], ["from a newer one", "Needs a newer Tomada"], ["From a stranger", "No picture yet"], ["very old", "No picture yet"]]) check(`${n} says ${w}`, of(n).says === w, JSON.stringify(of(n)));
   check("no card says In workspace", !all.some((x) => /In workspace/.test(x.meta))); check("copies of one name are told apart by their files", all.filter((x) => x.name === "Low tide").every((x) => /\.toma/.test(x.meta)), JSON.stringify(all.filter((x) => x.name === "Low tide").map((x) => x.meta).slice(0, 3)));
   const far = all.filter((x) => !x.seen && /^zz/.test(x.name)); check("those out of sight wait", far.length > 25, `${far.length} still under their file's name, ${seen.length} in sight`);
   console.log("PAGE engines before the rest", engines()); await sleep(7000); const rest = engines();
   // Scrolled to the end, and a project opened in the middle of it.
   await p.evaluate(() => [...document.querySelectorAll("li")].at(-1).scrollIntoView()); await sleep(2500); const busy = engines(); check("an engine of its own is at it", busy === rest + 1, `${rest} then ${busy}`); await shot("end-at-it");
-  await p.evaluate(() => scrollTo(0, 0)); await p.evaluate(() => document.querySelector("section [class*=heroStill]").scrollIntoView()); const o = Date.now(); await p.getByRole("button", { name: "Continue" }).click(); await p.getByRole("menubar", { name: "Editor" }).waitFor({ timeout: 60000 }); console.log("PAGE opened after", Date.now() - o, "ms"); await sleep(4000); await shot("opened");
-  const was = JSON.parse(fs.readFileSync("C:/in/sums.json")), now = sums(), changed = Object.keys(was).filter((f) => was[f] !== now[f]); check("no project file was changed", !changed.length && files().length === Object.keys(was).length, changed.join(", "));
+  const same = (when) => { const was = JSON.parse(fs.readFileSync("C:/in/sums.json")), now = sums(), changed = Object.keys(was).filter((f) => was[f] !== now[f]); check(`no project file was changed ${when}`, !changed.length && files().length === Object.keys(was).length, changed.join(", ")); }; await calm(100000); all = await cards(); const end = all.filter((x) => x.seen); check("all in sight at the end have a picture", end.length > 10 && end.every((x) => x.img), `${end.filter((x) => x.img).length} of ${end.length}`); await shot("end"); same("by the looks");
+  // Again at it when one is opened: in the middle, where nothing was looked at yet.
+  await p.evaluate(() => [...document.querySelectorAll("li")].at(25).scrollIntoView()); await sleep(900); const mid = engines();
+  await p.evaluate(() => scrollTo(0, 0)); await p.evaluate(() => document.querySelector("section [class*=heroStill]").scrollIntoView()); const o = Date.now(); await p.getByRole("button", { name: "Continue" }).click(); await p.getByRole("menubar", { name: "Editor" }).waitFor({ timeout: 60000 }); console.log("PAGE opened after", Date.now() - o, "ms, with", mid, "engines at it"); await sleep(4000); await shot("opened");
   // The app again: all it knew is there at once.
   execSync("taskkill /IM tomada-desktop.exe /F"); await sleep(3000); fs.writeFileSync("C:/in/again", "x");
 }
