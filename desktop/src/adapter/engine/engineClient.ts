@@ -374,31 +374,31 @@ export class EngineClient implements TomadaClient {
   private resting: ReturnType<typeof setTimeout> | undefined;
 
   /** Look after a while whether engines can go, if nothing is shown then. There is one such timer at most. */
-  private restLater(): void {
+  private restLater(ms = REST_MS): void {
     clearTimeout(this.resting);
-    this.resting = this.shown === null && !this.closing ? setTimeout(() => void this.rest(), REST_MS) : undefined;
+    this.resting = this.shown === null && !this.closing ? setTimeout(() => void this.rest(), ms) : undefined;
   }
 
   /**
-   * Nothing of this client is on screen: the engines beside its own go, each some 40 MB, but for those at work, such as
-   * a chat's. Whatever needs one again starts it.
+   * Nothing of this client is on screen: the engines beside its own go, each some 40 MB, but for those that are or were
+   * just at work, such as a chat's, which may want what they have loaded. Whatever needs one again starts it.
    */
   private async rest(): Promise<void> {
     if (this.closing || this.shown !== null) return;
     this.preview?.close();
     const engines = await Promise.all([...this.sideEngines].map(async ([kind, started]) => ({ kind, started, mcp: await started.catch(() => null) })));
     if (this.closing || this.shown !== null) return;
-    let working = false;
+    let wait = Infinity;
     for (const { kind, started, mcp } of engines) {
       if (!mcp || this.sideEngines.get(kind) !== started) continue;
-      if (mcp.busy) working = true;
+      if (mcp.idle < REST_MS) wait = Math.min(wait, REST_MS - mcp.idle);
       else {
         // Forgotten first: a call that comes now starts another.
         this.sideEngines.delete(kind);
         mcp.close();
       }
     }
-    if (working) this.restLater();
+    if (wait < Infinity) this.restLater(wait);
   }
 
   /** The shown project's absolute path and the revision the app shows (its head as last applied). */

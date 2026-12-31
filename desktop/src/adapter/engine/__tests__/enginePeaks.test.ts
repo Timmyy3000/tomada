@@ -139,7 +139,10 @@ describe("waveform levels from the engine (media_peaks)", () => {
       const asked = sides[1]!.sent.find((m) => m.params?.name === "project_export")!;
       sides[1]!.emit(toolResult(asked.id!, {}));
       await chat;
-      await vi.advanceTimersByTimeAsync(60_000);
+      // It may go on in a moment, with what is loaded: the minute runs from the end of its last call.
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(sides.map((s) => s.closed)).toEqual([true, false]);
+      await vi.advanceTimersByTimeAsync(1_000);
       expect(sides.map((s) => s.closed)).toEqual([true, true]);
       expect(vi.getTimerCount()).toBe(0);
 
@@ -148,6 +151,7 @@ describe("waveform levels from the engine (media_peaks)", () => {
       sides.length = 0;
       slow = new Promise<void>((resolve) => (up = resolve));
       void client.agentTools("tools/call", { name: "project_export", arguments: {} }, undefined, "claude").catch(() => {});
+      client.showing(null);
       await vi.advanceTimersByTimeAsync(60_000);
       client.showing(null);
       await vi.advanceTimersByTimeAsync(60_000);

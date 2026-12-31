@@ -206,9 +206,12 @@ export class McpClient {
     }
   }
 
-  /** Whether a call waits for its answer. */
-  get busy(): boolean {
-    return this.pending.size > 0;
+  /** When its last call was answered or given up, or when it was made. */
+  private settled = Date.now();
+
+  /** How long (ms) it has had nothing to do; 0 while a call waits for its answer. */
+  get idle(): number {
+    return this.pending.size > 0 ? 0 : Date.now() - this.settled;
   }
 
   close(): void {
@@ -237,6 +240,7 @@ export class McpClient {
     const ms = timeoutMs ?? this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const cancel = () => this.write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id, reason: "The user cancelled." } });
     const done = () => {
+      this.settled = Date.now();
       this.progress.delete(id);
       signal?.removeEventListener("abort", cancel);
     };
