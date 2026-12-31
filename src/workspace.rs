@@ -1292,6 +1292,8 @@ pub struct Workspace {
     live_view: Option<(u32, u32)>,
     /// The size of the viewer itself.
     live_asked: Option<(u32, u32)>,
+    /// The project of the last request, in memory.
+    live_kept: Option<live::InMemory>,
     /// While it plays or is scrubbed, a live preview is drawn at so much of the viewer's width and height.
     live_part: f64,
     /// By media, how often each side of it is halved as it is read then: see [`Source::halved`].
@@ -1318,7 +1320,7 @@ pub struct Workspace {
     /// Small copies of footage, for the first look at a new place of a live preview.
     small: Small,
     /// Which of them the film needs and at which of its frames: by project and revision.
-    small_plan: Option<(String, i64, Option<(u32, u32)>, live::Plan)>,
+    small_plan: Option<(String, String, Option<(u32, u32)>, live::Plan)>,
     /// Set for one frame of a live preview: the source frames to draw it from.
     soft: Option<HashMap<(String, i64), Arc<image::Rgba>>>,
 }
@@ -2553,7 +2555,7 @@ impl Workspace {
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
         let root = Root::new(root.as_ref())?;
         OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2749,6 +2751,14 @@ impl Workspace {
         store::open(&self.root.existing(project, "toma")?)
     }
 
+    /// To put a file into: not where another film has taken the place of the one that is watched here.
+    fn open_same(&self, project: &str) -> Result<Connection> {
+        let path = self.root.existing(project, "toma")?;
+        let conn = store::open(&path)?;
+        self.watches.lock().same_film(&path, &conn)?;
+        Ok(conn)
+    }
+
     /// A project for stills: a canvas and titles, no timeline.
     pub fn project_create(&mut self, project: &str, width: u32, height: u32) -> Result<ProjectStatus> {
         self.create(project, width, height, None)
@@ -2822,6 +2832,9 @@ impl Workspace {
         let branches = read.branches()?;
         let assets = store::assets(conn)?;
         let graphs = crate::plot::graphs(&state, |hash, most| store::svg_head(conn, hash, most));
+        if let Ok(path) = self.root.existing(project, "toma") {
+            self.watches.lock().read(&path);
+        }
         Ok(ProjectStatus {
             contract: CONTRACT_VERSION.into(),
             revision,
@@ -2844,7 +2857,7 @@ impl Workspace {
     }
 
     pub fn asset_import(&mut self, project: &str, path: &str, kind: AssetKind) -> Result<AssetInfo> {
-        let mut conn = self.open(project)?;
+        let mut conn = self.open_same(project)?;
         // No file is meant: one would end in .otf or .ttf.
         if let (AssetKind::Font, Some((name, bytes))) = (&kind, crate::captions::bundled_named(path)) {
             return store::import_asset(&mut conn, &name, kind, bytes);
@@ -2883,7 +2896,7 @@ impl Workspace {
     /// stays where it is; the project records its hash, where it was seen and
     /// its frame times. Importing the same bytes from a new place relinks it.
     pub fn media_import(&mut self, project: &str, path: &str) -> Result<MediaInfo> {
-        let mut conn = self.open(project)?;
+        let mut conn = self.open_same(project)?;
         let target = self.import_target(path)?;
         if let Some(info) = Self::imported_unchanged(&self.imported_by_path(&conn)?, &target) {
             return Ok(info);
@@ -2930,7 +2943,7 @@ impl Workspace {
         if paths.is_empty() || paths.len() > MAX_IMPORT_BATCH {
             return Err(Error::new(Code::InvalidRequest, format!("paths must list 1 to {MAX_IMPORT_BATCH} files")));
         }
-        let mut conn = self.open(project)?;
+        let mut conn = self.open_same(project)?;
         let targets: Vec<Result<ImportTarget>> = paths.iter().map(|p| self.import_target(p)).collect();
         let known = self.imported_by_path(&conn)?;
         let unchanged: Vec<Option<MediaInfo>> = targets.iter().map(|t| t.as_ref().ok().and_then(|t| Self::imported_unchanged(&known, t))).collect();
@@ -3602,6 +3615,7 @@ impl Workspace {
         let mut conn = store::open(&path)?;
         let watches = self.watches.clone();
         let mut list = watches.lock();
+        list.same_film(&path, &conn)?;
         let done = commit(&mut conn)?;
         if list.own(&path, revision(&done)) {
             drop(list);
@@ -3750,6 +3764,7 @@ impl Workspace {
         // As in `committing`: marked before any watch can see it.
         let watches = self.watches.clone();
         let mut list = watches.lock();
+        list.same_film(&path, &conn)?;
         let branch = write(&mut conn)?;
         if list.made(&path, name) {
             drop(list);

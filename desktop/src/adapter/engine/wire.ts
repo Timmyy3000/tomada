@@ -438,6 +438,8 @@ export interface RevisionNotice {
   author?: string;
   /** Committed through this server: this app's own edit, already applied. */
   own: boolean;
+  /** Another film has been put in the file's place: nothing known of the last one holds for it. */
+  replaced?: boolean;
 }
 
 /** notifications/tomada/branches: a branch was made, got another title or moved, whichever one is watched. */

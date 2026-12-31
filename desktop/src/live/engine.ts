@@ -27,6 +27,8 @@ export interface LivePlace {
   /** The project's file, from the engine's root. */
   project: string;
   revision: number;
+  /** Another one when another film has taken the file's place: its revisions are not the last one's. */
+  copy?: number;
   frame: number;
   playing: boolean;
   /** Frames in a second. */
@@ -182,6 +184,11 @@ export class LiveEngine {
     // What was too much for the last film need not be for this one.
     if (was && was.project !== place.project) this.pace = new Pace();
     if (this.of !== null && this.of !== place.project) this.drop();
+    if (was?.project === place.project && was.copy !== place.copy) {
+      this.failures = 0;
+      this.asked = null;
+      this.drop();
+    }
     this.go();
     this.changed();
   }

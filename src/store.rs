@@ -153,12 +153,17 @@ pub fn only_read() {
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
+    open_within(path, std::time::Duration::from_secs(5))
+}
+
+/// [`open`] that gives way to a writer for as long as `patience`, also later.
+pub fn open_within(path: &Path, patience: std::time::Duration) -> Result<Connection> {
     beside(path)?;
     let reads = ONLY_READ.load(std::sync::atomic::Ordering::Relaxed);
     let access = if reads { rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY } else { rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE };
     let conn = Connection::open_with_flags(path, access | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(|e| Error::new(Code::NotFound, format!("cannot open project: {e}")))?;
-    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db)?;
+    conn.busy_timeout(patience).map_err(db)?;
     let plain = only_tables(&conn);
     let pragma = |name: &str| conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0));
     match (pragma("application_id"), pragma("user_version")) {
