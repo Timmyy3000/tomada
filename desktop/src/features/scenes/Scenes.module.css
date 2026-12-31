@@ -11,7 +11,7 @@
 .none { margin: auto; color: var(--color-text-dim); }
 .inside { position: relative; flex: 1; min-width: 0; margin: 4px 6px 4px 0; overflow: hidden; }
 .inside i { position: absolute; min-width: 1px; height: 3px; border-radius: 1.5px; background: var(--color-text-muted); opacity: 0.75; }
-.inside i[data-kind="text"] { background: var(--clip-text-ink, var(--color-accent)); }
+.inside i[data-kind="text"] { background: var(--color-accent); }
 .inside i[data-kind="picture"] { background: var(--clip-video-ink); }
 .inside i[data-kind="sound"] { background: var(--clip-audio-ink); }
 .open, .fit { position: absolute; z-index: 3; bottom: 5px; display: inline-flex; align-items: center; border: 0; font: inherit; white-space: nowrap; cursor: pointer; }
