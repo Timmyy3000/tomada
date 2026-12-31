@@ -298,45 +298,18 @@ pub fn look_at_chosen_project<R: Runtime>(app: AppHandle<R>, state: State<'_, Pr
     Ok(real.to_str().ok_or("the file's name isn't valid text")?.to_owned())
 }
 
-/// A project's file as Home sees it.
-#[derive(Serialize, Debug, PartialEq)]
-pub struct ProjectFile {
-    /// Milliseconds since 1970.
-    modified: u64,
-    /// The engine only reads it when it is looked at.
-    settled: bool,
-}
-
-/// Each of `paths`, projects in the workspace or chosen before; None for any other, and for one that doesn't say in time.
+/// When each of `paths` was last changed, in milliseconds since 1970: projects in the workspace or chosen before. None for
+/// any other, and for one that doesn't say in time.
 #[tauri::command(async)]
-pub fn project_files<R: Runtime>(app: AppHandle<R>, state: State<'_, Projects>, paths: Vec<PathBuf>) -> Vec<Option<ProjectFile>> {
+pub fn project_files<R: Runtime>(app: AppHandle<R>, state: State<'_, Projects>, paths: Vec<PathBuf>) -> Vec<Option<u64>> {
     let scope = app.fs_scope();
     let asked = paths.into_iter().map(|p| (scope.is_allowed(&p) || state.remembered(&p).is_some()).then_some(p)).collect();
-    answers_in_time(asked, |p: Option<PathBuf>| p.and_then(|p| project_file(&p))).into_iter().map(Option::flatten).collect()
+    answers_in_time(asked, |p: Option<PathBuf>| p.and_then(|p| changed(&p))).into_iter().map(Option::flatten).collect()
 }
 
-fn project_file(path: &Path) -> Option<ProjectFile> {
+fn changed(path: &Path) -> Option<u64> {
     let meta = path.metadata().ok().filter(|m| m.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("toma")))?;
-    let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
-    Some(ProjectFile { modified, settled: !first_format(path) && !unfinished(path) })
-}
-
-/// Whether it has the format before 0.1.0, which the engine makes over when it opens one. By the head of the file, as
-/// SQLite writes it: its own version number is at byte 60.
-fn first_format(path: &Path) -> bool {
-    use std::io::Read;
-    let mut head = [0u8; 64];
-    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head.starts_with(b"SQLite format 3\0") && head[60..] == [0, 0, 0, 1]
-}
-
-/// Whether a change to it was begun and not ended: it is being saved now, or something stopped in the middle, and then
-/// whoever opens it next puts it right.
-fn unfinished(path: &Path) -> bool {
-    ["-journal", "-wal"].iter().any(|ending| {
-        let mut name = path.as_os_str().to_owned();
-        name.push(ending);
-        std::fs::symlink_metadata(PathBuf::from(name)).is_ok_and(|m| m.len() > 0 || m.is_symlink())
-    })
+    Some(meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64)
 }
 
 #[derive(Serialize)]
@@ -782,37 +755,6 @@ mod tests {
     }
 
     #[test]
-    fn home_is_told_which_projects_the_engine_would_write_to() {
-        let dir = temp("files");
-        let project = |name: &str, format: u8| {
-            let mut head = b"SQLite format 3\0".to_vec();
-            head.resize(63, 0);
-            head.push(format);
-            std::fs::write(dir.join(name), head).unwrap();
-            dir.join(name)
-        };
-        let settled = |p: &Path| project_file(p).map(|f| f.settled);
-        let now_one = project("now.toma", 2);
-        assert_eq!(settled(&now_one), Some(true));
-        assert!(project_file(&now_one).unwrap().modified.abs_diff(now()) < 60_000);
-        assert_eq!(settled(&project("first.toma", 1)), Some(false));
-        // Somebody is saving it, or stopped in the middle.
-        for ending in ["-journal", "-wal"] {
-            let beside = dir.join(format!("now.toma{ending}"));
-            std::fs::write(&beside, b"x").unwrap();
-            assert_eq!(settled(&now_one), Some(false), "{ending}");
-            std::fs::write(&beside, b"").unwrap();
-            assert_eq!(settled(&now_one), Some(true), "{ending}");
-        }
-        // The engine says what is wrong with one that is none.
-        std::fs::write(dir.join("torn.toma"), b"x").unwrap();
-        assert_eq!(settled(&dir.join("torn.toma")), Some(true));
-        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
-        assert_eq!([settled(&dir.join("notes.txt")), settled(&dir.join("gone.toma")), settled(&dir)], [None, None, None]);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
     fn a_look_at_a_chosen_project_gives_its_folder_and_changes_nothing_in_recent() {
         let dir = temp("looked").canonicalize().map(plain).unwrap();
         let path = dir.join("film").join("a.toma");
@@ -825,7 +767,9 @@ mod tests {
         assert_eq!(project_files(a.handle().clone(), a.state(), vec![path.clone()]), [None]);
         a.state::<Projects>().choose(&path).unwrap();
         let before = a.state::<Projects>().list();
-        assert!(project_files(a.handle().clone(), a.state(), vec![path.clone()])[0].is_some());
+        let asked = [&path, &dir.join("gone.toma"), &dir].map(|p| p.clone()).to_vec();
+        let said = project_files(a.handle().clone(), a.state(), asked);
+        assert!(said[0].unwrap().abs_diff(now()) < 60_000 && said[1..] == [None, None], "{said:?}");
         assert!(!a.fs_scope().is_allowed(&path));
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(look(), Ok(name.clone()));

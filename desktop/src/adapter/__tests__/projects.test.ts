@@ -344,7 +344,7 @@ describe("cards on Home of projects nobody opened", () => {
   const live = () => new AbortController().signal;
   const found: Look = { name: "Low tide", duration: 900, fps: 30, empty: false, frame: 30, picture: new Blob(["a face"]) };
   /** Home with one project found in the workspace, whose file is as `file` says. */
-  function home(look: () => Promise<Look | string | null>, file: { modified: number; settled: boolean } | null = { modified: DAY, settled: true }, over: Partial<ProjectsHost> = {}) {
+  function home(look: () => Promise<Look | string | null>, file: number | null = DAY, over: Partial<ProjectsHost> = {}) {
     const state = { file };
     const looks = { look: vi.fn(look), stop: vi.fn() };
     const it = setup({ projectFiles: async (paths) => paths.map(() => state.file), ...over }, null, new Map(), undefined, looks as unknown as HomeLooks);
@@ -371,7 +371,7 @@ describe("cards on Home of projects nobody opened", () => {
     await h.client.lookAtRecent!(await h.card(), live());
     // Also an older file put in its place.
     for (const modified of [2 * DAY, DAY / 2]) {
-      h.state.file = { modified, settled: true };
+      h.state.file = modified;
       const card = await h.card();
       expect(card).toMatchObject({ card: "wanted", name: "Low tide" });
       expect(card.thumbnailUrl).toBeDefined();
@@ -390,15 +390,13 @@ describe("cards on Home of projects nobody opened", () => {
     const h = home(async () => look);
     expect((await h.client.lookAtRecent!(await h.card(), live()))!.card).toBe(card);
     expect((await h.card()).card).toBe(card);
-    h.state.file = { modified: 2 * DAY, settled: true };
+    h.state.file = 2 * DAY;
     expect((await h.card()).card).toBe("wanted");
   });
 
-  it("never sends the engine to a file it would write to, or one that doesn't answer", async () => {
-    const h = home(async () => found, { modified: DAY, settled: false });
+  it("sends no engine to a file that doesn't answer", async () => {
+    const h = home(async () => found);
     const card = await h.card();
-    expect(card.card).toBe("none");
-    expect(await h.client.lookAtRecent!(card, live())).toBeNull();
     h.state.file = null;
     expect((await h.card()).card).toBeUndefined();
     expect(await h.client.lookAtRecent!(card, live())).toBeNull();

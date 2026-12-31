@@ -35,7 +35,6 @@ const split = (path: string): [folder: string, name: string] => {
   return [path.slice(0, at), path.slice(at + 1)];
 };
 const fileName = (path: string) => path.replace(/^.*[\\/]/, "").replace(/\.toma$/i, "");
-type File = Awaited<ReturnType<Host["projectFiles"]>>[number];
 /** One key for a path however it is written; Windows ignores case, and only its paths start with a drive or \\. */
 const keyOf = (path: string) => {
   const p = path.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -216,29 +215,29 @@ class Projects {
         return { id: c.path, name: fileName(name), folder, path: c.path, modifiedAt: c.opened, openedAt: c.opened, duration: 0, fps: 0, ...this.seen.get(keyOf(c.path)), missing: !c.present };
       });
     const all = [...here, ...elsewhere].sort((a, b) => b.openedAt - a.openedAt);
-    const files = await this.host.projectFiles(all.map((r) => r.path)).catch(() => []);
-    return Promise.all(all.map((r, i) => this.dressed(r, files[i] ?? null)));
+    const changed = await this.host.projectFiles(all.map((r) => r.path)).catch(() => []);
+    return Promise.all(all.map((r, i) => this.dressed(r, changed[i] ?? null)));
   }
 
-  /** `r` with its picture and what is known of the film, as `file` is now. */
-  private async dressed(r: RecentProject, file: File): Promise<RecentProject> {
+  /** `r` with its picture and what is known of the film, for a file last changed at `modified`. */
+  private async dressed(r: RecentProject, modified: number | null): Promise<RecentProject> {
     const key = this.pictureKey(r.id);
     const [thumbnailUrl, about] = await Promise.all([this.pictures.url(key).catch(() => undefined), this.pictures.about(key).catch(() => undefined)]);
-    const fresh = !!about && !!file && (thumbnailUrl || about.empty) && (about.modified === undefined ? file.modified <= about.at : file.modified === about.modified);
+    const fresh = !!about && modified !== null && (thumbnailUrl || about.empty) && (about.modified === undefined ? modified <= about.at : modified === about.modified);
     // Kept while the project was open, when nobody asked for the file's time.
-    if (fresh && about.modified === undefined) void this.pictures.note(key, { ...about, modified: file.modified }).catch(() => {});
+    if (fresh && about.modified === undefined) void this.pictures.note(key, { ...about, modified }).catch(() => {});
     const failed = this.fruitless.get(key);
-    const known = failed && failed.modified === file?.modified ? failed.card : undefined;
-    const card = r.missing || !file ? undefined : fresh ? (about.empty ? "empty" : undefined) : (known ?? (!this.looks ? undefined : file.settled ? "wanted" : "none"));
+    const known = failed?.modified === modified ? failed?.card : undefined;
+    const card = r.missing || modified === null ? undefined : fresh ? (about.empty ? "empty" : undefined) : (known ?? (this.looks && "wanted"));
     // What this run opened it knows better than what was kept, unless the file is still the one that was looked at.
     const film = about && (fresh || !r.fps) ? { name: about.name ?? fileName(r.path), duration: about.duration, fps: about.fps } : {};
     const { thumbnailUrl: _, card: __, ...bare } = r;
-    return { ...bare, ...film, ...(file ? { modifiedAt: file.modified } : {}), ...(thumbnailUrl ? { thumbnailUrl } : {}), ...(card ? { card } : {}) };
+    return { ...bare, ...film, ...(modified === null ? {} : { modifiedAt: modified }), ...(thumbnailUrl ? { thumbnailUrl } : {}), ...(card ? { card } : {}) };
   }
 
   async lookAtRecent(recent: RecentProject, signal: AbortSignal): Promise<RecentProject | null> {
-    const file = (await this.host.projectFiles([recent.path]))[0];
-    if (!this.looks || !file?.settled || signal.aborted) return null;
+    const modified = (await this.host.projectFiles([recent.path]))[0] ?? null;
+    if (!this.looks || modified === null || signal.aborted) return null;
     const key = this.pictureKey(recent.id);
     const { root, project } = await this.placeOf(recent.path);
     const at = Date.now();
@@ -246,14 +245,14 @@ class Projects {
     // An engine that stopped at it, or was at it too long, wouldn't do better at the next try.
     const found = await this.looks.look(root, project, about?.frame, signal).catch(() => "none" as const);
     if (found === null) return null;
-    if (typeof found === "string") this.fruitless.set(key, { modified: file.modified, card: found });
+    if (typeof found === "string") this.fruitless.set(key, { modified, card: found });
     else {
       const { picture, empty, ...film } = found;
-      if (!picture && !empty) this.fruitless.set(key, { modified: file.modified, card: "none" });
+      if (!picture && !empty) this.fruitless.set(key, { modified, card: "none" });
       // One that can't be kept (a full disk) is said once, and not looked for again.
-      await this.pictures.put(key, picture, { ...film, at, modified: file.modified, ...(empty ? { empty: true as const } : {}) }).catch(() => this.fruitless.set(key, { modified: file.modified, card: "none" }));
+      await this.pictures.put(key, picture, { ...film, at, modified, ...(empty ? { empty: true as const } : {}) }).catch(() => this.fruitless.set(key, { modified, card: "none" }));
     }
-    return this.dressed(recent, file);
+    return this.dressed(recent, modified);
   }
 
   /** The folder a look's engine starts in, and the project from there: the one opening it would take, as far as that was ever settled. */

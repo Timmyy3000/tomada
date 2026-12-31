@@ -213,6 +213,7 @@ fn with_bundled_ffmpeg(engine: Command) -> Result<Command, String> {
 /// Start a sidecar for `kind` on `path` and stream it to `on_event`. Returns its id for writing and stopping.
 /// - "engine": tomada-mcp on the workspace folder `path` (`--root <path> --no-app`). It keeps the app's own
 ///   environment, as the app was started (ffmpeg, adapter and GPU settings reach it); the webview can't change that.
+/// - "look": the same program for Home, which can write to no project.
 /// - "live": the same program drawing the live preview, on the same folder.
 /// - "agent": tomada-agent on the folder of the project file `path`, with the environment the app started with.
 /// Off the main thread: starting a program can take most of a second, and the window would stand still for it.
@@ -228,6 +229,12 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
             engine_root = Some(PathBuf::from(&path));
             // The folder as the webview names it: the engine's paths must match the ones the webview builds.
             let engine = app.shell().sidecar("tomada-mcp").map_err(|e| e.to_string())?.args(["--root", path.as_str(), "--no-app"]);
+            with_bundled_ffmpeg(engine)?
+        }
+        // Looks at projects for Home: it writes to none of them, and keeps nothing beside them.
+        "look" => {
+            work_folder(Path::new(&path), home.as_deref(), &os, &in_scope)?;
+            let engine = app.shell().sidecar("tomada-mcp").map_err(|e| e.to_string())?.args(["--root", path.as_str(), "--no-app", "--read-only", "--no-cache"]);
             with_bundled_ffmpeg(engine)?
         }
         // Draws the live preview (live.rs): reads the project and writes no files.

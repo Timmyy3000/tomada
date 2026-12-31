@@ -261,9 +261,10 @@ describe("cards of projects nobody opened", () => {
   });
 
   it("say why there is no picture, and nothing is asked about those", async () => {
-    const { look } = home([project(1, { card: "empty" }), project(2, { card: "unreadable", thumbnailUrl: "blob:old" }), project(3, { card: "newer" }), project(4, { card: "none" })]);
+    const { look } = home([project(1, { card: "empty", fps: 30 }), project(2, { card: "unreadable", thumbnailUrl: "blob:old" }), project(3, { card: "newer" }), project(4, { card: "none" })]);
     for (const words of ["Empty project", "Can’t be opened", "Needs a newer Tomada", "No picture yet"]) expect(await screen.findByText(words)).toBeInTheDocument();
     expect(document.querySelector("img[src='blob:old']")).toBeNull();
+    expect(screen.getByRole("region", { name: "Last project" })).not.toHaveTextContent("0 s");
     expect(look).not.toHaveBeenCalled();
   });
 

@@ -32,7 +32,7 @@ beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 describe("a look at a project for Home", () => {
-  it("says what the film is and gives a picture from a little way in, asking for nothing that writes", async () => {
+  it("says what the film is and gives a picture from a little way in, asking for no file", async () => {
     const { looks, calls } = setup(plays);
     const look = looks.look("/w", "a.toma", undefined, live());
     await settled();
@@ -40,8 +40,8 @@ describe("a look at a project for Home", () => {
     expect(found).toMatchObject({ name: "Low tide", duration: 900, empty: false, frame: 29 });
     expect((found as { fps: number }).fps).toBeCloseTo(29.97);
     expect(await (found as { picture: Blob }).picture.text()).toBe("frame 29");
-    // No output, no cache: the picture comes in the reply.
-    expect(calls()).toEqual([["project_status", { project: "a.toma", detail: "start" }], ["render_png", { project: "a.toma", clean: true, frame: 29 }]]);
+    // No output: the picture comes in the reply.
+    expect(calls()).toEqual([["project_status", { project: "a.toma", detail: "start" }], ["render_png", { project: "a.toma", frame: 29 }]]);
   });
 
   it("starts where the playhead stood, and looks on past what is black or can't be drawn here", async () => {

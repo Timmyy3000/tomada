@@ -594,7 +594,7 @@ type ProjectProps = { recent: RecentProject; /** Where it is, when that is to be
 
 /** Neither time is known where the file doesn't answer. */
 const when = (r: RecentProject) => (lastUsed(r) > 0 ? relativeDay(lastUsed(r)) : "In workspace");
-const lengthOf = (r: RecentProject) => (r.fps > 0 ? formatDuration(r.duration, r.fps) : "");
+const lengthOf = (r: RecentProject) => (r.fps > 0 && r.duration > 0 ? formatDuration(r.duration, r.fps) : "");
 const opened = (r: RecentProject) => (lastUsed(r) > 0 ? `${r.openedAt > 0 ? "Opened" : "Changed"} ${when(r).replace(/^(Today|Yesterday)$/, (d) => d.toLowerCase())}` : when(r));
 
 /** A project's menu and its keys: the button, or Shift+F10 on the project. */

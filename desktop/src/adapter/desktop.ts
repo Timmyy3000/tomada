@@ -9,7 +9,7 @@ import { smallPicture } from "./keptPictures";
 import { ENGINE_BUILD } from "./host/engineVersion";
 import { chatProgram, host, MEDIA_EXTENSIONS, type Host } from "./host/host";
 import { joinNative, readableFolder, relativeToRoot, stripVerbatimPrefix, toEngineRelative } from "./host/paths";
-import { spawnAgentHost, spawnEngine, spawnLiveEngine } from "./host/tauriTransport";
+import { spawnAgentHost, spawnEngine, spawnLiveEngine, spawnLookEngine } from "./host/tauriTransport";
 import type { LineTransport } from "./engine/transport";
 import { LiveEngines } from "../live/ahead";
 import type { LiveTransport } from "../live/engine";
@@ -352,7 +352,7 @@ export async function startDesktopEngine(
 /** The app's client: the workspace, and projects the user chose anywhere else (projects.ts). */
 export async function startDesktop(os: Host = host, spawn: (root: string) => Promise<LineTransport> = spawnEngine): Promise<TomadaClient> {
   const base = await startDesktopEngine(os, spawn);
-  const looks = new HomeLooks(spawn, smallPicture);
+  const looks = new HomeLooks(spawnLookEngine, smallPicture);
   const elsewhere = async (folder: string) => {
     const client = new DesktopEngineClient(await spawn(folder), folder, os, () => spawn(folder), undefined, live(folder));
     try {

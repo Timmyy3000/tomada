@@ -13,7 +13,7 @@ describe.skipIf(!BIN)("a look at a project for Home (TOMADA_MCP)", { timeout: 90
 
   it("names and draws a film, tells an empty and a torn one, draws no effect nobody allowed, and changes no file", async () => {
     type Stat = { mtimeMs: number; size: number };
-    const fs = await nodeModule<{ mkdtemp(p: string): Promise<string>; mkdir(p: string): Promise<unknown>; realpath(p: string): Promise<string>; writeFile(p: string, d: string): Promise<void>; stat(p: string): Promise<Stat>; readdir(p: string): Promise<string[]> }>("node:fs/promises");
+    const fs = await nodeModule<{ mkdtemp(p: string): Promise<string>; mkdir(p: string): Promise<unknown>; realpath(p: string): Promise<string>; writeFile(p: string, d: string): Promise<void>; stat(p: string): Promise<Stat>; utimes(p: string, a: number, m: number): Promise<void>; readdir(p: string): Promise<string[]> }>("node:fs/promises");
     const os = await nodeModule<{ tmpdir(): string }>("node:os");
     const cp = await nodeModule<{ spawnSync(c: string, a: string[], o: object): { status: number | null; stderr: string; stdout: Uint8Array } }>("node:child_process");
     const root = await fs.realpath(await fs.mkdtemp(`${os.tmpdir()}/tomada-home-`));
@@ -21,8 +21,8 @@ describe.skipIf(!BIN)("a look at a project for Home (TOMADA_MCP)", { timeout: 90
     // Black for a second and a half, then a test card.
     const made = cp.spawnSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30:duration=6", "-vf", "fade=in:st=1.5:d=0.1", "-pix_fmt", "yuv420p", `${root}/media/card.mp4`], { encoding: "utf8" });
     if (made.status !== 0) throw new Error(`ffmpeg failed: ${made.stderr}`);
-    const spawn = async (home = "") => {
-      const t = await spawnEngine(BIN!, root, home);
+    const spawn = async (person = "", more: string[] = []) => {
+      const t = await spawnEngine(BIN!, root, person, more);
       procs.push(t);
       return t;
     };
@@ -45,6 +45,8 @@ describe.skipIf(!BIN)("a look at a project for Home (TOMADA_MCP)", { timeout: 90
     await agent.callTool("effect_create", { project: "effect.toma", source: `/* tomada effect\n${JSON.stringify(about)}\n*/\nfn effect(uv: vec2f) -> vec4f { return sample(uv).bgra; }\n` });
     await edit("effect.toma", [clip(again[0]!.id), { op: "add_effect", clip: "card", effect: "wash", id: "w" }]);
     await fs.writeFile(`${root}/torn.toma`, "not a project");
+    // Brought from another computer: an engine that may write notes the new time in each project that uses it.
+    await fs.utimes(`${root}/media/card.mp4`, 1.7e9, 1.7e9);
     const files = ["cut 7.toma", "nothing.toma", "effect.toma", "torn.toma"];
     const now = () => Promise.all(files.map(async (f) => { const { mtimeMs, size } = await fs.stat(`${root}/${f}`); return [f, mtimeMs, size]; }));
     const [before, there] = [await now(), (await fs.readdir(root)).filter((f) => !f.startsWith("."))];
@@ -56,7 +58,7 @@ describe.skipIf(!BIN)("a look at a project for Home (TOMADA_MCP)", { timeout: 90
       expect(stdout.length).toBe(960 * 540 * 4);
       return isBlack(stdout) || isPlain(stdout) ? null : b;
     };
-    const looks = new HomeLooks(() => spawn("-elsewhere"), small);
+    const looks = new HomeLooks(() => spawn("-elsewhere", ["--read-only", "--no-cache"]), small);
     const look = (project: string) => looks.look(root, project, undefined, new AbortController().signal);
     const [a, b, c, d] = await Promise.all(files.map(look));
     expect(a).toMatchObject({ name: "Low tide", fps: 30, duration: 180, empty: false, frame: 48 });

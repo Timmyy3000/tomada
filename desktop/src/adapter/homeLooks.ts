@@ -8,8 +8,8 @@ import { LOOK_ON_S, laterFrame } from "./keptPictures";
 /*
  * A look at a project for its card on Home, without opening it: what it is called, how long it is and one small picture.
  * In an engine of its own, so the app's own never waits, and one project at a time. The engine reads with the rules it
- * always has (no effect nobody allowed, no file outside the folder), is asked for nothing that writes, and refuses
- * without a question to the person.
+ * always has (no effect nobody allowed, no file outside the folder), refuses without a question to the person, and is
+ * started so that it can't write to a project (`spawn`).
  */
 
 /** What a look found. No `picture`: none of the frames tried has anything to see, or can be drawn here. */
@@ -103,7 +103,7 @@ export class HomeLooks {
     // One without a timeline is a still.
     const frames = duration ? [first, ...LOOK_ON_S.flatMap((s) => laterFrame(first, s, fps, duration) ?? [])] : [undefined];
     for (const frame of frames) {
-      const drawn = await this.within(mcp.picture("render_png", { project, clean: true, ...(frame === undefined ? {} : { frame }) }), run).catch((e: unknown) => {
+      const drawn = await this.within(mcp.picture("render_png", { project, ...(frame === undefined ? {} : { frame }) }), run).catch((e: unknown) => {
         // This one can't be drawn here (a file that is gone, an effect nobody allowed): another may not need it.
         if (e instanceof EngineError && !["timeout", "engine_exited"].includes(e.code) && !run.aborted) return null;
         throw e;
