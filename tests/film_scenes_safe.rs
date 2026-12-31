@@ -91,7 +91,7 @@ fn a_lock_on_the_clip_of_a_scene_holds_what_is_in_it() {
     d.edit(Some("b"), json!([text("other", 0)]));
     // A clip that is free shows it too.
     d.edit(None, json!([shown("two", "a", 0, 5, 3)]));
-    d.edit(Some("a"), json!([{ "op": "update_text", "layer": "first", "text": "New" }]));
+    d.edit(Some("a"), json!([{ "op": "update_text", "id": "first", "text": "New" }]));
     d.head = d.call("edit_undo", json!({ "expected_revision": d.head, "sequence": "a" })).unwrap()["revision"].as_i64().unwrap();
 
     // By the group around its group, set after the revision that the other one knows: that is no reason to refuse an
