@@ -56,7 +56,7 @@ Each takes `color`, `metal`, `rough` and `glow`, and goes before what the part s
 
 ## One part at many places
 
-**Contract 0.999.0.** `copies` draws a part at many places instead of one: a wall of pictures, a wheel of thousands, a crowd of dots. The graphics card keeps the part once and is told the places, so 4,000 copies are one thing to draw, not 4,000. The part's own `at`, `turn`, `scale` and their keys move all of them together. Exactly one of these says where they are:
+**Contract 0.89.0.** `copies` draws a part at many places instead of one: a wall of pictures, a wheel of thousands, a crowd of dots. The graphics card keeps the part once and is told the places, so 4,000 copies are one thing to draw, not 4,000. The part's own `at`, `turn`, `scale` and their keys move all of them together. Exactly one of these says where they are:
 
 | | |
 | --- | --- |
@@ -162,4 +162,4 @@ A `.glb` of glTF 2.0: triangles with their materials' colour, metal, roughness, 
 
 Another layer on a part, animation inside models, lights of your own, glass, and one part held by another. Render people, liquids and full realism in a 3D program such as Blender, and import the clip.
 
-An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.85.0 to one with a `roll`, and one before 0.999.0 to one with copies or a sheet. One that has none is stored as before.
+An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.85.0 to one with a `roll`, and one before 0.89.0 to one with copies or a sheet. One that has none is stored as before.

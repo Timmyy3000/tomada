@@ -39,8 +39,13 @@ const FORMAT_2: &str = "
     INSERT INTO branches SELECT 'main', max(id), 0 FROM revisions;
     PRAGMA user_version = 2;";
 pub const MAX_ASSET_BYTES: u64 = 16 * 1024 * 1024;
-/// Aggregate budget for everything embedded in one project.
-pub const MAX_EMBEDDED_BYTES: u64 = 64 * 1024 * 1024;
+/// Aggregate budget for everything embedded in one project. No row is read but those that are used, so opening one and
+/// looking at it take as long however much there is. To bring in something new SQLite reads a few of the others on the
+/// way to its place, and a copy takes the time to write it.
+pub const MAX_EMBEDDED_BYTES: u64 = 1024 * 1024 * 1024;
+/// Beyond that, for what an edit brings in by itself: the drawing of a path or a graph, a bundled font. A project
+/// that is full of models still takes a word.
+const RESERVE: u64 = 16 * 1024 * 1024;
 pub const MAX_CANVAS: u32 = 4096;
 
 fn db(e: rusqlite::Error) -> Error {
@@ -1345,7 +1350,7 @@ impl Listened<'_> {
 
 impl AssetCheck for Check<'_> {
     fn kind(&self, hash: &str) -> Result<Option<AssetKind>> {
-        let k: Option<String> = self.0.query_row("SELECT kind FROM assets WHERE hash = ?1", [hash], |r| r.get(0)).optional().map_err(db)?;
+        let k: Option<String> = self.0.query_row(ASSET_KIND, [hash], |r| r.get(0)).optional().map_err(db)?;
         Ok(k.map(|k| kind_of(&k)))
     }
     fn shape_text(&self, t: &Text) -> Result<()> {
@@ -2318,34 +2323,96 @@ pub fn import_media(conn: &mut Connection, info: &MediaInfo, index: &media::Inde
     Ok(())
 }
 
+/// Every look-up of an asset goes through the table (`+hash`): SQLite would compare the key with whole rows on its way
+/// down the tree, and read a few pictures of megabytes for each it is asked for. The table is a page for each,
+/// in which thousands of small drawings are looked through in under a millisecond.
+const ASSET_KIND: &str = "SELECT kind FROM assets WHERE +hash = ?1";
+
+/// How much is embedded in the project.
+fn embedded(conn: &Connection) -> Result<u64> {
+    conn.query_row("SELECT coalesce(sum(length(bytes)), 0) FROM assets", [], |r| r.get::<_, i64>(0)).map(|n| n as u64).map_err(db)
+}
+
+/// The assets that no revision has ever named, so that no version, undo or step of the history can ask for one: hash,
+/// name and size, the largest first.
+fn never_placed(conn: &Connection) -> Result<Vec<AssetInfo>> {
+    let mut named = std::collections::HashSet::new();
+    let mut q = conn.prepare("SELECT ops, inverse FROM revisions").map_err(db)?;
+    let mut rows = q.query([]).map_err(db)?;
+    while let Some(row) = rows.next().map_err(db)? {
+        for column in 0..2 {
+            // Whatever the operation, also of an engine that is newer: a hash stands in it as its 64 digits.
+            let text = row.get_ref(column).map_err(db)?.as_bytes().map_err(|e| corrupt(format!("history is unreadable: {e}")))?;
+            for run in text.split(|b| !b.is_ascii_hexdigit()).filter(|run| run.len() >= 64) {
+                named.extend(run.windows(64).map(<[u8]>::to_vec));
+            }
+        }
+    }
+    let mut all = infos(conn, None, false)?;
+    all.retain(|a| !named.contains(a.hash.as_bytes()));
+    all.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.hash.cmp(&b.hash)));
+    Ok(all)
+}
+
+/// The sizes of pictures and drawings, beside them. In their own rows they stand behind the bytes, and all of those are
+/// read on the way there. Optional: an engine before this one knows neither the table nor needs it.
+const SIZES: &str = "CREATE TABLE IF NOT EXISTS asset_sizes (hash TEXT PRIMARY KEY, width INTEGER, height INTEGER) WITHOUT ROWID";
+
+type Size = (Option<u32>, Option<u32>);
+
+/// Those of `hashes`. What the table does not say, or not in a way this engine reads, is read from their rows, once in
+/// this process for a project.
+fn sizes(conn: &Connection, hashes: &[&str]) -> Result<Vec<Size>> {
+    static READ: std::sync::Mutex<Option<std::collections::HashMap<(String, String), Size>>> = std::sync::Mutex::new(None);
+    let whose = conn.path().unwrap_or_default().to_string();
+    // Not held while anything is read.
+    let read = || READ.lock().unwrap_or_else(|e| e.into_inner());
+    let noted = |hash: &str| conn.prepare_cached("SELECT width, height FROM asset_sizes WHERE hash = ?1")?.query_row([hash], |r| Ok((r.get(0)?, r.get(1)?)));
+    hashes.iter().map(|hash| {
+        if let Ok(size) = noted(hash) {
+            return Ok(size);
+        }
+        let key = (whose.clone(), hash.to_string());
+        if let Some(size) = read().as_ref().and_then(|read| read.get(&key)) {
+            return Ok(*size);
+        }
+        let size = conn.query_row("SELECT width, height FROM assets WHERE +hash = ?1", [hash], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db)?;
+        read().get_or_insert_default().insert(key, size);
+        Ok(size)
+    }).collect()
+}
+
+/// `only`: that one, or all of them. `measured`: with their sizes.
+fn infos(conn: &Connection, only: Option<&str>, measured: bool) -> Result<Vec<AssetInfo>> {
+    let mut q = conn.prepare("SELECT hash, kind, name, length(bytes) FROM assets WHERE ?1 IS NULL OR +hash = ?1 ORDER BY hash").map_err(db)?;
+    let rows = q.query_map([only], |r| {
+        let (hash, kind, name, bytes) = (r.get(0)?, kind_of(&r.get::<_, String>(1)?), r.get(2)?, r.get::<_, i64>(3)? as u64);
+        Ok(AssetInfo { hash, kind, name, bytes, width: None, height: None, materials: Vec::new(), project_bytes: None, project_bytes_left: None, taken_out: Vec::new() })
+    });
+    let mut all = rows.map_err(db)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db)?;
+    if !measured {
+        return Ok(all);
+    }
+    // The others have none.
+    let sized: Vec<usize> = (0..all.len()).filter(|i| matches!(all[*i].kind, AssetKind::Image | AssetKind::Svg)).collect();
+    let found = sizes(conn, &sized.iter().map(|i| all[*i].hash.as_str()).collect::<Vec<_>>())?;
+    for (i, (width, height)) in sized.into_iter().zip(found) {
+        (all[i].width, all[i].height) = (width, height);
+    }
+    Ok(all)
+}
+
 pub fn assets(conn: &Connection) -> Result<Vec<AssetInfo>> {
-    let mut q = conn.prepare("SELECT hash, kind, name, length(bytes), width, height FROM assets ORDER BY hash").map_err(db)?;
-    let rows = q
-        .query_map([], |r| {
-            Ok(AssetInfo {
-                hash: r.get(0)?,
-                kind: kind_of(&r.get::<_, String>(1)?),
-                name: r.get(2)?,
-                bytes: r.get::<_, i64>(3)? as u64,
-                width: r.get(4)?,
-                height: r.get(5)?,
-                materials: Vec::new(),
-            })
-        })
-        .map_err(db)?;
-    rows.collect::<rusqlite::Result<_>>().map_err(db)
+    infos(conn, None, true)
 }
 
 /// What an embedded asset is, without its bytes.
 pub fn asset_info(conn: &Connection, hash: &str) -> Result<AssetInfo> {
-    let row = conn.query_row("SELECT kind, name, length(bytes), width, height FROM assets WHERE hash = ?1", [hash], |r| {
-        Ok(AssetInfo { hash: hash.to_string(), kind: kind_of(&r.get::<_, String>(0)?), name: r.get(1)?, bytes: r.get::<_, i64>(2)? as u64, width: r.get(3)?, height: r.get(4)?, materials: Vec::new() })
-    });
-    row.optional().map_err(db)?.ok_or_else(|| Error::new(Code::NotFound, format!("this project has no asset {hash}")))
+    infos(conn, Some(hash), true)?.pop().ok_or_else(|| Error::new(Code::NotFound, format!("this project has no asset {hash}")))
 }
 
 pub fn asset_bytes(conn: &Connection, hash: &str) -> Result<Vec<u8>> {
-    let bytes: Option<Vec<u8>> = conn.query_row("SELECT bytes FROM assets WHERE hash = ?1", [hash], |r| r.get(0)).optional().map_err(db)?;
+    let bytes: Option<Vec<u8>> = conn.query_row("SELECT bytes FROM assets WHERE +hash = ?1", [hash], |r| r.get(0)).optional().map_err(db)?;
     let bytes = bytes.ok_or_else(|| Error::new(Code::NotFound, format!("no embedded asset {hash}")))?;
     if sha256_hex(&bytes) != hash {
         return Err(corrupt(format!("embedded asset {hash} does not match its hash")));
@@ -2357,21 +2424,42 @@ pub fn asset_bytes(conn: &Connection, hash: &str) -> Result<Vec<u8>> {
 /// Only to look at: nothing says that they are what the hash is of. `None`:
 /// there is none, or it is larger than an SVG may be.
 pub(crate) fn svg_head(conn: &Connection, hash: &str, most: usize) -> Option<(Vec<u8>, usize)> {
-    let mut read = conn.prepare_cached("SELECT substr(bytes, 1, ?2), length(bytes) FROM assets WHERE hash = ?1 AND kind = 'svg' AND length(bytes) <= ?3").ok()?;
+    let mut read = conn.prepare_cached("SELECT substr(bytes, 1, ?2), length(bytes) FROM assets WHERE +hash = ?1 AND kind = 'svg' AND length(bytes) <= ?3").ok()?;
     let (head, all): (Vec<u8>, i64) = read.query_row(params![hash, most as i64, svg::MAX_SVG_BYTES as i64], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
     Some((head, all as usize))
 }
 
 /// Validate and embed an asset under its content hash. Importing the same
 /// bytes twice is a no-op. Assets are not part of the edit history.
-pub fn import_asset(conn: &mut Connection, name: &str, kind: AssetKind, bytes: &[u8]) -> Result<AssetInfo> {
+///
+/// `make_room`: when it does not fit, the assets that were never placed go first, and the reply names them.
+pub fn import_asset(conn: &mut Connection, name: &str, kind: AssetKind, bytes: &[u8], make_room: bool) -> Result<AssetInfo> {
     if bytes.len() as u64 > MAX_ASSET_BYTES {
         return Err(Error::new(Code::InvalidRequest, format!("asset is {} bytes; the limit for an embedded asset is {MAX_ASSET_BYTES}", bytes.len())));
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+    let mut taken_out = Vec::new();
+    let over = (embedded(&tx)? + bytes.len() as u64).saturating_sub(MAX_EMBEDDED_BYTES);
+    if over > 0 && tx.query_row(ASSET_KIND, [sha256_hex(bytes)], |_| Ok(())).optional().map_err(db)?.is_none() {
+        // Decided before anything goes: all of it would not be enough, or no more than it takes, the largest first.
+        let idle = never_placed(&tx)?;
+        if !make_room || idle.iter().map(|a| a.bytes).sum::<u64>() < over {
+            return Err(full(&tx, &idle, bytes.len() as u64)?);
+        }
+        let mut freed = 0;
+        for asset in idle {
+            if freed >= over {
+                break;
+            }
+            tx.execute("DELETE FROM assets WHERE +hash = ?1", [&asset.hash]).map_err(db)?;
+            freed += asset.bytes;
+            taken_out.push(TakenOut { hash: asset.hash, name: asset.name });
+        }
+    }
     let info = embed(&tx, name, kind, bytes)?;
+    let used = embedded(&tx)?;
     tx.commit().map_err(db)?;
-    Ok(info)
+    Ok(AssetInfo { project_bytes: Some(used), project_bytes_left: Some(MAX_EMBEDDED_BYTES.saturating_sub(used)), taken_out, ..info })
 }
 
 /// [`import_asset`] as part of a larger change.
@@ -2397,7 +2485,7 @@ fn embed(tx: &Connection, name: &str, kind: AssetKind, bytes: &[u8]) -> Result<A
         }
     };
     let hash = sha256_hex(bytes);
-    let known: Option<String> = tx.query_row("SELECT kind FROM assets WHERE hash = ?1", [&hash], |r| r.get(0)).optional().map_err(db)?;
+    let known: Option<String> = tx.query_row(ASSET_KIND, [&hash], |r| r.get(0)).optional().map_err(db)?;
     let kind_name = match kind {
         AssetKind::Font => "font",
         AssetKind::Svg => "svg",
@@ -2405,15 +2493,38 @@ fn embed(tx: &Connection, name: &str, kind: AssetKind, bytes: &[u8]) -> Result<A
         AssetKind::Image => "image",
     };
     if known.is_none() {
-        let used: i64 = tx.query_row("SELECT coalesce(sum(length(bytes)), 0) FROM assets", [], |r| r.get(0)).map_err(db)?;
-        if used as u64 + bytes.len() as u64 > MAX_EMBEDDED_BYTES {
-            return Err(Error::new(Code::InvalidRequest, format!("embedding this asset would pass the project budget of {MAX_EMBEDDED_BYTES} bytes ({used} used)")));
+        let used = embedded(tx)?;
+        if used + bytes.len() as u64 > MAX_EMBEDDED_BYTES + RESERVE {
+            return Err(full(tx, &never_placed(tx)?, bytes.len() as u64)?);
         }
         tx.execute("INSERT INTO assets VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![hash, kind_name, name, bytes, width, height]).map_err(db)?;
+        if width.is_some() {
+            // Only so that it need not be read: where it cannot be noted, all else goes on.
+            let _ = tx.execute_batch(SIZES).and_then(|()| tx.execute("INSERT OR IGNORE INTO asset_sizes (hash, width, height) VALUES (?1, ?2, ?3)", params![hash, width, height]));
+        }
     } else if known.as_deref() != Some(kind_name) {
         return Err(Error::new(Code::InvalidRequest, "these bytes are already embedded as a different kind"));
     }
-    Ok(AssetInfo { hash, kind, name: name.to_string(), bytes: bytes.len() as u64, width, height, materials })
+    Ok(AssetInfo { hash, kind, name: name.to_string(), bytes: bytes.len() as u64, width, height, materials, project_bytes: None, project_bytes_left: None, taken_out: Vec::new() })
+}
+
+/// Why there is no room for `more` bytes, and what helps. `idle`: what was imported and never placed.
+fn full(tx: &Connection, idle: &[AssetInfo], more: u64) -> Result<Error> {
+    let mb = |n: u64| format!("{:.1} MB", n as f64 / 1e6);
+    let (used, free) = (embedded(tx)?, idle.iter().map(|a| a.bytes).sum::<u64>());
+    let anew = "Go on in a new project, with only what the film needs now; the same file twice counts once, and smaller pictures in a model take less";
+    let helps = if idle.is_empty() {
+        format!("All that is in it can still be asked for by a version, an undo or the history. {anew}")
+    } else {
+        let names: Vec<&str> = idle.iter().take(5).map(|a| a.name.as_str()).collect();
+        let there = format!("{} files of {} together were imported and never placed ({}{})", idle.len(), mb(free), names.join(", "), if idle.len() > 5 { " and more" } else { "" });
+        match used - free + more <= MAX_EMBEDDED_BYTES {
+            true => format!("{there}: an asset_import with make_room: true takes out as many of them as are in the way"),
+            false => format!("{there}, but without them it would not fit either. {anew}"),
+        }
+    };
+    let left = MAX_EMBEDDED_BYTES.saturating_sub(used);
+    Ok(Error::new(Code::InvalidRequest, format!("this project holds {} of pictures, models, fonts and drawings, of at most {}: {} are left, and this one has {}. {helps}", mb(used), mb(MAX_EMBEDDED_BYTES), mb(left), mb(more))))
 }
 
 fn transitions_of(state: &State) -> Vec<crate::contract::Transition> {

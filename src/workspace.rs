@@ -1327,8 +1327,8 @@ pub struct Workspace {
     coarse: Option<Coarse>,
     /// Small copies of footage, for the first look at a new place of a live preview.
     small: Small,
-    /// Which of them the film needs and at which of its frames: by project and state.
-    small_plan: Option<(String, String, Option<(u32, u32)>, live::Plan)>,
+    /// Which of them the film needs and at which of its frames: by project, state and stretch of the film.
+    small_plan: Option<(String, String, Option<(u32, u32)>, (i64, i64), live::Plan)>,
     /// Set for one frame of a live preview: the source frames to draw it from.
     soft: Option<HashMap<(String, i64), Arc<image::Rgba>>>,
 }
@@ -2904,10 +2904,15 @@ impl Workspace {
     }
 
     pub fn asset_import(&mut self, project: &str, path: &str, kind: AssetKind) -> Result<AssetInfo> {
+        self.asset_import_into(project, path, kind, false)
+    }
+
+    /// [`Workspace::asset_import`]; with `make_room`, a full project first gives up what was imported and never placed.
+    pub fn asset_import_into(&mut self, project: &str, path: &str, kind: AssetKind, make_room: bool) -> Result<AssetInfo> {
         let mut conn = self.open_same(project)?;
         // No file is meant: one would end in .otf or .ttf.
         if let (AssetKind::Font, Some((name, bytes))) = (&kind, crate::captions::bundled_named(path)) {
-            return store::import_asset(&mut conn, &name, kind, bytes);
+            return store::import_asset(&mut conn, &name, kind, bytes, make_room);
         }
         let extension = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let allowed: &[&str] = match kind {
@@ -2936,7 +2941,7 @@ impl Workspace {
         }
         let bytes = std::fs::read(&file).map_err(|e| Error::new(Code::Io, format!("reading {path:?}: {e}")))?;
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        store::import_asset(&mut conn, &name, kind, &bytes)
+        store::import_asset(&mut conn, &name, kind, &bytes, make_room)
     }
 
     /// Link a video or audio file by content hash and index it. The file
@@ -7916,7 +7921,7 @@ impl Workspace {
             Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Full) } => out(self.project_status_on(&project, branch.as_deref(), revision)?),
             Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Start) } => self.status_to_start(&project, branch.as_deref(), revision),
             Request::ProjectStatus { project, revision, branch, detail: None } => self.status_summary(&project, branch.as_deref(), revision),
-            Request::AssetImport { project, path, kind } => out(self.asset_import(&project, &path, kind)?),
+            Request::AssetImport { project, path, kind, make_room } => out(self.asset_import_into(&project, &path, kind, make_room)?),
             Request::MediaImport { project, path } => out(self.media_import(&project, &path)?),
             Request::MediaImportMany { project, paths } => out(self.media_import_many(&project, &paths)?),
             Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),

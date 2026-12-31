@@ -152,6 +152,11 @@ impl Drop for Live {
     }
 }
 
+/// The pieces of footage whose small copies a live engine has left on disk.
+fn copied(root: &Root) -> usize {
+    std::fs::read_dir(root.0.with_extension("home").join("copies")).map_or(0, |all| all.flatten().filter(|e| e.path().extension().is_some_and(|e| e == "copies")).count())
+}
+
 fn rgb(rgba: &[u8]) -> Vec<u8> {
     assert!(rgba.chunks_exact(4).all(|p| p[3] == 255), "the picture is opaque");
     rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect()
@@ -670,6 +675,38 @@ fn copies_are_kept_for_the_next_time() {
     let one = std::fs::read_dir(&shelf).unwrap().next().unwrap().unwrap().path();
     std::fs::write(&one, &std::fs::read(&one).unwrap()[..1000]).unwrap();
     assert!(copied(1) == first);
+}
+
+/// A film that is opened again has a first look at the next place without having rested, from the copies on disk.
+#[test]
+fn a_film_opened_again_shows_the_next_place_at_once() {
+    let root = Root::new("opened-again");
+    let (_, head) = build(&root);
+    let show = |live: &mut Live, id: i32, frame: i32| live.say(json!({ "do": "show", "id": id, "frame": frame, "revision": head, "width": W, "height": H }));
+    let mut live = Live::start(&root);
+    live.open(1);
+    show(&mut live, 2, 0);
+    live.frame();
+    let began = std::time::Instant::now();
+    while copied(&root) < 2 {
+        assert!(began.elapsed().as_secs() < 60, "no copies were made");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(live);
+    let mut live = Live::start(&root);
+    live.open(1);
+    show(&mut live, 2, 0);
+    live.frame();
+    // One place after the other, far from the last: the film never rests.
+    let soft = (0..25).any(|i| {
+        show(&mut live, 3 + i, if i % 2 == 0 { 30 + i } else { i });
+        let (_, soft) = live.any_frame();
+        if soft {
+            live.any_frame();
+        }
+        soft
+    });
+    assert!(soft, "every place was waited for");
 }
 
 /// More pictures than decoders are kept for, and no copies: the others are read once, and stand still from there.
