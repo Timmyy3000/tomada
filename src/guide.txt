@@ -204,7 +204,7 @@ timeline_inspect {"project":"film.toma"}
 - Taking a gap out by moving clip by clip. Group what comes after and move that.
 
 === titles | Titles and motion | text, keyframes, counters, shapes, groups
-- `add_text` is one line. `x`, `y` is a point on its baseline, in canvas pixels from the top left; `align` says which part of the line sits there. Fonts go by name: `DM Sans 700`, `Noto Sans 400`, or a font file you imported.
+- `add_text`: `x`, `y` is a point on its baseline, in canvas pixels from the top left; `align` says which part of the line sits there. Fonts go by name: `DM Sans 700`, `Noto Sans 400`, or a font file you imported.
 - **New wording:** `update_text` with `text`. `edit_text` only replaces characters `start` to `end`.
 - **Movement:** `set_keyframes`. `at` counts from the moment the layer appears. A `position` key is the layer's own `x` and `y`, not a step from there, so the last key usually repeats them. `ease` belongs to the key it leads to; `spring` and `back` overshoot, `hold` jumps there at its time.
 - **Motion blur:** `set_shutter` with `shutter` 180, for a clip, a layer or a whole `group`. What its keys of position, scale and rotation move fast then looks filmed: a car driving past, a title flying in. Not `blur` in `set_motion`, which is softness, and not for letters that `set_motion` moves.
@@ -233,6 +233,8 @@ render_sheet {"project":"film.toma","of":"card"}
 === text | Text | words on the beat, letters one by one, and what else a line can do
 How to place text and give it new wording is in topic titles. This is what a line can do besides.
 
+- **Several lines:** `\n` in `text` breaks it. `y` is the first baseline, each line is aligned to `x`, and the next lies `line_height` times `size_px` lower (1.2). Nothing wraps by itself.
+- **Colour:** keys of property `color` for text, `fill` and `stroke` for a drawing or one `part` of it, as `"#ff8800"`. One layer is enough, not two that fade into each other.
 - **Words one by one:** `word_times`, one time for each word, in one layer. Not a layer for each word.
 - **Letters one by one, strokes that draw themselves, a zoom on a letter:** `set_motion`. `ease` there is `"linear"`, `{"in":3}`, `{"out":3}`, `{"in_out":3}` or `{"wobble":{"cycles":2}}`; `stagger` is the delay from letter to letter.
 
@@ -240,7 +242,8 @@ Here `film.toma` is at revision 1 and lasts at least 6 s.
 
 ```
 edit_apply {"project":"film.toma","expected_revision":1,"label":"A line as it is spoken","ops":[
-  {"op":"add_text","id":"line","text":"Cut the film","font":"DM Sans 700","size_px":120,"x":960,"y":560,"align":"center","start":1,"duration":4,"word_times":[0,"1/2",1]}]}
+  {"op":"add_text","id":"line","text":"Cut the film","font":"DM Sans 700","size_px":120,"x":960,"y":560,"align":"center","start":1,"duration":4,"word_times":[0,"1/2",1]},
+  {"op":"set_keyframes","layer":"line","property":"color","keys":[{"at":2,"value":"#ffffff"},{"at":"5/2","value":"#ffb020"}]}]}
 render_sheet {"project":"film.toma","of":"line"}
 ```
 

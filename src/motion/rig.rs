@@ -343,7 +343,10 @@ impl TextRig {
         };
         let motion = LineMotion { depth: channel(m.depth.as_ref(), 0.0, rate)?, opacity: channel(m.opacity.as_ref(), 1.0, rate)?, squash: channel(m.squash.as_ref(), 1.0, rate)?, tracking, projection, camera };
         let blur = m.blur.as_ref().map(|b| channel(Some(b), 0.0, rate)).transpose()?;
-        Ok(TextRig { span, line: Line { anchors, x: t.x, baseline: t.y, align: t.align }, motion, target: found, canvas, blur })
+        let rows = if line.rows.len() > 1 { line.rows.iter().map(|r| (r.clusters.start, r.baseline)).collect() } else { Vec::new() };
+        // The one line of a text can lie lower than its first, which is then empty.
+        let baseline = line.rows.first().map_or(t.y, |r| r.baseline);
+        Ok(TextRig { span, line: Line { anchors, x: t.x, baseline, align: t.align, rows }, motion, target: found, canvas, blur })
     }
 
     pub fn pose(&self, layer: &str, frame: i64) -> Result<TextPose> {

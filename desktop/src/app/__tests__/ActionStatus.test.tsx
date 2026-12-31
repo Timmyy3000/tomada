@@ -113,6 +113,30 @@ describe("Action status (decision 0037)", () => {
     expect(within(status()).queryByRole("button", { name: "Undo" })).toBeNull();
   });
 
+  it("names the video's own project with another open, on the button too, and leaves its failure up for longer", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let fail = (_: Error) => {};
+    const client = new BackgroundClient();
+    client.exportVideo = () => new Promise<never>((_, no) => (fail = no));
+    const { store } = await setup(client);
+    act(() => void store.getState().exportVideo());
+    const button = () => screen.getByRole("button", { name: /^Exporting \d+%$/ });
+    expect(button()).toHaveAttribute("title", "Exporting First walkthrough as it was when you pressed Export. Later edits won’t be included.");
+    await act(() => store.getState().openProject("p-launch"));
+    expect(button()).toHaveAttribute("title", "Exporting First walkthrough.");
+    vi.useFakeTimers();
+    try {
+      await act(async () => fail(new Error("The disk is full.")));
+      act(() => vi.advanceTimersByTime(2 * STATUS_MS));
+      expect(status()).toHaveTextContent("First walkthrough: Couldn’t export. The disk is full.");
+      act(() => vi.advanceTimersByTime(STATUS_MS));
+      act(() => vi.advanceTimersByTime(FADE_MS + 100));
+      expect(store.getState().toast).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows the export's stage and percent as the engine reports them, and nothing once it ends", async () => {
     const client = new BackgroundClient();
     const { store } = await setup(client);
