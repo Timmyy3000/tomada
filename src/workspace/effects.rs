@@ -216,7 +216,7 @@ impl Workspace {
     }
 
     /// Whether this computer draws a file: it was made or allowed here.
-    fn effect_allowed(&mut self, hash: &str) -> bool {
+    pub(super) fn effect_allowed(&mut self, hash: &str) -> bool {
         if builtin::own(hash) {
             return true;
         }

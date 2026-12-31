@@ -3927,6 +3927,9 @@ pub struct ProjectFits {
     pub audio_rate: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<Time>,
+    /// How long it was to be, which a scene has not: it is as long as it plays. Absent: it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_duration: Option<Time>,
     pub layers: usize,
     /// Clips with a picture, and with sound.
     pub clips: usize,
@@ -3942,6 +3945,10 @@ pub struct ProjectFits {
     /// Names of the media files that can't be read here.
     #[serde(default)]
     pub missing: Vec<String>,
+    /// Names of its effects that this computer doesn't draw until the person allows them. It can be brought in all the
+    /// same. Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects_not_allowed: Vec<String>,
     /// Why it can't be brought in. Absent: it can.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
