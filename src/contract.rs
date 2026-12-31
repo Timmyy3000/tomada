@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.91.0";
+pub const CONTRACT_VERSION: &str = "0.92.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -3246,6 +3246,9 @@ pub enum Request {
         /// Measure the layer as its motion has it at this output frame.
         #[serde(default)]
         frame: Option<i64>,
+        /// Measure these texts, which are in no layer yet, as [`TextSizes`].
+        #[serde(default)]
+        measure: Option<Vec<TextAsked>>,
     },
     ProjectReplay { project: String },
     TimelineInspect {
@@ -4270,6 +4273,59 @@ pub struct GroupState {
     /// Absent: it stays to the end of the timeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<Time>,
+}
+
+/// Most texts one call measures.
+pub const MAX_ASKED: usize = 64;
+
+/// A text to measure before it is placed. Its fields are those of `add_text`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TextAsked {
+    pub text: String,
+    /// As in `add_text`: the hash or the name of a font of the project, or a bundled one.
+    pub font: String,
+    #[serde(default)]
+    pub fallback: Vec<String>,
+    pub size_px: f64,
+    #[serde(default)]
+    pub tracking_px: f64,
+    #[serde(default)]
+    pub direction: Direction,
+    /// Of a text with more than one line.
+    #[serde(default)]
+    pub line_height: Option<f64>,
+    /// Of a counter, which gives every digit the same room: measured as it stands at `value`.
+    #[serde(default)]
+    pub number: Option<TextNumber>,
+}
+
+/// How large texts are that no layer has yet.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TextSizes {
+    pub texts: Vec<TextSize>,
+}
+
+/// How large one text is, in canvas pixels. `width`, `ascent` and `height` are those of its
+/// `line_box` once it is a layer.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TextSize {
+    pub text: String,
+    /// The name of the font's file.
+    pub font: String,
+    /// How far the line runs, or the widest of them. Tracking lies between letters, so none is after the last.
+    pub width: f64,
+    /// How far from the start of this text the one that goes on from it starts: `width` and once the tracking.
+    pub next: f64,
+    /// From the top of the line to its foot, the same for every line of the font and size. Of more
+    /// lines, from the top of the first to the foot of the last.
+    pub height: f64,
+    /// From the top of the first line down to its baseline, which is the `y` of a text layer.
+    pub ascent: f64,
+    /// The box round its letters, counted from the left end of the baseline: `y0` is negative
+    /// above it. Absent when it shows nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ink: Option<Rect>,
 }
 
 /// Everything that shows in a frame and where it lies, topmost first.
