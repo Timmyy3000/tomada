@@ -58,6 +58,7 @@ impl Workspace {
             layers: state.layers.len(),
             clips: clips(Stream::Video),
             sounds: clips(Stream::Audio),
+            master_gain_db: tl.map(|tl| tl.master_gain_db).filter(|g| *g != 0.0),
             files: brought.media.len(),
             bytes: brought.bytes(),
             missing: brought.missing.clone(),

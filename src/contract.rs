@@ -3900,6 +3900,10 @@ pub struct ProjectFits {
     /// Clips with a picture, and with sound.
     pub clips: usize,
     pub sounds: usize,
+    /// The level of its whole mix, in dB, which a scene has not: the clip that plays its sound gets it as `gain_db`
+    /// for the same. Absent: 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_gain_db: Option<f64>,
     /// Media files it plays.
     pub files: usize,
     /// Of the pictures, models, fonts and drawings that are kept in a project.

@@ -983,9 +983,11 @@ fn says_what_it_plays(clip: &mut Clip, check: &dyn AssetCheck) -> Result<()> {
 
 /// Rules that need the media index. Skipped during replay. Fills in the
 /// clip's resampler: the engine's own when the source is at another rate.
-/// A clip marked `clear` stays so only where its media has transparency.
+/// A clip marked `clear` stays so only where its media has transparency, and
+/// whether it is `still` is what its media says.
 fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result<()> {
     let clear = std::mem::take(&mut clip.clear);
+    clip.still = false;
     // Whether there is such a scene is asked when the edit is done: it may be made in the same one.
     if clip.sequence().is_some() {
         clip.clear = clip.stream == Stream::Video;
@@ -1008,6 +1010,7 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
             if v.still.is_some() {
                 // The same picture at every time: as long as it is wanted.
                 clip.still = true;
+                clip.resampler = None;
                 return Ok(());
             }
             clip.clear = clear && v.clear == Some(true);
