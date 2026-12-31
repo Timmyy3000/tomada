@@ -335,8 +335,13 @@ fn put_keys(layer: &mut Layer, from: &Layer) {
     }
 }
 
+/// Whether an engine from before there could be so many refuses it. That one let a layer have
+/// [`crate::contract::MAX_KEYS`] of its own and its parts as many again: a project with those has
+/// to come to the state it was stored with.
 fn many(layer: &Layer) -> bool {
-    keys_of(layer).iter().map(|(_, l)| l.keys.len()).sum::<usize>() > crate::contract::MAX_KEYS
+    let own: usize = layer.staging().map_or(0, |s| s.keyframes.iter().map(|l| l.keys.len()).sum());
+    let all: usize = keys_of(layer).iter().map(|(_, l)| l.keys.len()).sum();
+    own.max(all - own) > crate::contract::MAX_KEYS
 }
 
 /// Say of each layer whether it has [`Staging::many_keys`], once an edit is made.

@@ -60,7 +60,7 @@ pub(crate) fn steps(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<Ve
     let mut seen = std::collections::HashSet::new();
     for (lane, column, keys) in &made {
         if seen.insert((lane.part.as_deref(), lane.part.is_none().then(|| lane.property as u32))) {
-            crate::state::apply(&mut trial, &set(lane, keys[..1].to_vec()), 1, 0, Some(check)).map_err(|e| wrong(format!("line 1, column {column}: {}", nameless(&e.message, lane))))?;
+            crate::state::apply_new(&mut trial, &set(lane, keys[..1].to_vec()), 1, 0, check, &mut Default::default()).map_err(|e| wrong(format!("line 1, column {column}: {}", nameless(&e.message, lane))))?;
         }
     }
 
@@ -200,6 +200,9 @@ fn lanes(bytes: &[u8], fps: Option<Time>, start: Time, scene: Option<&Space>) ->
             None => return Err(format!("line {line}, column 1: a time is within a million seconds")),
         };
         let at = at.and_then(|t| t.plus(start)).map(|t| if step.is_none() && t.den() > 1_000_000 { finest(t.as_f64()) } else { t }).map_err(|e| format!("line {line}, column 1: {}", e.message))?;
+        if crate::state::valid_key_time(at).is_err() {
+            return Err(format!("line {line}, column 1: with fps and start it is no time a key can have: within a million seconds, as a fraction whose denominator is at most 1000000"));
+        }
         if last.is_some_and(|l| l >= at) {
             return Err(format!("line {line}, column 1: each row is later than the one before it"));
         }
@@ -285,6 +288,8 @@ mod tests {
         assert_eq!(all[2].2[1].value, KeyValue::Point { x: 30.0, y: 40.0 });
         assert_eq!(all.iter().map(|a| a.1).collect::<Vec<_>>(), [2, 3, 5, 7]);
         assert_eq!(read("time,opacity\n0.0416667,1", None).unwrap()[0].2[0].at, Time::new(41667, 1_000_000).unwrap());
+        // Later than a key can be, once start is added.
+        assert!(lanes(b"time,opacity\n0,1\n1000000,1", None, Time::int(1), None).is_err_and(|e| e.starts_with("line 3, column 1") && !e.contains("1000001")));
         // With a start whose fraction is none of a millionth.
         let late = lanes(b"time,opacity\n0.123457,1", None, Time::new(1, 24).unwrap(), None).unwrap();
         assert!(late[0].2[0].at.den() <= 1_000_000 && (late[0].2[0].at.as_f64() - 0.165124).abs() < 1e-6);

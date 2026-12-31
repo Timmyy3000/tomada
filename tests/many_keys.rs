@@ -256,3 +256,23 @@ fn an_edit_beside_many_keys_is_small() {
     assert!(s.state() == state);
     s.call("project_replay", json!({})).unwrap();
 }
+
+/// A layer could have 4,096 keys and its parts as many again before there could be more. A project with
+/// such a layer is what it was, to the bit of its stored state.
+#[test]
+fn as_many_as_there_could_be_before_leave_no_mark() {
+    let mut s = Stage::new("before");
+    s.figure(1);
+    let keys = |n: usize| (0..n).map(|i| json!({ "at": format!("{i}/24"), "value": i % 90 })).collect::<Vec<_>>();
+    let set = |part: Value, n: usize| json!({ "op": "set_keyframes", "layer": "figure", "part": part, "property": "rotation", "keys": keys(n) });
+    s.edit(json!([set(Value::Null, 4096), set(json!("j0"), 4096)]));
+    assert_eq!(s.state()["layers"][0].get("many_keys"), None);
+    // One more in either, and it is said; taken back, it isn't.
+    for part in [Value::Null, json!("j0")] {
+        s.edit(json!([set(part, 4097)]));
+        assert_eq!(s.state()["layers"][0]["many_keys"], true);
+        s.head = s.call("edit_undo", json!({ "expected_revision": s.head })).unwrap()["revision"].as_i64().unwrap();
+        assert_eq!(s.state()["layers"][0].get("many_keys"), None);
+    }
+    s.call("project_replay", json!({})).unwrap();
+}
