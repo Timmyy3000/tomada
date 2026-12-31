@@ -623,7 +623,7 @@ fn start(state: &State, tie: &Tie) -> Result<Time> {
 
 /// How long a layer that begins at `from` stays until its end is where the tie
 /// says. `None`: that is not after its start.
-fn lasts(state: &State, tie: &Tie, from: Time) -> Result<Option<Time>> {
+pub(crate) fn lasts(state: &State, tie: &Tie, from: Time) -> Result<Option<Time>> {
     Ok(Some(key_time(when(state, tie)?.minus(from)?)?).filter(|d| d.is_positive()))
 }
 
