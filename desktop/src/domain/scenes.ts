@@ -329,7 +329,7 @@ export const sceneAsset = (id: Id): Id => `${SCENE_MEDIA}${id}`;
 export const sceneIn = (asset: Id): Id | undefined => (asset.startsWith(SCENE_MEDIA) ? asset.slice(SCENE_MEDIA.length) : undefined);
 
 /** "Scene 5 is 77.0 s long in the film now. 2 clips run across its end and stayed." */
-export function roomSays(what: string, across: readonly Clip[]): string {
+export function roomSays(what: string, across: readonly Clip[], it = "it"): string {
   if (!across.length) return what;
-  return `${what} ${across.length === 1 ? "1 clip runs across it and stayed" : `${across.length} clips run across it and stayed`}.`;
+  return `${what} ${across.length === 1 ? `1 clip runs across ${it} and stayed` : `${across.length} clips run across ${it} and stayed`}.`;
 }

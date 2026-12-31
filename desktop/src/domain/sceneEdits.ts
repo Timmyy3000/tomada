@@ -2,7 +2,7 @@ import { clipEnd } from "./edits";
 import { cuesOf } from "./captions";
 import { within } from "./layers";
 import { nameProblem } from "./parts";
-import { planScene, sceneAsset, type SceneOp } from "./scenes";
+import { planScene, sceneAsset } from "./scenes";
 import type { Clip, Cue, FilmScene, Frames, Id, Sequence, Track } from "./types";
 import type { Layer } from "./layers";
 
@@ -16,8 +16,28 @@ export type SceneMaking =
   | { type: "makeScene"; id: Id; clipId: Id; name: string; clipIds: Id[]; group?: string }
   /** What is in it goes back to the film, as a group with its name. */
   | { type: "apartScene"; clipId: Id }
-  /** The film of another project, at `at`, with room made for it. `file` is the path of the project. */
-  | { type: "importScene"; id: Id; clipId: Id; name: string; file: string; at: Frames; duration: Frames; sound: boolean };
+  /** The films of other projects, one after the other from `at` on, with room made for them all. */
+  | { type: "importScenes"; at: Frames; scenes: SceneImport[] };
+
+/** Another project's film on its way in. `file` is the path of the project. */
+export interface SceneImport {
+  id: Id;
+  clipId: Id;
+  name: string;
+  file: string;
+  duration: Frames;
+  sound: boolean;
+}
+type ImportScenes = Extract<SceneMaking, { type: "importScenes" }>;
+
+/** Each with where it begins. */
+export function placesOf({ at, scenes }: ImportScenes): (SceneImport & { start: Frames })[] {
+  let start = at;
+  return scenes.map((s) => ({ ...s, start: (start += s.duration) - s.duration }));
+}
+
+/** By name as people count, 2 before 10; two of the same name by where they lie. */
+export const byName = (a: { name: string; file: string }, b: { name: string; file: string }): number => a.name.localeCompare(b.name, undefined, { numeric: true }) || a.file.localeCompare(b.file, undefined, { numeric: true });
 
 const root = (path: string) => path.split("/")[0]!;
 const isPicture = (film: Sequence, c: Clip) => !!film.tracks.find((t) => t.id === c.trackId)?.ref.startsWith("V");
@@ -184,8 +204,18 @@ export function takeSceneApart(film: Sequence, clip: Clip, inside: Sequence, gro
   };
 }
 
-/** The film with room for another project's, and its clip there. What is in it is the scene's. */
-export function placeImport(film: Sequence, op: Extract<SceneMaking, { type: "importScene" }>, name: (clip: Clip) => string | undefined = () => undefined) {
-  const made: SceneOp = { type: "addScene", id: op.id, clipId: op.clipId, name: op.name, at: op.at, duration: op.duration };
-  return planScene(film, made, name);
+/** The film with room for other projects' films, and their clips there. What is in them is the scenes'. */
+export function placeImports(film: Sequence, op: ImportScenes, name: (clip: Clip) => string | undefined = () => undefined) {
+  // Room for all of them is made once, as for one that is as long as they are together.
+  const all = "all of them";
+  const plan = planScene(film, { type: "addScene", id: all, clipId: all, name: "", at: op.at, duration: op.scenes.reduce((sum, s) => sum + s.duration, 0) }, name);
+  const places = placesOf(op);
+  return {
+    ...plan,
+    film: {
+      ...plan.film,
+      clips: plan.film.clips.flatMap((c) => (c.id === all ? places.map((s): Clip => ({ ...c, id: s.clipId, assetId: sceneAsset(s.id), scene: { id: s.id }, start: s.start, duration: s.duration })) : [c])),
+      scenes: plan.film.scenes!.flatMap((s) => (s.id === all ? places.map(({ id, name }) => ({ ...s, id, name })) : [s])),
+    },
+  };
 }

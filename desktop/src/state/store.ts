@@ -16,7 +16,7 @@ import type { Capability, EditResult, ExportProgress, ExportQuality, ExportResul
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
 import { assetOf } from "../domain/clips";
 import { clipName } from "../domain/clips";
-import { apartProblem, chosenFor, makeProblem, placeImport } from "../domain/sceneEdits";
+import { apartProblem, chosenFor, makeProblem, placeImports } from "../domain/sceneEdits";
 import { beyond, EMPTY_SECONDS, filmProject, soundRowFor, unheard, type PlacedScene, newSceneAt, planScene, roomSays, sceneLock, sceneName, scenesIn, wholeFilm, type SceneOp } from "../domain/scenes";
 import { fileOf, filmOf, MAIN, sceneId, sceneOf, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
 import { whoName, whoOf } from "../domain/history";
@@ -399,8 +399,8 @@ export interface EditorActions {
   makeScene(): Promise<boolean>;
   /** What is in a scene goes back into the film in its place, as a group with its name. */
   takeSceneApart(clipId: Id): Promise<boolean>;
-  /** Bring the film of the project at the path `file` in as a scene, behind the one under the playhead or at the next cut. Says why it couldn't, or null. */
-  importScene(file: string, name: string, fit: ProjectFit): Promise<string | null>;
+  /** Bring the films of these projects in as scenes, in this order, behind the one under the playhead or at the next cut: one step. Says why it couldn't, or null. */
+  importScenes(from: readonly { file: string; name: string; fit: ProjectFit }[]): Promise<string | null>;
   /** The dialog that chooses a project to bring in is open. */
   sceneImport: boolean;
   /** Let the film play the sound of a scene that it only shows. */
@@ -1806,20 +1806,23 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (made) get().selectPart(made.path);
         return true;
       },
-      importScene: async (file, name, fit) => {
+      importScenes: async (from) => {
         const p = get().project;
         if (!p) return "No project is open.";
+        if (!from.length) return null;
         const { at } = newSceneAt(p.sequence, get().frame);
-        const op = { type: "importScene" as const, id: uid("scene"), clipId: uid("c"), name: name.slice(0, 60), file, at, duration: Math.max(1, Math.round(fit.seconds * p.sequence.fps)), sound: fit.sounds > 0 };
-        const { across, problem } = placeImport(p.sequence, op, (c) => clipName(p.media, c));
+        const op = { type: "importScenes" as const, at, scenes: from.map(({ file, name, fit }) => ({ id: uid("scene"), clipId: uid("c"), name: name.slice(0, 60), file, duration: Math.max(1, Math.round(fit.seconds * p.sequence.fps)), sound: fit.sounds > 0 })) };
+        const { across, problem } = placeImports(p.sequence, op, (c) => clipName(p.media, c));
+        const [what, as, it] = from.length === 1 ? [from[0]!.name, "a scene", "it"] : [`${from.length} projects`, "scenes", "them"];
         if (problem) return problem;
-        const why = await get().tryEdit(op, roomSays(`Brought in ${name} as a scene.`, across), `Bring in ${name}`, p.id);
+        const why = await get().tryEdit(op, roomSays(`Brought in ${what} as ${as}.`, across, it), `Bring in ${what}`, p.id);
         if (why !== null) return why;
         const now = get().project;
-        const clip = now?.sequence.clips.find((c) => c.id === op.clipId);
-        // Its files came along: Media has them once they are read.
+        const made = new Set(op.scenes.map((s) => s.clipId));
+        const clips = now?.sequence.clips.filter((c) => made.has(c.id)) ?? [];
+        // Their files came along: Media has them once they are read.
         if (now) set({ project: { ...now, media: (await client.openProject(now.id, { quick: true })).media } });
-        if (clip) get().selectClips(withLinked(get().project!.sequence, [clip.id])), get().seek(clip.start);
+        if (clips.length) get().selectClips(withLinked(get().project!.sequence, clips.map((c) => c.id))), get().seek(at);
         void get().lookAgain();
         return null;
       },

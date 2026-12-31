@@ -1,4 +1,4 @@
-import { chosenFor } from "../../domain/sceneEdits";
+import { chosenFor, placesOf } from "../../domain/sceneEdits";
 import { fitOf, roomAt, sceneAsset, sceneFacts, sceneIn } from "../../domain/scenes";
 import type { EditOp } from "../../domain/edits";
 import { UNKNOWN_LENGTH } from "../../domain/clips";
@@ -1225,8 +1225,14 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       if (id === undefined) throw invalid("That is no scene.");
       return [{ op: "remove_sequence", id, apart: true }];
     }
-    case "importScene":
-      return opsFor({ ...op, type: "addScene" }, ctx, plan).map((o): EngineOp => (o.op === "set_sequence" ? { op: "set_sequence", id: op.id, name: op.name, file: op.file } : o.op === "add_clip" && op.sound ? { ...o, sound: true } : o));
+    case "importScenes":
+      // Room for all of them once, then each in its place, as an empty scene goes in.
+      return opsFor({ type: "addScene", id: "", clipId: "", name: "", at: op.at, duration: op.scenes.reduce((sum, s) => sum + s.duration, 0) }, ctx, plan).flatMap((o): EngineOp[] =>
+        o.op === "shift_from" ? [o] : o.op !== "add_clip" ? [] : placesOf(op).flatMap((s): EngineOp[] => [
+          { op: "set_sequence", id: s.id, name: s.name, file: s.file },
+          { ...o, id: s.clipId, media: sceneAsset(s.id), start: at(s.start), duration: at(s.duration), ...(s.sound ? { sound: true } : {}) },
+        ]),
+      );
     case "sceneSound": {
       const c = clipOf(ctx, op.clipId);
       const id = soundIdFor(c.id);

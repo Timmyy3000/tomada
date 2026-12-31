@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import type { Project, Sequence } from "../../../domain/types";
 import { scenesIn } from "../../../domain/scenes";
@@ -124,12 +124,13 @@ describe("a scene taken apart", () => {
 });
 
 describe("a project brought in as a scene", () => {
-  async function dialog() {
+  async function dialog(change?: (client: FixtureClient) => void) {
     const all = await setup((_film, client) => {
       const projects = (client as unknown as { projects: Map<string, Project> }).projects;
       projects.set("p-slow", { ...structuredClone(projects.get("p-launch")!), id: "p-slow", name: "Slow", path: "~/Tomada/Slow.toma", sequence: { ...projects.get("p-launch")!.sequence, fps: 25 } });
       const { recents } = client as unknown as { recents: { id: string; name: string; path: string }[] };
       recents.push({ ...recents[0]!, id: "p-slow", name: "Slow", path: "~/Tomada/Slow.toma" });
+      change?.(client);
     });
     act(() => all.now().seek(s(575)));
     await all.user.click(screen.getByRole("button", { name: "Add track" }));
@@ -139,13 +140,13 @@ describe("a project brought in as a scene", () => {
 
   it("says of each whether it fits, and comes in behind the scene under the playhead, with its files", async () => {
     const { now, seq, user, box } = await dialog();
-    const slow = await within(box).findByRole("radio", { name: /Slow/ });
+    const slow = await within(box).findByRole("checkbox", { name: /Slow/ });
     await waitFor(() => expect(slow).toHaveTextContent("It has 25 frames a second, this film 30."));
     expect(slow).toHaveAttribute("aria-disabled", "true");
     await user.click(slow);
     expect(slow).toHaveAttribute("aria-checked", "false");
     expect(within(box).getByText(/^It goes in after scene 11,/)).toBeInTheDocument();
-    const other = within(box).getByRole("radio", { name: /First walkthrough/ });
+    const other = within(box).getByRole("checkbox", { name: /First walkthrough/ });
     await waitFor(() => expect(other).toHaveTextContent(/\d:\d\d, /));
     await user.click(other);
     const [media, later] = [now().project!.media.length, seq().clips.find((c) => c.id === "c-12")!.start];
@@ -158,6 +159,58 @@ describe("a project brought in as a scene", () => {
     expect(now().project!.media.length).toBeGreaterThan(media);
     expect(now().selectedClipIds).toContain(made.clip.id);
     expect(now().toast?.text).toMatch(/^Brought in First walkthrough as a scene\. 2 clips run across it and stayed\./);
+  });
+
+  it("brings several in from files, in the order of their names, without the one that doesn't fit, as one step", async () => {
+    const files = ["Part 10", "Part 2", "Part 1", "Part 3"].map((name) => ({ name, path: `D:\\Parts\\${name}.toma` }));
+    const pick = vi.fn(async () => files.map((f) => f.path));
+    const { now, seq, user, box } = await dialog((client) => {
+      const projects = (client as unknown as { projects: Map<string, Project> }).projects;
+      const from = projects.get("p-launch")!;
+      for (const [i, { name, path }] of files.entries()) projects.set(name, { ...structuredClone(from), id: name, name, path, sequence: { ...structuredClone(from.sequence), ...(name === "Part 3" ? { fps: 25 } : {}), clips: from.sequence.clips.slice(0, i + 1) } });
+      Object.assign(client, { pickProjectPaths: pick });
+    });
+    const before = structuredClone(seq());
+    await user.click(within(box).getByRole("button", { name: "Choose files…" }));
+    expect(await within(box).findByText("Part 3 stays out. It has 25 frames a second, this film 30.")).toBeInTheDocument();
+    expect(within(box).getAllByRole("checkbox").slice(0, 4).map((c) => [c.title.slice(9, -5), c.getAttribute("aria-checked")])).toEqual([["Part 1", "true"], ["Part 2", "true"], ["Part 3", "false"], ["Part 10", "true"]]);
+    expect(within(box).getByText(/^They go in after scene 11, one after the other by their names,/)).toBeInTheDocument();
+    // Nothing goes in before it is said what stays out.
+    expect(seq().scenes).toHaveLength(16);
+    // One more from the list, and off again.
+    const other = within(box).getByRole("checkbox", { name: /First walkthrough/ });
+    await user.click(other);
+    expect(await within(box).findByRole("button", { name: "Bring in 4" })).toBeEnabled();
+    await user.click(other);
+    await user.click(within(box).getByRole("button", { name: "Bring in 3" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const made = scenesIn(seq()).slice(11, 14);
+    expect(made.map((m) => [m.n, m.scene.name])).toEqual([[12, "Part 1"], [13, "Part 2"], [14, "Part 10"]]);
+    // Each as long as its film, and right behind the one before it.
+    let at = s(629);
+    for (const { clip, scene } of made) {
+      expect([clip.start, clip.duration]).toEqual([at, scene.runs]);
+      at += clip.duration;
+    }
+    expect(seq().clips.find((c) => c.id === "c-12")!.start).toBe(at);
+    expect(now().selectedClipIds).toEqual(expect.arrayContaining(made.map((m) => m.clip.id)));
+    expect(now().toast?.text).toMatch(/^Brought in 3 projects as scenes\. 2 clips run across them and stayed\./);
+    await act(async () => void (await now().undo()));
+    expect(seq()).toEqual(before);
+  });
+
+  it("waits until each chosen one was looked at, and says when none of them fits", async () => {
+    let answer!: () => void;
+    const { user, box } = await dialog((client) => {
+      const fits = client.projectFits.bind(client);
+      Object.assign(client, { pickProjectPaths: async () => ["D:\\Parts\\Gone.toma"], projectFits: async (id: string, file: string) => (file.includes("Gone") && (await new Promise<void>((r) => (answer = r))), fits(id, file)) });
+    });
+    await user.click(within(box).getByRole("button", { name: "Choose files…" }));
+    await waitFor(() => expect(answer).toBeDefined());
+    expect(within(box).getByRole("button", { name: "Bring in" })).toBeDisabled();
+    await act(async () => answer());
+    expect(await within(box).findByText("Gone stays out. It couldn’t be read.")).toBeInTheDocument();
+    expect(within(box).getByRole("button", { name: "Bring in" })).toBeDisabled();
   });
 });
 

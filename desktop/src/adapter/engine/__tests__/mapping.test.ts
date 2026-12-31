@@ -1060,4 +1060,16 @@ describe("links the engine keeps (0.50.0)", () => {
     expect(out.map((o) => o.op)).toEqual(["add_clip", "add_clip", "link_clips"]);
     expect(out[2]).toEqual({ op: "link_clips", clips: ["c", "c-sound"] });
   });
+
+  it("brings several projects in with room made once, each behind the one before it", () => {
+    const from = (id: string, duration: number, sound: boolean) => ({ id, clipId: `c-${id}`, name: id, file: `/parts/${id}.toma`, duration, sound });
+    const out = ops({ type: "importScenes", at: 30, scenes: [from("one", 45, true), from("two", 60, false)] }, [clip("v", "video", 0, "0", "1"), clip("w", "video", 0, "1", "1")]);
+    expect(out).toEqual([
+      { op: "shift_from", at: "1", by: "7/2" },
+      { op: "set_sequence", id: "one", name: "one", file: "/parts/one.toma" },
+      { op: "add_clip", id: "c-one", media: "sequence:one", stream: "video", track: 0, start: "1", source_in: "0", duration: "3/2", sound: true },
+      { op: "set_sequence", id: "two", name: "two", file: "/parts/two.toma" },
+      { op: "add_clip", id: "c-two", media: "sequence:two", stream: "video", track: 0, start: "5/2", source_in: "0", duration: "2" },
+    ]);
+  });
 });

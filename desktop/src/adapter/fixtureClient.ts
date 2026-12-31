@@ -2,7 +2,7 @@ import { DEFAULT_FRAME } from "../domain/properties";
 import { applyEdit } from "../domain/edits";
 import { effectProblem } from "../domain/effects";
 import { clipName } from "../domain/clips";
-import { apartProblem, chosenFor, groupNameFor, makeProblem, makeScene, placeImport, takeSceneApart, type SceneMaking } from "../domain/sceneEdits";
+import { apartProblem, chosenFor, groupNameFor, makeProblem, makeScene, placeImports, takeSceneApart, type SceneImport, type SceneMaking } from "../domain/sceneEdits";
 import { sceneFacts, soundRowFor, withScenes } from "../domain/scenes";
 import { fileOf, filmOf, MAIN, nameFor, sceneId, sceneOf, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
 import { PERSON, type HistoryRow } from "../domain/history";
@@ -69,7 +69,7 @@ export class FixtureClient implements TomadaClient {
   readonly defaultFolder = "~/Tomada";
 
   unsupported(cap: Capability): string | null {
-    if ((cap === "addScene" || cap === "fitScene" || cap === "nameScene" || cap === "sceneSound" || cap === "makeScene" || cap === "apartScene" || cap === "importScene") && !this.scenes) return "Demo mode has no scenes.";
+    if ((cap === "addScene" || cap === "fitScene" || cap === "nameScene" || cap === "sceneSound" || cap === "makeScene" || cap === "apartScene" || cap === "importScenes") && !this.scenes) return "Demo mode has no scenes.";
     if (cap === "sharing") return "Demo mode sends nothing.";
     if (cap === "importPaths") return "Demo mode imports files chosen in the browser.";
     return null;
@@ -113,13 +113,18 @@ export class FixtureClient implements TomadaClient {
       if (why) throw new Error(why);
       return takeSceneApart(film, clip, inside.sequence, groupNameFor(film, film.scenes!.find((s) => s.id === clip.scene!.id)!.name));
     }
-    const from = this.at(op.file);
-    if (!from) throw new Error("That project couldn’t be read.");
-    const { film: made, problem } = placeImport(film, op, named);
+    const all = op.scenes.map((s) => ({ s, from: this.at(s.file) }));
+    const lost = all.find((x) => !x.from);
+    if (lost) throw new Error(`${lost.s.name} couldn’t be read.`);
+    const { film: made, problem } = placeImports(film, op, named);
     if (problem) throw new Error(problem);
+    return all.reduce<Project["sequence"]>((now, { s, from }) => this.broughtIn(id, now, s, from!), made);
+  }
+  /** Another project's files and film put down here, and its sound beside its picture. */
+  private broughtIn(id: Id, made: Project["sequence"], op: SceneImport, from: Project): Project["sequence"] {
     const project = this.require(id);
     project.media.push(...from.media.filter((m) => !project.media.some((x) => x.id === m.id)));
-    put(op.id, structuredClone({ ...from.sequence, fps: film.fps, frame: film.frame }));
+    this.projects.set(sceneId(id, op.id), { ...project, id: sceneId(id, op.id), sequence: structuredClone({ ...from.sequence, fps: made.fps, frame: made.frame }) });
     return op.sound ? applyEdit(made, { type: "sceneSound", clipId: op.clipId, track: soundRowFor(made, made.clips.find((c) => c.id === op.clipId)!) }, () => Number.MAX_SAFE_INTEGER) : made;
   }
 
@@ -347,7 +352,7 @@ export class FixtureClient implements TomadaClient {
     }
     const now = sceneOf(projectId) === null ? this.filmNow(projectId) : project.sequence;
     const durations = new Map([...this.require(filmOf(projectId)).media.map((m) => [m.id, m.duration] as const), ...now.clips.flatMap((c) => (c.scene?.asset ? [[c.assetId, c.scene.asset.duration] as const] : []))]);
-    const next = op.type === "makeScene" || op.type === "apartScene" || op.type === "importScene" ? this.sceneMade(projectId, now, op) : applyEdit(now, op, (id) => durations.get(id) ?? Number.MAX_SAFE_INTEGER);
+    const next = op.type === "makeScene" || op.type === "apartScene" || op.type === "importScenes" ? this.sceneMade(projectId, now, op) : applyEdit(now, op, (id) => durations.get(id) ?? Number.MAX_SAFE_INTEGER);
     // An edit that changes nothing (a trim clamped to zero) is not a step to undo.
     if (JSON.stringify(next) === JSON.stringify(now)) return { ...this.result(projectId, project.sequence), changed: false };
     if (op.type === "addScene") this.projects.set(sceneId(projectId, op.id), { ...project, id: sceneId(projectId, op.id), sequence: { ...this.blank("", "").sequence, fps: next.fps, frame: next.frame } });

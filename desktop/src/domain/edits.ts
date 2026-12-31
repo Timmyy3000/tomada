@@ -321,7 +321,7 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
       return applyPartOp(seq, op);
     case "makeScene":
     case "apartScene":
-    case "importScene":
+    case "importScenes":
       throw new Error("A client makes scenes of what is there, and takes them apart.");
     case "fitScene":
     case "addScene":

@@ -211,7 +211,7 @@ function NewScene({ onDone }: { onDone: () => void }) {
       <MenuItem icon={<Plus size={16} />} {...(after ? { detail: `after ${after}` } : {})} onClick={() => (onDone(), void api.getState().newScene())}>
         New scene
       </MenuItem>
-      {!api.getState().unsupported("importScene") && (
+      {!api.getState().unsupported("importScenes") && (
         <MenuItem icon={<FileInput size={16} />} {...(after ? { detail: `after ${after}` } : {})} onClick={() => (onDone(), api.setState({ sceneImport: true }))}>
           Scene from a project…
         </MenuItem>

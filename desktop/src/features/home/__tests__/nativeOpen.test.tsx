@@ -78,6 +78,7 @@ async function home(projects: Record<string, "ok" | "corrupt" | "newer_format"> 
   const os = {
     pickMedia: vi.fn(async (): Promise<string[]> => []),
     pickProject: vi.fn(async (): Promise<string | null> => null),
+    pickProjects: vi.fn(async (): Promise<string[]> => []),
     showWorkspace: vi.fn(async () => {}),
     revealPath: vi.fn(async (_path: string) => {}),
     playVideo: vi.fn(async (_path: string) => {}),

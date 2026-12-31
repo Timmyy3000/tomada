@@ -301,6 +301,8 @@ export interface TomadaClient {
   /** Home's native pickers, giving paths: [] or null when cancelled. Absent (demo): the browser's file inputs. */
   pickMediaPaths?(): Promise<string[]>;
   pickProjectPath?(): Promise<string | null>;
+  /** Projects to bring in as scenes, several at once. They aren't opened, and don't come into Recent. */
+  pickProjectPaths?(): Promise<string[]>;
   /** The project a file is, for openProject; null for one outside the workspace, which this app can't open. */
   projectAt?(path: string): Id | null;
   /** Show the workspace folder in the file manager. */

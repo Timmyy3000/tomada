@@ -65,13 +65,16 @@
 
 /* Bringing a project in. */
 .files { display: flex; flex-direction: column; gap: 2px; max-height: min(330px, 46vh); margin: 4px -8px 14px; overflow: auto; }
-.file { display: grid; grid-template-columns: 74px minmax(0, 1fr); align-items: center; gap: 12px; flex: none; width: 100%; padding: 6px 10px 6px 6px; border: 0; border-radius: 10px; background: transparent; color: var(--color-text); font: inherit; text-align: left; }
+.file { display: grid; grid-template-columns: 74px minmax(0, 1fr) auto; align-items: center; gap: 12px; flex: none; width: 100%; padding: 6px 14px 6px 6px; border: 0; border-radius: 10px; background: transparent; color: var(--color-text); font: inherit; text-align: left; }
 .file:hover:not([data-off]) { background: var(--color-hover); }
-.file[aria-checked="true"] { background: var(--color-hover); box-shadow: inset 0 0 0 1.5px var(--color-accent); }
+.file[aria-checked="true"] { background: var(--color-hover); }
+.file b { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 6px; box-shadow: inset 0 0 0 1.5px var(--color-control-border); }
+.file[aria-checked="true"] b { background: var(--color-accent); color: var(--color-on-accent); box-shadow: none; }
 .file[data-off] { cursor: default; }
 .file[data-off] i, .file[data-off] strong { opacity: 0.55; }
-.file i { height: 42px; border-radius: 6px; background: var(--color-field) center / cover; }
+.file i { display: grid; place-items: center; height: 42px; border-radius: 6px; background: var(--color-field) center / cover; color: var(--color-text-muted); }
 .file strong, .file small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file small { color: var(--color-text-muted); font-size: 12.5px; }
 .note, .lacks { margin: 0; color: var(--color-text-muted); font-size: 13px; line-height: 19px; }
 .lacks { margin-bottom: 10px; color: var(--color-warning); }
+.lacks p { margin: 0; }
