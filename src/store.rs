@@ -1380,7 +1380,7 @@ impl AssetCheck for Check<'_> {
         asset_bytes(self.0, hash)
     }
     fn lay_scene(&self, scene: &crate::solid::Space) -> Result<()> {
-        crate::solid::Laid::new(scene, &[], |hash| Ok(std::sync::Arc::new(asset_bytes(self.0, hash)?))).map(|_| ())
+        crate::solid::Laid::with(scene, &[], |hash| Ok(std::sync::Arc::new(asset_bytes(self.0, hash)?)), Some(&crate::solid::shelf::Files::nowhere())).map(|_| ())
     }
     fn effect(&self, name: &str) -> Result<Option<(String, crate::effects::file::Manifest)>> {
         let row = effects::find(self.0, name)?;

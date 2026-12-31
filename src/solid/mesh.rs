@@ -18,6 +18,10 @@ impl Mesh {
         self.verts.push([p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1]].map(|v| v as f32));
         self.verts.len() as u32 - 1
     }
+    /// How much memory it takes.
+    pub fn bytes(&self) -> usize {
+        self.verts.len() * 32 + self.index.len() * 4
+    }
     /// Lowest and highest corner.
     pub fn bounds(&self) -> (V3, V3) {
         let all = |pick: fn(f64, f64) -> f64, from: f64| std::array::from_fn(|i| self.verts.iter().fold(from, |m, v| pick(m, v[i] as f64)));

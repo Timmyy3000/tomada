@@ -10,7 +10,7 @@
 - A text whose colour changes by keyframes says so in **Properties**, with the colours it goes through. Changing its words or its length keeps them.
 - While a video is exported and you open another project, **Export** shows the video's own name and picture and says which project it is from. It used to show the name of the project you had just opened, and there a failed export could look like that project's. And if it fails while **Export** is open again in the first project, **Try again** uses the name and settings you had chosen.
 - **3D scenes:** a camera that goes to look straight down, or over the top of a scene, no longer whirls round or jumps on the way. And `roll` turns its picture, with keys too, for a street seen from above. If you have a film where the camera goes over the top and down on the far side, look at it again: the picture is upside down there now, until you turn it with `roll`. See [straight down, and over the top](docs/scenes.md#straight-down-and-over-the-top).
-- While a video is exported and you open another project, **Export** shows the video's own name and picture and says which project it is from. It used to show the name of the project you had just opened, and there a failed export could look like that project's. And if it fails while **Export** is open again in the first project, **Try again** uses the name and settings you had chosen.
+- **Films with many 3D models take far less memory.** Tomada unpacked the pictures of every scene in the film as soon as it was opened, once for each model that had them. Now it keeps those used last, up to a limit, and gets the next scene ready where it fits. A picture that many models share is there once.
 
 ## 0.9.7 (31 December 2026)
 

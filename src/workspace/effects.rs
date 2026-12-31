@@ -400,6 +400,10 @@ impl Workspace {
 
     /// [`Workspace::let_go`], where the one of `files` that was at work is known by its hash.
     fn let_go_of(&mut self, mut e: Error, files: &[Arc<File>], blamed: Option<&str>) -> Error {
+        // A picture of a 3D scene that cannot be read, or its project, is neither the card's doing nor an effect's.
+        if matches!(e.code, Code::Corrupt | Code::NotFound | Code::Io | Code::UnsafePath | Code::NewerFormat) {
+            return e;
+        }
         let failed = self.renderer.take();
         // wgpu may panic while it waits for a device that is gone.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(failed)));

@@ -1,0 +1,301 @@
+//! What 3D scenes take in memory: what is shown and what comes next, not all there is in the film. And the pictures of
+//! their models are the same however often they were let go and fetched again.
+
+use std::path::PathBuf;
+
+use serde_json::{json, Value};
+use tomada::{AssetKind, Op, Time, Workspace};
+
+const P: &str = "film.toma";
+
+/// What is unpacked is kept for the whole process, and so is counted for all of it: one test at a time.
+static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct Studio {
+    root: PathBuf,
+    head: i64,
+    ws: Workspace,
+}
+
+impl Studio {
+    fn new(name: &str) -> Studio {
+        let root = std::env::temp_dir().join(format!("tomada-scene-memory-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let mut ws = Workspace::without_cache(&root).unwrap();
+        ws.project_create_timeline(P, 160, 90, Time::int(10), None).unwrap();
+        Studio { root, head: 0, ws }
+    }
+
+    fn edit(&mut self, ops: Value) {
+        let ops: Vec<Op> = serde_json::from_value(ops).unwrap();
+        self.head = self.ws.edit_apply(P, self.head, &ops, None, None).unwrap().revision;
+    }
+}
+
+impl Drop for Studio {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// A flat square with four pictures of `side` pixels: its colours, how rough it is, its bumps and its glow.
+fn model(seed: u32, side: u32) -> Vec<u8> {
+    let picture = |n: u32| {
+        let mut out = Vec::new();
+        let mut e = png::Encoder::new(&mut out, side, side);
+        e.set_color(png::ColorType::Rgb);
+        let mut w = e.write_header().unwrap();
+        let data: Vec<u8> = (0..side * side).flat_map(|i| [(i % side / 8 * (seed + 1) + n * 40) as u8, (i / side / 8 * (n + 2)) as u8, (seed * 50 + n * 30) as u8]).collect();
+        w.write_image_data(&data).unwrap();
+        w.finish().unwrap();
+        out
+    };
+    let mut bin: Vec<u8> = Vec::new();
+    let mut views = Vec::new();
+    let mut add = |bytes: Vec<u8>| {
+        bin.resize(bin.len().next_multiple_of(4), 0);
+        views.push(json!({ "buffer": 0, "byteOffset": bin.len(), "byteLength": bytes.len() }));
+        bin.extend(bytes);
+    };
+    let floats = |all: &[f32]| all.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    add(floats(&[-1., 0., 0., 1., 0., 0., 1., 2., 0., -1., 2., 0.]));
+    add(floats(&[0., 1., 1., 1., 1., 0., 0., 0.]));
+    add([0u16, 1, 2, 0, 2, 3].iter().flat_map(|v| v.to_le_bytes()).collect());
+    (0..4).for_each(|n| add(picture(n)));
+    bin.resize(bin.len().next_multiple_of(4), 0);
+    let json = json!({
+        "asset": { "version": "2.0" }, "scene": 0, "scenes": [{ "nodes": [0] }], "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0, "TEXCOORD_0": 1 }, "indices": 2, "material": 0 }] }],
+        "materials": [{ "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 }, "metallicRoughnessTexture": { "index": 1 } }, "normalTexture": { "index": 2 }, "emissiveTexture": { "index": 3 }, "emissiveFactor": [0.3, 0.3, 0.3] }],
+        "textures": (0..4).map(|n| json!({ "source": n })).collect::<Vec<_>>(), "images": (3..7).map(|n| json!({ "bufferView": n, "mimeType": "image/png" })).collect::<Vec<_>>(),
+        "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3" }, { "bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC2" }, { "bufferView": 2, "componentType": 5123, "count": 6, "type": "SCALAR" }],
+        "bufferViews": views, "buffers": [{ "byteLength": bin.len() }]
+    });
+    let mut text = serde_json::to_vec(&json).unwrap();
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let mut out: Vec<u8> = b"glTF".to_vec();
+    out.extend(2u32.to_le_bytes());
+    out.extend((28 + text.len() as u32 + bin.len() as u32).to_le_bytes());
+    out.extend((text.len() as u32).to_le_bytes());
+    out.extend(b"JSON");
+    out.extend(&text);
+    out.extend((bin.len() as u32).to_le_bytes());
+    out.extend(b"BIN\0");
+    out.extend(&bin);
+    out
+}
+
+const SIDE: u32 = 2048;
+const SCENES: usize = 10;
+/// What one model's pictures take unpacked.
+const PICTURES: usize = 4 * (SIDE * SIDE * 4) as usize;
+
+/// One scene a second, each with a model of its own, and one more with the first model again.
+fn film(name: &str) -> Studio {
+    let mut s = Studio::new(name);
+    let mut hashes = Vec::new();
+    for i in 0..SCENES {
+        std::fs::write(s.root.join(format!("m{i}.glb")), model(i as u32, SIDE)).unwrap();
+        hashes.push(s.ws.asset_import(P, &format!("m{i}.glb"), AssetKind::Model).unwrap().hash);
+    }
+    hashes.push(hashes[0].clone());
+    for (i, hash) in hashes.iter().enumerate() {
+        s.edit(json!([{ "op": "set_scene", "layer": format!("s{i}"), "scene": { "parts": { "thing": { "model": hash } }, "ground": { "kind": "none" } } },
+            { "op": "set_layer", "layer": format!("s{i}"), "start": i, "duration": 1 }]));
+    }
+    s
+}
+
+#[cfg(target_os = "linux")]
+fn resident() -> usize {
+    let said = std::fs::read_to_string("/proc/self/status").unwrap();
+    said.lines().find_map(|l| l.strip_prefix("VmRSS:")).unwrap().trim().trim_end_matches(" kB").parse::<usize>().unwrap() << 10
+}
+
+/// Waits until the pictures of the next scene are unpacked beside those of the one that is shown.
+fn both_unpacked(ws: &Workspace) {
+    let begun = std::time::Instant::now();
+    while ws.scene_pictures_held() < 2 * PICTURES {
+        assert!(begun.elapsed().as_secs() < 60, "{}", ws.scene_pictures_held());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_film_of_many_scenes_takes_the_memory_of_those_near() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = film("near");
+    // An engine that has only just opened it, with the card at work.
+    s.ws = Workspace::without_cache(&s.root).unwrap();
+    #[cfg(target_os = "linux")]
+    let before = resident();
+    s.ws.watch_live();
+    s.ws.live_limit(1 << 30);
+    let film = s.ws.live_film(P, None).unwrap();
+    let look = |ws: &mut Workspace, i: usize| ws.live_frame(&film, i as i64 * 10 + 3, (160, 90)).unwrap();
+    let first = look(&mut s.ws, 0);
+    let share = s.ws.scene_pictures_share();
+    assert!((PICTURES..=256 << 20).contains(&share), "{share}");
+    // Once the next is unpacked too: what that takes for a moment isn't what stays.
+    both_unpacked(&s.ws);
+    #[cfg(target_os = "linux")]
+    {
+        // What the card is given lies in this memory too, where a processor stands in for one: as much and a third.
+        let held = resident().saturating_sub(before);
+        eprintln!("{} MB for one scene of {} MB", held >> 20, PICTURES >> 20);
+        // Its own, those of the next, as much for the card on both ways there, and the renderer. The pictures of all
+        // ten alone would be more than this.
+        assert!(held < SCENES * PICTURES * 8 / 10, "{} MB for one scene of {} MB", held >> 20, PICTURES >> 20);
+    }
+    // Its own and those of the next.
+    assert_eq!(s.ws.scene_pictures_held(), 2 * PICTURES);
+    // The model of the first comes again in the last: the same picture of it, however much was let go meanwhile.
+    let all: Vec<_> = (0..=SCENES).map(|i| look(&mut s.ws, i)).collect();
+    assert!(all[0] == first && all[SCENES] == first);
+    assert!((1..SCENES).all(|i| all[i] != all[i - 1]));
+    assert!(s.ws.scene_pictures_held() <= share, "{}", s.ws.scene_pictures_held());
+    // At rest nothing of them stays unpacked, and after it they are as they were.
+    s.ws.live_rest();
+    assert_eq!(s.ws.scene_pictures_held(), 0);
+    assert!((0..=SCENES).rev().all(|i| look(&mut s.ws, i) == all[i]));
+    // An ordinary engine draws them alike, and keeps no more.
+    let mut other = Workspace::without_cache(&s.root).unwrap();
+    let plain: Vec<_> = (0..=SCENES).map(|i| other.render_frame_pixels(P, None, i as i64 * 10 + 3).unwrap().1).collect();
+    assert!(plain[0] == plain[SCENES] && (1..SCENES).all(|i| plain[i] != plain[i - 1]));
+    assert!(other.render_frame_pixels_clean(P, None, 23).unwrap().1 == plain[2]);
+}
+
+/// A film without scenes that is opened next, or has lost its last one, has their share for its clips.
+#[test]
+fn a_film_without_scenes_has_nothing_unpacked_for_them() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Studio::new("without");
+    one(&mut s, &model(4, 512));
+    s.ws.project_create_timeline("plain.toma", 160, 90, Time::int(10), None).unwrap();
+    s.ws.live_rest();
+    s.ws.watch_live();
+    s.ws.live_limit(1 << 30);
+    let unpacked = |s: &mut Studio| {
+        let film = s.ws.live_film(P, None).unwrap();
+        s.ws.live_frame(&film, 3, (160, 90)).unwrap();
+        assert!(s.ws.scene_pictures_held() > 0 && s.ws.scene_pictures_share() > 0);
+    };
+    unpacked(&mut s);
+    s.ws.live_film("plain.toma", None).unwrap();
+    assert_eq!((s.ws.scene_pictures_held(), s.ws.scene_pictures_share()), (0, 0));
+    s.ws.live_rest();
+    unpacked(&mut s);
+    s.edit(json!([{ "op": "remove_layer", "id": "s" }]));
+    s.ws.live_film(P, None).unwrap();
+    assert_eq!((s.ws.scene_pictures_held(), s.ws.scene_pictures_share()), (0, 0));
+}
+
+/// The scene that comes next is unpacked before it is there.
+#[test]
+fn the_next_scene_is_ready_when_it_comes() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = film("next");
+    s.ws = Workspace::without_cache(&s.root).unwrap();
+    s.ws.watch_live();
+    s.ws.live_limit(1 << 30);
+    let film = s.ws.live_film(P, None).unwrap();
+    s.ws.live_frame(&film, 3, (160, 90)).unwrap();
+    both_unpacked(&s.ws);
+}
+
+/// A scene of one model, and a frame of it.
+fn one(s: &mut Studio, file: &[u8]) -> Vec<u8> {
+    std::fs::write(s.root.join("one.glb"), file).unwrap();
+    let hash = s.ws.asset_import(P, "one.glb", AssetKind::Model).unwrap().hash;
+    s.edit(json!([{ "op": "set_scene", "layer": "s", "scene": { "parts": { "thing": { "model": hash } }, "ground": { "kind": "none" } } }, { "op": "set_layer", "layer": "s", "start": 0, "duration": 1 }]));
+    s.ws.render_frame_pixels(P, None, 3).unwrap().1
+}
+
+/// Its pictures are read from the project again, and that can have another name by then, or be another one of that name.
+#[test]
+fn a_project_that_was_renamed_or_replaced_still_shows_its_scenes() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Studio::new("moved");
+    let small = model(1, 64);
+    let seen = one(&mut s, &small);
+    let away = |ws: &mut Workspace| {
+        // Off the shelf and off the card.
+        ws.live_rest();
+    };
+    std::fs::rename(s.root.join(P), s.root.join("other.toma")).unwrap();
+    away(&mut s.ws);
+    assert!(s.ws.render_frame_pixels("other.toma", None, 3).unwrap().1 == seen);
+    // Another project where the first was, whose model is another file with the same pictures.
+    s.ws.project_create_timeline(P, 160, 90, Time::int(10), None).unwrap();
+    s.head = 0;
+    let mut file = small.clone();
+    let name = file.windows(5).position(|w| w == b"asset").unwrap();
+    // One space more in its description, which is padded with some.
+    let end = 20 + u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
+    if file[end - 1] == b' ' {
+        file.copy_within(name - 1..end - 1, name);
+        file[name - 1] = b' ';
+    } else {
+        let long = u32::from_le_bytes(file[12..16].try_into().unwrap()) + 4;
+        file[12..16].copy_from_slice(&long.to_le_bytes());
+        file.splice(end..end, *b"    ");
+        let all = file.len() as u32;
+        file[8..12].copy_from_slice(&all.to_le_bytes());
+    }
+    assert!(file != small);
+    let again = one(&mut s, &file);
+    assert!(again == seen);
+    away(&mut s.ws);
+    std::fs::remove_file(s.root.join("other.toma")).unwrap();
+    assert!(s.ws.render_frame_pixels(P, None, 3).unwrap().1 == seen);
+}
+
+/// A stranger's project can hold a model with a picture that begins well and is broken: an error, and the card goes on.
+#[test]
+fn a_picture_that_cannot_be_read_is_an_error_and_no_more() {
+    use sha2::{Digest, Sha256};
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Studio::new("broken");
+    let seen = one(&mut s, &model(2, 64));
+    let mut broken = model(3, 64);
+    let data = broken.windows(4).position(|w| w == b"IDAT").unwrap();
+    broken[data + 8..data + 24].fill(0xff);
+    let (was, now) = (Sha256::digest(model(2, 64)), Sha256::digest(&broken));
+    let hex = |h: &[u8]| h.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    std::fs::copy(s.root.join(P), s.root.join("bad.toma")).unwrap();
+    let db = rusqlite::Connection::open(s.root.join("bad.toma")).unwrap();
+    db.execute("INSERT INTO assets VALUES (?1, 'model', 'bad.glb', ?2, NULL, NULL)", rusqlite::params![hex(&now), broken]).unwrap();
+    // As an edit of theirs would name it. What a state is called is worked out from what is in it.
+    drop(db);
+    let scene = json!({ "op": "set_scene", "layer": "s", "scene": { "parts": { "thing": { "model": hex(&now) } } } });
+    let ops: Vec<Op> = serde_json::from_value(json!([scene])).unwrap();
+    s.ws.edit_apply("bad.toma", s.head, &ops, None, None).unwrap();
+    let e = s.ws.render_frame_pixels("bad.toma", None, 3).unwrap_err();
+    assert!(e.message.contains("a picture of a 3D scene cannot be read"), "{e:?}");
+    assert!(s.ws.render_frame_pixels(P, None, 3).unwrap().1 == seen, "{}", hex(&was));
+}
+
+/// On Windows a live preview goes on from a copy of the project in memory: the pictures of its scenes come from the file.
+#[test]
+fn a_film_that_goes_on_from_memory_still_shows_its_scenes() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Studio::new("copied");
+    one(&mut s, &model(5, 256));
+    s.ws.watch_live();
+    s.ws.live_limit(1 << 30);
+    let mut film = s.ws.live_film(P, None).unwrap();
+    let seen = s.ws.live_frame(&film, 3, (160, 90)).unwrap();
+    film.let_go_anyway();
+    assert!(!film.holds_file());
+    s.ws.live_rest();
+    assert!(s.ws.live_frame(&film, 3, (160, 90)).unwrap() == seen);
+    // Laid out from the copy too, by an engine that has not seen the file.
+    let mut other = Workspace::without_cache(&s.root).unwrap();
+    other.watch_live();
+    other.live_limit(1 << 30);
+    let mut film = other.live_film(P, None).unwrap();
+    film.let_go_anyway();
+    assert!(other.live_frame(&film, 3, (160, 90)).unwrap() == seen);
+}

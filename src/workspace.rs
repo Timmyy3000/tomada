@@ -1281,6 +1281,12 @@ pub struct Workspace {
     pictures: Pictures,
     /// What a live preview's decoders may take in a film without pictures, and what pictures get of it.
     live_shares: (u64, usize, usize),
+    /// What of it is for the triangles and pictures of 3D scenes, and what the film that is open leaves them.
+    live_scenes: (usize, usize),
+    /// Whose pictures were unpacked ahead last: the project, its revision and the frame its next scenes begin at. And
+    /// for which project and revision its triangles were counted.
+    scene_ahead: Option<(String, i64, i64)>,
+    scenes_counted: Option<(String, i64)>,
     /// The clips of the film a live preview shows that play from small copies, or their mattes do: by their ids, and whether it is the matte.
     from_small: HashSet<(String, bool)>,
     /// The answers to come of [`media::key_before`], by media and its how manieth decoder, and for which frame it was asked.
@@ -1662,6 +1668,19 @@ const MAX_CUE_BYTES: usize = 32 << 20;
 
 /// Most bytes of fonts kept.
 const MAX_FONT_BYTES: usize = 64 << 20;
+
+/// The file of a project, also of one that a live preview has in memory: see `Film::let_go`.
+fn path_of(conn: &Connection) -> String {
+    let named = conn.path().filter(|p| !p.is_empty()).map(str::to_string);
+    named.or_else(|| conn.prepare_cached("SELECT path FROM temp.came_from").ok()?.query_row([], |r| r.get(0)).ok()).unwrap_or_default()
+}
+
+/// Where the pictures of 3D scenes are read from again, whenever one is drawn.
+fn files_of(conn: &Connection) -> Arc<crate::solid::shelf::Files> {
+    let project = path_of(conn);
+    let at = PathBuf::from(&project);
+    Arc::new(crate::solid::shelf::Files { whose: project, read: Box::new(move |hash| Ok(Arc::new(store::asset_bytes(&store::open(&at)?, hash)?))) })
+}
 
 impl<'a> Assets<'a> {
     fn new(conn: &'a Connection, fonts: &'a mut Fonts) -> Assets<'a> {
@@ -2583,7 +2602,7 @@ impl Workspace {
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
         let root = Root::new(root.as_ref())?;
         OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, scenes_counted: None, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3913,7 +3932,7 @@ impl Workspace {
 
     /// A layer laid out, as it was the last time when nothing about that changed.
     fn laid_layer(&mut self, assets: &mut Assets, layer: &Layer, state: &State, rate: Option<Time>) -> Result<Arc<Drawn>> {
-        let key = Self::laid_key(layer, state, rate);
+        let key = Self::laid_key(assets.conn, layer, state, rate);
         if let Some(drawn) = self.laid.get(&key) {
             return Ok(drawn.clone());
         }
@@ -3931,12 +3950,14 @@ impl Workspace {
     /// Everything that decides how a layer is laid out: itself, but for what
     /// changes no picture, the keys of the groups it is in, the canvas and the
     /// frame rate. The assets it names are named by their content.
-    fn laid_key(layer: &Layer, state: &State, rate: Option<Time>) -> Vec<u8> {
+    /// And of a 3D scene the project: its pictures are read from there again.
+    fn laid_key(conn: &Connection, layer: &Layer, state: &State, rate: Option<Time>) -> Vec<u8> {
+        let whose = matches!(layer, Layer::Scene(_)).then(|| path_of(conn));
         let moved: Vec<_> = groups::around(state, groups::of(layer)).filter(|g| !g.keyframes.is_empty()).map(|g| (&g.group, g.anchor, &g.keyframes)).collect();
         let shutter = groups::shutter(state, layer);
         // Of a count to the end of the timeline, where that is.
         let arrives = Self::arrives(layer, state, rate).ok().flatten();
-        serde_json::to_vec(&(state.canvas, rate, moved, shutter, order::pictured(layer), arrives)).expect("a layer serialises")
+        serde_json::to_vec(&(state.canvas, rate, moved, shutter, order::pictured(layer), arrives, whose)).expect("a layer serialises")
     }
 
     /// From when on a counting layer shows its last number: see [`crate::telling::arrives`].
@@ -3980,7 +4001,8 @@ impl Workspace {
                 Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, figure, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json }
             }
             Layer::Scene(s) => {
-                let laid = crate::solid::Laid::new(&s.scene, &s.staging.keyframes, |hash| assets.bytes(hash))?;
+                // Models are large: none of their files is kept for the next.
+                let laid = crate::solid::Laid::with(&s.scene, &s.staging.keyframes, |hash| Ok(Arc::new(store::asset_bytes(assets.conn, hash)?)), Some(&files_of(assets.conn)))?;
                 Drawn { id, laid: Laid::Scene(laid, canvas), color: [0.0, 0.0, 0.0, 1.0], rig: None, figure: None, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json }
             }
         };
@@ -4010,7 +4032,7 @@ impl Workspace {
         let mut assets = Assets::new(conn, &mut self.fonts);
         let mut layers = Vec::with_capacity(state.layers.len());
         for layer in &state.layers {
-            let key = Self::laid_key(layer, state, rate);
+            let key = Self::laid_key(conn, layer, state, rate);
             let drawn = match before.remove(&key) {
                 Some(drawn) => drawn,
                 None => Arc::new(Self::lay_with(&mut assets, layer, state, rate)?),

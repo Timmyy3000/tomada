@@ -229,7 +229,7 @@ fn a_scene_has_limits_for_all_its_parts_together() {
     let of = |n: usize| -> Space { patched(&Space::default(), &json!({ "parts": (0..n).map(|i| (format!("p{i}"), json!({ "model": "m" }))).collect::<serde_json::Map<_, _>>() })).unwrap() };
     // One model in many places is read once: its picture is there once.
     let laid = Laid::new(&of(64), &[], model(&good)).unwrap();
-    let pics: Vec<*const glb::Pic> = laid.pieces.values().flatten().filter_map(|p| p.shape.pics[0].as_ref()).map(Arc::as_ptr).collect();
+    let pics: Vec<*const shelf::Leaf> = laid.pieces.values().flatten().filter_map(|p| p.shape.pics[0].as_ref()).map(Arc::as_ptr).collect();
     assert!(pics.len() == 128 && pics.iter().all(|p| *p == pics[0]));
     // Few triangles in very many pieces.
     let mut json = good.clone();
@@ -254,8 +254,7 @@ fn a_scene_has_limits_for_all_its_parts_together() {
     assert!(Laid::new(&of(1), &[lane], model(&good)).err().unwrap().message.contains("at most"));
     // Pictures: as many as there is room for, and one more.
     let mut room = glb::Room::default();
-    let pic = glb::Pic { width: 4096, height: 4096, data: Vec::new() };
-    assert_eq!((0..8).filter(|_| room.keep(&pic).is_ok()).count(), 4);
+    assert_eq!((0..8).filter(|_| room.keep((4096, 4096)).is_ok()).count(), 4);
 }
 
 /// Outlines made to take long, or to go wrong where triangles are cut by ears.
