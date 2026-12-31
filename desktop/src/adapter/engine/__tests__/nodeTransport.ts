@@ -35,11 +35,12 @@ export interface NodeTransport extends LineTransport {
   exited: Promise<number | null>;
 }
 
-export async function spawnEngine(bin: string, root: string): Promise<NodeTransport> {
+/** `person`: another one than the test's own, with a home of their own. */
+export async function spawnEngine(bin: string, root: string, person = ""): Promise<NodeTransport> {
   const cp = await nodeModule<ChildProcess>("node:child_process");
   // Never the real app's folder (%APPDATA%\Tomada): a home inside the test's own root, removed with it, and no
   // app session to follow.
-  const home = `${root}/.tomada-home`;
+  const home = `${root}/.tomada-home${person}`;
   const procEnv = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env;
   const child = cp.spawn(bin, ["--root", root, "--no-app"], { stdio: ["pipe", "pipe", "pipe"], env: { ...procEnv, TOMADA_HOME: home } });
   child.stdin.on("error", () => {}); // writes after exit; reported through onExit

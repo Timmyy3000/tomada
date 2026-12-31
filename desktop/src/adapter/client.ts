@@ -257,6 +257,11 @@ export interface TomadaClient {
   allowEffects?(projectId: Id): Promise<void>;
 
   listRecents(): Promise<RecentProject[]>;
+  /**
+   * Desktop app: look into a project whose card is `wanted`, without opening it, and give the card anew. One at a time,
+   * and all of it stops when a project is opened. Null when it was stopped, or `signal` ended before its turn came.
+   */
+  lookAtRecent?(recent: RecentProject, signal: AbortSignal): Promise<RecentProject | null>;
   removeRecent(id: Id): Promise<void>;
   restoreRecent(recent: RecentProject): Promise<void>;
 

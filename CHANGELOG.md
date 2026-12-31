@@ -10,6 +10,7 @@
 - Closing a project while its sound is starting leaves no engine running.
 - An export that is done no longer shows as failed when you have another project open.
 - The chat goes on when Codex stops just as it is written to.
+- The start page shows a picture of every project, also of those you never opened or your agent made. It says when each was last changed and uses the name you gave the film. A project that is empty or can't be opened says so.
 
 ## 0.9.6 (29 December 2026)
 

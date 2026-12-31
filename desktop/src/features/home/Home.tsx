@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Gear, useGearLabel } from "../settings/Gear";
 import { UpdateButton } from "../settings/UpdateButton";
 import { Check, CircleAlert, Clapperboard, Ellipsis, Film, FolderOpen, FolderSearch, ListX, LoaderCircle, Play, Plus, Search, Settings, TriangleAlert, Upload, X } from "lucide-react";
@@ -22,7 +22,7 @@ import { FirstStart, HOME_FIRST } from "./FirstStart";
 import { SharingNotice } from "../sharing/SharingNotice";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
 import { draftOf, newSettings } from "./projectSettings";
-import { classifyDrag, classifyFiles, relativeDay, type DragVerdict } from "./homeLogic";
+import { classifyDrag, classifyFiles, lastUsed, matches, relativeDay, toldApart, type DragVerdict } from "./homeLogic";
 import { kindOf } from "../../adapter/probe";
 import { listenFileDrops } from "../../adapter/host/fileDrop";
 import { isElsewhere } from "../../adapter/projects";
@@ -54,16 +54,12 @@ export function Home() {
   const mediaInput = useRef<HTMLInputElement>(null);
   const projectInput = useRef<HTMLInputElement>(null);
 
-  const sorted = useMemo(() => [...recents].sort((a, b) => b.openedAt - a.openedAt), [recents]);
+  const sorted = useMemo(() => [...recents].sort((a, b) => lastUsed(b) - lastUsed(a)), [recents]);
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return q ? sorted.filter((r) => r.name.toLowerCase().includes(q) || r.folder.toLowerCase().includes(q)) : sorted;
+    return q ? sorted.filter((r) => matches(r, q)) : sorted;
   }, [sorted, query]);
-  const sharedNames = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const r of recents) counts.set(r.name.toLowerCase(), (counts.get(r.name.toLowerCase()) ?? 0) + 1);
-    return new Set([...counts].filter(([, n]) => n > 1).map(([k]) => k));
-  }, [recents]);
+  const apart = useMemo(() => toldApart(recents), [recents]);
 
   const openTomaFile = useCallback(
     (file: File) => {
@@ -311,7 +307,7 @@ export function Home() {
       else chooseProject();
     },
   };
-  const folderShown = (r: RecentProject) => sharedNames.has(r.name.toLowerCase()) || isElsewhere(r.id);
+  const placeOf = (r: RecentProject) => apart.get(r.id) ?? (isElsewhere(r.id) ? r.folder : "");
   const searching = query.trim() !== "";
   const [last, ...rest] = sorted;
   // While a project opens or is created, everything that would start another waits (dimmed, out of the tab order).
@@ -320,7 +316,7 @@ export function Home() {
     list.length > 0 && (
       <ul className={styles.cards} aria-label="Recent projects">
         {list.map((r) => (
-          <RecentCard key={r.id} recent={r} showFolder={folderShown(r)} actions={actions} />
+          <RecentCard key={r.id} recent={r} place={placeOf(r)} actions={actions} />
         ))}
       </ul>
     );
@@ -420,7 +416,7 @@ export function Home() {
             </section>
           ) : (
             <>
-              <Hero key={last!.id} recent={last!} showFolder={folderShown(last!)} actions={actions} waiting={waiting} />
+              <Hero key={last!.id} recent={last!} place={placeOf(last!)} actions={actions} waiting={waiting} />
               <section className={styles.recent} aria-labelledby="recent-heading" {...waiting}>
                 <div className={styles.recentHeader}>
                   <h2 id="recent-heading" className={styles.heading}>
@@ -594,12 +590,12 @@ type Actions = {
   reveal: ((r: RecentProject) => void) | undefined;
   locate: (r: RecentProject) => void;
 };
-type ProjectProps = { recent: RecentProject; showFolder: boolean; actions: Actions };
+type ProjectProps = { recent: RecentProject; /** Where it is, when that is to be said. */ place: string; actions: Actions };
 
-/** A project found in the workspace but not opened this session has no time or length yet. */
-const when = (r: RecentProject) => (r.openedAt > 0 ? relativeDay(r.openedAt) : "In workspace");
+/** Neither time is known where the file doesn't answer. */
+const when = (r: RecentProject) => (lastUsed(r) > 0 ? relativeDay(lastUsed(r)) : "In workspace");
 const lengthOf = (r: RecentProject) => (r.fps > 0 ? formatDuration(r.duration, r.fps) : "");
-const opened = (r: RecentProject) => (r.openedAt > 0 ? `Opened ${when(r).replace(/^(Today|Yesterday)$/, (d) => d.toLowerCase())}` : when(r));
+const opened = (r: RecentProject) => (lastUsed(r) > 0 ? `${r.openedAt > 0 ? "Opened" : "Changed"} ${when(r).replace(/^(Today|Yesterday)$/, (d) => d.toLowerCase())}` : when(r));
 
 /** A project's menu and its keys: the button, or Shift+F10 on the project. */
 function useProjectMenu({ recent, actions }: { recent: RecentProject; actions: Actions }) {
@@ -654,20 +650,20 @@ function useProjectMenu({ recent, actions }: { recent: RecentProject; actions: A
 }
 
 /** The project opened last, large. */
-function Hero({ recent, showFolder, actions, waiting }: ProjectProps & { waiting: { inert: boolean; "data-busy": string | undefined } }) {
+function Hero({ recent, place, actions, waiting }: ProjectProps & { waiting: { inert: boolean; "data-busy": string | undefined } }) {
   const { menu, onKeyDown } = useProjectMenu({ recent, actions });
   const openIt = () => (recent.missing ? actions.locate(recent) : actions.open(recent));
   return (
     <section className={styles.hero} aria-label="Last project" data-missing={recent.missing || undefined} {...waiting}>
       {/* The picture and the name open it too, for the pointer; the button beside them is the one in the tab order. */}
       <div className={styles.heroStill} onClick={openIt}>
-        <StillImage src={recent.thumbnailUrl} size={40} />
+        <Still recent={recent} size={40} />
       </div>
       <div className={styles.heroSide}>
         <h1 className={`${styles.title} ${styles.heroTitle}`} onClick={openIt}>
           {recent.name}
         </h1>
-        <p>{[opened(recent), lengthOf(recent), showFolder && !recent.missing ? recent.folder : ""].filter(Boolean).join(" · ")}</p>
+        <p>{[opened(recent), lengthOf(recent), recent.missing ? "" : place].filter(Boolean).join(" · ")}</p>
         {recent.missing && (
           <div className={styles.missing}>
             <p className={styles.warn}>
@@ -701,7 +697,7 @@ function Hero({ recent, showFolder, actions, waiting }: ProjectProps & { waiting
   );
 }
 
-function RecentCard({ recent, showFolder, actions }: ProjectProps) {
+function RecentCard({ recent, place, actions }: ProjectProps) {
   const { menu, onKeyDown } = useProjectMenu({ recent, actions });
   return (
     <li className={styles.card} data-missing={recent.missing || undefined}>
@@ -713,22 +709,67 @@ function RecentCard({ recent, showFolder, actions }: ProjectProps) {
         title={recent.path}
         aria-label={recent.missing ? `Locate ${recent.name}` : undefined}
       >
-        <span className={styles.still}><StillImage src={recent.thumbnailUrl} size={22} /></span>
+        <span className={styles.still}><Still recent={recent} size={22} /></span>
         <span className={styles.cardLine}>
           <span className={styles.cardName}>{recent.name}</span>
           <span>{lengthOf(recent)}</span>
         </span>
-        <span className={styles.cardMeta}>{recent.missing ? "File not found. Locate" : showFolder ? `${when(recent)} · ${recent.folder}` : when(recent)}</span>
+        <span className={styles.cardMeta}>{recent.missing ? "File not found. Locate" : place ? `${when(recent)} · ${place}` : when(recent)}</span>
       </button>
       <div className={styles.cardMenu}>{menu}</div>
     </li>
   );
 }
 
-/** A project's picture; a film's sign while there is none, or it can't be read. */
-function StillImage({ src, size }: { src: string | undefined; size: number }) {
-  const [broken, setBroken] = useState(false);
-  return !src || broken ? <Film size={size} strokeWidth={1.4} aria-hidden /> : <img src={src} alt="" draggable={false} onError={() => setBroken(true)} />;
+const WITHOUT: Partial<Record<NonNullable<RecentProject["card"]>, string>> = { empty: "Empty project", unreadable: "Can’t be opened", newer: "Needs a newer Tomada", none: "No picture yet" };
+
+/** A project's picture. Without one it says why, and while one is being made there is a film's sign. */
+function Still({ recent, size }: { recent: RecentProject; size: number }) {
+  const { thumbnailUrl: src, card } = recent;
+  const [broken, setBroken] = useState<string>();
+  const mark = useRef<HTMLSpanElement>(null);
+  useLook(recent, mark);
+  // An old picture is still its picture until there is a new one, but not of a film that is empty now, or can't be opened.
+  const shown = src && src !== broken && (!card || card === "wanted" || card === "none");
+  const Sign = card === "empty" ? Clapperboard : card === "unreadable" || card === "newer" ? CircleAlert : Film;
+  return (
+    <>
+      <span ref={mark} hidden />
+      {shown ? (
+        <img src={src} alt="" draggable={false} onError={() => setBroken(src)} />
+      ) : (
+        <span className={styles.without}>
+          <Sign size={size} strokeWidth={1.4} aria-hidden />
+          {card && WITHOUT[card]}
+        </span>
+      )}
+    </>
+  );
+}
+
+/** Has a picture made of a project that has none, or an old one, while its card can be seen and nothing is being opened. */
+function useLook(recent: RecentProject, mark: RefObject<HTMLSpanElement | null>) {
+  const api = useEditorApi();
+  const wanted = useEditor((s) => !s.busy) && recent.card === "wanted";
+  const latest = useRef(recent);
+  latest.current = recent;
+  useEffect(() => {
+    const el = mark.current?.parentElement;
+    if (!wanted || !el) return;
+    let stop = new AbortController();
+    const seen = (now: boolean) => {
+      stop.abort();
+      stop = new AbortController();
+      if (now) void api.getState().lookAtRecent(latest.current, stop.signal);
+    };
+    const io = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver((entries) => seen(entries.at(-1)!.isIntersecting));
+    if (io) io.observe(el);
+    else seen(true);
+    return () => {
+      io?.disconnect();
+      stop.abort();
+    };
+  }, [api, wanted, recent.id, recent.modifiedAt, mark]);
 }
 
 /** Home's gear: opens Settings (24), the same dialog as Edit → Settings… and Ctrl+,. */

@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "../../domain/types";
 import type { TomadaClient } from "../client";
 import type { DesktopEngineClient } from "../desktop";
+import type { HomeLooks, Look } from "../homeLooks";
 import { isElsewhere, withProjectsAnywhere, type ProjectsHost } from "../projects";
 
 const WORK = "C:\\Users\\ana\\Documents\\Tomada";
@@ -37,7 +38,7 @@ function fake(folder: string) {
 }
 
 /** `roots`: what the native side has noted, which outlasts the app. */
-function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null, roots = new Map<string, boolean>(), media: { here: string[]; beside: string[]; all: string[]; unsure?: { here?: string[]; beside?: string[] } } = { here: [], beside: [], all: [] }) {
+function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null, roots = new Map<string, boolean>(), media: { here: string[]; beside: string[]; all: string[]; unsure?: { here?: string[]; beside?: string[] } } = { here: [], beside: [], all: [] }, looks?: HomeLooks) {
   const finds = (which: string[], maybe: string[] = []) => vi.fn(async () => ({ found: new Set(which), maybe: new Set(maybe), all: which.length + maybe.length === media.all.length }));
   const base = fake(WORK);
   Object.assign(base.client, { mediaFound: finds(media.here, media.unsure?.here) });
@@ -50,6 +51,8 @@ function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null
   });
   const host: ProjectsHost = {
     openChosenProject: vi.fn(async (p: string) => p),
+    lookAtChosenProject: vi.fn(async (p: string) => p),
+    projectFiles: vi.fn(async (paths: string[]) => paths.map(() => null)),
     recentProjects: async () => [],
     forgetProject: vi.fn(async () => {}),
     restoreProject: vi.fn(async () => {}),
@@ -63,7 +66,7 @@ function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null
     folderProblem: async () => null,
     ...over,
   };
-  return { base, opened, open, host, client: withProjectsAnywhere(base.client, WORK, open, host, newFolder) as TomadaClient & { close(): void } };
+  return { base, opened, open, host, client: withProjectsAnywhere(base.client, WORK, open, host, newFolder, looks) as TomadaClient & { close(): void } };
 }
 
 describe("projects anywhere", () => {
@@ -323,5 +326,102 @@ describe("projects anywhere", () => {
     await client.openProject("D:\\a\\cut.toma");
     await client.revealPath!("D:\\a\\cut.toma");
     expect(base.calls).toEqual([["revealPath", "D:\\a\\cut.toma"], ["revealPath", "D:\\a\\cut.toma"]]);
+  });
+});
+
+describe("cards on Home of projects nobody opened", () => {
+  beforeEach(() => {
+    const kept = new Map<string, Blob>();
+    const cache = { put: async (at: string, r: { blob(): Promise<Blob> }) => void kept.set(at, await r.blob()), match: async (at: string) => (kept.has(at) ? { blob: async () => kept.get(at)! } : undefined), delete: async (at: string) => kept.delete(at) };
+    vi.stubGlobal("caches", { open: async () => cache });
+    vi.stubGlobal("Response", class { constructor(private readonly body: Blob) {} blob = async () => this.body; });
+    let made = 0;
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => `blob:${++made}`, revokeObjectURL: vi.fn() }));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const DAY = 86_400_000;
+  const live = () => new AbortController().signal;
+  const found: Look = { name: "Low tide", duration: 900, fps: 30, empty: false, frame: 30, picture: new Blob(["a face"]) };
+  /** Home with one project found in the workspace, whose file is as `file` says. */
+  function home(look: () => Promise<Look | string | null>, file: { modified: number; settled: boolean } | null = { modified: DAY, settled: true }, over: Partial<ProjectsHost> = {}) {
+    const state = { file };
+    const looks = { look: vi.fn(look), stop: vi.fn() };
+    const it = setup({ projectFiles: async (paths) => paths.map(() => state.file), ...over }, null, new Map(), undefined, looks as unknown as HomeLooks);
+    it.base.client.listRecents = async () => [{ id: "cut 7.toma", name: "cut 7", folder: WORK, path: `${WORK}\\cut 7.toma`, modifiedAt: 0, openedAt: 0, duration: 0, fps: 0, missing: false }];
+    return { ...it, looks, state, card: async () => (await it.client.listRecents())[0]! };
+  }
+
+  it("asks for a look, and then shows picture, name, length and day, also after a restart", async () => {
+    const h = home(async () => found);
+    const first = await h.card();
+    expect(first).toMatchObject({ name: "cut 7", modifiedAt: DAY, card: "wanted" });
+    expect(h.looks.look).not.toHaveBeenCalled();
+    const now = await h.client.lookAtRecent!(first, live());
+    expect(h.looks.look).toHaveBeenCalledWith(WORK, "cut 7.toma", undefined, expect.anything());
+    expect(now).toMatchObject({ id: "cut 7.toma", name: "Low tide", duration: 900, fps: 30, modifiedAt: DAY, thumbnailUrl: "blob:1" });
+    expect(now!.card).toBeUndefined();
+    const again = home(async () => found);
+    const after = await again.card();
+    expect([after.name, after.card, !!after.thumbnailUrl]).toEqual(["Low tide", undefined, true]);
+  });
+
+  it("wants a new one once the file has changed, from the same frame, and keeps the old one until then", async () => {
+    const h = home(async () => found);
+    await h.client.lookAtRecent!(await h.card(), live());
+    // Also an older file put in its place.
+    for (const modified of [2 * DAY, DAY / 2]) {
+      h.state.file = { modified, settled: true };
+      const card = await h.card();
+      expect(card).toMatchObject({ card: "wanted", name: "Low tide" });
+      expect(card.thumbnailUrl).toBeDefined();
+      await h.client.lookAtRecent!(card, live());
+      expect(h.looks.look).toHaveBeenLastCalledWith(WORK, "cut 7.toma", 30, expect.anything());
+      expect((await h.card()).card).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ["empty", { ...found, empty: true, picture: null }, "empty"],
+    ["newer", "newer", "newer"],
+    ["unreadable", "unreadable", "unreadable"],
+    ["none", { ...found, picture: null }, "none"],
+  ] as const)("says that it is %s, and looks again only when the file has changed", async (_, look, card) => {
+    const h = home(async () => look);
+    expect((await h.client.lookAtRecent!(await h.card(), live()))!.card).toBe(card);
+    expect((await h.card()).card).toBe(card);
+    h.state.file = { modified: 2 * DAY, settled: true };
+    expect((await h.card()).card).toBe("wanted");
+  });
+
+  it("never sends the engine to a file it would write to, or one that doesn't answer", async () => {
+    const h = home(async () => found, { modified: DAY, settled: false });
+    const card = await h.card();
+    expect(card.card).toBe("none");
+    expect(await h.client.lookAtRecent!(card, live())).toBeNull();
+    h.state.file = null;
+    expect((await h.card()).card).toBeUndefined();
+    expect(await h.client.lookAtRecent!(card, live())).toBeNull();
+    expect(h.looks.look).not.toHaveBeenCalled();
+  });
+
+  it("stops looking when a project is opened or made, and leaves a card that was stopped as it was", async () => {
+    const h = home(async () => null);
+    const card = await h.card();
+    expect(await h.client.lookAtRecent!(card, live())).toBeNull();
+    await h.client.openProject("cut 7.toma");
+    await h.client.createProject({ name: "b", folder: WORK });
+    expect(h.looks.stop).toHaveBeenCalledTimes(2);
+    expect((await h.card()).card).toBe("wanted");
+  });
+
+  it("looks at one chosen elsewhere from its own folder, without opening it or moving it up in Recent", async () => {
+    const h = home(async () => found, undefined, { recentProjects: async () => [{ path: "E:\\jobs\\spot.toma", opened: 9, present: true }] });
+    const [spot] = await h.client.listRecents();
+    expect(await h.client.lookAtRecent!(spot!, live())).toMatchObject({ id: "E:\\jobs\\spot.toma", name: "Low tide", openedAt: 9 });
+    expect(h.looks.look).toHaveBeenCalledWith("E:\\jobs", "spot.toma", undefined, expect.anything());
+    expect(h.host.lookAtChosenProject).toHaveBeenCalledWith("E:\\jobs\\spot.toma");
+    expect(h.host.openChosenProject).not.toHaveBeenCalled();
+    expect(h.open).not.toHaveBeenCalled();
   });
 });

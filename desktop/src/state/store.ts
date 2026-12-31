@@ -378,6 +378,8 @@ export interface EditorActions {
   openShortcuts(): void;
   closeShortcuts(): void;
   loadHome(): Promise<void>;
+  /** Have a card of Home that is `wanted` looked into. `signal` ends when it can't be seen any more. */
+  lookAtRecent(recent: RecentProject, signal: AbortSignal): Promise<void>;
   goHome(intent?: "open" | { path: string }): void;
   /** File > Open project: asks for the file, and leaves the project shown only once one is chosen. */
   chooseProject(): Promise<void>;
@@ -1439,6 +1441,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
 
       loadHome: async () => set({ recents: await client.listRecents() }),
+      lookAtRecent: async (recent, signal) => {
+        // A look that can't be made leaves the card as it is.
+        const now = await client.lookAtRecent?.(recent, signal).catch(() => null);
+        if (now) set((s) => ({ recents: s.recents.map((r) => (r.id === now.id ? { ...now, openedAt: r.openedAt } : r)) }));
+      },
       goHome: (intent) => {
         set({ screen: "home", playing: false, toast: carried(null), homeIntent: intent ?? null });
         void get().loadHome();

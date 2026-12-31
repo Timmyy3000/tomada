@@ -86,6 +86,8 @@ export interface CallOptions {
   onProgress?: (p: Progress) => void;
   /** Aborting sends notifications/cancelled; the call still settles with the engine's `cancelled` error. */
   signal?: AbortSignal;
+  /** The whole result, before what is structured of it is taken. */
+  result?: (r: Record<string, unknown>) => void;
 }
 
 interface Pending {
@@ -159,6 +161,7 @@ export class McpClient {
     const opts = typeof options === "number" ? { timeoutMs: options } : options;
     const result = await this.request("tools/call", { name, arguments: args }, opts);
     if (!isObj(result)) throw new EngineError("protocol", `${name}: the engine sent no result.`);
+    opts.result?.(result);
     let body: unknown = result.structuredContent;
     if (body === undefined) {
       // Fall back to the text content, which carries the same JSON.
@@ -178,6 +181,14 @@ export class McpClient {
     }
     if (body === undefined) throw new EngineError("protocol", `${name}: the engine’s reply has no content.`);
     return body as T;
+  }
+
+  /** Call a tool that answers with a picture, and return that. */
+  async picture(name: string, args: Json): Promise<Blob> {
+    let found: unknown;
+    await this.callTool(name, args, { result: (r) => (found = Array.isArray(r.content) ? r.content.find((c) => isObj(c) && c.type === "image") : undefined) });
+    if (!isObj(found) || typeof found.data !== "string") throw new EngineError("protocol", `${name}: the engine’s reply has no picture.`);
+    return new Blob([Uint8Array.from(atob(found.data), (c) => c.charCodeAt(0))], { type: String(found.mimeType) });
   }
 
   /**

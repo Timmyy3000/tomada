@@ -425,6 +425,8 @@ pub fn run() {
             video::set_video_setting,
             projects::pick_project,
             projects::open_chosen_project,
+            projects::look_at_chosen_project,
+            projects::project_files,
             projects::recent_projects,
             projects::forget_project,
             projects::restore_project,

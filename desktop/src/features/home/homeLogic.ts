@@ -1,3 +1,4 @@
+import type { RecentProject } from "../../domain/types";
 import { kindOf, PROJECT_FILE } from "../../adapter/probe";
 
 export type DragVerdict =
@@ -39,6 +40,25 @@ export function classifyDrag(dt: DataTransfer): DragVerdict {
   if (unknown === 1) return { kind: "project" };
   const ks = kinds as string[];
   return { kind: "media", count: items.length, noun: nounFor(ks), names: [], hasVideo: ks.includes("video") };
+}
+
+/** When a project was last opened, or, where that isn't known, last changed. */
+export const lastUsed = (r: Pick<RecentProject, "openedAt" | "modifiedAt">): number => r.openedAt || r.modifiedAt;
+
+const fileOf = (r: RecentProject) => r.path.split(/[\\/]/).pop()!;
+
+/** Whether `words` are in what a card says, or in the name of its file. */
+export const matches = (r: RecentProject, words: string): boolean => [r.name, r.folder, fileOf(r)].some((t) => t.toLowerCase().includes(words));
+
+/** What tells projects of one name apart, by id: the folder, or the file's name where they are in one folder. */
+export function toldApart(recents: readonly RecentProject[]): Map<string, string> {
+  const by = (of: (r: RecentProject) => string) => {
+    const groups = new Map<string, number>();
+    for (const r of recents) groups.set(of(r), (groups.get(of(r)) ?? 0) + 1);
+    return (r: RecentProject) => groups.get(of(r))! > 1;
+  };
+  const [name, place] = [by((r) => r.name.toLowerCase()), by((r) => `${r.name}\n${r.folder}`.toLowerCase())];
+  return new Map(recents.filter(name).map((r) => [r.id, place(r) ? fileOf(r) : r.folder]));
 }
 
 /** "Today", "Yesterday", "3 days ago", or a short date. */

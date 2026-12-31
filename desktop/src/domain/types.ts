@@ -369,6 +369,11 @@ export interface RecentProject {
   fps: number;
   thumbnailUrl?: string;
   missing: boolean;
+  /**
+   * Why there is no picture of it as it is now: one is `wanted` and can be asked for (lookAtRecent), nothing is in it, it
+   * can't be read, a newer Tomada saved it, or no frame could be shown.
+   */
+  card?: "wanted" | "empty" | "unreadable" | "newer" | "none";
 }
 
 export type SaveState =

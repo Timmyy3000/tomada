@@ -4,6 +4,8 @@ import { AgentLink, type Answers, type ProviderEvent, type Reply, type SandboxAn
 import type { AgentSendResult, ChatProgram, ExportProgress, ExportQuality, ExportResult, ImportResult, ProjectCopyResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
 import { EngineError } from "./engine/mcp";
+import { HomeLooks } from "./homeLooks";
+import { smallPicture } from "./keptPictures";
 import { ENGINE_BUILD } from "./host/engineVersion";
 import { chatProgram, host, MEDIA_EXTENSIONS, type Host } from "./host/host";
 import { joinNative, readableFolder, relativeToRoot, stripVerbatimPrefix, toEngineRelative } from "./host/paths";
@@ -155,7 +157,7 @@ export class DesktopEngineClient extends EngineClient {
   /**
    * The engine keeps no list of projects, so recents last one session. Add the
    * workspace's .toma files after them, so saved projects can be reopened after
-   * a restart. Their length and frame rate are known once opened.
+   * a restart. What is known of them otherwise is projects.ts's to add.
    */
   override async listRecents(): Promise<RecentProject[]> {
     const recents = await super.listRecents();
@@ -350,6 +352,7 @@ export async function startDesktopEngine(
 /** The app's client: the workspace, and projects the user chose anywhere else (projects.ts). */
 export async function startDesktop(os: Host = host, spawn: (root: string) => Promise<LineTransport> = spawnEngine): Promise<TomadaClient> {
   const base = await startDesktopEngine(os, spawn);
+  const looks = new HomeLooks(spawn, smallPicture);
   const elsewhere = async (folder: string) => {
     const client = new DesktopEngineClient(await spawn(folder), folder, os, () => spawn(folder), undefined, live(folder));
     try {
@@ -360,5 +363,5 @@ export async function startDesktop(os: Host = host, spawn: (root: string) => Pro
     }
     return client;
   };
-  return withProjectsAnywhere(base, base.defaultFolder, elsewhere, os, await os.newProjectsFolder());
+  return withProjectsAnywhere(base, base.defaultFolder, elsewhere, os, await os.newProjectsFolder(), looks);
 }
