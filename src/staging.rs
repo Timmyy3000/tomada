@@ -577,7 +577,12 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                 }
                 let from = crate::state::find(state, id)?;
                 if live && crate::groups::locked(state, &state.layers[from]) {
-                    return Err(invalid(format!("layer {id:?} is locked; unlock it first with set_layer, locked false")));
+                    // Locked with a group, it is the group that has to be unlocked.
+                    let own = state.layers[from].staging().is_some_and(|s| s.locked);
+                    return Err(invalid(match crate::groups::of(&state.layers[from]) {
+                        Some(group) if !own => format!("layer {id:?} is locked with its group {group:?}; unlock that first with set_group, or the group around it that is locked"),
+                        _ => format!("layer {id:?} is locked; unlock it first with set_layer, locked false"),
+                    }));
                 }
                 if *to >= state.layers.len() {
                     return Err(invalid(format!("index {to} is past the top of {} layers; the top is {}", state.layers.len(), state.layers.len() - 1)));

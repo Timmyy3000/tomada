@@ -131,6 +131,11 @@ fn a_layer_moves_in_one_step_and_back() {
     s.edit(json!([{ "op": "set_layer", "layer": "a", "locked": true }]));
     s.refused(json!({ "op": "set_layer", "layer": "a", "index": 0 }), "locked");
 
+    // Locked with its group: said, as unlocking the layer would not help.
+    s.edit(json!([{ "op": "set_layer", "layer": "b", "group": "g" }, { "op": "set_group", "group": "g", "locked": true }]));
+    s.refused(json!({ "op": "set_layer", "layer": "b", "index": 0 }), "locked with its group \"g\"; unlock that first with set_group");
+    s.edit(json!([{ "op": "set_group", "group": "g", "locked": false }]));
+
     // In one op it is moved and then locked, or unlocked and then moved.
     let own = |s: &mut Stage, id: &str| (s.order().iter().position(|o| o == id).unwrap(), s.state()["layers"].as_array().unwrap().iter().find(|l| l["id"] == id).unwrap()["locked"] == true);
     s.edit(json!([{ "op": "set_layer", "layer": "b", "locked": true, "index": 0 }]));
