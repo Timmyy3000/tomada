@@ -105,7 +105,7 @@ fn unmoved(before: &State, after: &State) -> Vec<String> {
     for l in &after.layers {
         let Some(s) = l.staging().filter(|s| s.shutter.is_some()) else { continue };
         let was = before.layers.iter().find(|b| b.id() == l.id()).is_some_and(|b| b.staging().is_some_and(|s| s.shutter.is_none()));
-        if was && !moved(&s.keyframes) && !groups::around(after, groups::of(l)).any(|g| moved(&g.keyframes)) {
+        if was && !moved(&s.keyframes) && crate::hold::of_layer(l).is_none() && !groups::around(after, groups::of(l)).any(crate::hold::moves) {
             out.push(nothing(format!("layer {:?}", l.id())));
         }
     }

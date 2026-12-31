@@ -265,3 +265,88 @@ fn a_follow_is_one_of_two_forms() {
     assert!(s.refused(json!([{ "op": "set_layer", "layer": "room", "follow": { "scene": "room", "at": [0, 0, 0] } }])).contains("3D scene itself"));
     assert!(s.refused(json!([{ "op": "set_layer", "layer": "a", "follow": { "scene": "room", "at": [0, 0, 0], "unit": 0 } }])).contains("unit"));
 }
+
+#[test]
+fn a_hidden_scene_in_the_same_group_moves_it_once() {
+    let mut s = Studio::new("shared");
+    let all = |keys: Value| json!({ "op": "set_group", "group": "all", "keyframes": [{ "property": "position", "keys": keys }] });
+    s.edit(json!([square("a"), hold("a", [0.0, 0.0, 0.0]), { "op": "set_layer", "layer": "a", "group": "all" }, { "op": "set_layer", "layer": "room", "group": "all" },
+        all(json!([{ "at": 0, "value": { "x": -30, "y": 10 } }]))]));
+    let place = (66.0, 64.0, 400.0);
+    let both = |s: &mut Studio| {
+        near(s.red(12), place);
+        let shown = s.frame(12).0;
+        let without = s.call("render_png", json!({ "frame": 12, "output": "w.png", "overwrite": true, "without": [{ "layer": "room" }] })).unwrap();
+        assert_eq!(without["pixels_sha256"], json!(shown));
+        s.edit(json!([{ "op": "set_layer", "layer": "room", "hidden": true }]));
+        assert_eq!(s.frame(12).0, shown);
+        s.edit(json!([{ "op": "set_layer", "layer": "room", "hidden": false }]));
+    };
+    both(&mut s);
+    // A group that holds on, in the group that moves both; as one with a blur of its own too.
+    s.edit(json!([{ "op": "set_layer", "layer": "a", "follow": null, "group": "all/sign" }, { "op": "update_vector", "id": "a", "x": 91, "y": 49 },
+        { "op": "set_group", "group": "all/sign", "follow": { "scene": "room", "at": [0, 0, 0] } }]));
+    both(&mut s);
+    s.edit(json!([{ "op": "set_shutter", "group": "all/sign", "shutter": 180 }]));
+    both(&mut s);
+}
+
+#[test]
+fn what_would_lose_or_spoil_a_hold_is_refused_or_told() {
+    let mut s = Studio::new("spoil");
+    s.edit(json!([square("a"), square("b"), { "op": "set_layer", "layer": "a", "group": "sign" }, { "op": "set_group", "group": "sign", "follow": { "scene": "room", "at": [0, 0, 0] } }, hold("b", [1.0, 0.0, 0.0])]));
+    let e = s.refused(json!([{ "op": "rename_group", "group": "sign", "to": null }]));
+    assert!(e.contains("holds on to a point") && e.contains("follow null"), "{e}");
+    let e = s.refused(json!([{ "op": "move_group", "group": "sign", "dx": 5 }]));
+    assert!(e.contains("give follow another at"), "{e}");
+    // Another name is no new hold.
+    let done = s.edit(json!([{ "op": "rename_group", "group": "sign", "to": "board" }]));
+    assert!(!done["notes"].to_string().contains("OVER the scene"), "{done}");
+    // Another x does nothing, and that is told. With position keys that stay, it does something.
+    let was = s.frame(5).0;
+    let done = s.edit(json!([{ "op": "update_vector", "id": "b", "x": 60 }]));
+    assert!(done["notes"].to_string().contains("Another x or y does not move \\\"b\\\""), "{done}");
+    assert_eq!(s.frame(5).0, was);
+    let done = s.edit(json!([{ "op": "update_vector", "id": "a", "x": 60 }]));
+    assert!(!done["notes"].to_string().contains("Another x or y"), "{done}");
+    // The camera moves it, so its blur is no blur of nothing.
+    let done = s.edit(json!([{ "op": "set_shutter", "layer": "b", "shutter": 180 }]));
+    assert!(!done["notes"].to_string().contains("nothing of it blurs"), "{done}");
+
+    // A group with nothing left in it keeps no scene.
+    s.edit(json!([square("c"), { "op": "remove_layer", "id": "a" }, { "op": "remove_layer", "id": "b" }, { "op": "remove_layer", "id": "room" }]));
+    near(s.red(5), (25.0, 25.0, 100.0));
+    s.undo();
+    assert!(s.red(5).unwrap().2 > 200.0);
+}
+
+#[test]
+fn a_clip_and_a_scene_do_not_both_move_it() {
+    let mut s = Studio::new("clip");
+    let made = Command::new("ffmpeg").current_dir(&s.root).args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=192x108:r=10:d=2", "-pix_fmt", "yuv420p", "v.mp4"]).status().unwrap();
+    assert!(made.success());
+    let media = s.ws.media_import("film.toma", "v.mp4").unwrap().hash;
+    s.edit(json!([{ "op": "add_clip", "id": "c", "media": media, "stream": "video", "track": 0, "start": 0, "duration": 2 }, square("a"), square("b"), { "op": "set_layer", "layer": "b", "group": "sign" }]));
+    let on = json!({ "clip": "c", "x": 96, "y": 54, "at": 0 });
+    let to_clip = |id: &str| json!([{ "op": "set_layer", "layer": id, "follow": on }]);
+    s.edit(to_clip("a"));
+    s.edit(json!([{ "op": "set_group", "group": "sign", "follow": on }]));
+
+    let e = s.refused(json!([hold("a", [0.0, 0.0, 0.0])]));
+    assert!(e.contains("clear_keyframes"), "{e}");
+    s.edit(json!([{ "op": "clear_keyframes", "layer": "a", "property": "position" }, hold("a", [0.0, 0.0, 0.0])]));
+    let sign = |keys: Value| json!([{ "op": "set_group", "group": "sign", "follow": { "scene": "room", "at": [0, 0, 0] }, "keyframes": keys }]);
+    let e = s.refused(sign(json!([])));
+    assert!(e.contains("position keys []"), "{e}");
+    s.edit(sign(json!([{ "property": "position", "keys": [] }])));
+
+    // And back: only once they have let go.
+    let e = s.refused(to_clip("a"));
+    assert!(e.contains("let go of it first"), "{e}");
+    let e = s.refused(json!([{ "op": "set_group", "group": "sign", "follow": on }]));
+    assert!(e.contains("let go of it first"), "{e}");
+    let e = s.refused(to_clip("b"));
+    assert!(e.contains("goes with its camera"), "{e}");
+    s.edit(json!([{ "op": "set_layer", "layer": "a", "follow": null }]));
+    s.edit(to_clip("a"));
+}

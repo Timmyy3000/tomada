@@ -136,10 +136,11 @@ impl Sweep {
         moved.then_some(Sweep { shutter, chain, holds })
     }
 
-    fn held(mut self, state: &State, leads: &Leads) -> Result<Sweep> {
+    fn held(mut self, canvas: Canvas, leads: &Leads) -> Result<Sweep> {
         for (i, (g, _)) in self.chain.iter().enumerate() {
-            let Some(point) = hold::of_group(g) else { continue };
-            self.holds[i] = Some(Hold::new(point, self.chain[..i].iter().map(|(g, _)| g), state, leads)?);
+            // One with nothing in it may be held to a scene that is gone.
+            let Some(point) = hold::of_group(g).filter(|p| leads.contains_key(&p.scene)) else { continue };
+            self.holds[i] = Some(Hold::new(point, self.chain[..i].iter().map(|(g, _)| g), canvas, leads)?);
         }
         Ok(self)
     }
@@ -269,7 +270,7 @@ impl Wholes {
     pub fn of(state: &State, leads: &Leads) -> Result<Wholes> {
         let mut out = Wholes { groups: Vec::new(), sweeps: Vec::new(), canvas: state.canvas };
         for g in state.layer_groups.iter().filter(|g| !g.hidden) {
-            let sweep = Sweep::of(&groups::around(state, Some(&g.group)).collect::<Vec<_>>()).map(|s| s.held(state, leads)).transpose()?;
+            let sweep = Sweep::of(&groups::around(state, Some(&g.group)).collect::<Vec<_>>()).map(|s| s.held(state.canvas, leads)).transpose()?;
             if as_one(g) || sweep.is_some() {
                 out.groups.push((g.clone(), began(state, &g.group)?));
                 out.sweeps.push(sweep);

@@ -184,6 +184,18 @@ impl Workspace {
                 return Err(invalid(format!("{what} in {name} follows a point already, and would go twice as far: clear its position keys and put it where it belongs, in an edit before")));
             }
         }
+        // One that holds on to a scene is moved by its camera as well, which is not in what is measured here.
+        let held = |g: &&groups::LayerGroup| crate::hold::of_group(g).is_some();
+        let own = match who {
+            Who::Layer(layer, _) => crate::hold::of_layer(layer).is_some(),
+            Who::Group(path) => state.layer_groups.iter().any(|g| g.group == *path && held(&g)),
+        };
+        if own {
+            return Err(invalid(format!("{name} holds on to a point of a 3D scene: let go of it first with follow null, in an edit before")));
+        }
+        if let Some(g) = groups::around(state, who.round()).find(held) {
+            return Err(invalid(format!("{name} is in group {:?}, which holds on to a point of a 3D scene and goes with its camera, so it can't stay on a clip: take it out of that group first", g.group)));
+        }
         // Groups that move the clip count. One that moves both is left out for both.
         let moves = |g: &&groups::LayerGroup| g.keyframes.iter().any(|l| shutter::moves(l.property));
         let moving = |of: Option<&str>| groups::around(state, of).filter(moves).map(|g| g.group.clone()).collect::<Vec<_>>();

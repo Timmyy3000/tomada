@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::contract::{Animated, Canvas, Code, Error, HeldInspection, Layer, Rect, Result, State, Time, MAX_SCALE};
+use crate::contract::{Animated, Canvas, Code, Error, HeldInspection, KeyValue, Layer, Rect, Result, State, Time, MAX_SCALE};
 use crate::effects::look::Camera;
 use crate::groups::{self, LayerGroup};
 use crate::pose::Poser;
@@ -58,6 +58,15 @@ pub struct Lead {
     pub name: Arc<str>,
     pub seen: Arc<dyn Fn(Time) -> Result<Camera>>,
     pub lies: Arc<Poser>,
+    /// The group its layer is in. Asked here and not of a state, which may be without its hidden layers.
+    pub path: Option<Arc<str>>,
+}
+
+impl Lead {
+    /// Whether the scene is in the group at `path`, or in one in it.
+    fn within(&self, path: &str) -> bool {
+        self.path.as_ref().is_some_and(|own| groups::within(own, path))
+    }
 }
 
 /// The scenes held on to in a state, by layer.
@@ -87,11 +96,10 @@ fn project(camera: &Camera, at: [f64; 3], canvas: Canvas) -> Option<((f64, f64),
 
 impl Hold {
     /// `around`: the groups round what holds on, without itself.
-    pub fn new<'a>(point: &ScenePoint, around: impl Iterator<Item = &'a LayerGroup>, state: &State, leads: &Leads) -> Result<Hold> {
+    pub fn new<'a>(point: &ScenePoint, around: impl Iterator<Item = &'a LayerGroup>, canvas: Canvas, leads: &Leads) -> Result<Hold> {
         let lead = leads.get(&point.scene).ok_or_else(|| Error::new(Code::Corrupt, format!("something holds on to {:?}, which is no 3D scene of the film", point.scene)))?;
-        let scene = state.layers.iter().find(|l| l.id() == point.scene).and_then(groups::of);
-        let shared = around.filter(|g| scene.is_some_and(|path| groups::within(path, &g.group))).map(|g| g.group.clone()).collect();
-        Ok(Hold { point: point.clone(), lead: lead.clone(), canvas: state.canvas, shared })
+        let shared = around.filter(|g| lead.within(&g.group)).map(|g| g.group.clone()).collect();
+        Ok(Hold { point: point.clone(), lead: lead.clone(), canvas, shared })
     }
 
     /// What it does at `t`, for the frame at `own`, both in seconds of the film, to something that rests with
@@ -116,8 +124,7 @@ pub fn name(state: &State, layer: &Layer, leads: &Leads) -> Option<Vec<u8>> {
     let groups = groups::around(state, groups::of(layer)).filter_map(|g| Some((Some(&g.group), g.anchor, of_group(g)?)));
     let mut held = of_layer(layer).map(|p| (None, None, p)).into_iter().chain(groups).peekable();
     held.peek()?;
-    let scene = |id: &str| state.layers.iter().find(|l| l.id() == id).and_then(groups::of);
-    let all: Vec<_> = held.map(|(path, anchor, p)| (path, anchor, p, scene(&p.scene), leads.get(&p.scene).map(|l| &*l.name))).collect();
+    let all: Vec<_> = held.map(|(path, anchor, p)| (path, anchor, p, leads.get(&p.scene).map(|l| (l.path.as_deref(), &*l.name)))).collect();
     Some(serde_json::to_vec(&(groups::of(layer), all)).expect("a hold serialises"))
 }
 
@@ -129,6 +136,16 @@ pub(crate) fn valid(point: &ScenePoint) -> Result<()> {
     }
     if point.unit.is_some_and(|u| !(UNITS.0..=UNITS.1).contains(&u)) {
         return Err(invalid(format!("follow: unit is how many canvas pixels of the layer are 1 in the scene, from {} to {}", UNITS.0, UNITS.1)));
+    }
+    Ok(())
+}
+
+/// Whether something that followed a clip can hold on to a scene: the position keys measured for the clip
+/// would go on moving it there.
+pub(crate) fn unmeasured(who: &str, was: &Option<Follow>, now: &Option<Follow>, lanes: &[crate::contract::Keyframes]) -> Result<()> {
+    if matches!((was, now), (Some(Follow::Clip(_)), Some(Follow::Scene(_)))) && lanes.iter().any(|l| l.property == Animated::Position) {
+        let clear = if who.starts_with("group") { "with position keys [] in the same set_group" } else { "with clear_keyframes before this in the same edit" };
+        return Err(invalid(format!("{who} follows a clip, and its position keys, which were measured there, would move it away from the point of the scene: clear them {clear}")));
     }
     Ok(())
 }
@@ -167,7 +184,9 @@ pub(crate) fn with_unit(state: &State, point: &ScenePoint, who: &str, path: Opti
 /// come and go in one, in any order.
 pub fn settled(state: &State) -> Result<()> {
     let groups = || state.layer_groups.iter().filter_map(|g| Some((g, of_group(g)?)));
-    let all = state.layers.iter().filter_map(|l| Some((format!("layer {:?}", l.id()), of_layer(l)?))).chain(groups().map(|(g, p)| (format!("group {:?}", g.group), p)));
+    // One with nothing in it shows nothing, and is asked again when something comes into it.
+    let filled = |g: &LayerGroup| state.layers.iter().any(|l| groups::of(l).is_some_and(|p| groups::within(p, &g.group)));
+    let all = state.layers.iter().filter_map(|l| Some((format!("layer {:?}", l.id()), of_layer(l)?))).chain(groups().filter(|(g, _)| filled(g)).map(|(g, p)| (format!("group {:?}", g.group), p)));
     let mut gone: Vec<(&str, &str, Vec<String>)> = Vec::new();
     for (who, p) in all {
         let why = match state.layers.iter().find(|l| *l.id() == p.scene) {
@@ -224,7 +243,9 @@ pub fn notes(before: &State, after: &State) -> Vec<String> {
     let (mut fresh, mut beside) = (Vec::new(), Vec::new());
     let mut scenes = BTreeSet::new();
     for (who, p, span) in &now {
-        let old = was.iter().find(|(w, ..)| w == who);
+        // One that only has another name is no new one.
+        let renamed = || was.iter().find(|(w, q, _)| q == p && !now.iter().any(|(n, ..)| n == w));
+        let old = was.iter().find(|(w, ..)| w == who).or_else(renamed);
         if old.is_none_or(|(_, q, _)| q.scene != p.scene) {
             fresh.push(who.clone());
             scenes.insert(p.scene.clone());
@@ -241,7 +262,30 @@ pub fn notes(before: &State, after: &State) -> Vec<String> {
         out.push(format!("{} now {} with the camera of {}, and x and y do not count. It is drawn OVER the scene: a part in front of the point does not hide it. What has to go behind something is a word part of the scene", named(fresh.clone()), if fresh.len() == 1 { "goes" } else { "go" }, named(scenes.iter().map(|s| format!("{s:?}")).collect())));
     }
     out.extend(beside.into_iter().take(3));
+    out.extend(unmoved(before, after));
     out
+}
+
+/// Layers that an edit gave another x or y, which does nothing while they hold on.
+fn unmoved(before: &State, after: &State) -> Option<String> {
+    let lies = |l: &Layer| {
+        let place = crate::state::place_of(l);
+        // Its position keys count from there.
+        (place.x, place.y, place.positions.first().and_then(|p| match p {
+            KeyValue::Point { x, y } => Some((x - place.x, y - place.y)),
+            _ => None,
+        }))
+    };
+    let still = |l: &&Layer| {
+        let old = before.layers.iter().find(|b| b.id() == l.id()).filter(|b| of_layer(b).is_some() && of_layer(l).is_some());
+        old.is_some_and(|b| {
+            let ((x, y, off), (u, v, was)) = (lies(l), lies(b));
+            (x, y) != (u, v) && off.zip(was).map_or(off.is_none() && was.is_none(), |(a, b)| (a.0 - b.0).abs() + (a.1 - b.1).abs() < 1.0e-6)
+        })
+    };
+    let all: Vec<String> = after.layers.iter().filter(still).map(|l| format!("{:?}", l.id())).collect();
+    let more = if all.len() > 3 { format!(" and {} more", all.len() - 3) } else { String::new() };
+    (!all.is_empty()).then(|| format!("Another x or y does not move {}{more}: a layer that holds on to a point of a 3D scene lies there. Move the point with set_layer and follow, or the layer on it with position keys", all[..all.len().min(3)].join(", ")))
 }
 
 /// Whether keys of its own, or a point it holds on to, move a group.

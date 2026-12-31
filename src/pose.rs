@@ -132,12 +132,12 @@ impl Poser {
     /// The same layer, and the groups round it, held where the cameras of `leads` see their points.
     pub fn held(mut self, state: &State, layer: &Layer, leads: &Leads) -> Result<Poser> {
         if let Some(point) = hold::of_layer(layer) {
-            self.hold = Some(Hold::new(point, crate::groups::around(state, crate::groups::of(layer)), state, leads)?);
+            self.hold = Some(Hold::new(point, crate::groups::around(state, crate::groups::of(layer)), state.canvas, leads)?);
         }
         for a in &mut self.groups {
             let of = state.layer_groups.iter().find(|g| g.group == a.path).and_then(hold::of_group);
             let Some(point) = of else { continue };
-            a.hold = Some(Hold::new(point, crate::groups::around(state, Some(&a.path)).filter(|g| g.group != a.path), state, leads)?);
+            a.hold = Some(Hold::new(point, crate::groups::around(state, Some(&a.path)).filter(|g| g.group != a.path), state.canvas, leads)?);
         }
         Ok(self)
     }

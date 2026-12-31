@@ -775,6 +775,10 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                 }
                 Ok(())
             })?;
+            if live && follow.is_some() {
+                let (was, now) = (old.staging().expect("not a title"), state.layers[i].staging().expect("not a title"));
+                crate::hold::unmeasured(&format!("layer {id:?}"), &was.follow, &now.follow, &now.keyframes)?;
+            }
             let mut op = op.clone();
             if let (Some(check), Some(point), Op::SetLayer { follow, .. }) = (check, crate::hold::of_layer(&state.layers[i]).filter(|_| follow.is_some()), &mut op) {
                 let first = state.layers[i].time().map_or(Time::ZERO, |(start, _)| start);

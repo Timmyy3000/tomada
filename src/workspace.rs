@@ -4007,7 +4007,7 @@ impl Workspace {
     fn lead(key: &[u8], drawn: &Arc<Drawn>, scene: &Layer) -> Result<Lead> {
         let lies = drawn.poser.clone().ok_or_else(|| Error::new(Code::Corrupt, "a scene without a timeline is held on to"))?;
         let (drawn, start) = (drawn.clone(), scene.time().map_or(Time::ZERO, |(start, _)| start));
-        Ok(Lead { name: sha256_hex(key).into(), seen: Arc::new(move |t| drawn.camera(t.minus(start)?)), lies: Arc::new(lies) })
+        Ok(Lead { name: sha256_hex(key).into(), seen: Arc::new(move |t| drawn.camera(t.minus(start)?)), lies: Arc::new(lies), path: groups::of(scene).map(Arc::from) })
     }
 
     /// A layer laid out, as it was the last time when nothing about that changed.
