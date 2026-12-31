@@ -255,7 +255,7 @@ fn a_colour_given_under_its_keys_is_told() {
     s.text(json!({}));
     s.drawing();
     let keys = |layer: &str, property: &str| json!({ "op": "set_keyframes", "layer": layer, "property": property, "keys": [{ "at": 0, "value": "#ff0000" }] });
-    let text = |color: &str| json!([{ "op": "update_text", "layer": "t", "color": color }]);
+    let text = |color: &str| json!([{ "op": "update_text", "id": "t", "color": color }]);
     let path = |color: &str| json!([{ "op": "update_path", "layer": "d", "path": "dot", "fill": color }]);
     for edit in [text("#00ff00"), path("#00ff00")] {
         assert!(!s.edit(edit).to_string().contains("not seen"));
