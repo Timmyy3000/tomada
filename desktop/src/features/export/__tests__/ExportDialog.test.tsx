@@ -316,6 +316,52 @@ describe("Export: the card", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  /** An export of the walkthrough as "Cut one" that goes on until it is told how it ends, and another project on screen. */
+  async function leftBehind(back = false) {
+    let fail = (_: Error) => {};
+    class Held extends FixtureClient {
+      override exportVideo = () => new Promise<never>((_, no) => (fail = no));
+    }
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { store, user } = await setup(new Held());
+    await user.clear(screen.getByLabelText("Name"));
+    await user.type(screen.getByLabelText("Name"), "Cut one");
+    await user.click(screen.getByRole("radio", { name: "720p, smaller file" }));
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    expect(dialog()).toHaveTextContent("Cut one.mp4");
+    const own = store.getState().project!;
+    const other = store.getState().recents.find((p) => p.id !== own.id)?.id ?? "p-launch";
+    await act(() => store.getState().openProject(other));
+    if (back) await act(() => store.getState().openProject(own.id));
+    act(() => store.getState().openExport());
+    return { store, user, own, fail: (why: string) => act(async () => fail(new Error(why))) };
+  }
+
+  it("a running export keeps its own name and picture with another project open, and says whose it is", async () => {
+    const { store, own, fail } = await leftBehind();
+    expect(dialog()).toHaveTextContent("Cut one.mp4");
+    expect(dialog()).not.toHaveTextContent(store.getState().project!.name);
+    expect(dialog()).toHaveTextContent(`From your project “${own.name}”.`);
+    // Failed, it is no word about the project on screen: the status line says whose it was.
+    await fail("The disk is full.");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.getState().toast?.text).toBe(`${own.name}: Couldn’t export. The disk is full.`);
+    act(() => store.getState().openExport());
+    expect(screen.getByLabelText("Name")).toHaveValue(store.getState().project!.name);
+  });
+
+  it("back on its own project it is the same export still, and is tried again as it was asked for", async () => {
+    const { store, user, fail } = await leftBehind(true);
+    expect(dialog()).toHaveTextContent("Cut one.mp4");
+    expect(dialog()).not.toHaveTextContent("From your project");
+    await fail("The disk is full.");
+    expect(screen.getByRole("alert")).toHaveTextContent("The disk is full.");
+    expect(dialog()).toHaveTextContent("Cut one.mp4");
+    const again = vi.spyOn(store.getState().client, "exportVideo" as never);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(again).toHaveBeenCalledWith("p-walkthrough", expect.objectContaining({ name: "Cut one.mp4", settings: expect.anything() }));
+  });
+
   it("another project's export that is done isn't shown as failed", async () => {
     const { store, user } = await setup(new FixtureClient({ exportTick: 100 }));
     await user.click(screen.getByRole("button", { name: "Export video" }));

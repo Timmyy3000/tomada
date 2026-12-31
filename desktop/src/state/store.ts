@@ -213,6 +213,14 @@ export interface InsertAt {
   target?: Id | "new";
 }
 
+/** What a video is asked for as. */
+export interface ExportOptions {
+  name?: string;
+  settings?: ExportSettings;
+  quality?: ExportQuality;
+  fast?: boolean;
+}
+
 export interface EditorState {
   client: TomadaClient;
 
@@ -240,6 +248,8 @@ export interface EditorState {
   busy: string | null;
   /** An export is running. Only one at a time. */
   exporting: boolean;
+  /** That export, or the last one: its project as it was then, and what was asked for. It goes on with another project open. */
+  exportJob: { project: Project; asked: ExportOptions } | null;
   /**
    * Captions being made on this device (18H), or how the last attempt ended: no speech (18I) or a failure. It
    * outlives the panel closing, so reopening Text shows it again. Null: none.
@@ -486,7 +496,7 @@ export interface EditorActions {
    * folder. Progress, the result and any refusal show in the action status.
    * Resolves the result, or null when it was refused or failed.
    */
-  exportVideo(options?: { name?: string; settings?: ExportSettings; quality?: ExportQuality; fast?: boolean }): Promise<ExportResult | null>;
+  exportVideo(options?: ExportOptions): Promise<ExportResult | null>;
   /** Show or close the Export dialog (20). Closing never stops a running export. */
   openExport(): void;
   closeExport(): void;
@@ -1319,6 +1329,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       lastImport: null,
       busy: null,
       exporting: false,
+      exportJob: null,
       captionJob: null,
       selectedCueId: null,
       selectedLayerIds: [],
@@ -1894,7 +1905,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         exportToast = apart
           ? { id: ++toastId, text: "Later edits won’t be included.", undoable: false, startedAt: Date.now(), cancellable: true, from: p.id, elsewhere: `Exporting ${filmName(p)}.` }
           : { id: ++toastId, text: `Exporting ${filmName(p)}… Edits wait until it’s done.`, undoable: false, startedAt: Date.now() };
-        set({ exporting: true, exportProgress: null, exportStartedAt: null, lastExport: null, toast: exportToast });
+        set({ exporting: true, exportJob: { project: p, asked: options ?? {} }, exportProgress: null, exportStartedAt: null, lastExport: null, toast: exportToast });
         try {
           const onProgress = (progress: ExportProgress) =>
             set((st) => ({ exportProgress: progress, ...(st.exportStartedAt === null ? { exportStartedAt: Date.now() } : {}) }));
