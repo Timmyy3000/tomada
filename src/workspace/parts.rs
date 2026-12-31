@@ -445,13 +445,19 @@ impl Workspace {
         } else {
             drawn.outline().map(|r| pose::map_rect(through, r))
         };
-        let Some(bounds) = bounds else { return Ok(None) };
+        // One on a flat picture in a 3D scene is where the camera sees it.
+        let onto = drawn.poser.as_ref().zip(frame).map_or(Ok(None), |(p, k)| p.through(k))?;
+        let seen = |r: Rect| onto.as_ref().map_or(Some(r), |m| crate::sheet::cast(m, r));
+        let Some((flat, bounds)) = bounds.and_then(|b| Some((b, seen(b)?))) else { return Ok(None) };
         // Clusters set out in depth or by a camera are no longer in the line's box.
         let spread = frame.is_some() && layer.motion().is_some_and(|m| m.depth.is_some() || m.camera.is_some() || m.tracking.is_some());
-        let (rest, through) = if spread { (bounds, svg::IDENTITY) } else { (drawn.line_box(layer), through) };
+        let (rest, through) = if spread { (flat, svg::IDENTITY) } else { (drawn.line_box(layer), through) };
         let corners = [(rest.x0, rest.y0), (rest.x1, rest.y0), (rest.x1, rest.y1), (rest.x0, rest.y1)]
             .map(|(x, y)| svg::point(through, x, y))
-            .map(|(x, y)| [x, y]);
+            .map(|(x, y)| onto.as_ref().map_or(Some([x, y]), |m| crate::sheet::point(m, (x, y)).map(|(x, y)| [x, y])));
+        // A corner behind the camera is nowhere: then the box round what is seen.
+        let whole = [[bounds.x0, bounds.y0], [bounds.x1, bounds.y0], [bounds.x1, bounds.y1], [bounds.x0, bounds.y1]];
+        let corners = if corners.iter().all(Option::is_some) { corners.map(|c| c.expect("each is")) } else { whole };
         let locked = crate::groups::locked(state, layer);
         Ok(Some(ItemBox {
             kind: Some(layer.kind()),

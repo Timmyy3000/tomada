@@ -254,7 +254,8 @@ fn a_follow_is_one_of_two_forms() {
         (json!({ "clip": "c", "x": 1, "y": 2, "at": 1, "unit": 5 }), "don't belong together"),
         (json!({ "scene": "room" }), "something is missing"),
         (json!({ "scene": "room", "at": 3 }), "at:"),
-        (json!({ "scene": "room", "at": [0, 0, 0], "turn": [0, 0, 0] }), "unknown field `turn`"),
+        (json!({ "scene": "room", "at": [0, 0, 0], "behind": true }), "unknown field `behind`"),
+        (json!({ "clip": "c", "x": 1, "y": 2, "at": 1, "turn": [0, 0, 0] }), "don't belong together"),
     ] {
         let e = read(follow.clone()).unwrap_err().to_string();
         assert!(e.contains(why), "{follow}: {e}");
@@ -384,6 +385,10 @@ fn a_forged_hold_is_a_plain_error() {
     let mut cases = Vec::new();
     for (at, unit) in [(0.0, 0.0), (0.0, -5.0), (0.0, 1e-300), (0.0, 1e300), (1e300, 10.0), (-1e300, 10.0)] {
         let follow = json!({ "scene": "room", "at": [at, 0.0, 0.0], "unit": unit });
+        cases.extend([(layer(follow.clone()), "is not as an edit makes it"), (group(follow), "is not as an edit makes it")]);
+    }
+    for turn in [1e300, -36_001.0] {
+        let follow = json!({ "scene": "room", "at": [0, 0, 0], "unit": 10, "turn": [0.0, turn, 0.0] });
         cases.extend([(layer(follow.clone()), "is not as an edit makes it"), (group(follow), "is not as an edit makes it")]);
     }
     let room = json!({ "scene": "room", "at": [0, 0, 0], "unit": 10 });

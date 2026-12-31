@@ -20,6 +20,7 @@ use crate::ink::{self, Tint};
 use crate::live::budget;
 use crate::media::{Ahead, Encoder, Format, FrameReader, SoundReader};
 use crate::pose::{self, Pose, Poser};
+use crate::sheet::{self as lying, Sheet};
 use crate::ramp;
 use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
@@ -1665,6 +1666,9 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         if !smear.is_empty() {
             field(&mut h, "while the shutter is open", &smear.iter().flatten().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
         }
+        if let Some(sheet) = layer.sheet(frame, &plan.carried)? {
+            field(&mut h, "laid in a scene", &sheet.bits().collect::<Vec<u8>>());
+        }
         // Beside a motion too: where a count arrives is not in what is stored of the layer.
         if let Some(told) = layer.told(frame)? {
             field(&mut h, "reads", &told.name);
@@ -1821,14 +1825,14 @@ impl CueDrawn {
         }).collect::<Vec<_>>();
         let mut out = Vec::new();
         if let Some(backing) = &self.laid.backing {
-            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: [0.0, 0.0, 0.0, 0.6], even_odd: false, ..Default::default() }], blur: 0.0, over, looks: None, smear: Vec::new(), solid: None });
+            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: [0.0, 0.0, 0.0, 0.6], even_odd: false, ..Default::default() }], blur: 0.0, over, looks: None, smear: Vec::new(), sheet: None, solid: None });
         }
         if !shown.shadow.is_empty() {
             let looks = Looks { steps: Vec::new(), place: look::Place::whole(0, 0), fade: 0.5, blend: Default::default() };
-            out.push(Group { paints: paints(&shown.shadow), blur: self.laid.softness(), over, looks: Some(looks), smear: Vec::new(), solid: None });
+            out.push(Group { paints: paints(&shown.shadow), blur: self.laid.softness(), over, looks: Some(looks), smear: Vec::new(), sheet: None, solid: None });
         }
         if !shown.ink.is_empty() {
-            out.push(Group { paints: paints(&shown.ink), blur: 0.0, over, looks: None, smear: Vec::new(), solid: None });
+            out.push(Group { paints: paints(&shown.ink), blur: 0.0, over, looks: None, smear: Vec::new(), sheet: None, solid: None });
         }
         out
     }
@@ -1844,19 +1848,19 @@ impl CueDrawn {
         let shade = [0.0, 0.0, 0.0, 0.6];
         let mut out = Vec::new();
         if let Some(backing) = &self.laid.backing {
-            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false, ..Default::default() }], blur: 0.0, over, looks: None, smear: Vec::new(), solid: None });
+            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false, ..Default::default() }], blur: 0.0, over, looks: None, smear: Vec::new(), sheet: None, solid: None });
         }
         if !self.laid.shadow.is_empty() {
-            out.push(Group { paints: vec![Paint { shapes: self.laid.shadow.iter().collect(), color: [0.0, 0.0, 0.0, 0.5], even_odd: false, ..Default::default() }], blur: self.laid.softness(), over, looks: None, smear: Vec::new(), solid: None });
+            out.push(Group { paints: vec![Paint { shapes: self.laid.shadow.iter().collect(), color: [0.0, 0.0, 0.0, 0.5], even_odd: false, ..Default::default() }], blur: self.laid.softness(), over, looks: None, smear: Vec::new(), sheet: None, solid: None });
         }
         if !cast.is_empty() {
             // Outlines lie over each other. Laid black and faded as one, their shadow is as dark there as anywhere.
             let looks = Looks { steps: Vec::new(), place: look::Place::whole(0, 0), fade: 0.5, blend: Default::default() };
-            out.push(Group { paints: vec![Paint { shapes: cast.iter().collect(), color: [0.0, 0.0, 0.0, 1.0], even_odd: false, ..Default::default() }], blur: self.laid.softness(), over, looks: Some(looks), smear: Vec::new(), solid: None });
+            out.push(Group { paints: vec![Paint { shapes: cast.iter().collect(), color: [0.0, 0.0, 0.0, 1.0], even_odd: false, ..Default::default() }], blur: self.laid.softness(), over, looks: Some(looks), smear: Vec::new(), sheet: None, solid: None });
         }
         let letters = Paint { shapes: glyphs(&self.laid.lines), color: rgba(self.laid.color, 1.0), even_odd: false, ..Default::default() };
         let outline = (!self.laid.outline.is_empty()).then(|| Paint { shapes: self.laid.outline.iter().collect(), color: rgba(self.laid.outline_color, 1.0), even_odd: false, ..Default::default() });
-        out.push(Group { paints: outline.into_iter().chain([letters]).collect(), blur: 0.0, over, looks: None, smear: Vec::new(), solid: None });
+        out.push(Group { paints: outline.into_iter().chain([letters]).collect(), blur: 0.0, over, looks: None, smear: Vec::new(), sheet: None, solid: None });
         out
     }
 }
@@ -2040,6 +2044,16 @@ impl Drawn {
         self.poser.as_ref().filter(|p| p.keyed() && self.covers(frame)).map_or(Ok(Vec::new()), |p| p.smear(frame, carried))
     }
 
+    /// How its flat picture is laid into a frame, when it lies in a 3D scene: see [`Poser::own_sheet`].
+    fn sheet(&self, frame: i64, carried: &[String]) -> Result<Option<Sheet>> {
+        self.poser.as_ref().filter(|p| p.lies() && self.covers(frame)).map_or(Ok(None), |p| p.own_sheet(frame, carried))
+    }
+
+    /// Whether it is drawn on a flat picture that lies in a 3D scene.
+    fn on_sheet(&self) -> bool {
+        self.poser.as_ref().is_some_and(Poser::on_sheet)
+    }
+
     /// What the layer's text reads at an output frame, when it changes with time.
     fn told(&self, frame: i64) -> Result<Option<Reading>> {
         let (Some(telling), Some(poser)) = (&self.telling, &self.poser) else { return Ok(None) };
@@ -2117,8 +2131,19 @@ impl Drawn {
     /// [`Drawn::made`] for a picture of this size: what is outside it is left
     /// out or worked out roughly, where none of it can show.
     fn made_in(&self, frame: Option<i64>, canvas: Option<Canvas>, lifted: &[String]) -> Result<Option<Posed>> {
+        let mut made = self.made_flat(frame, canvas, lifted)?;
+        // What is soft on a flat picture is so on that, and grows with it.
+        if let (Some(posed), Some(frame), true) = (&mut made, frame, self.on_sheet()) {
+            if posed.blur > 0.0 {
+                posed.blur *= self.poser.as_ref().map_or(Ok(1.0), |p| p.grown(frame))?;
+            }
+        }
+        Ok(made)
+    }
+
+    fn made_flat(&self, frame: Option<i64>, canvas: Option<Canvas>, lifted: &[String]) -> Result<Option<Posed>> {
         // Asked for no picture, all of it is wanted: where it lies, on the canvas or not.
-        let whole = canvas.is_none() || self.poser.as_ref().is_some_and(Poser::swept) || !frame.map_or(Ok(Vec::new()), |k| self.smear(k, &[]))?.is_empty();
+        let whole = canvas.is_none() || self.on_sheet() || self.poser.as_ref().is_some_and(Poser::swept) || !frame.map_or(Ok(Vec::new()), |k| self.smear(k, &[]))?.is_empty();
         // Effects may bring in what is outside, and so may the way it goes while the shutter is open.
         let canvas = canvas.filter(|_| self.stack.is_none() && !whole);
         let view = |blur: Option<f64>| {
@@ -2321,7 +2346,7 @@ impl Scene {
         let boxed = |i: usize| -> Result<Option<Rect>> {
             let layer = &self.layers[i];
             // Nor where it is while the shutter is open, nor how far the shadows of a scene go.
-            if layer.stack.is_some() || matches!(layer.laid, Laid::Scene(..)) || !frame.map_or(Ok(Vec::new()), |k| layer.smear(k, &[]))?.is_empty() {
+            if layer.stack.is_some() || layer.on_sheet() || matches!(layer.laid, Laid::Scene(..)) || !frame.map_or(Ok(Vec::new()), |k| layer.smear(k, &[]))?.is_empty() {
                 return Ok(None);
             }
             let empty = Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 };
@@ -2379,22 +2404,27 @@ impl Scene {
         self.layers.iter().map(|l| frame.map_or(Ok(Vec::new()), |k| l.smear(k, carried))).collect()
     }
 
+    /// Per layer, how its flat picture is laid into `frame`, when it lies in a 3D scene.
+    fn sheets(&self, frame: Option<i64>, carried: &[String]) -> Result<Vec<Option<Sheet>>> {
+        self.layers.iter().map(|l| frame.map_or(Ok(None), |k| l.sheet(k, carried))).collect()
+    }
+
     /// Everything to paint, in drawing order: each layer as made, or at rest,
     /// over as many pictures as its seat says. A layer without one is behind a clip.
-    fn groups<'a>(&'a self, made: &'a [Option<Posed>], looks: Vec<Option<Looks>>, smears: Vec<Vec<svg::Affine>>, solids: Vec<Option<Arc<crate::solid::draw::Frame>>>, seats: &[Option<usize>]) -> Vec<Group<'a>> {
+    fn groups<'a>(&'a self, made: &'a [Option<Posed>], looks: Vec<Option<Looks>>, (smears, sheets): (Vec<Vec<svg::Affine>>, Vec<Option<Sheet>>), solids: Vec<Option<Arc<crate::solid::draw::Frame>>>, seats: &[Option<usize>]) -> Vec<Group<'a>> {
         let mut groups: Vec<Group> = self
             .layers
             .iter()
             .zip(made)
             .zip(looks)
-            .zip(smears)
+            .zip(smears.into_iter().zip(sheets))
             .zip(solids)
             .zip(seats)
-            .filter_map(|(((((layer, posed), looks), smear), solid), seat)| {
+            .filter_map(|(((((layer, posed), looks), (smear, sheet)), solid), seat)| {
                 let over = (*seat)?;
                 Some(match posed {
-                    None => Group { paints: layer.paints(), blur: 0.0, over, looks, smear, solid },
-                    Some(posed) => Group { paints: posed.paints(None), blur: posed.blur, over, looks, smear, solid },
+                    None => Group { paints: layer.paints(), blur: 0.0, over, looks, smear, sheet, solid },
+                    Some(posed) => Group { paints: posed.paints(None), blur: posed.blur, over, looks, smear, sheet, solid },
                 })
             })
             .collect();
@@ -4343,7 +4373,7 @@ impl Workspace {
             None => (c, c.laid.outline_shadow(), None),
             shown => (c, Vec::new(), shown),
         }).collect();
-        let mut groups = scene.groups(&made, scene.looks(frame, &plan.lifted)?, scene.smears(frame, &plan.carried)?, scene.solids(frame, &plan.lifted)?, seats);
+        let mut groups = scene.groups(&made, scene.looks(frame, &plan.lifted)?, (scene.smears(frame, &plan.carried)?, scene.sheets(frame, &plan.carried)?), scene.solids(frame, &plan.lifted)?, seats);
         let mut scopes = plan.scopes.clone();
         timing::add("cpu: pose the layers", clock);
         for (cue, cast, shown) in &cues {
@@ -4358,7 +4388,7 @@ impl Workspace {
             }
             // Its shadow, outline and letters fade as one.
             if fade < 1.0 {
-                scopes.push(Scope { plates: 0..0, groups: from..groups.len(), steps: Vec::new(), fade: fade as f32, smear: Vec::new() });
+                scopes.push(Scope { plates: 0..0, groups: from..groups.len(), steps: Vec::new(), fade: fade as f32, smear: Vec::new(), sheet: None, on: svg::IDENTITY });
             }
         }
         let plates: Vec<Plate> = over
@@ -4411,8 +4441,8 @@ impl Workspace {
     }
 
     /// Rasterise a mask on an empty canvas and box the pixels that got ink.
-    fn ink(&mut self, canvas: Canvas, mask: Vec<Paint>, blur: f64) -> Result<(Option<PixelRect>, u64)> {
-        let rgb = self.drawn(canvas.width, canvas.height, None, &[], &[Group { paints: mask, blur, over: 0, looks: None, smear: Vec::new(), solid: None }])?;
+    fn ink(&mut self, canvas: Canvas, mask: Vec<Paint>, blur: f64, sheet: Option<Sheet>) -> Result<(Option<PixelRect>, u64)> {
+        let rgb = self.drawn(canvas.width, canvas.height, None, &[], &[Group { paints: mask, blur, over: 0, looks: None, smear: Vec::new(), sheet, solid: None }])?;
         let (mut pixels, mut b) = (0u64, PixelRect { x0: u32::MAX, y0: u32::MAX, x1: 0, y1: 0 });
         for (i, px) in rgb.chunks_exact(3).enumerate() {
             if px[0] > 0 {
@@ -7873,9 +7903,12 @@ impl Workspace {
         let drawn = self.lay(&conn, found, &state, rate)?;
         // The layer alone, opaque: as its motion has it at the frame, or at rest.
         let made = drawn.made(frame)?;
+        // One on a flat picture in a 3D scene is measured where the camera sees it.
+        let laid = drawn.poser.as_ref().zip(frame).map_or(Ok(None), |(p, k)| p.any_sheet(k))?;
+        let onto = laid.as_ref().and_then(|s| lying::inverse(&s.back[0]));
         let (ink_bounds, ink_pixels) = match &made {
-            Some(posed) => self.ink(canvas, posed.paints(Some(MASK)), posed.blur)?,
-            None => self.ink(canvas, drawn.mask(None), 0.0)?,
+            Some(posed) => self.ink(canvas, posed.paints(Some(MASK)), posed.blur, laid.clone())?,
+            None => self.ink(canvas, drawn.mask(None), 0.0, None)?,
         };
         let posed = made.is_some();
         let mut seen = Inspection {
@@ -7912,7 +7945,11 @@ impl Workspace {
         let through = drawn.pose(frame)?.filter(|_| asked.is_some()).map(|p| p.map());
         let carried = |r: Rect| through.map_or(r, |m| pose::map_rect(m, r));
         if let Some(poser) = drawn.poser.as_ref().filter(|p| asked.is_some() && (p.keyed() || found.staging().is_some_and(|s| s.timed()))) {
-            seen.pose = Some(PoseInspection { held: poser.held_at(frame)?, ..poser.at(frame)?.inspect(frame, poser.seconds(frame)?, drawn.span) });
+            let mut pose = PoseInspection { held: poser.held_at(frame)?, ..poser.at(frame)?.inspect(frame, poser.seconds(frame)?, drawn.span) };
+            if let Some((x, y)) = onto.as_ref().and_then(|m| lying::point(m, pose.anchor.into())) {
+                pose.anchor = [x, y];
+            }
+            seen.pose = Some(pose);
         }
         match (&drawn.laid, found) {
             (Laid::Title(layout), Layer::Title(t)) => {
@@ -8001,7 +8038,7 @@ impl Workspace {
                 for r in t.ranges.iter().filter(|r| !posed && range.is_none_or(|wanted| wanted == r.id)) {
                     let span = shape::span(line, &t.text, r.start, r.end);
                     let glyphs: Vec<usize> = span.clusters.iter().flat_map(|c| line.clusters[*c].glyphs.clone()).collect();
-                    let ink = if measure_all || range.is_some() { Some(self.ink(canvas, drawn.mask(Some(&glyphs)), 0.0)?) } else { None };
+                    let ink = if measure_all || range.is_some() { Some(self.ink(canvas, drawn.mask(Some(&glyphs)), 0.0, None)?) } else { None };
                     let (start, end) = as_stored.ranges.iter().find(|s| s.id == r.id).map_or((r.start, r.end), |s| (s.start, s.end));
                     seen.ranges.push(RangeInspection {
                         id: r.id.clone(),
@@ -8065,7 +8102,7 @@ impl Workspace {
                 }
                 let measure_all = paths.len() <= MAX_MEASURED_PARTS;
                 for (index, p) in paths.iter().enumerate().filter(|(_, p)| !posed && path.is_none_or(|wanted| wanted == p.id)) {
-                    let ink = if measure_all || path.is_some() { Some(self.ink(canvas, drawn.mask(Some(&[index])), 0.0)?) } else { None };
+                    let ink = if measure_all || path.is_some() { Some(self.ink(canvas, drawn.mask(Some(&[index])), 0.0, None)?) } else { None };
                     seen.paths.push(PathInspection {
                         id: p.id.clone(),
                         edited: p.edited,
@@ -8085,6 +8122,11 @@ impl Workspace {
                 }
             }
             _ => unreachable!("a layer is laid out as its own kind"),
+        }
+        if let Some(m) = &onto {
+            let cast = |r: Option<Rect>| r.and_then(|r| lying::cast(m, r));
+            seen.outline_bounds = cast(seen.outline_bounds);
+            seen.motion.iter_mut().flat_map(|m| &mut m.clusters).for_each(|c| c.outline_bounds = cast(c.outline_bounds));
         }
         seen.clipped = seen.outline_bounds.is_some_and(|o| o.x0 < 0.0 || o.y0 < 0.0 || o.x1 > canvas.width as f64 || o.y1 > canvas.height as f64);
         Ok(seen)

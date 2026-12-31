@@ -128,6 +128,9 @@ pub struct ScenePoint {
     /// that leaves it the size it has when it first shows, and is stored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<f64>,
+    /// It lies in the scene, turned so: degrees round x, y and z, as a part's. Without, it is a sign that always faces the viewer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<[f64; 3]>,
 }
 
 /// What a layer or a group goes along with, in one of two forms.
@@ -151,14 +154,15 @@ struct FollowFields {
     at: Option<serde_json::Value>,
     scene: Option<String>,
     unit: Option<f64>,
+    turn: Option<[f64; 3]>,
 }
 
 impl TryFrom<FollowFields> for Follow {
     type Error = String;
 
     fn try_from(f: FollowFields) -> std::result::Result<Follow, String> {
-        const FORMS: &str = "follow is either a point of a clip: clip, x, y and at, a time. Or a point of a 3D scene: scene, at, a point [x, y, z], and as needed unit";
-        let (of_clip, of_scene) = (f.clip.is_some() || f.x.is_some() || f.y.is_some(), f.scene.is_some() || f.unit.is_some());
+        const FORMS: &str = "follow is either a point of a clip: clip, x, y and at, a time. Or a point of a 3D scene: scene, at, a point [x, y, z], and as needed unit, and turn, [x, y, z] in degrees, for one that lies there";
+        let (of_clip, of_scene) = (f.clip.is_some() || f.x.is_some() || f.y.is_some(), f.scene.is_some() || f.unit.is_some() || f.turn.is_some());
         let wrong = |why: String| format!("{why}. {FORMS}");
         match (f, of_clip, of_scene) {
             (_, true, true) => Err(wrong("these fields don't belong together".into())),
@@ -166,9 +170,9 @@ impl TryFrom<FollowFields> for Follow {
                 let at = serde_json::from_value(at).map_err(|e| wrong(format!("at: {e}")))?;
                 Ok(Follow::Clip(ClipPoint { clip, x, y, at }))
             }
-            (FollowFields { scene: Some(scene), at: Some(at), unit, .. }, ..) => {
+            (FollowFields { scene: Some(scene), at: Some(at), unit, turn, .. }, ..) => {
                 let at = serde_json::from_value(at).map_err(|e| wrong(format!("at: {e}")))?;
-                Ok(Follow::Scene(ScenePoint { scene, at, unit }))
+                Ok(Follow::Scene(ScenePoint { scene, at, unit, turn }))
             }
             _ => Err(wrong("something is missing".into())),
         }
