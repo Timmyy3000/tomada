@@ -196,6 +196,17 @@ fn run(seed: u64) {
             }
         };
         let after = film.state(made);
+        if after.get("sequences").is_none_or(|all| all.as_array().unwrap().len() < 2) {
+            // Back to before there were scenes: forward again.
+            assert!(matches!((at, does), (At::Film, Does::Undo)), "{what}: the scenes are gone");
+            let again = film.does("main", Does::Redo, At::Film, &Value::Null, made).unwrap();
+            assert_eq!(film.state(again), before, "{what}: there and back");
+            film.log.resize(made as usize, Vec::new());
+            film.log.extend([vec![At::Settings], vec![At::Settings]]);
+            film.head = again;
+            seen[who] = again;
+            continue;
+        }
         if seen[who] < film.head {
             late += 1;
             assert!(!met, "{what}: accepted over an edit that it meets");
