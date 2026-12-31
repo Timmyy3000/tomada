@@ -503,7 +503,7 @@ fn a_soft_frame_is_the_same_frame() {
     let mut ws = Workspace::without_cache(&root.0).unwrap();
     ws.watch_live();
     let film = ws.live_film(P, Some(head)).unwrap();
-    ws.live_prepare(&film);
+    assert!(ws.live_prepare(&film, || false));
     assert!(ws.live_soft(&film, 7, (W, H)).unwrap().is_none(), "no copies yet");
     ws.live_copies(&film, 7).unwrap();
     let began = std::time::Instant::now();

@@ -998,6 +998,7 @@ impl Workspace {
                 layers: vec![layer.clone()],
                 ..state.clone()
             },
+            None,
         )?;
         let Canvas { width, height } = state.canvas;
         let white = Rgba {

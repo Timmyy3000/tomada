@@ -1278,9 +1278,13 @@ pub struct Workspace {
     cutout_models: Arc<Mutex<Option<(Instant, cutout::models::Real)>>>,
     /// Effect files: those read, and which may be drawn.
     effects: effects::Held,
-    /// The layers of the last scene laid out, by all that decides how: the
-    /// next one, most often the same project after an edit, needs few new.
+    /// The layers laid out for the last frames, by all that decides how: the
+    /// next, most often of the same project after an edit, need few new.
     laid: HashMap<Vec<u8>, Arc<Drawn>>,
+    /// The project file those are of.
+    laid_in: Option<String>,
+    /// The state every layer of which is among them, by its hash.
+    laid_all: Option<String>,
     /// The 3D scenes whose cameras effects followed in the last frame, in the same way.
     led: HashMap<Vec<u8>, Arc<Drawn>>,
     /// Caption cues laid out, by all that decides how they lie.
@@ -1860,6 +1864,8 @@ enum Laid {
     Text(shape::Line),
     Vector(svg::Doc, Vec<svg::Placed>),
     Scene(crate::solid::Laid, Canvas),
+    /// It is not on screen in any frame asked for, so nobody needs to know: see [`Drawn::away`].
+    Away,
 }
 
 struct Drawn {
@@ -1961,6 +1967,12 @@ fn tinted(c: Rgb, alpha: f64) -> [f32; 4] {
 const MASK: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 
 impl Drawn {
+    /// What stands for a layer that is on screen only outside the frames asked for. It keeps the place of
+    /// the layer among the others, and when it shows; every frame it is asked about it is not on screen.
+    fn away(span: rig::Span) -> Drawn {
+        Drawn { id: String::new(), laid: Laid::Away, color: [0.0; 4], rig: None, figure: None, telling: None, inks: Vec::new(), span: Some(span), poser: None, stack: None, stored: Vec::new() }
+    }
+
     /// Whether the layer is on screen at an output frame.
     fn covers(&self, frame: i64) -> bool {
         self.span.is_none_or(|s| s.covers(frame))
@@ -2067,7 +2079,7 @@ impl Drawn {
         match &self.laid {
             Laid::Title(l) => vec![Paint { shapes: l.shapes.iter().collect(), color: self.color, even_odd: false, ..Default::default() }],
             Laid::Text(l) => vec![Paint { shapes: l.glyphs.iter().map(|g| &g.shape).collect(), color: self.color, even_odd: false, ..Default::default() }],
-            Laid::Scene(..) => Vec::new(),
+            Laid::Scene(..) | Laid::Away => Vec::new(),
             Laid::Vector(_, paths) => paths
                 .iter()
                 .flat_map(|p| {
@@ -2254,7 +2266,7 @@ impl Drawn {
         match &self.laid {
             Laid::Title(l) => vec![Paint { shapes: l.shapes.iter().collect(), color: MASK, even_odd: false, ..Default::default() }],
             Laid::Text(l) => vec![Paint { shapes: l.glyphs.iter().enumerate().filter(|(i, _)| wanted(*i)).map(|(_, g)| &g.shape).collect(), color: MASK, even_odd: false, ..Default::default() }],
-            Laid::Scene(..) => Vec::new(),
+            Laid::Scene(..) | Laid::Away => Vec::new(),
             Laid::Vector(_, paths) => paths
                 .iter()
                 .enumerate()
@@ -2642,7 +2654,7 @@ impl Workspace {
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
         let root = Root::new(root.as_ref())?;
         OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, scenes_counted: None, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, scenes_counted: None, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), laid_in: None, laid_all: None, led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3996,6 +4008,7 @@ impl Workspace {
             self.laid.clear();
         }
         let drawn = Arc::new(Self::lay_with(assets, layer, state, rate)?);
+        self.laid_all = None;
         // Models and their pictures are large: of a scene only the way it is now is kept.
         self.laid.retain(|_, d| !matches!(d.laid, Laid::Scene(..)) || (d.id != drawn.id && state.layers.iter().any(|l| l.id() == d.id)));
         self.laid.insert(key, drawn.clone());
@@ -4098,7 +4111,92 @@ impl Workspace {
         Ok(out)
     }
 
-    fn scene(&mut self, conn: &Connection, state: &State) -> Result<Scene> {
+    /// The layers of `state` laid out: with a range, only those on screen in some of its frames, and of the others when
+    /// they are. One laid out before, for a frame or for the boxes asked for since, is as it was. What is known of
+    /// a layer that is not on screen now is kept for when it is: at most one way for each layer the project has.
+    fn lay_out(&mut self, conn: &Connection, state: &State, range: Option<(i64, i64)>) -> Result<Vec<Arc<Drawn>>> {
+        let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
+        self.laid_for(conn);
+        let mut assets = Assets::new(conn, &mut self.fonts);
+        let mut layers = Vec::with_capacity(state.layers.len());
+        let (mut now, mut away, mut failed) = (HashMap::new(), HashSet::new(), None);
+        for layer in &state.layers {
+            if failed.is_some() {
+                away.insert(layer.id());
+                continue;
+            }
+            let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
+            if let Some((span, (first, end))) = span.zip(range).filter(|(s, (first, end))| s.first >= *end || s.end.is_some_and(|e| e <= *first)) {
+                debug_assert!(!(first..end).any(|k| span.covers(k)));
+                layers.push(Arc::new(Drawn::away(span)));
+                away.insert(layer.id());
+                continue;
+            }
+            let key = Self::laid_key(conn, layer, state, rate);
+            // One whose camera an effect follows may be known from that.
+            let drawn = match self.laid.get(&key).or_else(|| self.led.get(&key)) {
+                Some(drawn) => drawn.clone(),
+                None => match Self::lay_with(&mut assets, layer, state, rate) {
+                    Ok(drawn) => Arc::new(drawn),
+                    // What was laid out for this before is let go of all the same.
+                    Err(e) => {
+                        failed = Some(e);
+                        continue;
+                    }
+                },
+            };
+            layers.push(drawn.clone());
+            if self.laid.insert(key.clone(), drawn).is_none() {
+                (self.laid_all, self.scenes_counted) = (None, None);
+            }
+            now.insert(layer.id(), key);
+        }
+        let held = self.laid.len();
+        self.laid.retain(|key, drawn| now.get(drawn.id.as_str()).map_or_else(|| away.contains(drawn.id.as_str()), |k| k == key));
+        if self.laid.len() < held {
+            self.laid_all = None;
+        }
+        failed.map_or(Ok(layers), Err)
+    }
+
+    /// Lay out every layer of `state` that is not yet, one after the other, until `stop` says so: then false.
+    /// What fails is told by the frame that needs it.
+    fn lay_ahead(&mut self, conn: &Connection, state: &State, stop: impl Fn() -> bool) -> bool {
+        let state = &*order::shown(state);
+        let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
+        self.laid_for(conn);
+        let mut assets = Assets::new(conn, &mut self.fonts);
+        let (mut now, mut left) = (HashMap::new(), HashSet::new());
+        for layer in &state.layers {
+            if !left.is_empty() || stop() {
+                left.insert(layer.id());
+                continue;
+            }
+            let key = Self::laid_key(conn, layer, state, rate);
+            if !self.laid.contains_key(&key) {
+                let known = self.led.get(&key).cloned();
+                let Some(drawn) = known.or_else(|| Self::lay_with(&mut assets, layer, state, rate).ok().map(Arc::new)) else { continue };
+                self.laid.insert(key.clone(), drawn);
+                self.scenes_counted = None;
+            }
+            now.insert(layer.id(), key);
+        }
+        // Of those it came to, only the way they are now is kept, also when it was ended.
+        self.laid.retain(|key, drawn| now.get(drawn.id.as_str()).map_or_else(|| left.contains(drawn.id.as_str()), |k| k == key));
+        left.is_empty()
+    }
+
+    /// The layers kept are those of this project from here on. The 3D scenes of another are large, and never of use again.
+    fn laid_for(&mut self, conn: &Connection) {
+        let file = store::file_of(conn);
+        if self.laid_in != file {
+            self.laid.retain(|_, d| !matches!(d.laid, Laid::Scene(..)));
+            (self.laid_in, self.laid_all) = (file, None);
+        }
+    }
+
+    /// With a range, only the layers on screen in some of its frames are laid out.
+    fn scene(&mut self, conn: &Connection, state: &State, range: Option<(i64, i64)>) -> Result<Scene> {
         let background = match &state.background {
             Some(hash) => Some(match parts::still(hash) {
                 Some(still) => still,
@@ -4106,21 +4204,8 @@ impl Workspace {
             }),
             None => None,
         };
-        let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
-        // A layer laid out for the last scene, or for the boxes asked for since, is as it was.
-        let mut before = std::mem::take(&mut self.laid);
-        let mut assets = Assets::new(conn, &mut self.fonts);
-        let mut layers = Vec::with_capacity(state.layers.len());
-        for layer in &state.layers {
-            let key = Self::laid_key(conn, layer, state, rate);
-            let drawn = match before.remove(&key) {
-                Some(drawn) => drawn,
-                None => Arc::new(Self::lay_with(&mut assets, layer, state, rate)?),
-            };
-            layers.push(drawn.clone());
-            self.laid.insert(key, drawn);
-        }
-        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), files: Default::default(), masks: HashMap::new(), shown: Default::default(), coarse: self.coarse, wholes: whole::Wholes::of(state)?, paths: state.layers.iter().map(|l| groups::of(l).map(str::to_string)).collect(), rate })
+        let layers = self.lay_out(conn, state, range)?;
+        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), files: Default::default(), masks: HashMap::new(), shown: Default::default(), coarse: self.coarse, wholes: whole::Wholes::of(state)?, paths: state.layers.iter().map(|l| groups::of(l).map(str::to_string)).collect(), rate: state.timeline.as_ref().map(|tl| tl.frame_rate) })
     }
 
     /// The cues that show on output frames `first .. end`, laid out, unless
@@ -4214,7 +4299,7 @@ impl Workspace {
         self.effects.spent.clear();
         let all = state;
         let state = &*order::shown(state);
-        let mut scene = self.scene(conn, state)?;
+        let mut scene = self.scene(conn, state, None)?;
         scene.files = self.effect_files(conn, state, &[], None, None)?;
         scene.files.cameras = self.cameras(conn, all)?;
         let seats = vec![Some(0); scene.layers.len()];
@@ -4368,9 +4453,9 @@ impl Workspace {
         let stacks = stacks;
         stall::clips(stacks.first().map_or(0, Vec::len));
         let clock = timing::add("prepare: find the clips of each frame", clock);
-        let mut scene = self.scene(conn, state)?;
+        let mut scene = self.scene(conn, state, Some((first, end)))?;
         scene.captions = self.lay_captions(conn, tl, scene.canvas, first, end)?;
-        let clock = timing::add("prepare: lay out every layer", clock);
+        let clock = timing::add("prepare: lay out the layers that show", clock);
         let Canvas { width, height } = scene.canvas;
         let plain = state.layers.is_empty();
         // With a motion or captions in the scene every frame is its own picture.
