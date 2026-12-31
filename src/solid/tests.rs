@@ -598,3 +598,348 @@ fn a_smaller_picture_has_the_mean_of_every_four_pixels() {
         assert!((half.width, half.height) == (w, h) && half.data == right, "{width} x {height}");
     }
 }
+
+/// A sheet of four cells, two by two: red, green, blue, white.
+fn four() -> Arc<Vec<u8>> {
+    let data: Vec<u8> = (0..64u32).flat_map(|i| [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255; 4]][((i / 4) % 2 + i / 32 * 2) as usize]).collect();
+    Arc::new(crate::image::encode_rgba_png(8, 8, &data).unwrap())
+}
+
+#[test]
+fn copies_stand_where_a_part_there_would() {
+    let laid = |parts: Value| Laid::new(&patched(&Space::default(), &json!({ "parts": parts })).unwrap(), &[], |_| Ok(four())).unwrap();
+    let corners = |l: &Laid| -> Vec<V3> {
+        let things = l.frame(Time::ZERO, None, crate::svg::IDENTITY, &Default::default()).unwrap().moments.remove(0).things;
+        things.iter().flat_map(|t| {
+            let rows = t.copies.as_ref().map_or(vec![copies::ALONE], |c| c.rows.clone());
+            rows.into_iter().map(|r| math::mul(t.place, copies::moved_by(&r))).flat_map(|m| [t.shape.mesh.verts[0], t.shape.mesh.verts[77]].map(|v| point(m, [v[0] as f64, v[1] as f64, v[2] as f64])))
+        }).collect()
+    };
+    let near = |a: &Laid, b: &Laid| {
+        let (a, b) = (corners(a), corners(b));
+        assert_eq!(a.len(), b.len());
+        a.iter().zip(&b).for_each(|(a, b)| assert!((0..3).all(|i| (a[i] - b[i]).abs() < 1e-5), "{a:?} {b:?}"));
+    };
+    // An outline is made as large as 1 and stood on the ground: that lies between the copy and its triangles.
+    let one = json!({ "outline": "M3 0H7V10H3Z" });
+    let with = |more: Value| { let mut p = one.clone(); p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); p };
+    let places = [([1.0, 2.0, 3.0], [10.0, 20.0, 30.0], 0.5), ([-1.0, 0.0, 0.0], [0.0, 90.0, 0.0], 2.0)];
+    let listed: Vec<Value> = places.iter().map(|(at, turn, scale)| json!({ "at": at, "turn": turn, "scale": scale })).collect();
+    let alone: serde_json::Map<String, Value> = places.iter().enumerate().map(|(i, (at, turn, scale))| (format!("p{i}"), with(json!({ "at": at, "turn": turn, "scale": scale })))).collect();
+    near(&laid(json!({ "a": with(json!({ "copies": { "places": listed } })) })), &laid(Value::Object(alone)));
+    // A grid is read from left to right and from the top down, and stands on the ground.
+    let grid = laid(json!({ "a": with(json!({ "at": [0, 1, 0], "copies": { "grid": { "count": [2, 2, 1], "step": [1, 2, 1] } } })) }));
+    let same: serde_json::Map<String, Value> = [[-0.5, 3.0], [0.5, 3.0], [-0.5, 1.0], [0.5, 1.0]].iter().enumerate().map(|(i, p)| (format!("p{i}"), with(json!({ "at": [p[0], p[1], 0] })))).collect();
+    near(&grid, &laid(Value::Object(same)));
+    // A carousel: the first in front, the next to the right, each with its back to the middle.
+    let ring = laid(json!({ "a": with(json!({ "copies": { "ring": { "count": 4, "radius": 2 } } })) }));
+    let same: serde_json::Map<String, Value> = [([0, 0, 2], 0), ([2, 0, 0], 90), ([0, 0, -2], 180), ([-2, 0, 0], 270)].iter().enumerate().map(|(i, (at, turn))| (format!("p{i}"), with(json!({ "at": at, "turn": [0, turn, 0] })))).collect();
+    near(&ring, &laid(Value::Object(same)));
+    // A wheel: the second row is below the first, half its height on either side of the rim.
+    let wheel = laid(json!({ "a": with(json!({ "copies": { "ring": { "axis": "x", "count": 4, "along": 2, "step": 3, "radius": 2 } } })) }));
+    let m = wheel.crowds["a"].places.iter().map(|m| point(*m, [0.0, 0.5, 0.0])).collect::<Vec<_>>();
+    for (at, is) in m.iter().zip([[-1.5, 0.0, 2.0], [1.5, 0.0, 2.0], [-1.5, -2.0, 0.0], [1.5, -2.0, 0.0]]) {
+        assert!((0..3).all(|i| (at[i] - is[i]).abs() < 1e-9), "{at:?} {is:?}");
+    }
+    // Part of a ring has one at each end.
+    let arc = laid(json!({ "a": with(json!({ "copies": { "ring": { "count": 3, "radius": 1, "arc": 180, "face": "same" } } })) }));
+    let x: Vec<f64> = arc.crowds["a"].places.iter().map(|m| m[3][0]).collect();
+    assert!((x[0] + 1.0).abs() < 1e-9 && x[1].abs() < 1e-9 && (x[2] - 1.0).abs() < 1e-9, "{x:?}");
+    // All of them are in view of a camera that nobody placed, turned or not.
+    let canvas = Canvas { width: 1920, height: 1080 };
+    for turn in [0, 40] {
+        let seen = laid(json!({ "a": with(json!({ "turn": [turn, 0, 0], "copies": { "ring": { "axis": "x", "count": 9, "along": 20, "radius": 3 } } })) })).bounds(Time::ZERO, crate::svg::IDENTITY, canvas).unwrap().unwrap();
+        assert!(seen.x0 > 0.0 && seen.y0 > 0.0 && seen.x1 < 1920.0 && seen.y1 < 1080.0 && seen.x1 - seen.x0 > 800.0, "{seen:?}");
+    }
+}
+
+#[test]
+fn each_copy_begins_with_a_cell_of_its_own() {
+    let cells = |sheet: Value, copies: Value| -> Vec<f32> {
+        let scene = patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "picture": "p", "sheet": sheet, "copies": copies } } })).unwrap();
+        Laid::new(&scene, &[], |_| Ok(four())).unwrap().crowds["a"].rows.iter().map(|r| r[16]).collect()
+    };
+    let row = |n: u32| json!({ "grid": { "count": [n, 1, 1] } });
+    assert_eq!(cells(json!({ "columns": 2, "rows": 2 }), row(5)), [0.0, 1.0, 2.0, 3.0, 0.0]);
+    assert_eq!(cells(json!({ "columns": 2, "rows": 2, "frames": 2 }), row(3)), [0.0, 2.0, 0.0]);
+    assert_eq!(cells(json!({ "columns": 2, "rows": 2 }), json!({ "places": [{ "cell": 3 }, {}, { "cell": 9 }] })), [3.0, 1.0, 1.0]);
+    // How far all have gone on: round and round, and backwards too.
+    let on = |frames: Option<u32>, cell: f64| copies::Sheet { columns: 2, rows: 2, frames, cell }.numbers()[2];
+    assert_eq!([on(None, 3.9), on(None, 4.0), on(None, -0.5), on(Some(3), 4.0), on(Some(1), 7.0)], [3.0, 0.0, 3.0, 1.0, 0.0]);
+    // Keys go through the cells, and only where there are some.
+    let mut s = patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "picture": "p", "sheet": { "columns": 2, "rows": 2 } }, "b": { "shape": "box" } } })).unwrap();
+    s.set("a.cell", KeyValue::Number(2.5)).unwrap();
+    assert_eq!(s.parts["a"].sheet.as_ref().unwrap().cell, 2.5);
+    assert!(s.set("b.cell", KeyValue::Number(1.0)).unwrap_err().message.contains("has no sheet"));
+}
+
+#[test]
+fn copies_have_limits_that_are_said() {
+    let of = |part: Value| {
+        let mut p = json!({ "shape": "box", "round": 0 });
+        p.as_object_mut().unwrap().extend(part.as_object().unwrap().clone());
+        Laid::new(&patched(&Space::default(), &json!({ "parts": { "a": p } }))?, &[], |_| Ok(four())).map(|_| ())
+    };
+    // A sharp box with copies is no more than its six sides.
+    let sharp = Laid::new(&patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "round": 0, "copies": { "ring": {} } } } })).unwrap(), &[], none).unwrap();
+    assert_eq!(sharp.pieces["a"][0].shape.mesh.index.len(), 12 * 3);
+    of(json!({ "copies": { "grid": { "count": [30, 20, 1], "step": [0.1, 0.1, 1] } } })).unwrap();
+    let huge = u32::MAX;
+    for (part, says) in [
+        (json!({ "copies": {} }), "exactly one of places, grid and ring"),
+        (json!({ "copies": { "ring": {}, "grid": {} } }), "exactly one of places, grid and ring"),
+        (json!({ "copies": { "places": [] } }), "has none"),
+        (json!({ "copies": { "ring": { "count": 0 } } }), "has none"),
+        (json!({ "copies": { "grid": { "count": [huge, huge, huge] } } }), "at most 20000"),
+        (json!({ "copies": { "ring": { "count": 20_001, "radius": 1 } } }), "at most 20000"),
+        (json!({ "copies": { "grid": { "count": [2000, 1, 1], "step": [2, 1, 1] } } }), "the width, height or depth"),
+        (json!({ "copies": { "places": vec![json!({}); 5_001] } }), "lists at most 5000"),
+        (json!({ "copies": { "places": [{ "at": [1e9, 0, 0] }] } }), "copies.places at"),
+        (json!({ "copies": { "colors": vec!["#ffffff"; 257], "ring": {} } }), "at most 256"),
+        (json!({ "sheet": { "columns": 2 } }), "there is none"),
+        (json!({ "picture": "p", "sheet": { "columns": 0 } }), "from 1 to 512"),
+        (json!({ "picture": "p", "sheet": { "columns": 2, "rows": 2, "frames": 5 } }), "the 4 cells"),
+        (json!({ "corner": 0.2, "round": 0.05, "copies": { "grid": { "count": [100, 100, 1], "step": [0.1, 0.1, 1] } } }), "use fewer copies"),
+    ] {
+        let said = of(part.clone()).unwrap_err().message;
+        assert!(said.contains(says), "{part}: {said}");
+    }
+    // A part without copies is stored as it always was.
+    let plain = serde_json::to_string(&patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box" } } })).unwrap()).unwrap();
+    assert!(!plain.contains("copies") && !plain.contains("sheet"));
+}
+
+/// Cells whose size halves badly: every smaller size of the picture still has each cell's own colour alone.
+#[test]
+fn the_cells_of_a_sheet_never_run_into_each_other() {
+    for (width, height, columns, rows) in [(60 * 5, 36 * 3, 5, 3), (100, 90, 3, 4), (64, 64, 2, 2), (7, 5, 7, 5), (3, 3, 5, 5)] {
+        let color = |c: u32, r: u32| [(40 * c + 9) as u8, (50 * r + 3) as u8, ((c + r) % 2 * 255) as u8, 255];
+        let data: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| color(x * columns / width, y * rows / height))).collect();
+        let (mut pic, [across, down, levels]) = glb::tiled(glb::Pic { width, height, data }, columns, rows);
+        if width < columns {
+            assert_eq!((pic.width, levels), (width, 0.0));
+            continue;
+        }
+        for level in 0..=levels as u32 {
+            assert_eq!((pic.width % columns, pic.height % rows), (0, 0));
+            let (w, h) = (pic.width / columns, pic.height / rows);
+            assert!(level == 0 || w.min(h) >= 4, "{w} x {h}");
+            // All that is read of a cell: as far as it is filled, and half a pixel within that.
+            for (i, p) in pic.data.chunks_exact(4).enumerate() {
+                let (x, y) = (i as u32 % pic.width, i as u32 / pic.width);
+                if ((x % w) as f64) < across * w as f64 && ((y % h) as f64) < down * h as f64 {
+                    assert_eq!(p, color(x / w, y / h), "{x} {y} at level {level} of {width} x {height}");
+                }
+            }
+            pic = pic.half();
+        }
+    }
+    let sheet = glb::tiled(glb::Pic { width: 8160, height: 60, data: vec![0; 8160 * 60 * 4] }, 60, 1);
+    assert!(sheet.0.width <= 8192 && sheet.1[2] > 0.0, "{} {:?}", sheet.0.width, sheet.1);
+}
+
+#[test]
+fn a_video_as_a_sheet_is_another_thing_with_other_cells() {
+    let key = |columns: u32| {
+        let scene = patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "video": { "media": "m" }, "sheet": { "columns": columns, "rows": 2 } } } })).unwrap();
+        let shown = BTreeMap::from([("a".to_string(), Shown { media: "m".into(), frame: 3, picture: Arc::new(glb::Pic { width: 16, height: 8, data: vec![0; 16 * 8 * 4] }) })]);
+        let frame = Laid::new(&scene, &[], none).unwrap().frame(Time::ZERO, None, crate::svg::IDENTITY, &shown).unwrap();
+        frame.moments[0].things[0].shape.key.clone()
+    };
+    assert!(key(2) != key(4) && key(2) == key(2));
+}
+
+#[test]
+fn copies_to_one_side_are_in_view_at_every_size_of_their_part() {
+    let scene = patched(&Space::default(), &json!({ "parts": { "a": { "shape": "box", "copies": { "ring": { "count": 5, "radius": 10, "arc": 30 } } } } })).unwrap();
+    let lane: Keyframes = serde_json::from_value(json!({ "property": "scene", "param": "a.scale", "keys": [{ "at": 0, "value": 0.1 }, { "at": 2, "value": 1 }] })).unwrap();
+    let laid = Laid::new(&scene, &[lane], none).unwrap();
+    for t in 0..=4 {
+        let thing = laid.frame(Time::new(t, 2).unwrap(), None, crate::svg::IDENTITY, &Default::default()).unwrap().moments.remove(0).things.remove(0);
+        for row in &thing.copies.unwrap().rows {
+            let middle = point(math::mul(thing.place, copies::moved_by(row)), [0.0; 3]);
+            let away = sub(middle, laid.middle);
+            assert!(dot(away, away).sqrt() < laid.radius, "{t}: {middle:?}");
+        }
+    }
+}
+/// A scene whose camera has these keys: seconds, where it stands, and how it comes there.
+fn filmed(eyes: &[(f64, V3)], at: V3) -> Laid {
+    let scene = patched(&Space::default(), &json!({ "camera": { "at": at }, "parts": { "a": { "shape": "box" } } })).unwrap();
+    let keys: Vec<Value> = eyes.iter().map(|(t, eye)| json!({ "at": format!("{}/1000", (t * 1000.0) as i64), "value": eye })).collect();
+    let lane: Keyframes = serde_json::from_value(json!({ "property": "scene", "param": "camera.eye", "keys": keys })).unwrap();
+    Laid::new(&scene, &[lane], none).unwrap()
+}
+
+/// To the right, up and back, as the camera has them at frame `k` of 30 in a second.
+fn held(laid: &Laid, k: i64) -> [V3; 3] {
+    let frame = laid.frame(Time::new(k, 30).unwrap(), None, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &BTreeMap::new()).unwrap();
+    let m = &frame.moments[0];
+    let back = unit(sub(m.eye, m.at));
+    let (u, v) = math::beside(back, m.up);
+    [u, v, back]
+}
+
+/// Degrees from one way to hold a camera to another, about whatever axis.
+fn apart(a: [V3; 3], b: [V3; 3]) -> f64 {
+    let cosine = ((0..3).map(|i| dot(a[i], b[i])).sum::<f64>() - 1.0) / 2.0;
+    math::degrees((1.0 - cosine * cosine).max(0.0).sqrt(), cosine)
+}
+
+/// The most it turns from one frame to the next beyond what it is turned to look at the same place, and the most
+/// it did when up was swapped at 8 degrees from upright.
+fn whirl(laid: &Laid, frames: i64) -> (f64, f64) {
+    let all: Vec<[V3; 3]> = (0..=frames).map(|k| held(laid, k)).collect();
+    let old: Vec<[V3; 3]> = all.iter().map(|h| (math::across(h[2]), h[2])).map(|((u, v), back)| [u, v, back]).collect();
+    let most = |of: &[[V3; 3]]| {
+        of.windows(2)
+            .map(|w| {
+                let looks = math::cross(w[0][2], w[1][2]);
+                apart(w[0], w[1]) - math::degrees(dot(looks, looks).sqrt(), dot(w[0][2], w[1][2]))
+            })
+            .fold(0.0, f64::max)
+    };
+    (most(&all), most(&old))
+}
+
+#[test]
+fn a_camera_that_comes_to_look_straight_down_does_not_whirl() {
+    let round = |n: i64, wide: fn(f64) -> f64| -> Vec<(f64, V3)> { (0..=n).map(|i| i as f64 / n as f64).map(|p| (p * 4.0, [wide(p) * math::sine(p * 720.0), 6.0, wide(p) * math::cosine(p * 720.0)])).collect() };
+    let ways: Vec<(&str, Vec<(f64, V3)>)> = vec![
+        ("from the front to straight above", vec![(0.0, [0.0, 3.0, 6.0]), (4.0, [0.0, 8.0, 0.0])]),
+        ("from the side to straight above, and there it stays", vec![(0.0, [5.0, 3.0, 2.0]), (3.0, [0.0, 8.0, 0.0]), (4.0, [0.0, 8.0, 0.0])]),
+        ("from straight above to a slant", vec![(0.0, [0.0, 8.0, 0.0]), (4.0, [-5.0, 3.0, 2.0])]),
+        ("over the top", vec![(0.0, [0.0, 5.0, 6.0]), (4.0, [0.0, 5.0, -6.0])]),
+        ("over the top, a hair beside the middle", vec![(0.0, [0.01, 5.0, 6.0]), (4.0, [0.01, 5.0, -6.0])]),
+        ("over the top, well beside the middle", vec![(0.0, [0.4, 5.0, 6.0]), (4.0, [0.4, 5.0, -6.0])]),
+        ("over the top and back again", vec![(0.0, [0.0, 5.0, 6.0]), (2.0, [0.3, 5.0, -4.0]), (4.0, [-0.1, 5.0, 6.0])]),
+        ("under it, looking up", vec![(0.0, [0.0, -5.0, 6.0]), (4.0, [0.0, -5.0, -6.0])]),
+        ("up, and down to the side", vec![(0.0, [0.0, 3.0, 6.0]), (2.0, [0.0, 8.0, 0.0]), (4.0, [6.0, 3.0, 0.0])]),
+        ("in a spiral to the middle", round(64, |p| 3.0 * (1.0 - p))),
+        ("round above, in and out of the region", round(64, |p| 0.85 + 0.3 * math::sine(p * 1080.0))),
+    ];
+    for (name, keys) in ways {
+        let laid = filmed(&keys, [0.0; 3]);
+        let (now, old) = whirl(&laid, 120);
+        println!("{name}: {now:.2} degrees in a frame, {old:.2} before");
+        assert!(now < 13.0, "{name}: turns by {now} degrees in one frame");
+        assert!(old > 25.0, "{name}: shows nothing, as it was {old} degrees before");
+    }
+}
+
+#[test]
+fn a_camera_away_from_upright_is_held_as_ever() {
+    // Never near: the very same numbers, whatever else its way does.
+    let laid = filmed(&[(0.0, [0.0, 3.0, 6.0]), (2.0, [5.0, 6.0, 1.0]), (4.0, [-3.0, 0.2, -6.0])], [0.0, 0.5, 0.0]);
+    let slab = |t: i64| laid.frame(Time::new(t, 30).unwrap(), None, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &BTreeMap::new()).unwrap();
+    for k in 0..=120 {
+        let frame = slab(k);
+        let m = &frame.moments[0];
+        assert_eq!((m.up, math::seen_by(m.eye, m.at, math::beside(unit(sub(m.eye, m.at)), m.up))), ([0.0, 1.0, 0.0], math::looking(m.eye, m.at)));
+    }
+    // Only ever near, still or moving: as it was too.
+    for eyes in [vec![(0.0, [0.0, 8.0, 0.0])], vec![(0.0, [0.2, 8.0, 0.0]), (4.0, [-0.3, 7.0, 0.2])]] {
+        let laid = filmed(&eyes, [0.0; 3]);
+        for k in 0..=120 {
+            let [u, v, back] = held(&laid, k);
+            assert_eq!((u, v), math::across(back));
+        }
+    }
+    // Before it comes near and well after, level to the last bit. What went over the top is so upside down.
+    let laid = filmed(&[(0.0, [0.0, 5.0, 6.0]), (4.0, [0.1, 5.0, -6.0])], [0.0; 3]);
+    for k in 0..=120 {
+        let [u, v, back] = held(&laid, k);
+        if back[1].abs() <= if back[2] > 0.0 { path::STEEP } else { 0.766 } {
+            let (eu, ev) = math::across(back);
+            assert_eq!((u, v), if back[2] > 0.0 { (eu, ev) } else { (times(eu, -1.0), times(ev, -1.0)) }, "frame {k}");
+        }
+    }
+}
+
+#[test]
+fn a_picture_stands_still_while_the_camera_does() {
+    // Up from the front, a wait straight above, and down on some side: level there, whichever it is.
+    for (down, up) in [([6.0, 3.0, 0.0], 1.0), ([-6.0, 3.0, 0.0], 1.0), ([6.0, 3.0, -0.01], 1.0), ([5.0, 3.0, 3.0], 1.0), ([0.0, 3.0, 6.0], 1.0), ([0.0, 3.0, -6.0], -1.0)] {
+        let laid = filmed(&[(0.0, [0.0, 3.0, 6.0]), (1.0, [0.0, 8.0, 0.0]), (3.0, [0.0, 8.0, 0.0]), (4.0, down)], [0.0; 3]);
+        // What was far is at the top, and what comes later changes nothing of that.
+        let above = held(&laid, 30);
+        assert!(apart(above, [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]]) < 1e-6, "{down:?}: {above:?}");
+        for k in 30..=90 {
+            assert_eq!(held(&laid, k), above, "{down:?}, frame {k}");
+        }
+        let (eu, ev) = math::across(unit(down));
+        assert_eq!(held(&laid, 120)[..2], [times(eu, up), times(ev, up)], "{down:?}");
+        assert!(whirl(&laid, 120).0 < 7.0, "{down:?}");
+    }
+}
+
+#[test]
+fn a_key_far_away_changes_nothing_of_a_quick_move() {
+    let over = [(0.0, [0.0, 5.0, 6.0]), (1.0, [0.0, 5.0, -6.0])];
+    for last in [1800.0, 100_000.0] {
+        let laid = filmed(&[over[0], over[1], (last, [0.0, 5.0, -6.1])], [0.0; 3]);
+        assert!(whirl(&laid, 30).0 < 0.01, "a last key at {last} s");
+    }
+    // Slow for hours, but for the moment it is above.
+    let laid = filmed(&[(0.0, [0.0, 1.0, 1000.0]), (7200.0, [0.0, 1.0, -1000.0])], [0.0; 3]);
+    let near: Vec<_> = (107_940..=108_060).map(|k| held(&laid, k)).collect();
+    assert!(near.iter().all(|h| h[0][0] > 0.999), "what is to the right stays there");
+}
+
+#[test]
+fn a_camera_put_elsewhere_begins_level() {
+    // Over the top, then a cut to the front.
+    let mut lane = json!({ "property": "scene", "param": "camera.eye", "keys": [
+        { "at": 0, "value": [0, 5, 6] }, { "at": 2, "value": [0, 5, -6] }, { "at": "61/30", "value": [0, 5, 6], "ease": "hold" }, { "at": 4, "value": [1, 5, 6] }] });
+    let scene = patched(&Space::default(), &json!({ "camera": { "at": [0, 0, 0] }, "parts": { "a": { "shape": "box" } } })).unwrap();
+    let made = |lane: &Value| Laid::new(&scene, &[serde_json::from_value(lane.clone()).unwrap()], none).unwrap();
+    let laid = made(&lane);
+    assert!(held(&laid, 59)[1][1] < 0.0 && held(&laid, 61)[1][1] > 0.0 && held(&laid, 120)[1][1] > 0.0);
+    // Roll turns the picture to the right, and takes keys: down on the far side the right way up.
+    lane["keys"] = json!([{ "at": 0, "value": [0, 5, 6] }, { "at": 4, "value": [0, 5, -6] }]);
+    let roll = json!({ "property": "scene", "param": "camera.roll", "keys": [{ "at": 0, "value": 0 }, { "at": 4, "value": 180 }] });
+    let laid = Laid::new(&scene, &[serde_json::from_value(lane).unwrap(), serde_json::from_value(roll).unwrap()], none).unwrap();
+    assert!(held(&laid, 0)[1][1] > 0.0 && held(&laid, 120)[1][1] > 0.6);
+    assert!(whirl(&laid, 120).0 < 3.0);
+    let [u, ..] = { let mut s = scene.clone(); s.camera.eye = Some([0.0, 0.0, 6.0]); s.camera.roll = 90.0; held(&Laid::new(&s, &[], none).unwrap(), 0) };
+    // What was up is to the right now.
+    assert!((u[1] - 1.0).abs() < 1e-9, "{u:?}");
+}
+
+#[test]
+fn a_camera_left_upside_down_is_found() {
+    let scene = |camera: Value| patched(&Space::default(), &json!({ "camera": camera, "parts": { "a": { "shape": "box" } } })).unwrap();
+    let lane = |what: &str, keys: Value| -> Keyframes { serde_json::from_value(json!({ "property": "scene", "param": format!("camera.{what}"), "keys": keys })).unwrap() };
+    let over = || lane("eye", json!([{ "at": 0, "value": [0, 5, 6] }, { "at": 4, "value": [0, 5, -6] }]));
+    let still = scene(json!({ "at": [0, 0, 0] }));
+    let from = |scene: &Space, lanes: &[Keyframes], lasts| upside_down(scene, lanes, lasts, none).map(Time::as_f64);
+    // Past the middle, at 2 s, by 8 degrees.
+    let first = from(&still, &[over()], None).unwrap();
+    assert!((2.2..2.3).contains(&first), "{first}");
+    assert_eq!(from(&still, &[over()], Some(Time::int(10))), Some(first));
+    // Also when it looks at the middle of what is there, which nobody gave.
+    assert!((2.0..2.6).contains(&from(&scene(json!({})), &[over()], None).unwrap()));
+    // The layer is gone by then; a roll rights it, still or with keys, also late; a cut ends it, but it was there.
+    assert_eq!(from(&still, &[over()], Some(Time::int(2))), None);
+    assert_eq!(from(&scene(json!({ "at": [0, 0, 0], "roll": 180 })), &[over()], None), None);
+    for (a, b) in [(0, 4), (3, 6)] {
+        assert_eq!(from(&still, &[over(), lane("roll", json!([{ "at": a, "value": 0 }, { "at": b, "value": 180 }]))], None), None);
+    }
+    assert_eq!(from(&still, &[over(), lane("roll", json!([{ "at": 0, "value": 0 }, { "at": 4, "value": 20 }]))], None), Some(first));
+    let back = lane("eye", json!([{ "at": 0, "value": [0, 5, 6] }, { "at": 4, "value": [0, 5, -6] }, { "at": 8, "value": [0, 5, 6] }]));
+    assert_eq!(from(&still, &[back], None), Some(first));
+    // To straight above and no farther, and never near.
+    for to in [[0, 8, 0], [5, 2, 0]] {
+        assert_eq!(from(&still, &[lane("eye", json!([{ "at": 0, "value": [0, 5, 6] }, { "at": 4, "value": to }]))], None), None);
+    }
+    assert_eq!(from(&still, &[], None), None);
+}
+
+#[test]
+fn an_angle_comes_back_from_its_sine_and_cosine() {
+    for k in -1799..=1800 {
+        let a = k as f64 / 10.0;
+        assert!((math::degrees(math::sine(a) * 3.0, math::cosine(a) * 3.0) - a).abs() < 1e-9, "{a}");
+    }
+    assert_eq!(math::degrees(0.0, 0.0), 0.0);
+}

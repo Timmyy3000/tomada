@@ -17,6 +17,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Text](#text): words on the beat, letters one by one, and what else a line can do
 - [Effects and looks](#effects-and-looks): green screens, sparks, light, one look over a film
 - [3D](#3d): a product, a model, a logo, a word with depth or a cup, over footage
+- [Many in 3D](#many-in-3d): a wall or wheel of pictures, a crowd, thousands of one part, a flip book
 - [Characters](#characters): a figure with joints, poses, walking, waving, blinking, a mouth that speaks
 - [Maths graphics](#maths-graphics): a formula as a graph that draws itself, a running value, one shape into another
 - [Captions and speech](#captions-and-speech): what is said, cues, their look, .srt files
@@ -25,7 +26,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Sound and loudness](#sound-and-loudness): music under a voice, levels, fades, -14 LUFS
 - [Sounds and effects on sound](#sounds-and-effects-on-sound): impacts, whooshes, rises, a heartbeat, a voice on the phone, a room
 - [Checking your work](#checking-your-work): what to look at before you say it's done
-- [Watching along](#watching-along): the film in a small window over the chat, for the person, while you edit
+- [Watching along](#watching-along): the film in a small window over the chat, for the person, while you edit; and how to put a new file in its place
 - [Going back](#going-back): undo, redo, earlier steps, trying another version
 - [Trouble](#trouble): what people run into, and what to tell them
 
@@ -320,15 +321,15 @@ render_png {"project":"film.toma","frame":112}
 
 ## 3D
 
-A 3D scene is a layer: camera, light and parts, over the footage.
+A 3D scene is a layer over the footage.
 
 - **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` takes a part away. A blue cup: `{"parts":{"cup":{"color":"#1d4ed8"}}}`.
-- **A part** is one of: `model` (hash of a .glb from `asset_import` with `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
-- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, these three 0 to 1, and `glow`. `round`, `corner`: edges of a box; `depth`: of a word or outline.
+- **A part** is one of: `model` (hash of a .glb up to 16 MB from `asset_import`, `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
+- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, the last three 0 to 1, `glow`. `round`, `corner`: a box's edges; `depth`: of a word or outline.
 - **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front, as wide and high as the part: leave room round a logo. `wrap` true: all round a cup, can or ball. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
-- **`camera`:** `eye`, `at`, `fov`, and `blur` for a soft background (0.02). Without `eye` and `at` all is in view.
+- **`camera`:** `eye`, `at`, `fov`, `blur` for a soft background (0.02). Without `eye` and `at` all is in view. `camera.roll` turns the picture: over the top it ends upside down, 0 to 180 on the way rights it.
 - **`ground`:** `kind` `none`, `shadow` (on the footage) or `table` (a round white slab, `size`, `color`). **`light`:** `strength`, `color`, `turn`.
-- **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `cup.turn`. `set_shutter` 180 blurs what is fast.
+- **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `light.turn`, `cup.turn`. `set_shutter` 180 blurs what is fast.
 
 `film.toma` is at revision 1 and lasts at least 6 s.
 
@@ -338,19 +339,49 @@ edit_apply {"project":"film.toma","expected_revision":1,"label":"A cup that turn
     "cup":{"profile":[[0,0],[0.4,0],[0.45,0.05],[0.5,1],[0.46,1],[0.42,0.08],[0,0.08]],"color":"#f3efe6","rough":0.3,"coat":1},
     "handle":{"outline":"M0 0C60 0 60 70 0 70V56C40 56 40 14 0 14Z","depth":0.16,"round":0.05,"scale":0.6,"at":[0.68,0.2,0],"color":"#f3efe6","rough":0.3,"coat":1}}}},
   {"op":"set_layer","layer":"product","start":1,"duration":4},
-  {"op":"set_keyframes","layer":"product","property":"scene","param":"light.turn","keys":[{"at":0,"value":-40},{"at":4,"value":40}]},
   {"op":"set_keyframes","layer":"product","property":"scene","param":"camera.eye","keys":[{"at":0,"value":[0.8,1.6,5]},{"at":4,"value":[0.4,1.1,3],"ease":"smooth"}]}]}
 render_sheet {"project":"film.toma","of":"product"}
 ```
 
 **Check:** a large `render_png`. `layer_inspect` has the places.
 
-**Time:** without a graphics card (adapter: software) 1080p takes 3 to 25 s a frame, most with a `table`, 10 s of film up to 2 hours. Quick draft: `render_range` with `scale` 0.33.
+**Time:** without a graphics card (adapter: software) 1080p takes 3 to 25 s a frame, 10 s of film up to 2 hours. Draft: `render_range` with `scale` 0.33.
 
 **Usual mistakes**
 - `color` colours all of a model. For one: `materials` `{"<name>":{"color":"#1d4ed8"}}`; `layer_inspect` has the names.
 - Parts turn round their own middle: turn the camera.
+- Many alike: topic 3d copies.
 - People, liquid, glass: topic shots.
+
+## Many in 3D
+
+`copies` draws one part of a 3D scene at up to 20,000 places, as one thing to draw. Never build a .glb for that, and don't make hundreds of parts.
+
+- **Where they are**, exactly one of:
+  - `grid`: `count` `[across, up, back]`, `step` `[x, y, z]`.
+  - `ring`: `count` round an axis, `radius`, `axis` `y` (a carousel), `x` (a wheel towards the viewer) or `z` (a clock), `along`: rows beside each other, `step` apart. `arc` under 360: only a part. `face` `out`, `in` or `same`.
+  - `places`: a list of `{"at":[x,y,z],"turn":[..],"scale":1,"color":"#rrggbb"}`, up to 5,000.
+- **`colors`:** a list, taken in turn.
+- **Movement:** the part's own `at`, `turn` and `scale` move all of them, in keys too.
+- **A picture of its own on each:** put the pictures in one PNG, all the same size, and say how many with `sheet`. 3,900 frames of 64 by 36: `ffmpeg -i film.mp4 -vf "fps=13,scale=64:36,tile=60x65" -frames:v 1 sheet.png`. Then `asset_import` with `kind` `image`. A sheet may be 8192 pixels a side and 16 MB; for more use a second part.
+- **Pictures that come alive:** keys on `<part>.cell` go through the cells. With `"frames":12` in `sheet` 12 cells one after the other belong to each copy, which shows them over and over.
+- **A wall of screens:** `sheet` works for a `video` too: one file with the small films beside each other.
+- **For small flat pictures:** a `box` with `round` 0.
+
+`film.toma` is at revision 1 and lasts at least 6 s. A wheel of 390 pictures turns, and each goes on.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"A wheel of pictures","ops":[
+  {"op":"set_scene","layer":"wheel","scene":{"camera":{"eye":[0.6,0.8,8.2],"at":[0,0,0],"fov":38},"parts":{
+    "wheel":{"shape":"box","size":[0.45,0.44,0.01],"round":0,"picture":"<hash of sheet.png>","sheet":{"columns":60,"rows":65},
+      "copies":{"ring":{"axis":"x","count":39,"along":10,"radius":3,"step":0.5}}}}}},
+  {"op":"set_layer","layer":"wheel","start":1,"duration":4},
+  {"op":"set_keyframes","layer":"wheel","property":"scene","param":"wheel.turn","keys":[{"at":0,"value":[0,0,0]},{"at":4,"value":[180,0,0]}]},
+  {"op":"set_keyframes","layer":"wheel","property":"scene","param":"wheel.cell","keys":[{"at":0,"value":0},{"at":4,"value":48}]}]}
+render_sheet {"project":"film.toma","of":"wheel"}
+```
+
+**Check:** a large `render_png`: is each picture as sharp as it is seen? Then make the cells larger, or fewer.
 
 ## Characters
 
@@ -631,6 +662,8 @@ It's a command for your terminal, not a tool. Give the film's whole path:
 - The window follows each `edit_apply` by itself and stays where it is. To show what you changed somewhere else, give the command again with that place.
 - Nothing plays until the person presses Play. Its **Open editor** button opens the whole app at the same place.
 
+**You made the film anew, as another file:** rename it over the one that's shown. The window and the editor show the new one by themselves; nobody has to close anything. Rename, don't copy: a copy is half a film for a moment. If Windows says the file is in use, a picture or an export of it is just being made: try again after a few seconds. The old film and its history are gone then, so keep a copy first. Never rename a film while something still writes it: no `.toma-journal` may lie beside either.
+
 **It answers in one sentence.** Pass on what it says when the film didn't open:
 - **Another film is open.** Tomada shows one at a time. The person closes that one, then you try again.
 - **Closed in.** If your commands run in a sandbox, a window can't come up from there. The answer has a line that the person can run in their own terminal.
@@ -694,6 +727,8 @@ Say what a protection does and let the person decide. Never advise switching one
 **`not_found` for media.** The file was moved or changed. Ask where it is and `media_import` it from there; same content, same clips.
 **`gpu_lost`, `gpu_memory`.** The graphics card stopped or was full. Call again; if it comes back, update the driver.
 **`out_of_memory`.** The computer's memory was full. Close other programs, or render a part at a time. If the engine ended with it, connect it again.
+**The project is full (1 GB).** Old tries count. The refusal says what helps; `asset_import` what is left.
+**Windows won't let you replace a film's file.** The topic `watching` says how.
 **`unsafe_path`.** The file is outside the folders Tomada may use. Copy it into the workspace.
 
 **Report a problem:** github.com/Timmyy3000/tomada/issues, with the version (**Settings > About**, or `npx tomada --version`) and the steps. The log is under **Settings > About > Open log folder**; it holds no file names or words from projects. Leave out private footage. Show the person the text before you send anything.
