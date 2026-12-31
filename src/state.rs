@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{Tie, AssetKind, Captions, CaptionStyle, CaptionStyleField, Cue, CueStyle, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Animated, EffectParam, KeyValue, Keyframe, Keyframes, MAX_KEYS, Transition, TransitionKind};
+use crate::contract::{Tie, AssetKind, Captions, CaptionStyle, CaptionStyleField, Cue, CueStyle, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, LINE_HEIGHT, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Animated, EffectParam, KeyValue, Keyframe, Keyframes, MAX_KEYS, Transition, TransitionKind};
 use crate::effects::file::Manifest;
 use crate::effects::stored;
 use crate::motion::rig;
@@ -338,6 +338,9 @@ fn validate_text(t: &Text, check: Option<&dyn AssetCheck>) -> Result<()> {
     if !coord(t.x) || !coord(t.y) || !coord(t.tracking_px) {
         return Err(invalid("x, y and tracking_px must be finite numbers within ±1e6"));
     }
+    if t.line_height.is_some_and(|h| !(0.1..=10.0).contains(&h)) {
+        return Err(invalid(format!("line_height is from one line to the next in times size_px, between 0.1 and 10; left out it is {LINE_HEIGHT}")));
+    }
     if !(t.opacity >= 0.0 && t.opacity <= 1.0) {
         return Err(invalid("opacity must be between 0 and 1"));
     }
@@ -491,6 +494,13 @@ fn staged(state: &State, (start, start_on): (Time, &Option<Tie>), (duration, end
     Ok(staging)
 }
 
+/// The distance of its lines as it is stored: said whenever there is more than one, also where it is the usual one.
+/// An engine that knows no lines takes a stored state for its own if every field in it is known to it, and only
+/// finds out when it draws the text. So a field it doesn't know is there with every break.
+fn lines_apart(text: &str, given: Option<f64>) -> Option<f64> {
+    if text.contains('\n') { given.or(Some(LINE_HEIGHT)) } else { given.filter(|h| *h != LINE_HEIGHT) }
+}
+
 fn add_text_op(t: &Text, index: usize) -> Op {
     Op::AddText {
         number: t.number,
@@ -508,6 +518,7 @@ fn add_text_op(t: &Text, index: usize) -> Op {
         color: t.color.clone(),
         opacity: t.opacity,
         tracking_px: t.tracking_px,
+        line_height: t.line_height,
         ranges: t.ranges.clone(),
         motion: t.motion.clone(),
         start: t.staging.start,
@@ -1528,7 +1539,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             };
             Ok((op.clone(), inverse))
         }
-        Op::AddText { id, index, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges, number, word_times, motion, start, start_on, duration, end_on, below_track, group } => {
+        Op::AddText { id, index, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, line_height, ranges, number, word_times, motion, start, start_on, duration, end_on, below_track, group } => {
             let (id, index) = new_layer_id(state, id, "text", rev, index_in_batch, index)?;
             validate_motion(state, motion, LayerKind::Text)?;
             let mut t = Text {
@@ -1545,6 +1556,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 color: color.to_ascii_lowercase(),
                 opacity: *opacity,
                 tracking_px: *tracking_px,
+                line_height: lines_apart(text, *line_height),
                 ranges: ranges.clone(),
                 motion: motion.clone(),
                 number: *number,
@@ -1559,7 +1571,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             state.layers.insert(index, layer);
             Ok((stored, Op::RemoveLayer { id }))
         }
-        Op::UpdateText { id, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges, number, word_times } => {
+        Op::UpdateText { id, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, line_height, ranges, number, word_times } => {
             let (i, old) = find_text(state, id)?;
             let mut new = old.clone();
             macro_rules! set {
@@ -1585,6 +1597,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 color: set!(color, |v: &String| v.to_ascii_lowercase()),
                 opacity: set!(opacity, |v: &f64| *v),
                 tracking_px: set!(tracking_px, |v: &f64| *v),
+                line_height: set!(line_height, |v: &f64| Some(*v)).map(|was| was.unwrap_or(LINE_HEIGHT)),
                 ranges: None,
             };
             let mut stored = op.clone();
@@ -1611,6 +1624,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 *inverse_text = text.as_ref().map(|_| old.text.clone());
                 *inverse_ranges = (new.ranges != old.ranges).then(|| old.ranges.clone());
             }
+            new.line_height = lines_apart(&new.text, new.line_height);
             if new == old {
                 return Err(invalid("update_text changes nothing"));
             }
@@ -1639,11 +1653,12 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             let mut new = old.clone();
             new.text = format!("{}{}{}", shape::slice(&old.text, 0, *start), text, shape::slice(&old.text, *end, length));
+            new.line_height = lines_apart(&new.text, new.line_height);
             new.ranges = remap_ranges(&old.ranges, *start, *end, text.chars().count() as u32).map_err(|cut| cut_error(&cut, *start, *end))?;
             validate_text(&new, check)?;
             let ranges = (new.ranges != old.ranges).then(|| old.ranges.clone());
             let inverse =
-                Op::UpdateText { number: None, word_times: None, id: id.clone(), text: Some(old.text), font: None, fallback: None, size_px: None, x: None, y: None, align: None, direction: None, color: None, opacity: None, tracking_px: None, ranges };
+                Op::UpdateText { number: None, word_times: None, id: id.clone(), text: Some(old.text), font: None, fallback: None, size_px: None, x: None, y: None, align: None, direction: None, color: None, opacity: None, tracking_px: None, line_height: None, ranges };
             state.layers[i] = Layer::Text(new);
             Ok((op.clone(), inverse))
         }
@@ -2967,6 +2982,7 @@ mod tests {
                 color: "#010203".into(),
                 opacity: 0.5,
                 tracking_px: 4.0,
+                line_height: None,
                 ranges: vec![TextRange { id: "r".into(), start: 0, end: 2 }],
                 motion: motion(),
                 number: None,
@@ -3135,6 +3151,7 @@ mod tests {
             color: None,
             opacity: None,
             tracking_px: None,
+            line_height: None,
             ranges,
         };
         let path = |d: Option<Option<&str>>, fill: Option<Option<&str>>, opacity| Op::UpdatePath { layer: "v".into(), path: "p".into(), d: d.map(|v| v.map(str::to_string)), fill: fill.map(|v| v.map(str::to_string)), opacity };
@@ -3153,6 +3170,7 @@ mod tests {
                 color: "#ABCDEF".into(),
                 opacity: 1.0,
                 tracking_px: 0.0,
+                line_height: None,
                 ranges: vec![r("two", 4, 7), r("one", 0, 3)],
                 motion: None,
                 start: Time::ZERO,

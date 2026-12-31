@@ -43,19 +43,23 @@ export function AroundFields({ count, disabled, onCommit }: { count: Count; disa
 }
 function AroundField({ label, words, disabled, onCommit }: { label: string; words: string; disabled: boolean; onCommit: (v: string, began: Began<string>) => Promise<string | null> }) {
   const draft = useDraft<string, string>(words, (text, shown) => (text === shown ? null : { value: text }), onCommit);
+  const text = draft.text ?? words;
   return (
     <span className={css.beside}>
-      <input
-        type="text"
+      <textarea
         className={css.words}
         aria-label={`Words ${label.toLowerCase()} the number`}
         aria-invalid={draft.why ? true : undefined}
         placeholder={label}
-        value={draft.text ?? words}
+        rows={text.split("\n").length}
+        value={text}
         disabled={disabled}
         onChange={(e) => draft.type(e.currentTarget.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && isTheirs(e)) e.currentTarget.blur();
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            e.currentTarget.blur();
+          }
           if (e.key === "Escape" && isTheirs(e)) draft.drop();
         }}
         onBlur={draft.commit}

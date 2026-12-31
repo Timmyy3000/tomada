@@ -300,6 +300,7 @@ pub(crate) fn text_at(text: &str, size: f64, x: f64, y: f64) -> Text {
         color: "#ffffff".into(),
         opacity: 1.0,
         tracking_px: 0.0,
+        line_height: None,
         ranges: Vec::new(),
         motion: None,
         number: None,

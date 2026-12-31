@@ -19,7 +19,7 @@ use unicode_bidi::{BidiInfo, Level};
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::contract::{Align, Code, Direction, Error, Rect, Result, Text};
+use crate::contract::{Align, Code, Direction, Error, Rect, Result, Text, LINE_HEIGHT};
 use crate::letters::{refused, Letters};
 use crate::text::{face, Cmd, Outline, Shape, Xf};
 
@@ -67,12 +67,27 @@ pub struct Run {
     pub font: usize,
 }
 
+/// One of the lines of a text.
+#[derive(Clone, Debug)]
+pub struct Row {
+    /// Its clusters, by index.
+    pub clusters: Range<usize>,
+    pub baseline: f64,
+    pub line_box: Rect,
+}
+
+/// A text laid out: one line, or as many as it has breaks for. The clusters of an upper line come
+/// before those of a lower one, so what goes from letter to letter goes on from line to line.
 pub struct Line {
     /// Visual order, left to right.
     pub glyphs: Vec<Glyph>,
     pub clusters: Vec<Cluster>,
     pub runs: Vec<Run>,
+    /// Those that have something in them, from the top. A line left empty has none.
+    pub rows: Vec<Row>,
+    /// Of the first line.
     pub rtl_base: bool,
+    /// Of the widest.
     pub width: f64,
     pub line_box: Rect,
     pub outline_bounds: Option<Rect>,
@@ -120,14 +135,17 @@ pub fn slice(text: &str, start: u32, end: u32) -> String {
     text.chars().skip(start as usize).take(end.saturating_sub(start) as usize).collect()
 }
 
-/// What a line of text may contain, whatever the fonts.
+/// What a text may contain, whatever the fonts.
 pub fn check_string(text: &str) -> Result<()> {
     let n = text.chars().count();
     if n == 0 || n > MAX_CHARS {
         return Err(invalid(format!("text must have 1 to {MAX_CHARS} characters, and this has {n}")));
     }
-    if let Some(c) = text.chars().find(|c| c.is_control() || matches!(*c as u32, 0x2028 | 0x2029)) {
-        return Err(invalid(format!("text must be a single line: U+{:04X} is a control or line-break character. Use one text layer per line", c as u32)));
+    if let Some(c) = text.chars().find(|c| *c != '\n' && (c.is_control() || matches!(*c as u32, 0x2028 | 0x2029))) {
+        return Err(invalid(format!("text has the control character U+{:04X}; a new line is \\n alone, U+000A", c as u32)));
+    }
+    if text.contains('\n') && text.chars().all(|c| matches!(c, '\n' | ' ')) {
+        return Err(invalid("text has only line breaks and nothing to show"));
     }
     Ok(())
 }
@@ -222,6 +240,60 @@ pub(crate) fn width(fonts: &[Font], t: &Text, left: &mut Letters) -> Result<f64>
 }
 
 fn set(fonts: &[Font], t: &Text, letters: &mut Letters, draws: bool) -> Result<Line> {
+    if !t.text.contains('\n') {
+        return set_row(fonts, t, letters, draws);
+    }
+    check_string(&t.text)?;
+    let step = t.line_height.unwrap_or(LINE_HEIGHT) * t.size_px;
+    let mut all: Option<Line> = None;
+    let mut start = 0u32;
+    let last = t.text.matches('\n').count();
+    for (i, text) in t.text.split('\n').enumerate() {
+        let from = start;
+        start += text.chars().count() as u32 + 1;
+        // A space left before a break shows nothing, and would put the line off its middle.
+        let text = if i < last { text.trim_end_matches(' ') } else { text };
+        if text.is_empty() {
+            continue;
+        }
+        let mut row = set_row(fonts, &Text { text: text.to_string(), y: t.y + i as f64 * step, ..t.clone() }, letters, draws)?;
+        let (clusters, glyphs) = all.as_ref().map_or((0, 0), |a| (a.clusters.len(), a.glyphs.len()));
+        if glyphs + row.glyphs.len() > MAX_GLYPHS {
+            return Err(Error::new(Code::InvalidRequest, "this font takes far too many steps to set these lines, more than any ordinary font: use another one"));
+        }
+        for c in &mut row.clusters {
+            (c.start, c.end, c.glyphs) = (c.start + from, c.end + from, c.glyphs.start + glyphs..c.glyphs.end + glyphs);
+        }
+        for r in &mut row.runs {
+            (r.start, r.end) = (r.start + from, r.end + from);
+        }
+        for r in &mut row.rows {
+            r.clusters = r.clusters.start + clusters..r.clusters.end + clusters;
+        }
+        let Some(all) = &mut all else {
+            all = Some(row);
+            continue;
+        };
+        all.glyphs.extend(row.glyphs);
+        all.clusters.extend(row.clusters);
+        all.runs.extend(row.runs);
+        all.rows.extend(row.rows);
+        all.width = all.width.max(row.width);
+        all.line_box = both(all.line_box, row.line_box);
+        all.outline_bounds = match (all.outline_bounds, row.outline_bounds) {
+            (Some(a), Some(b)) => Some(both(a, b)),
+            (a, b) => a.or(b),
+        };
+    }
+    Ok(all.expect("a line that is not empty, checked above"))
+}
+
+fn both(a: Rect, b: Rect) -> Rect {
+    Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) }
+}
+
+/// One line, without a break in it.
+fn set_row(fonts: &[Font], t: &Text, letters: &mut Letters, draws: bool) -> Result<Line> {
     if letters.spent() {
         return Err(refused());
     }
@@ -424,7 +496,8 @@ fn set(fonts: &[Font], t: &Text, letters: &mut Letters, draws: bool) -> Result<L
     let primary = &faces[0];
     let s0 = t.size_px / primary.units_per_em() as f64;
     let line_box = Rect { x0: left, y0: t.y - primary.ascender() as f64 * s0, x1: left + width, y1: t.y - primary.descender() as f64 * s0 };
-    Ok(Line { glyphs, clusters, runs, rtl_base: para.level.is_rtl(), width, line_box, outline_bounds: union })
+    let rows = vec![Row { clusters: 0..clusters.len(), baseline: t.y, line_box }];
+    Ok(Line { glyphs, clusters, runs, rows, rtl_base: para.level.is_rtl(), width, line_box, outline_bounds: union })
 }
 
 /// Where characters `start .. end` sit on the line.
@@ -445,8 +518,9 @@ pub fn span(line: &Line, text: &str, start: u32, end: u32) -> Span {
         if c.start >= end || c.end <= start {
             continue;
         }
+        let row = line.rows.iter().find(|r| r.clusters.contains(&index)).map_or(line.line_box, |r| r.line_box);
         // Neighbours on screen join into one box, across any tracking between them.
-        let joins = out.clusters.last().is_some_and(|last| last + 1 == index);
+        let joins = out.clusters.last().is_some_and(|last| last + 1 == index) && !line.rows.iter().any(|r| r.clusters.start == index);
         out.clusters.push(index);
         let (mut x0, mut x1) = (c.x0, c.x1);
         if start > c.start || end < c.end {
@@ -460,7 +534,7 @@ pub fn span(line: &Line, text: &str, start: u32, end: u32) -> Span {
         }
         match out.rects.last_mut() {
             Some(last) if joins && x0 >= last.x0 => last.x1 = x1.max(last.x1),
-            _ => out.rects.push(Rect { x0, y0: line.line_box.y0, x1, y1: line.line_box.y1 }),
+            _ => out.rects.push(Rect { x0, y0: row.y0, x1, y1: row.y1 }),
         }
         for g in &line.glyphs[c.glyphs.clone()] {
             if !g.shape.is_empty() {

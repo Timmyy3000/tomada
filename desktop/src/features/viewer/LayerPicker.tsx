@@ -445,7 +445,7 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
         <Retype
           key={typing.ids.join()}
           words={typing.words}
-          size={`${((typing.box.y1 - typing.box.y0) / seq.frame.width) * 100}cqw`}
+          size={`${((typing.box.y1 - typing.box.y0) / typing.words.split("\n").length / seq.frame.width) * 100}cqw`}
           style={place(typing.box)}
           onSave={(v, began) => api.getState().tryEdit({ type: "layers", ids: typing.ids, act: { do: "words", words: v } }, `Changed ${typing.words} to ${v}`, `Change the words of ${typing.words}`, began.project)}
           onDone={() => setTyping(null)}

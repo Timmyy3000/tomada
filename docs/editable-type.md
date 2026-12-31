@@ -10,7 +10,7 @@ The frames come from `scripts/editable_type.py`, which drives the real server ov
 
 ## Text layers
 
-`add_text` draws one line. For each line the engine
+`add_text` draws a line, or [several](#several-lines). For each the engine
 
 1. orders it with the Unicode bidirectional algorithm, so right-to-left text can sit inside a left-to-right line and the other way round
 2. cuts it where the script or the font changes. The font is chosen per grapheme: `font` first, then each of `fallback` in order
@@ -30,6 +30,19 @@ The frames come from `scripts/editable_type.py`, which drives the real server ov
 **Nothing is drawn wrong in silence.** If no font in the chain has a character, the edit is refused and the message names the character; there is never a missing-glyph box. A glyph with no outline (a colour or bitmap glyph) is refused too. `layer_inspect` reports `clipped` when outlines leave the canvas.
 
 `add_title` from M0 is still there and unchanged: it places glyphs one by one with no shaping. It now refuses text that needs shaping and points to `add_text`.
+
+### Several lines
+
+A line break, `\n`, in `text` starts a new line:
+
+```json
+{ "op": "add_text", "id": "headline", "text": "Cut the film\nnot the corners", "font": "DM Sans 700",
+  "size_px": 120, "x": 960, "y": 480, "align": "center", "line_height": 1.1 }
+```
+
+`y` is the baseline of the first line. The next lies `line_height` times `size_px` lower, 1.2 when it is left out, and `line_height` is from 0.1 to 10. Each line is aligned to `x` by itself. An empty line leaves its room, and spaces right before a break don't count. Nothing wraps by itself: `layer_inspect` says how wide a layer is.
+
+It stays one layer in everything else. Letters that `set_motion` moves one after another go on from the end of a line to the start of the next, `word_times` counts words through all lines, a range can reach over a break, and the layer's box, which its anchor and its keys go by, is round all lines. A project with a line break needs contract 0.90.0 to open.
 
 ### Named ranges
 
@@ -125,7 +138,7 @@ Three things differ from a browser. What lies outside the `viewBox` is drawn as 
 
 | | |
 | --- | --- |
-| Text | one line, 1 to 512 characters, horizontal. No line breaking, no vertical text |
+| Text | 1 to 512 characters, horizontal, with lines broken where it says `\n`. Nothing wraps by itself, no vertical text |
 | Fonts | static OTF or TTF outlines. Up to 8 fallback fonts. No colour or bitmap glyphs, no font features or language tags to choose |
 | Ranges | up to 64 per text layer; each range is measured from pixels in a listing |
 | Tracking | added between clusters; any value other than 0 turns `liga` and `clig` off. It does not stretch cursive joins |
