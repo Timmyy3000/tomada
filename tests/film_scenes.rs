@@ -169,6 +169,41 @@ fn a_scene_looks_as_what_is_in_it_does_in_the_film_itself() {
     }
 }
 
+/// Glass and clear pictures of a 3D scene that is in a scene of the film show what lies behind them, as those of one in
+/// the film itself do, and what an edit there has to say of them is said.
+#[test]
+fn what_is_clear_in_a_3d_scene_is_so_in_a_scene_of_the_film() {
+    let panes = |s: &mut Studio| {
+        let done = Command::new("ffmpeg").args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=white@0.3:s=8x8,format=rgba", "-frames:v", "1"]).arg(s.root.join("faint.png")).status().expect("run ffmpeg");
+        assert!(done.success());
+        let faint = s.ws.asset_import(P, "faint.png", tomada::AssetKind::Image).unwrap().hash;
+        let pane = |x: f64, more: Value| { let mut p = json!({ "shape": "box", "round": 0, "size": [0.7, 0.7, 0.01], "at": [x, 0, 0.6], "glow": 1 }); p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); p };
+        json!({ "op": "set_scene", "layer": "glass", "scene": { "camera": { "eye": [0, 0, 5], "at": [0, 0, 0], "fov": 30 }, "parts": {
+            "ball": { "shape": "ball", "color": "#e02020" }, "half": pane(-0.5, json!({ "opacity": 0.5, "color": "#ffffff" })), "faint": pane(0.5, json!({ "picture": faint, "clear": true })) } } })
+    };
+    let ground = |s: &Studio| json!({ "op": "add_clip", "id": "ground", "media": s.video, "stream": "video", "track": 0, "start": 0, "duration": 4 });
+    let mut flat = Studio::new("clear-flat");
+    let ops = vec![ground(&flat), panes(&mut flat)];
+    flat.edit(None, ops);
+    let mut film = Studio::new("clear-film");
+    film.edit(None, vec![json!({ "op": "set_sequence", "id": "a" })]);
+    let ops = vec![ground(&film), panes(&mut film)];
+    film.edit(Some("a"), ops);
+    film.edit(None, vec![place("shown", "a", "video", 0, 0, 0, 4)]);
+    for k in [0, 7] {
+        let seen = flat.look(None, k);
+        same(&seen, &film.look(None, k), &format!("frame {k}"));
+        same(&seen, &film.look(Some("a"), k), &format!("frame {k} of the scene alone"));
+    }
+    let clear = film.look(None, 0);
+    let faint = film.ws.asset_import(P, "faint.png", tomada::AssetKind::Image).unwrap().hash;
+    let solid = json!({ "op": "set_scene", "layer": "glass", "scene": { "parts": { "half": { "opacity": 1 }, "faint": { "clear": null } } } });
+    film.edit(Some("a"), vec![solid]);
+    assert!(film.look(None, 0) != clear, "it was seen through");
+    let said = film.edit(Some("a"), vec![json!({ "op": "set_scene", "layer": "glass", "scene": { "parts": { "jar": { "shape": "box", "size": [0.5, 0.5, 0.5], "at": [0, 1, 0], "picture": faint, "side": "front", "clear": true } } } })]).notes;
+    assert!(said.iter().any(|n| n.contains("drawn only where its picture")), "{said:?}");
+}
+
 /// Of two revisions, the frames that a change inside a scene reaches are told, where the film shows them.
 #[test]
 fn what_a_change_in_a_scene_reaches_is_told() {

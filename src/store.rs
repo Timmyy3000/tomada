@@ -1378,13 +1378,21 @@ fn kind_of(stored: &str) -> AssetKind {
 
 struct Check<'a>(&'a Connection);
 
-/// What the 3D scenes that an edit changed take of what there is for one, where that is much.
-fn scenes_filled(conn: &Connection, before: &State, after: &State) -> Vec<String> {
+/// What there is to say of the 3D scenes that an edit changed: what they take of what there is for one, where that is much,
+/// and clear materials that are drawn as solid as the rest.
+fn scenes_noted(conn: &Connection, before: &State, after: &State) -> Vec<String> {
     let of = |l: &'_ Layer| if let Layer::Scene(s) = l { Some(s.clone()) } else { None };
+    let was = |s: &crate::contract::Scene| before.layers.iter().filter(|l| l.id() == s.id).find_map(of);
     // Only what is in it, and what moves in it: not when it is there.
-    let as_it_was = |s: &crate::contract::Scene| before.layers.iter().filter(|l| l.id() == s.id).filter_map(of).any(|b| b.scene == s.scene && b.staging.keyframes == s.staging.keyframes);
-    let changed = after.layers.iter().filter_map(of).filter(|s| !as_it_was(s));
-    changed.filter_map(|s| crate::solid::Laid::measured(&s.scene, &s.staging.keyframes, crate::solid::canvas(after, &s), |hash| Ok(std::sync::Arc::new(asset_bytes(conn, hash)?))).ok()?.note(&s.id)).collect()
+    let changed = after.layers.iter().filter_map(of).map(|s| (was(&s), s)).filter(|(b, s)| !b.as_ref().is_some_and(|b| b.scene == s.scene && b.staging.keyframes == s.staging.keyframes));
+    changed
+        .filter_map(|(b, s)| {
+            let laid = crate::solid::Laid::measured(&s.scene, &s.staging.keyframes, crate::solid::canvas(after, &s), |hash| Ok(std::sync::Arc::new(asset_bytes(conn, hash)?))).ok()?;
+            Some([laid.used.note(&s.id), laid.clear_note(&s.id, b.as_ref().map(|b| &b.scene))])
+        })
+        .flatten()
+        .flatten()
+        .collect()
 }
 
 /// What was heard in a project's files.
@@ -1870,7 +1878,7 @@ fn committed(conn: &mut Connection, branch: &str, sequence: Option<&str>, expect
     said.extend(crate::hold::notes(base, &state));
     said.extend(crate::notes::upside_down(base, &state, |hash| Ok(std::sync::Arc::new(asset_bytes(&tx, hash)?))));
     said.extend(crate::bare::notes(base, &state, &Check(&tx)));
-    said.extend(crate::notes::few(scenes_filled(&tx, base, &state)));
+    said.extend(crate::notes::few(scenes_noted(&tx, base, &state)));
     if let Some(m) = measured {
         said.extend(m.notes.iter().cloned());
     }
@@ -2688,7 +2696,7 @@ fn infos(conn: &Connection, only: Option<&str>, measured: bool) -> Result<Vec<As
     let mut q = conn.prepare("SELECT hash, kind, name, length(bytes) FROM assets WHERE ?1 IS NULL OR +hash = ?1 ORDER BY hash").map_err(db)?;
     let rows = q.query_map([only], |r| {
         let (hash, kind, name, bytes) = (r.get(0)?, kind_of(&r.get::<_, String>(1)?), r.get(2)?, r.get::<_, i64>(3)? as u64);
-        Ok(AssetInfo { hash, kind, name, bytes, width: None, height: None, materials: Vec::new(), project_bytes: None, project_bytes_left: None, taken_out: Vec::new() })
+        Ok(AssetInfo { hash, kind, name, bytes, width: None, height: None, materials: Vec::new(), clear_materials: Vec::new(), project_bytes: None, project_bytes_left: None, taken_out: Vec::new() })
     });
     let mut all = rows.map_err(db)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db)?;
     if !measured {
@@ -2766,6 +2774,7 @@ pub fn import_asset(conn: &mut Connection, name: &str, kind: AssetKind, bytes: &
 /// [`import_asset`] as part of a larger change.
 fn embed(tx: &Connection, name: &str, kind: AssetKind, bytes: &[u8]) -> Result<AssetInfo> {
     let mut materials = Vec::new();
+    let mut clear_materials = Vec::new();
     let (width, height) = match kind {
         AssetKind::Image => {
             let img = image::decode_png(bytes)?;
@@ -2780,8 +2789,9 @@ fn embed(tx: &Connection, name: &str, kind: AssetKind, bytes: &[u8]) -> Result<A
             (Some(doc.view[2].ceil() as u32), Some(doc.view[3].ceil() as u32))
         }
         AssetKind::Model => {
-            let (parts, _) = crate::solid::glb::read(bytes, &mut Default::default()).map_err(|e| Error::new(Code::InvalidRequest, format!("the model cannot be used: {e}")))?;
+            let (parts, pics) = crate::solid::glb::read(bytes, &mut Default::default()).map_err(|e| Error::new(Code::InvalidRequest, format!("the model cannot be used: {e}")))?;
             materials = crate::solid::materials(&parts);
+            clear_materials = crate::solid::clear_materials(&parts, &pics);
             (None, None)
         }
     };
@@ -2806,7 +2816,7 @@ fn embed(tx: &Connection, name: &str, kind: AssetKind, bytes: &[u8]) -> Result<A
     } else if known.as_deref() != Some(kind_name) {
         return Err(Error::new(Code::InvalidRequest, "these bytes are already embedded as a different kind"));
     }
-    Ok(AssetInfo { hash, kind, name: name.to_string(), bytes: bytes.len() as u64, width, height, materials, project_bytes: None, project_bytes_left: None, taken_out: Vec::new() })
+    Ok(AssetInfo { hash, kind, name: name.to_string(), bytes: bytes.len() as u64, width, height, materials, clear_materials, project_bytes: None, project_bytes_left: None, taken_out: Vec::new() })
 }
 
 /// Why there is no room for `more` bytes, and what helps. `idle`: what was imported and never placed.

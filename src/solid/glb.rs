@@ -39,6 +39,8 @@ pub struct Part {
     pub material: String,
     pub mesh: Mesh,
     pub base: [f64; 4],
+    /// It isn't solid all over, if that is asked for: see [`super::draw::Clear`].
+    pub clear: Option<f64>,
     pub metal: f64,
     pub rough: f64,
     pub glow: [f64; 3],
@@ -179,6 +181,12 @@ impl File<'_> {
             material: self.material(num(prim, "material")),
             mesh,
             base: floats(&pbr["baseColorFactor"], [1.0; 4]).map(share),
+            clear: match look["alphaMode"].as_str() {
+                Some("BLEND") => Some(super::draw::Clear::EVEN),
+                // Where there is less of it than that, it is cut out.
+                Some("MASK") => Some(look["alphaCutoff"].as_f64().unwrap_or(0.5)).filter(|least| *least > 0.0),
+                _ => None,
+            },
             metal: share(pbr["metallicFactor"].as_f64().unwrap_or(1.0)),
             rough: share(pbr["roughnessFactor"].as_f64().unwrap_or(1.0)),
             glow: floats(&look["emissiveFactor"], [0.0; 3]).map(share),
@@ -230,6 +238,12 @@ pub fn measured(bytes: &[u8]) -> Option<(u32, u32)> {
         (r.info().width, r.info().height)
     };
     (width > 0 && height > 0 && width <= MAX_SIDE && height <= MAX_SIDE).then_some((width, height))
+}
+
+/// Whether a picture says how much of each pixel there is. One that doesn't is solid.
+fn has_alpha(bytes: &[u8]) -> bool {
+    let Ok(r) = png::Decoder::new(std::io::Cursor::new(bytes)).read_info() else { return false };
+    r.info().trns.is_some() || matches!(r.info().color_type, png::ColorType::Rgba | png::ColorType::GrayscaleAlpha)
 }
 
 /// How large one of that size is once it is [`small`].
@@ -408,6 +422,7 @@ pub fn open(bytes: &[u8], room: &mut Room) -> Result<(Vec<Part>, Vec<Option<Imag
     // Only the pictures that are used, one after the other.
     (room.triangles, room.corners, room.pieces) = (file.triangles.get(), file.corners.get(), room.pieces - parts.len());
     let mut pics = Vec::new();
+    let mut alphas = Vec::new();
     for (i, image) in file.json["images"].as_array().into_iter().flatten().enumerate().take(256) {
         let used = parts.iter().any(|p| p.pics.contains(&Some(i)));
         let found = num(image, "bufferView").and_then(|v| file.view(v)).filter(|_| used);
@@ -415,12 +430,18 @@ pub fn open(bytes: &[u8], room: &mut Room) -> Result<(Vec<Part>, Vec<Option<Imag
             None => None,
             Some(found) => {
                 let whole = measured(found).ok_or(UNUSABLE)?;
+                if has_alpha(found) {
+                    alphas.push(i);
+                }
                 room.unpacked = room.unpacked.checked_sub(whole.0 as u64 * whole.1 as u64).ok_or(UNUSABLE)?;
                 let from = found.as_ptr() as usize - bytes.as_ptr() as usize;
                 Some(Image { at: from..from + found.len(), whole })
             }
         });
     }
+    // Many programs call every material clear, also those that nothing makes so.
+    let whole = |p: &Part| p.clear.is_some_and(|least| p.base[3] == 1.0 && least <= 1.0) && !p.pics[0].is_some_and(|i| alphas.contains(&i));
+    parts.iter_mut().filter(|p| whole(p)).for_each(|p| p.clear = None);
     Ok((parts, pics))
 }
 
