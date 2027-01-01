@@ -26,6 +26,7 @@ mod cueing;
 pub mod cutout;
 mod easing;
 mod edits;
+mod ending;
 mod keysheet;
 pub mod effects;
 pub mod export;

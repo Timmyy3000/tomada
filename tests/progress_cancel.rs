@@ -54,6 +54,39 @@ fn leftovers(root: &Path) -> Vec<String> {
     std::fs::read_dir(root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with("clip.mp4") && !n.starts_with(P) && !n.starts_with('.')).collect()
 }
 
+/// The next export can start as soon as one is cancelled, though FFmpeg is still letting go of the file. Of the cancelled one
+/// nothing is left a moment later, and it was never there as a film.
+#[test]
+fn an_export_right_after_a_cancelled_one_is_whole_and_nothing_is_left() {
+    let root = Root::new("again");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    build(&mut ws);
+    let end = Some(Time::int(3));
+    for n in 0..3 {
+        let job = Job::new();
+        let (stop, drawn) = (job.clone(), Mutex::new(0));
+        ws.set_job(job.on_progress(move |_, doing| {
+            let mut drawn = drawn.lock().unwrap();
+            *drawn += i32::from(doing == "drawing frames");
+            if *drawn == 20 {
+                stop.cancel();
+            }
+        }));
+        assert_eq!(ws.render_range(P, "film.mp4", None, Some(Time::ZERO), end, false, false).unwrap_err().code, Code::Cancelled, "{n}");
+        assert!(!root.0.join("film.mp4").exists(), "never there as a film");
+    }
+    ws.set_job(Job::new());
+    ws.render_range(P, "film.mp4", None, Some(Time::ZERO), end, false, false).unwrap();
+    let said = Command::new("ffprobe").args(["-v", "error", "-count_frames", "-select_streams", "v", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"]).arg(root.0.join("film.mp4")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&said.stdout).trim().trim_end_matches(','), "90");
+    let parts = || std::fs::read_dir(&root.0).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect::<Vec<_>>();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !parts().is_empty() {
+        assert!(std::time::Instant::now() < until, "left: {:?}", parts());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn a_job_follows_and_stops_a_render() {
     let root = Root::new("sdk");

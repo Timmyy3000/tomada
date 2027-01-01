@@ -156,6 +156,15 @@ fn expected<'a>(founder: &'a [Vec<u8>], screen: &'a [Vec<u8>], insert: i64, k: i
     }
 }
 
+/// Waits until no part file is in `dir`: an encoder that isn't wanted any more has a moment to let go of its own.
+fn let_go(dir: &std::path::Path) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::fs::read_dir(dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".tmp")) {
+        assert!(std::time::Instant::now() < until, "a part file is left in {dir:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn first_cut_moves_the_insert_and_keeps_both_versions() {
     let root = Root::new("story");
@@ -340,7 +349,7 @@ fn first_cut_moves_the_insert_and_keeps_both_versions() {
     let swapped = mcp.refused("render_range", json!({ "project": p, "revision": 2, "output": "missing.mkv" }), "not_found");
     assert!(swapped["message"].as_str().unwrap().contains("never used in its place"), "{swapped}");
     assert!(!root.file("missing.mkv").exists());
-    assert!(std::fs::read_dir(root.path()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")), "no temporary files remain");
+    let_go(root.path());
     // Importing the original from where it now lives relinks it by hash.
     std::fs::create_dir(root.file("moved")).unwrap();
     std::fs::rename(root.file("gone.mp4"), root.file("moved/screen-recording.mp4")).unwrap();

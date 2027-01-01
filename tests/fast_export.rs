@@ -92,6 +92,11 @@ impl Studio {
 
     /// Only these files of all that were made.
     fn nothing_left(&self, films: &[&str]) {
+        // An encoder that isn't wanted any more has a moment to let go of its file.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::fs::read_dir(&self.root).unwrap().any(|f| f.unwrap().file_name().to_string_lossy().ends_with(".tmp")) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let mut there: Vec<String> = std::fs::read_dir(&self.root).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|f| f.contains(".mp4") || f.ends_with(".tmp")).collect();
         there.sort();
         assert_eq!(there, films);
