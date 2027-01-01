@@ -300,8 +300,8 @@ export interface TomadaClient {
   letGoProjects?(projectId: Id, files: string[]): Promise<void>;
   /** Copy what these projects play into the film's folder, as one. The film doesn't change by it, and edits don't wait. Resolves to those that stay out. */
   copyFootage?(projectId: Id, files: string[], options: { signal: AbortSignal; onProgress: (p: ExportProgress) => void }): Promise<FootageLeft[]>;
-  /** The projects are in (`keep`), or are not: then the copies go again. */
-  footageDone?(projectId: Id, keep: boolean): Promise<void>;
+  /** The projects are in (`keep`), or are not: then the copies go again. Resolves to the media that went. */
+  footageDone?(projectId: Id, keep: boolean): Promise<Id[]>;
   /** A small picture of a scene of the film, as `stamp` names what is in it (FilmScene). Null when there is none to have. */
   scenePicture?(projectId: Id, scene: Id, stamp: string, signal?: AbortSignal): Promise<string | null>;
   livePicture?(projectId: Id): { /** The scene that is shown alone; absent for the film. */ sequence?: string; project: string; revision: number; /** Goes up when another film takes the file's place. */ copy?: number } | null;

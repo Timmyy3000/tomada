@@ -210,6 +210,82 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.103.0") < 0
     expect(client.previewAudio(id)!.pin.sound!()).not.toBe(film.pin.sound!());
   });
 
+  it("brings a project in from another folder: copies what it plays beside the film, and takes that back when it stays out", async () => {
+    const fs = await nodeModule<Fs & { writeFile(p: string, text: string): Promise<void>; rm(p: string): Promise<void>; readdir(p: string): Promise<string[]>; mkdir(p: string): Promise<void> }>("node:fs/promises");
+    const os = await nodeModule<{ tmpdir(): string }>("node:os");
+    const cp = await nodeModule<{ spawnSync: Spawn }>("node:child_process");
+    const base = await fs.realpath(await fs.mkdtemp(`${os.tmpdir()}/tomada-elsewhere-`));
+    const [root, away, sounds, list] = [`${base}/film`, `${base}/away`, `${base}/sounds`, `${base}/list.json`];
+    for (const d of [root, away, sounds]) await fs.mkdir(d);
+    const make = (source: string, to: string) => expect(cp.spawnSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", source, "-t", "2", to], { encoding: "utf8" }).status).toBe(0);
+    make("color=c=green:s=320x180:r=30", `${away}/own.mp4`);
+    make("sine", `${sounds}/far.wav`);
+    const allow = (...files: string[]) => fs.writeFile(list, JSON.stringify({ version: 1, files }));
+    await allow();
+    const start = async (at: string, more: string[]) => {
+      const t = await spawnEngine(BIN!, at, "", more);
+      procs.push(t);
+      return t;
+    };
+    const spawn = () => start(root, ["--file-list", list]);
+    // The part, made in its own folder, with a sound the person once gave it from elsewhere.
+    await allow(`${sounds}/far.wav`);
+    const maker = new McpClient(await start(away, ["--file-list", list]), { clientName: "maker" });
+    await maker.initialize();
+    const settings = { width: 320, height: 180, frame_rate: "30" };
+    await maker.callTool("project_create", { project: "part.toma", ...settings });
+    const [own, far] = [(await maker.callTool<{ hash: string }>("media_import", { project: "part.toma", path: "own.mp4" })).hash, (await maker.callTool<{ hash: string }>("media_import", { project: "part.toma", path: `${sounds}/far.wav` })).hash];
+    const { head_revision } = await maker.callTool<{ head_revision: number }>("project_status", { project: "part.toma" });
+    await maker.callTool("edit_apply", { project: "part.toma", expected_revision: head_revision, batch_id: "fill", ops: [{ op: "add_clip", id: "v", media: own, stream: "video", track: 0, start: "0", source_in: "0", duration: "2" }, { op: "add_clip", id: "a", media: far, stream: "audio", track: 0, start: "0", source_in: "0", duration: "2" }] });
+    maker.close();
+    await allow();
+
+    const client = new EngineClient(await spawn(), root, { mediaPresent: async () => true, now: () => 1, exportEngine: spawn });
+    await client.connect();
+    const film = new McpClient(await spawn(), { clientName: "film" });
+    await film.initialize();
+    await film.callTool("project_create", { project: "film.toma", ...settings });
+    film.close();
+    const id = (await client.openProject("film.toma")).id;
+    const part = `${away}/part.toma`;
+    await expect(client.projectFits(id, part)).rejects.toThrow(/^It lies outside the folder/);
+    await allow(part);
+    const first = await client.projectFits(id, part);
+    expect(first.why).toBeNull();
+    expect(first.room).toBeGreaterThan(0);
+    expect(first.copies!.map((c) => [c.name, c.path, c.elsewhere, c.network, c.allowed]).sort()).toEqual([["far.wav", `${sounds}/far.wav`, true, false, false], ["own.mp4", `${away}/own.mp4`, false, false, false]]);
+    const go = { signal: new AbortController().signal, onProgress: () => {} };
+    // What isn't allowed keeps the project out, and nothing of it is copied.
+    expect(await client.copyFootage(id, [part], go)).toEqual([{ file: part, why: "It, or a file it plays, changed or is gone." }]);
+    await client.footageDone(id, false);
+    await allow(part, `${away}/own.mp4`, `${sounds}/far.wav`);
+    expect((await client.projectFits(id, part)).copies!.every((c) => c.allowed)).toBe(true);
+
+    // Copied, and taken back.
+    expect(await client.copyFootage(id, [part], go)).toEqual([]);
+    expect((await fs.readdir(`${root}/media`)).sort()).toEqual(["far.wav", "own.mp4"]);
+    expect((await client.footageDone(id, false)).sort()).toEqual([own, far].sort());
+    await expect(fs.readdir(`${root}/media`)).rejects.toThrow();
+    expect(await client.changedElsewhere(id)).toBe(false);
+    expect((await client.openProject(id)).media).toEqual([]);
+
+    // And for good: the film plays its own copies, and nothing elsewhere is needed any more.
+    const seen: number[] = [];
+    expect(await client.copyFootage(id, [part], { ...go, onProgress: ({ percent }) => seen.push(percent) })).toEqual([]);
+    expect(seen.at(-1)).toBe(100);
+    const r = await client.applyEdit(id, { type: "importScenes", at: 0, scenes: [{ id: "p1", clipId: "c1", name: "Part", file: part, duration: 60, sound: true }] }, "Bring in Part");
+    await client.footageDone(id, true);
+    await allow();
+    await fs.rm(`${away}/own.mp4`);
+    await fs.rm(`${sounds}/far.wav`);
+    expect(scenesIn(r.sequence).at(-1)!.scene.name).toBe("Part");
+    expect(await client.changedElsewhere(id)).toBe(false);
+    const again = new EngineClient(await spawn(), root, { mediaPresent: async () => true, now: () => 1, exportEngine: spawn });
+    await again.connect();
+    expect((await again.openProject(id)).media.map((m) => m.name).sort()).toEqual(["far.wav", "own.mp4"]);
+    expect((await fs.readdir(`${root}/media`)).sort()).toEqual(["far.wav", "own.mp4"]);
+  });
+
   it("brings several projects in as one step, and says of one that doesn't fit why, before", async () => {
     const { client, id, open, mcp, media, root, text } = await setup();
     const part = async (name: string, settings: object, seconds: string, ...more: object[]) => {

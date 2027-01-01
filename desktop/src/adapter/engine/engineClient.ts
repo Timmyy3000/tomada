@@ -1,6 +1,5 @@
 import { dissolveAt } from "../../domain/transitions";
 import { stackOf } from "./frameStack";
-import { plainError } from "./errors";
 import { rowName, type HistoryPage, type HistoryRow } from "../../domain/history";
 import { fileOf, filmOf, MAIN, nameFor, sceneOf, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../../domain/versions";
 import { batchId, filmAt, inOneScene, nextRedo, PERSON, stepsOf, type Lost, type Row, type Step, type Steps } from "./steps";
@@ -203,6 +202,8 @@ export function whyNot(r: EngineFit, film: FilmFormat): Pick<ProjectFit, "format
   const format: FilmFormat = { width: r.width, height: r.height, rate: String(r.frame_rate), audioRate: r.audio_rate ?? 48000 };
   if (r.why === undefined) return { format, ...both(null) };
   const { missing } = r;
+  // Whether all that is chosen fits beside the film is the window's to say.
+  if (/^its footage takes /.test(r.why)) return { format, ...both(formatProblem(format, film, "this film")), whyElse: null };
   const lacks = !missing.length ? null : missing.length === 1 ? `${missing[0]} in it can’t be read from here.` : `${missing.length} files in it can’t be read from here: ${missing.slice(0, 2).join(", ")}${missing.length > 2 ? " …" : ""}.`;
   const other = formatProblem(format, film, "this film");
   if (other) return { format, why: other, whyElse: lacks };
@@ -585,19 +586,31 @@ export class EngineClient implements TomadaClient {
     const p = await this.require(projectId);
     const engine = this.closing ? null : this.sideEngine("footage", "copying engine");
     if (!engine) throw new EngineError("unsupported", "Copying needs an engine of its own, which this app can’t start.");
+    const named = new Map(files.map((f) => [relativeTo(this.root, f) ?? f, f]));
     return this.whileLinking(async () => {
-      const r = await (await engine).callTool<EngineFootage>("footage_copy", { project: p.rel, files }, { signal, timeoutMs: LONGEST_CALL_MS, onProgress });
+      const r = await (await engine).callTool<EngineFootage>("footage_copy", { project: p.rel, files: [...named.keys()] }, { signal, timeoutMs: LONGEST_CALL_MS, onProgress });
       for (const m of r.copied) this.linkedHere(p.rel, m);
-      return (r.left ?? []).map((l) => ({ file: l.file, why: plainError(l.why).text }));
+      // Its own words are for an agent.
+      return (r.left ?? []).map(({ file, name, why }) => ({ file: named.get(file) ?? file, why: !name ? "It, or a file it plays, changed or is gone." : /is not the one the project plays/.test(why) ? `${name} is another file now.` : `${name} can’t be read any more.` }));
     });
   }
 
   /** Its engine goes: what no step of the film uses by then goes with it. */
-  async footageDone(projectId: Id, keep: boolean): Promise<void> {
+  async footageDone(projectId: Id, keep: boolean): Promise<Id[]> {
     const engine = await this.sideEngines.get("footage")?.catch(() => null);
-    if (!engine) return;
+    if (!engine) return [];
     try {
-      if (!keep) await engine.callTool("footage_copy", { project: (await this.require(projectId)).rel, undo: true });
+      if (keep) return [];
+      return await this.whileLinking(async () => {
+        const p = await this.require(projectId);
+        const { taken_back: gone = [] } = await engine.callTool<EngineFootage>("footage_copy", { project: p.rel, undo: true });
+        for (const hash of gone) {
+          for (const o of this.open.values()) if (o.rel === p.rel) o.media.delete(hash);
+          this.linkedIn(p.rel).delete(hash);
+          this.takenBack.add(hash);
+        }
+        return gone;
+      });
     } finally {
       this.sideEngines.delete("footage");
       engine.close();
@@ -1121,6 +1134,8 @@ export class EngineClient implements TomadaClient {
   private linking = 0;
   /** Where this app linked each file of a project, the last place last: the same file can lie at two. */
   private readonly linked = new Map<string, Map<string, string[]>>();
+  /** What it copied for projects that then didn’t come in: that it went again is no news. */
+  private readonly takenBack = new Set<string>();
   private linkedIn(rel: string): Map<string, string[]> {
     let own = this.linked.get(rel);
     if (!own) this.linked.set(rel, (own = new Map()));
@@ -1578,7 +1593,7 @@ export class EngineClient implements TomadaClient {
       // An import makes no step, so its notice can't say whose it was: this app knows its own by what it linked. All go
       // or all stay, for the last one about a file counts.
       const own = this.linkedIn(p.rel);
-      const theirs = w.media.filter((n) => n.removed.length > 0 || n.added.some((m) => !own.get(m.hash)?.includes(m.path)));
+      const theirs = w.media.filter((n) => n.removed.some((hash) => !this.takenBack.has(hash)) || n.added.some((m) => !own.get(m.hash)?.includes(m.path)));
       if (!this.linking) {
         if (!theirs.length) {
           w.media = [];

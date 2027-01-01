@@ -306,6 +306,8 @@ export interface EngineFit {
 export interface EngineFootage {
   copied: (EngineMedia & { bytes: number })[];
   left?: { file: string; name?: string; why: string }[];
+  /** With `undo`: the hashes of what was taken back. */
+  taken_back?: string[];
 }
 
 /** A scene of the film: what a state has, without what belongs to the film (its size, rates and master level). */

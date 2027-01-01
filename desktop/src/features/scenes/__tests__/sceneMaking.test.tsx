@@ -224,7 +224,7 @@ describe("a project brought in as a scene", () => {
               o.signal.addEventListener("abort", () => stop(new Error("stopped")));
             });
           },
-          footageDone: async (_id: string, keep: boolean) => void calls.push(["done", keep]),
+          footageDone: async (_id: string, keep: boolean) => (calls.push(["done", keep]), []),
         });
       });
       const other = within(all.box).getByRole("checkbox", { name: /First walkthrough/ });

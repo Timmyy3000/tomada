@@ -101,7 +101,11 @@ function SceneImport() {
   const opened = useRef(new Set<string>());
   const allow = async (file: string, copies: readonly FootageCopy[]) => {
     say(file, "asking");
-    say(file, await client.allowFootage!(mine, file, copies.map((c) => c.path)).then(() => look(file, true), (e: unknown) => ({ failed: plainError(e).text })));
+    const now = await client.allowFootage!(mine, file, copies.map((c) => c.path)).then(() => look(file, true), (e: unknown) => ({ failed: plainError(e).text }));
+    // Allowed, and still it can't be read: it is gone.
+    const lacks = ready(now) ? now.copies?.find((c) => !c.allowed && copies.some((x) => x.path === c.path)) : undefined;
+    const why = lacks && `${lacks.name} in it can’t be read from here.`;
+    say(file, why && ready(now) ? { ...now, why, whyElse: why } : now);
   };
   useEffect(() => {
     for (const file of wanted) {
