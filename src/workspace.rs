@@ -4387,7 +4387,20 @@ impl Workspace {
         let (mut now, mut away, mut failed) = (HashMap::new(), HashSet::new(), None);
         let film = state;
         let placed = state.timeline.as_ref().map_or(&[][..], |tl| &tl.placed);
+        // Of a long film most scenes show in none of these frames, and what is in them is not looked at one by one.
+        let (mut of_last, mut closed) = (None::<(usize, bool)>, HashMap::new());
+        let nothing = Arc::new(Drawn::away(rig::Span::over(Time::ZERO, None, Time::int(1))?));
         for flat in &state.layers {
+            // Those of a scene follow each other.
+            if of_last.is_none_or(|(i, _)| placed[i].own(flat.id()).is_none()) {
+                let at = state.timeline.as_ref().and_then(|tl| crate::placed::of(tl, flat.id())).and_then(|p| placed.iter().position(|q| Arc::ptr_eq(p, q)));
+                of_last = at.map(|i| (i, range.is_some_and(|(first, end)| first.max(placed[i].first) >= end.min(placed[i].end))));
+            }
+            if let Some((i, true)) = of_last {
+                closed.insert(placed[i].sequence.as_str(), &placed[i]);
+                layers.push(Lain { drawn: nothing.clone(), of: Some((i, placed[i].clone())), below: None });
+                continue;
+            }
             // One of a scene is laid out as it is there, wherever that lies.
             let (layer, state, of) = Self::laid_in_its_own(state, flat);
             let whose = of.map(|p| p.sequence.as_str());
@@ -4399,10 +4412,8 @@ impl Workspace {
             let range = range.map(|(first, end)| of.map_or((first, end), |p| (first.max(p.first) - p.frames, end.min(p.end) - p.frames)));
             let lain = |drawn| Lain { drawn, of: of.map(|p| (placed.iter().position(|q| Arc::ptr_eq(p, q)).expect("it is one of them"), p.clone())), below: if of.is_none() { layer.staging().and_then(|s| s.below_track) } else { None } };
             let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
-            // Its scene does not show at all, or it does not in what shows of that.
-            let nowhere = of.is_some() && range.is_some_and(|(first, end)| first >= end);
-            let whole = rig::Span::over(Time::ZERO, None, Time::int(1))?;
-            if let Some((span, (first, end))) = span.or(nowhere.then_some(whole)).zip(range).filter(|(s, (first, end))| nowhere || s.first >= *end || s.end.is_some_and(|e| e <= *first)) {
+            // It does not show in what shows of its scene.
+            if let Some((span, (first, end))) = span.zip(range).filter(|(s, (first, end))| s.first >= *end || s.end.is_some_and(|e| e <= *first)) {
                 debug_assert!(!(first..end).any(|k| span.covers(k)));
                 layers.push(lain(Arc::new(Drawn::away(span))));
                 away.insert((whose, layer.id()));
@@ -4428,9 +4439,10 @@ impl Workspace {
             now.insert((whose, layer.id()), key);
         }
         // One that holds on to a scene has that with it, which is large: as it was before an edit it is not kept.
-        let outdated = |drawn: &Drawn| drawn.poser.as_ref().is_some_and(|p| p.outdated(leads.of_scene(state, drawn.whose.as_deref())));
+        let outdated = |drawn: &Drawn| drawn.poser.as_ref().is_some_and(|p| p.holds() && p.outdated(leads.of_scene(state, drawn.whose.as_deref())));
+        let in_closed = |drawn: &Drawn| drawn.whose.as_deref().and_then(|whose| closed.get(whose)).is_some_and(|p| p.layer(&drawn.id).is_some());
         let held = self.laid.len();
-        self.laid.retain(|key, drawn| now.get(&drawn.called()).map_or_else(|| away.contains(&drawn.called()) && !outdated(drawn), |k| k == key));
+        self.laid.retain(|key, drawn| now.get(&drawn.called()).map_or_else(|| (in_closed(drawn) || away.contains(&drawn.called())) && !outdated(drawn), |k| k == key));
         if self.laid.len() < held {
             self.laid_all = None;
         }
@@ -4465,7 +4477,7 @@ impl Workspace {
             }
             now.insert((whose, layer.id()), key);
         }
-        let outdated = |drawn: &Drawn| drawn.poser.as_ref().is_some_and(|p| p.outdated(leads.of_scene(state, drawn.whose.as_deref())));
+        let outdated = |drawn: &Drawn| drawn.poser.as_ref().is_some_and(|p| p.holds() && p.outdated(leads.of_scene(state, drawn.whose.as_deref())));
         // Of those it came to, only the way they are now is kept, also when it was ended.
         self.laid.retain(|key, drawn| now.get(&drawn.called()).map_or_else(|| left.contains(&drawn.called()) && !outdated(drawn), |k| k == key));
         left.is_empty()
