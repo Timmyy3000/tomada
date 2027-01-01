@@ -101,7 +101,7 @@ pub fn stretched(mesh: &Mesh, (w, h): (f64, f64), made: bool) -> f64 {
 /// is seen largest.
 pub fn laid(pieces: &mut BTreeMap<String, Vec<Piece>>, prints: &mut [Print], pixels: &BTreeMap<String, f64>, files: Option<&Arc<Files>>) -> Result<Kept> {
     let million = |n: u64| format!("{:.1}", n as f64 / 1e6);
-    let packed: u64 = prints.iter().filter(|p| p.kind != Kind::Model).map(|p| p.whole.0 as u64 * p.whole.1 as u64).sum();
+    let packed: u64 = prints.iter().filter(|p| !matches!(p.kind, Kind::Model | Kind::Clear)).map(|p| p.whole.0 as u64 * p.whole.1 as u64).sum();
     if packed > PACKED {
         return Err(invalid(format!("the pictures of the scene have {} million pixels in their files, and at most {} million can be read for one scene. Save them no larger than they are seen, or put many small ones into one sheet: see sheet and copies", million(packed), PACKED / 1_000_000)));
     }
@@ -162,7 +162,7 @@ pub fn laid(pieces: &mut BTreeMap<String, Vec<Piece>>, prints: &mut [Print], pix
         if let (true, Some(k)) = (cells != WHOLE, q.prints[0]) {
             cells[2] -= prints[k].halved as f64;
         }
-        q.shape = Arc::new(Shape { key: format!("{} at{halved}", q.shape.key), mesh: q.shape.mesh.clone(), pics: q.prints.map(|k| Some(leaves[k?].clone())), passing: false, cells });
+        q.shape = Arc::new(Shape { key: format!("{} at{halved}", q.shape.key), mesh: q.shape.mesh.clone(), pics: q.prints.map(|k| Some(leaves[k?].clone())), passing: false, cells, repeats: q.shape.repeats });
     }
     Ok(Kept { pixels: all, smaller })
 }
