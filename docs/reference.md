@@ -53,6 +53,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `speech_tighten` | Take fillers and long pauses out of what `transcribe` found, as one edit, or only list them. What comes after moves up, and picture, sound, captions and layers stay together. See [speech](speech.md#ums-and-long-pauses). |
 | `captions_export` | Write the caption track as an `.srt` or `.vtt` subtitle file. |
 | `project_export` | Copy a project and its original media into a new folder to move, send and edit elsewhere. |
+| `upkeep` | `do`: `cache_status`, `cache_clear`, `render_verify` or `project_replay`, with the arguments each of them has. `tools/list` names only this one; the four go on working by their own names. |
 | `project_replay` | Rebuild from stored operations and verify every hash on every branch. |
 
 Rules worth knowing:

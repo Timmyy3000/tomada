@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.106.0";
+pub const CONTRACT_VERSION: &str = "0.999.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -3040,6 +3040,27 @@ pub enum AssetKind {
     Model,
 }
 
+/// What [`Request::Upkeep`] does: the call of the same name.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Task {
+    CacheStatus,
+    CacheClear,
+    RenderVerify,
+    ProjectReplay,
+}
+
+impl Request {
+    /// The call that is meant: for [`Request::Upkeep`] the one it stands for.
+    pub(crate) fn meant(self) -> Result<Request> {
+        let Request::Upkeep { task, .. } = &self else { return Ok(self) };
+        let task = serde_json::to_value(task).expect("a task is a word");
+        let mut args = serde_json::to_value(&self).expect("a request is JSON")["args"].take();
+        args.as_object_mut().expect("arguments are an object").remove("do");
+        serde_json::from_value(serde_json::json!({ "tool": task, "args": args })).map_err(|e| Error::new(Code::InvalidRequest, format!("upkeep with do {task}: {e}")))
+    }
+}
+
 /// Every call the engine accepts. The variant name in snake_case is the MCP
 /// tool name and the fields are its arguments. All paths are relative to the
 /// workspace root.
@@ -3423,6 +3444,21 @@ pub enum Request {
         sequence: Option<String>,
     },
     ProjectReplay { project: String },
+    /// Four rare calls under one name, each with the arguments it has by its own, which goes on working.
+    Upkeep {
+        #[serde(rename = "do")]
+        task: Task,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<Time>,
+    },
     TimelineInspect {
         project: String,
         #[serde(default)]
@@ -3834,9 +3870,9 @@ pub struct Guide {
     pub text: String,
 }
 
-/// Tools an app calls by name and an agent has no use for: served like the
-/// others, and left out of `tools/list`.
-pub const FOR_APPS: &[&str] = &["render_pcm_window", "audio_prewarm", "effect_allow", "project_watch", "project_unwatch", "timeline_diff", "fast_check", "project_fits", "telemetry"];
+/// Tools that are served like the others and left out of `tools/list`: those an app calls by name and an agent has no
+/// use for, and those that an agent finds together in `upkeep`.
+pub const FOR_APPS: &[&str] = &["cache_status", "cache_clear", "render_verify", "project_replay", "render_pcm_window", "audio_prewarm", "effect_allow", "project_watch", "project_unwatch", "timeline_diff", "fast_check", "project_fits", "telemetry"];
 
 /// MCP tool names, one per [`Request`] variant. Those in `tools/list`, which
 /// are all but [`FOR_APPS`], are listed in this order.
@@ -3851,6 +3887,7 @@ pub const TOOLS: &[&str] = &[
     "render_png",
     "render_sheet",
     "layer_inspect",
+    "upkeep",
     "project_replay",
     "media_import",
     "media_import_many",
