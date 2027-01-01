@@ -165,7 +165,10 @@ impl Workspace {
             };
             // Whoever allows the project lets the engine see whether what belongs to it is there.
             let there = from.is_some() || within.is_none_or(|names| plainly_in(own, names).is_some_and(|m| m.len() == info.bytes));
-            let media = Path::new(&info.path).extension().and_then(|e| e.to_str()).is_some_and(|e| media::EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()));
+            // By the name the project gives, and by that of the file itself: a link can be called anything, and the copy
+            // gets the type of the file.
+            let footage = |file: &Path| file.extension().and_then(|e| e.to_str()).is_some_and(|e| media::EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()));
+            let media = footage(Path::new(&info.path)) && from.as_deref().is_none_or(footage);
             // One in the first root is written from there.
             let whole = spelled.as_ref().and_then(|s| s.whole()).or_else(|| from.as_ref().map(|f| f.to_string_lossy().into_owned()));
             match (whole, spelled.as_ref()) {

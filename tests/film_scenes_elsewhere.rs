@@ -439,6 +439,20 @@ fn what_leads_out_or_is_no_footage_is_not_offered() {
             }
         }
         d.untouched("a link");
+        // One that stays in the folder and leads to a file of another type, with the hash of that file.
+        for (link, target) in [("media/two.mp4", "media/v.exe"), ("media/three.mp4", "media/start.command")] {
+            let (link_at, target_at) = (d.base.join("talk").join(link), d.base.join("talk").join(target));
+            if !target_at.exists() {
+                std::fs::copy(&same, &target_at).unwrap();
+            }
+            std::os::unix::fs::symlink(&target_at, &link_at).unwrap();
+            forge(&part, "path", format!("./{link}"));
+            d.allow(&[&part, &link_at, &target_at]);
+            let fits = d.fits(&part);
+            assert!(fits["copies"].is_null() && fits["missing"] == json!(["v.mp4"]), "{link}: {fits}");
+            assert!(d.left(&[&part]).contains("can't be read here") && d.bring("talk", &part).is_err(), "{link}");
+            d.untouched(link);
+        }
     }
 }
 
