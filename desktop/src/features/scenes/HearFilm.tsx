@@ -38,7 +38,7 @@ export function FilmSilent({ className }: { className?: string | undefined }) {
   return (
     <div className={className} role="status" data-film-silent>
       <VolumeX size={14} aria-hidden />
-      <span>The film doesn’t show this part of the scene, so there is nothing to hear.</span>
+      <span>The film doesn’t show this part of the scene.</span>
     </div>
   );
 }
