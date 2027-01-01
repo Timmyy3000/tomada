@@ -1,5 +1,6 @@
 import { dissolveAt } from "../../domain/transitions";
 import { stackOf } from "./frameStack";
+import { plainError } from "./errors";
 import { rowName, type HistoryPage, type HistoryRow } from "../../domain/history";
 import { fileOf, filmOf, MAIN, nameFor, sceneOf, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../../domain/versions";
 import { batchId, filmAt, inOneScene, nextRedo, PERSON, stepsOf, type Lost, type Row, type Step, type Steps } from "./steps";
@@ -11,9 +12,9 @@ import { PreviewStore, type PreviewFolder } from "./previewStore";
 import { pinOf, PreviewAudio, type PreviewPin } from "./previewAudio";
 import { sequenceDuration } from "../../domain/edits";
 import { markParts } from "../../domain/parts";
-import type { ProviderEvent } from "../../../agent-host/events";
+import { LONGEST_CALL_MS, type ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
-import type { AgentSendResult, Capability, EditResult, ExportQuality, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, ProjectFit, TomadaClient, FramePart, FrameParts } from "../client";
+import type { AgentSendResult, Capability, EditResult, ExportQuality, ExportResult, ImportResult, ExportProgress, FootageLeft, LackingOriginal, NewProject, ProjectCopyResult, ProjectFit, TomadaClient, FramePart, FrameParts } from "../client";
 import { CAPTION_FONT, CAPTION_LOOK, CLIP_GROUPS, CLIP_SPEED, exportOutsideRoot, factsOf, graphicsEnd, pictureEnd, HELD_KEYS, LAYER_STATE, LINKS, layerGroupsOf, layersOf, mediaInLayers, mergeLocal, momentsOf, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
@@ -23,7 +24,7 @@ import { enginePeaks } from "../peakSource";
 import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
 import type { FeedbackSent, Sharing } from "../../domain/sharing";
-import type { BranchNotice, EngineBranch, EngineClip, EngineCommit, EngineFit, EngineGraph, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineSequence, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
+import type { BranchNotice, EngineBranch, EngineClip, EngineCommit, EngineFit, EngineFootage, EngineGraph, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineSequence, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
 import { formatOf, formatProblem, type FilmFormat } from "../../domain/sceneEdits";
 import { hash } from "../../domain/hash";
 import { sceneAsset, sceneIn, withScenes } from "../../domain/scenes";
@@ -245,7 +246,7 @@ const PICTURE_TIMEOUT_MS = 120_000;
 /** A project that was left keeps the engines beside its own so long (ms), for whoever comes straight back. */
 const REST_MS = 60_000;
 
-type SideEngine = "peaks" | "agent" | "agent-claude" | "agent-codex" | "picture" | "layers";
+type SideEngine = "footage" | "peaks" | "agent" | "agent-claude" | "agent-codex" | "picture" | "layers";
 
 /** The engine's own picture of a project at the revision shown (render_png, render_range). */
 export interface EnginePicture {
@@ -576,7 +577,31 @@ export class EngineClient implements TomadaClient {
     const [seconds, target] = [r.duration, r.target_duration].map((t) => (t === undefined ? 0 : toNumber(parseTime(t)))) as [number, number];
     // Less than a frame past it is on it, as the engine counts.
     const over = target && Math.round((seconds - target) * toNumber(parseTime(r.frame_rate ?? 1))) > 0 ? seconds - target : 0;
-    return { seconds, ...(over ? { over } : {}), ...(r.effects_not_allowed?.length ? { effects: r.effects_not_allowed } : {}), layers: r.layers, clips: r.clips, sounds: r.sounds, ...(r.master_gain_db ? { gainDb: r.master_gain_db } : {}), ...whyNot(r, formatOf(p.seq)) };
+    return { seconds, ...(over ? { over } : {}), ...(r.effects_not_allowed?.length ? { effects: r.effects_not_allowed } : {}), layers: r.layers, clips: r.clips, sounds: r.sounds, ...(r.master_gain_db ? { gainDb: r.master_gain_db } : {}), ...(r.copies?.length ? { copies: r.copies, ...(r.room === undefined ? {} : { room: r.room }) } : {}), ...whyNot(r, formatOf(p.seq)) };
+  }
+
+  /** In an engine of its own: edits don't wait, and it takes back what it copied. */
+  async copyFootage(projectId: Id, files: string[], { signal, onProgress }: { signal: AbortSignal; onProgress: (p: ExportProgress) => void }): Promise<FootageLeft[]> {
+    const p = await this.require(projectId);
+    const engine = this.closing ? null : this.sideEngine("footage", "copying engine");
+    if (!engine) throw new EngineError("unsupported", "Copying needs an engine of its own, which this app can’t start.");
+    return this.whileLinking(async () => {
+      const r = await (await engine).callTool<EngineFootage>("footage_copy", { project: p.rel, files }, { signal, timeoutMs: LONGEST_CALL_MS, onProgress });
+      for (const m of r.copied) this.linkedHere(p.rel, m);
+      return (r.left ?? []).map((l) => ({ file: l.file, why: plainError(l.why).text }));
+    });
+  }
+
+  /** Its engine goes: what no step of the film uses by then goes with it. */
+  async footageDone(projectId: Id, keep: boolean): Promise<void> {
+    const engine = await this.sideEngines.get("footage")?.catch(() => null);
+    if (!engine) return;
+    try {
+      if (!keep) await engine.callTool("footage_copy", { project: (await this.require(projectId)).rel, undo: true });
+    } finally {
+      this.sideEngines.delete("footage");
+      engine.close();
+    }
   }
 
   /** A small picture of a scene as it is now, from a third into it: by then most have begun. Drawn once for each `stamp`, and kept. */

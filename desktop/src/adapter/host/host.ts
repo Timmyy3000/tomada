@@ -80,14 +80,21 @@ async function pickFiles(title: string, name: string, extensions: string[]): Pro
 }
 /** Ask for media files, so they can be copied in. */
 export const pickMedia = (): Promise<string[]> => pickFiles("Choose media", "Video, sound and images", [...MEDIA_EXTENSIONS]);
-/** Ask for projects to look into. None is opened by it. */
-export const pickProjects = (): Promise<string[]> => pickFiles("Choose projects", "Tomada project", ["toma"]);
 
 /** A native refusal is a plain sentence, thrown as text: an Error, as everything here expects. */
 const ask = <T>(command: string, args?: Record<string, unknown>): Promise<T> => invoke<T>(command, args).catch((e: unknown) => Promise.reject(e instanceof Error ? e : new Error(String(e))));
 
 /** Ask for a project file: its path, or null when cancelled. Picking one lets the app open it (src-tauri/src/projects.rs). */
 export const pickProject = (): Promise<string | null> => ask("pick_project");
+
+/** Ask for projects to bring in. Picking one lets the engine look at it (src-tauri/src/bring.rs); none is opened by it. */
+export const pickProjects = (): Promise<string[]> => ask("pick_projects");
+/** Let the engine look at a project for bringing it in. False: it is on another computer, and isn't `ticked` yet. */
+export const lookAtProject = (path: string, ticked: boolean): Promise<boolean> => ask("look_at_project", { path, ticked });
+/** Let it read these files too, which it has said that project plays. */
+export const allowFootage = (project: string, files: string[]): Promise<void> => ask("allow_footage", { project, files });
+/** These projects are in, or stay out: the engine can read nothing of them any more. */
+export const projectsDone = (projects: string[]): Promise<void> => ask("projects_done", { projects });
 
 /** Give the app access to a project the user chose, now or earlier, and its real path. Any other is refused. */
 export const openChosenProject = (path: string): Promise<string> => ask("open_chosen_project", { path });
@@ -433,6 +440,9 @@ export interface Host {
   pickMedia(): Promise<string[]>;
   pickProject(): Promise<string | null>;
   pickProjects(): Promise<string[]>;
+  lookAtProject(path: string, ticked: boolean): Promise<boolean>;
+  allowFootage(project: string, files: string[]): Promise<void>;
+  projectsDone(projects: string[]): Promise<void>;
   openChosenProject(path: string): Promise<string>;
   lookAtChosenProject(path: string): Promise<string>;
   projectFiles(paths: string[]): Promise<(number | null)[]>;
@@ -475,6 +485,9 @@ export const host: Host = {
   pickMedia,
   pickProject,
   pickProjects,
+  lookAtProject,
+  allowFootage,
+  projectsDone,
   openChosenProject,
   lookAtChosenProject,
   projectFiles,

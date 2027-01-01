@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Film, FolderOpen } from "lucide-react";
-import type { ProjectFit } from "../../adapter/client";
+import type { FootageCopy, ProjectFit } from "../../adapter/client";
 import { Button } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
 import { rateValue } from "../../domain/edits";
@@ -20,7 +20,7 @@ interface Choice {
   name: string;
   picture?: string | undefined;
 }
-type Fits = ProjectFit | "asking" | { failed: string };
+type Fits = ProjectFit | "asking" | "network" | { failed: string };
 const nameOf = (path: string) => path.replace(/^.*[\\/]/, "").replace(/\.toma$/i, "");
 const ready = (f: Fits | undefined): f is ProjectFit => typeof f === "object" && !("failed" in f);
 
@@ -48,12 +48,26 @@ function SceneImport() {
   const close = () => !busy && api.setState({ sceneImport: false });
 
   useEffect(() => void api.getState().loadHome(), [api]);
+  // Closed, nothing of them may be read any more but what is being copied.
+  useEffect(() => {
+    const seen = asked.current;
+    return () => {
+      const coming = api.getState().footage?.files ?? [];
+      void client.letGoProjects?.(mine, [...seen].filter((f) => !coming.includes(f))).catch(() => {});
+    };
+  }, [api, client]); // eslint-disable-line react-hooks/exhaustive-deps
   const mine = filmOf(project.id);
   const listed: Choice[] = recents.filter((r) => !r.missing && r.id !== mine && r.path !== project.path).map((r) => ({ file: r.path, name: r.name, picture: r.thumbnailUrl }));
   // Files stand first, in the order they go in.
   const all = [...found, ...listed.filter((r) => !found.some((f) => f.file === r.file))];
 
-  const look = (file: string) => client.projectFits!(mine, file).catch((e: unknown) => ({ failed: plainError(e).text }));
+  const look = async (file: string, ticked: boolean): Promise<Fits> => {
+    try {
+      return (await client.lookAtProject?.(mine, file, ticked)) === false ? "network" : await client.projectFits!(mine, file);
+    } catch (e) {
+      return { failed: plainError(e).text };
+    }
+  };
   const say = (file: string, f: Fits) => setFits((m) => new Map(m).set(file, f));
   // One after the other: each is read from its file.
   const files = all.map((c) => c.file).join("\n");
@@ -65,7 +79,7 @@ function SceneImport() {
         if (asked.current.has(file)) continue;
         asked.current.add(file);
         say(file, "asking");
-        say(file, await look(file));
+        say(file, await look(file, false));
       }
     })();
     return () => void (gone = true);
@@ -85,16 +99,19 @@ function SceneImport() {
   };
   // Ticked, the files in a project's own folder may be looked at: whether they are there is known only then.
   const opened = useRef(new Set<string>());
-  const allow = async (file: string, rest: boolean) => {
+  const allow = async (file: string, copies: readonly FootageCopy[]) => {
     say(file, "asking");
-    say(file, await client.allowFootage!(mine, file, rest).then(() => look(file), (e: unknown) => ({ failed: plainError(e).text })));
+    say(file, await client.allowFootage!(mine, file, copies.map((c) => c.path)).then(() => look(file, true), (e: unknown) => ({ failed: plainError(e).text })));
   };
   useEffect(() => {
     for (const file of wanted) {
       const f = fits.get(file);
-      if (!client.allowFootage || !ready(f) || opened.current.has(file) || !f.copies?.some((c) => !c.elsewhere && !c.allowed)) continue;
+      // One on another computer is looked at only now.
+      if (f === "network") say(file, "asking"), void look(file, true).then((now) => say(file, now));
+      const own = ready(f) ? f.copies?.filter((c) => !c.elsewhere && !c.allowed) : undefined;
+      if (!client.allowFootage || !own?.length || opened.current.has(file)) continue;
       opened.current.add(file);
-      void allow(file, false);
+      void allow(file, own);
     }
   }); // eslint-disable-line react-hooks/exhaustive-deps
   const [question, setQuestion] = useState(false);
@@ -109,15 +126,15 @@ function SceneImport() {
   const leads = lead && (fits.get(lead.file) as ProjectFit).format;
   /** Why it can't come; null when it can, or isn't known yet. */
   const against = (f: Fits | undefined): string | null => {
-    if (!f || f === "asking") return null;
+    if (!f || typeof f === "string") return null;
     if ("failed" in f) return f.failed;
     return empty && f.format ? (f.whyElse ?? (leads ? formatProblem(f.format, leads, lead!.name) : null)) : f.why;
   };
   const stays = (file: string) => (refused.has(file) ? "It plays files that you didn’t allow." : against(fits.get(file)));
-  /** Those that stay out, by the reason. */
+  /** Those that can't come in, by the reason. */
   const out = new Map<string, string[]>();
   for (const c of picked) {
-    const no = stays(c.file);
+    const no = against(fits.get(c.file));
     if (no) out.set(no, [...(out.get(no) ?? []), c.name]);
   }
   const coming = picked.filter((c) => !stays(c.file));
@@ -146,9 +163,9 @@ function SceneImport() {
     else setWhy(no);
   };
   const answered = async (yes: boolean) => {
-    const of = from.filter((c) => c.fit.copies?.some((x) => x.elsewhere && !x.allowed)).map((c) => c.file);
-    if (yes) for (const file of of) await allow(file, true);
-    else setRefused((r) => new Set([...r, ...of]));
+    const of = from.flatMap((c) => { const away = c.fit.copies?.filter((x) => x.elsewhere && !x.allowed) ?? []; return away.length ? [[c.file, away] as const] : []; });
+    if (yes) for (const [file, away] of of) await allow(file, away);
+    else setRefused((r) => new Set([...r, ...of.map(([file]) => file)]));
     setQuestion(false);
     setGoes(yes);
   };
@@ -184,14 +201,16 @@ function SceneImport() {
         <div className={css.files} role="group" aria-label="Projects">
           {all.map((c) => {
             const f = fits.get(c.file);
-            const no = refused.has(c.file) ? "It plays files that you didn’t allow." : against(f);
-            const on = !no && wanted.has(c.file);
+            const no = against(f);
+            // Ticked again, one is asked again.
+            const again = refused.has(c.file);
+            const on = !no && !again && wanted.has(c.file);
             return (
-              <button key={c.file} type="button" className={css.file} role="checkbox" aria-checked={on} aria-disabled={no ? true : undefined} data-off={no ? "" : undefined} title={c.file} onClick={() => (!no || refused.has(c.file)) && !busy && (refused.has(c.file) ? setRefused((r) => new Set([...r].filter((x) => x !== c.file))) : toggle(c.file))}>
+              <button key={c.file} type="button" className={css.file} role="checkbox" aria-checked={on} aria-disabled={no ? true : undefined} data-off={no ? "" : undefined} title={c.file} onClick={() => !no && !busy && (again ? setRefused((r) => new Set([...r].filter((x) => x !== c.file))) : toggle(c.file))}>
                 <i style={c.picture ? { backgroundImage: `url("${c.picture}")` } : undefined}>{!c.picture && <Film size={16} aria-hidden />}</i>
                 <span>
                   <strong>{c.name}</strong>
-                  <small>{no ?? (ready(f) ? told(f) : "Looking at it…")}</small>
+                  <small>{(again ? stays(c.file) : no) ?? (ready(f) ? told(f) : f === "network" ? "On the network. Tick it to look at it." : "Looking at it…")}</small>
                 </span>
                 {!no && <b>{on && <Check size={12} strokeWidth={3} aria-hidden />}</b>}
               </button>
@@ -216,7 +235,7 @@ function SceneImport() {
       {bytes > 0 &&
         (tight ? (
           <p className={css.lacks} role="status">
-            There isn’t enough free space for this film’s folder: {formatBytes(bytes)} are needed, {formatBytes(room)} are free.
+            This needs {formatBytes(bytes)}, and {formatBytes(room)} is free on this film’s drive. {several ? "Untick some, or make room." : "Make room first."}
           </p>
         ) : (
           <p className={css.note}>

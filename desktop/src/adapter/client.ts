@@ -208,6 +208,12 @@ export interface FootageCopy {
   allowed: boolean;
 }
 
+/** A project that stays out because a file it plays couldn't be copied, and why, in a sentence. */
+export interface FootageLeft {
+  file: string;
+  why: string;
+}
+
 /** A step made elsewhere, by its revision, and what its maker calls itself. */
 export interface BroughtStep {
   revision: number;
@@ -286,11 +292,15 @@ export interface TomadaClient {
   /** What that engine is to open and draw: the project's file from its root, and the revision shown. Null when the project isn't open, or its files aren't all allowed. */
   /** Whether the film of the project at the path `file` can be a scene of this one. */
   projectFits?(projectId: Id, file: string): Promise<ProjectFit>;
-  /** Let the engine read what the project at `file` plays, for bringing it in: what lies in its own folder, and with `all`, on the person's word, the rest too. */
-  allowFootage?(projectId: Id, file: string, all: boolean): Promise<void>;
-  /** Copy what these projects play into the film's folder, as one. The film doesn't change by it, and edits don't wait. */
-  copyFootage?(projectId: Id, files: string[], options: { signal: AbortSignal; onProgress: (p: ExportProgress) => void }): Promise<void>;
-  /** The projects are in (`keep`), or are not: then the copies go again. What was allowed for it isn't any more. */
+  /** Before projectFits, where that needs the app's leave. False: it is on another computer, which hears nothing of this unless it was `ticked`. */
+  lookAtProject?(projectId: Id, file: string, ticked: boolean): Promise<boolean>;
+  /** Let the engine read `paths` of what the project at `file` plays (ProjectFit.copies), for bringing it in. */
+  allowFootage?(projectId: Id, file: string, paths: string[]): Promise<void>;
+  /** These won't come in, or not now: nothing of them may be read any more. */
+  letGoProjects?(projectId: Id, files: string[]): Promise<void>;
+  /** Copy what these projects play into the film's folder, as one. The film doesn't change by it, and edits don't wait. Resolves to those that stay out. */
+  copyFootage?(projectId: Id, files: string[], options: { signal: AbortSignal; onProgress: (p: ExportProgress) => void }): Promise<FootageLeft[]>;
+  /** The projects are in (`keep`), or are not: then the copies go again. */
   footageDone?(projectId: Id, keep: boolean): Promise<void>;
   /** A small picture of a scene of the film, as `stamp` names what is in it (FilmScene). Null when there is none to have. */
   scenePicture?(projectId: Id, scene: Id, stamp: string, signal?: AbortSignal): Promise<string | null>;

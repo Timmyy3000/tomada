@@ -294,8 +294,18 @@ export interface EngineFit {
   effects_not_allowed?: string[];
   /** Names of the files it plays that can't be read from here. */
   missing: string[];
+  /** What of it would have to be copied into the film's folder. */
+  copies?: { hash: string; name: string; path: string; bytes: number; elsewhere: boolean; network: boolean; allowed: boolean }[];
+  /** Bytes the film's drive has room for. Absent: not known. */
+  room?: number;
   /** Why it can't be a scene, for an agent. Absent: it can. */
   why?: string;
+}
+
+/** footage_copy: what it copied and linked, and the projects it left out. */
+export interface EngineFootage {
+  copied: (EngineMedia & { bytes: number })[];
+  left?: { file: string; name?: string; why: string }[];
 }
 
 /** A scene of the film: what a state has, without what belongs to the film (its size, rates and master level). */

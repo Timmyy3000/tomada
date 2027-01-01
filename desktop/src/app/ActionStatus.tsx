@@ -24,7 +24,7 @@ export function ActionStatus() {
   const card = useEditor((s) => s.exportOpen);
   const toast = useEditor((s) => (s.exportOpen && s.toast && s.toast.from === s.project?.id && (s.toast.startedAt !== undefined || s.toast.outcome) ? null : s.toast));
   // Work that can be cancelled keeps its Cancel while another status (an edit's) covers its own (L15).
-  const { copying, cancellable, progress, cancel, cancelTitle } = useWork();
+  const { copying, footage, cancellable, progress, cancel, cancelTitle } = useWork();
   const workCancel = cancellable && !card;
   const [held, setHeld] = useState(false);
   const [details, setDetails] = useState(false);
@@ -82,18 +82,22 @@ export function ActionStatus() {
       >
         <span key={toast.id} className={styles.status} data-leaving={leaving || undefined}>
           {toast.startedAt !== undefined ? (
-            <GivesWay first>
-              <span className={styles.text} title={toast.text} data-working>
-                {toast.text}
-              </span>
-            </GivesWay>
+            <>
+              <GivesWay first>
+                <span className={styles.text} title={toast.text} data-working>
+                  {footage === null ? toast.text : "Copying"}
+                </span>
+              </GivesWay>
+              {/* How far it is stays where there is room for nothing else. */}
+              {footage !== null && <span className={styles.percent}>{toast.text.replace(/^Copying /, "")}</span>}
+            </>
           ) : (
             <span className={styles.text} title={toast.text} style={{ minWidth: readable(toast.text) }}>
               {toast.text}
             </span>
           )}
           {toast.startedAt !== undefined && progress && <ProgressText progress={progress} then=" ·" gives />}
-          {toast.startedAt !== undefined && <Elapsed since={toast.startedAt} />}
+          {toast.startedAt !== undefined && footage === null && <Elapsed since={toast.startedAt} />}
           {toast.cancellable && (
             <button type="button" className={styles.action} onClick={cancel} title={cancelTitle}>
               Cancel
