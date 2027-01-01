@@ -881,7 +881,7 @@ export class EngineClient implements TomadaClient {
       case "makeScene":
       case "apartScene":
       case "importScenes":
-        return this.olderThan("0.999.0") ? "This Tomada’s engine has no scenes yet." : null;
+        return this.olderThan("0.103.0") ? "This Tomada’s engine has no scenes yet." : null;
       case "group":
       case "renameGroup":
       case "moveGroup":

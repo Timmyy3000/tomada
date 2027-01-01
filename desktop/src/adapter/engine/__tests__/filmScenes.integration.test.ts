@@ -22,7 +22,7 @@ interface Fs {
 }
 type Spawn = (c: string, a: string[], o: object) => { status: number | null; stderr: string };
 
-describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0)("scenes of a film in the engine (TOMADA_MCP)", { timeout: 60_000 }, () => {
+describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.103.0") < 0)("scenes of a film in the engine (TOMADA_MCP)", { timeout: 60_000 }, () => {
   const procs: NodeTransport[] = [];
   afterAll(() => procs.forEach((p) => p.kill()));
 
