@@ -684,10 +684,17 @@ fn a_large_photo_in_a_scene_of_the_film_is_made_ready() {
     s.ws = fresh(&s.root);
     let film = s.ws.live_film(P, None).unwrap();
     rested(&mut s.ws, &film, 3);
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // The next scene is unpacked beside this, whether the card has it by now or not. That is done once its four pictures are
+    // held with the four of the one that shows: from then on nothing is unpacked that is not asked for.
+    let begun = std::time::Instant::now();
+    while s.ws.scene_pictures_held() < 2 * 4 * 64 * 64 * 4 {
+        assert!(begun.elapsed().as_secs() < 60, "{}", s.ws.scene_pictures_held());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let (ready, unpacked) = (s.ws.scenes_on_card(), tomada::solid::shelf::count());
     assert!(s.ws.live_frame(&film, end * 10 + 3, (160, 90)).unwrap() == want);
     assert!(s.ws.live_frame(&film, end * 10 + 13, (160, 90)).unwrap() == want);
+    // For what would be unpacked too late.
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!((s.ws.scenes_on_card(), tomada::solid::shelf::count()), (ready, unpacked), "it was not ready");
 }
