@@ -1748,7 +1748,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const place = opened && scene !== null && s.project && client.previewFilm ? filmHere(s.project, s.sceneClip) : null;
         if (place && saved(HEAR_KEY + fileOf(to)) === null && !s.project!.film!.scenes!.find((x) => x.id === scene)?.sounds && filmVoice(s.project!.film!, place).length) {
           save(HEAR_KEY + fileOf(to), "0");
-          set({ toast: { id: ++toastId, text: "This scene has no sound of its own. You can hear the film here.", undoable: false, offer: "hearFilm", projectId: to } });
+          set({ toast: { id: ++toastId, text: "This scene has no sound of its own.", undoable: false, offer: "hearFilm", projectId: to } });
         }
         if (opened && scene === null)
           for (const s of scenesIn(get().project!.sequence)) {

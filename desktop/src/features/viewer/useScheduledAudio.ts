@@ -231,7 +231,8 @@ export function useScheduledAudio(
       // The clock goes on past the last sound, and by a moment past the end.
       const end = now ? sequenceDuration(now.sequence) : Infinity;
       // At its end the film stays: the last frame is shown a moment before it is heard, and Play from there would play only that.
-      if (resume !== null && !playing && frame < end) api.setState({ frame: Math.min(resume, end) });
+      // Another film, version or scene that opened meanwhile has its own place: this is a time of the one that played.
+      if (resume !== null && !playing && now?.id === project.id && frame < end) api.setState({ frame: Math.min(resume, end) });
       setTrackMetersUnavailable(false);
       if (joining) pageHeard();
     };
