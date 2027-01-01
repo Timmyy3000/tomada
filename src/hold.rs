@@ -1,7 +1,9 @@
 //! `follow` with `scene`: a layer, or all of a group, holds on to a point of a 3D scene.
 //!
-//! It lies on a sheet that stands at that point and always faces the viewer, with the point it
-//! scales and turns about on it. So many canvas pixels of the sheet are 1 in the scene. Where the
+//! It lies on a sheet that stands at that point, with the point it scales and turns about on it. The
+//! sheet always faces the viewer, as a sign does, or lies as `turn` has it, as a part of the scene
+//! would: then it is drawn flat first and laid into the frame in perspective, see [`crate::sheet`].
+//! So many canvas pixels of the sheet are 1 in the scene. Where the
 //! scene's camera sees the point is worked out for every frame and nothing of it is stored: a new
 //! camera move takes the layer along. Its own keys move it on the sheet, and the groups round it
 //! move what comes of that, as ever.
@@ -16,13 +18,16 @@ use crate::contract::{Animated, Canvas, Code, Error, HeldInspection, KeyValue, K
 use crate::effects::look::Camera;
 use crate::groups::{self, LayerGroup};
 use crate::pose::Poser;
-use crate::solid::math::{cosine, dot, sine, sub};
+use crate::sheet::{self, M3};
+use crate::solid::math::{cosine, dot, sine, sub, times};
 use crate::staging::{Follow, ScenePoint};
 use crate::svg::{self, Affine};
 use crate::{footage, timeline};
 
 /// A point nearer to the camera than this, as a part of the way to what it looks at, counts as behind it.
 const NEAR: f64 = 0.01;
+/// Degrees it may be turned by, as a part of a scene.
+const TURNS: f64 = 36_000.0;
 /// Canvas pixels that may be 1 in the scene.
 const UNITS: (f64, f64) = (1.0e-3, 1.0e6);
 
@@ -118,6 +123,41 @@ impl Hold {
         Ok(Some((svg::compose(lies, [s, 0.0, 0.0, s, x - s * pivot.0, y - s * pivot.1]), s * size)))
     }
 
+    /// Whether it lies in the scene, and does not face the viewer as a sign does.
+    pub fn lies(&self) -> bool {
+        self.point.turn.is_some()
+    }
+
+    pub fn frame(&self) -> Rect {
+        Rect { x0: 0.0, y0: 0.0, x1: self.canvas.width as f64, y1: self.canvas.height as f64 }
+    }
+
+    /// Where the points of what rests with its middle at `pivot` are on the canvas when it lies in the scene, at the
+    /// times [`Hold::map`] has. The third value is how far away they are, and 1 at the nearest that is drawn.
+    pub fn laid(&self, t: Time, own: Time, pivot: (f64, f64)) -> Result<Option<M3>> {
+        let camera = (self.lead.seen)(t)?;
+        let one = match self.point.unit {
+            Some(unit) => unit,
+            None => match project(&camera, self.point.at, self.canvas) {
+                Some((_, one)) => one,
+                None => return Ok(None),
+            },
+        };
+        let there = crate::solid::copies::placed([0.0; 3], self.point.turn.unwrap_or_default(), 1.0);
+        let axis = |i: usize, by: f64| times([there[i][0], there[i][1], there[i][2]], by / one);
+        // To the right and down on the sheet, as y goes on a canvas.
+        let (across, down, from) = (axis(0, 1.0), axis(1, -1.0), sub(self.point.at, camera.eye));
+        let along = |way: [f64; 3]| [dot(across, way), dot(down, way), dot(from, way) - pivot.0 * dot(across, way) - pivot.1 * dot(down, way)];
+        let (right, up, deep) = (along(camera.right), along(camera.up), along(camera.forward));
+        let focus = sub(camera.at, camera.eye);
+        let near = (NEAR * dot(focus, focus).sqrt()).max(1.0e-9);
+        let (w, h) = (self.canvas.width as f64 / 2.0, self.canvas.height as f64 / 2.0);
+        let wide = h * cosine(camera.fov / 2.0) / sine(camera.fov / 2.0);
+        let seen: M3 = [std::array::from_fn(|i| (w * deep[i] + wide * right[i]) / near), std::array::from_fn(|i| (h * deep[i] - wide * up[i]) / near), deep.map(|v| v / near)];
+        let (lies, _) = self.lead.lies.carries(t, own, &self.shared)?;
+        Ok(Some(sheet::mul(&sheet::of(lies), &seen)))
+    }
+
     pub fn inspect(&self, t: Time) -> Result<HeldInspection> {
         let there = self.map(t, t, (0.0, 0.0))?;
         Ok(HeldInspection { scene: self.point.scene.clone(), at: there.map(|(m, _)| [m[4], m[5]]), scale: there.map(|(_, size)| size) })
@@ -142,6 +182,9 @@ pub(crate) fn valid(point: &ScenePoint) -> Result<()> {
     }
     if point.unit.is_some_and(|u| !(UNITS.0..=UNITS.1).contains(&u)) {
         return Err(invalid(format!("follow: unit is how many canvas pixels of the layer are 1 in the scene, from {} to {}", UNITS.0, UNITS.1)));
+    }
+    if point.turn.iter().flatten().any(|v| !v.is_finite() || v.abs() > TURNS) {
+        return Err(invalid(format!("follow: turn is [x, y, z] in degrees, as the turn of a part, each from -{TURNS} to {TURNS}: [-90, 0, 0] lies flat, as on a table")));
     }
     Ok(())
 }
@@ -321,6 +364,11 @@ fn unmoved(before: &State, after: &State) -> Option<String> {
     let all: Vec<String> = after.layers.iter().filter(still).map(|l| format!("{:?}", l.id())).collect();
     let more = if all.len() > 3 { format!(" and {} more", all.len() - 3) } else { String::new() };
     (!all.is_empty()).then(|| format!("Another x or y does not move {}{more}: a layer that holds on to a point of a 3D scene lies there. Move the point with set_layer and follow, or the layer on it with position keys", all[..all.len().min(3)].join(", ")))
+}
+
+/// Whether a group lies in a 3D scene: all of it is one flat picture there.
+pub fn lies(g: &LayerGroup) -> bool {
+    of_group(g).is_some_and(|p| p.turn.is_some())
 }
 
 /// Whether keys of its own, or a point it holds on to, move a group.

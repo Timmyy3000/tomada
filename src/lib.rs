@@ -80,6 +80,7 @@ pub mod session;
 pub mod speech;
 pub mod spoken;
 pub mod shape;
+mod sheet;
 pub mod shutter;
 pub mod small;
 mod shorten;

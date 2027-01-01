@@ -990,6 +990,10 @@ impl Workspace {
         }
         let s = layer.staging_mut().expect("not a title");
         s.effects.clear();
+        if matches!(&s.follow, Some(crate::staging::Follow::Scene(p)) if p.turn.is_some()) {
+            // Its effects are drawn on it before it is laid in the scene.
+            s.follow = None;
+        }
         s.keyframes.retain(|l| !matches!(l.property, Animated::Effect | Animated::Opacity));
         let rate = timeline::of(state)?.frame_rate;
         let span = crate::pose::span(&layer, rate)?;
@@ -1074,6 +1078,7 @@ impl Workspace {
                 over: 0,
                 looks: None,
                 smear: Vec::new(),
+                sheet: None,
                 solid: None,
             }],
         )

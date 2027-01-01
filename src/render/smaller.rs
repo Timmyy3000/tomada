@@ -8,7 +8,7 @@ use crate::contract::Rect;
 use crate::effects::look::Place;
 use crate::solid::draw;
 use crate::shutter::{inverse, Move};
-use crate::svg::{compose, Affine};
+use crate::svg::{compose, Affine, IDENTITY};
 use crate::text::Shape;
 
 /// From the film's canvas to a smaller one.
@@ -81,10 +81,11 @@ impl Smaller {
                 over: g.over,
                 looks: g.looks.as_ref().map(|l| Looks { place: Place { there: compose(self.map, l.place.there), ..l.place }, ..l.clone() }),
                 smear: g.smear.iter().map(|m| self.within(*m)).collect(),
+                sheet: g.sheet.as_ref().map(|s| s.within(self.map)),
                 solid: g.solid.as_ref().map(|s| Arc::new(self.solid(s))),
             })
             .collect();
-        let scopes: Vec<Scope> = scopes.iter().map(|s| Scope { smear: s.smear.iter().map(|m| self.within(*m)).collect(), ..s.clone() }).collect();
+        let scopes: Vec<Scope> = scopes.iter().map(|s| Scope { smear: s.smear.iter().map(|m| self.within(*m)).collect(), sheet: s.sheet.as_ref().map(|s| s.within(self.map)), on: if s.on == IDENTITY { IDENTITY } else { self.within(s.on) }, ..s.clone() }).collect();
         then(&plates, &groups, &scopes)
     }
 }

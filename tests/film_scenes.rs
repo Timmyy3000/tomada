@@ -144,6 +144,44 @@ fn a_scene_looks_in_the_film_as_it_does_alone() {
     }
 }
 
+/// A text and a group that lie in a 3D scene go by the camera there, which is on the clock of the scene of the film.
+#[test]
+fn what_lies_in_a_3d_scene_does_so_in_the_film_as_it_does_alone() {
+    let mut s = Studio::new("lying");
+    s.edit(None, vec![json!({ "op": "set_sequence", "id": "a" })]);
+    let text = |id: &str, y: i64| json!({ "op": "add_text", "id": id, "text": "Lies", "font": "DM Sans 700", "size_px": 30, "x": 50, "y": y, "color": "#ffffff", "start": 0, "duration": 6 });
+    let lies = |x: f64| json!({ "scene": "room", "at": [x, 0, 0], "unit": 40, "turn": [-90, 0, 0] });
+    s.edit(Some("a"), vec![
+        json!({ "op": "set_scene", "layer": "room", "scene": { "camera": { "eye": [0, 2, 4], "at": [0, 0, 0], "fov": 40 }, "ground": { "kind": "none" }, "parts": { "ball": { "shape": "ball", "size": [0.3, 0.3, 0.3], "at": [0, 0.5, -1], "color": "#e02020" } } } }),
+        json!({ "op": "set_layer", "layer": "room", "start": 0, "duration": 6 }),
+        json!({ "op": "set_keyframes", "layer": "room", "property": "scene", "param": "camera.eye", "keys": [{ "at": 0, "value": [0, 2, 4] }, { "at": 6, "value": [3, 1, 3] }] }),
+        text("alone", 30),
+        text("one", 30),
+        text("two", 60),
+        json!({ "op": "group_range", "group": "page", "layers": ["one", "two"] }),
+        json!({ "op": "set_layer", "layer": "alone", "follow": lies(-0.8) }),
+        json!({ "op": "set_shutter", "layer": "alone", "shutter": 180 }),
+        json!({ "op": "set_group", "group": "page", "follow": lies(0.8), "keyframes": [{ "property": "rotation", "keys": [{ "at": 0, "value": 0 }, { "at": 6, "value": 60 }] }] }),
+        json!({ "op": "add_effect", "group": "page", "effect": "soft_shadow" }),
+    ]);
+    // From its second second on, three seconds from the start of the film.
+    s.edit(None, vec![place("shown", "a", "video", 0, 3, 1, 4)]);
+    let mut seen = Vec::new();
+    for k in [3 * FPS, 4 * FPS + 2, 7 * FPS - 1] {
+        let (film, alone) = (s.look(None, k), s.look(Some("a"), k - 2 * FPS));
+        same(&film, &alone, &format!("frame {k}"));
+        seen.push(alone);
+    }
+    assert!(seen[0] != seen[1] && seen[1] != seen[2], "the camera goes round it");
+    // And both are there.
+    for hidden in [json!({ "op": "set_layer", "layer": "alone", "hidden": true }), json!({ "op": "set_group", "group": "page", "hidden": true })] {
+        s.edit(Some("a"), vec![hidden]);
+        let without = s.look(None, 3 * FPS);
+        assert!(without != seen[0], "something that lies there does not show");
+        seen[0] = without;
+    }
+}
+
 #[test]
 fn a_scene_looks_as_what_is_in_it_does_in_the_film_itself() {
     let around = |s: &Studio| {

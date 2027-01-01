@@ -8,6 +8,7 @@
 - **A part of a film becomes a scene, and a scene becomes a part of the film again.** Your agent names the clips, texts and captions or a group. Every picture and every sound stays as it was; where that can't be, nothing is changed and you hear what is in the way.
 - **Making room in one step:** your agent can move everything that comes after a point, with captions, titles and sound staying together. What lies across that point, such as music, stays.
 - **Large photos in 3D models are made ready too.** A 3D scene with photos of 17 to 38 megapixels in its models was not made ready while the preview stood still, so the first jump to it had to wait for them.
+- **Words and drawings can lie in a 3D scene,** such as small print on a table. They are seen in perspective as a sheet there would be, go with the camera, and are mirrored from behind. They are drawn over the scene: a part in front of them does not hide them yet. Tomada 0.9.11 and older can't open a film with one. See [texts and drawings at a place in the scene](docs/scenes.md#texts-and-drawings-at-a-place-in-the-scene).
 
 ## 0.9.11 (1 January 2027)
 
