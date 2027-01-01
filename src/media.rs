@@ -2274,6 +2274,8 @@ impl Watch {
 pub struct Encoder {
     child: Arc<Mutex<Child>>,
     stdin: Option<ChildStdin>,
+    /// What it writes.
+    file: PathBuf,
     /// Of one that can hang.
     watch: Option<Watch>,
     /// The time of the last grey frame, in milliseconds.
@@ -2293,16 +2295,18 @@ impl Encoder {
             c.args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"]);
         }
         c.arg(output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-        Encoder::of(c, (format == Format::Fast).then_some(HUNG))
+        Encoder::of(c, output, (format == Format::Fast).then_some(HUNG))
     }
 
-    fn of(c: Command, hung: Option<Duration>) -> Result<Encoder> {
+    fn of(c: Command, file: &Path, hung: Option<Duration>) -> Result<Encoder> {
+        // One before it can still be letting go of the same file.
+        crate::ending::wait(file);
         let mut child = spawn(c)?;
         let stdin = child.stdin.take();
         let child = Arc::new(Mutex::new(child));
         let watch = hung.map(|most| Watch::over(child.clone(), most)).transpose();
         // Made first: without the watch it is ended here.
-        let mut e = Encoder { child, stdin, watch: None, last: None };
+        let mut e = Encoder { child, stdin, file: file.to_path_buf(), watch: None, last: None };
         e.watch = watch?;
         Ok(e)
     }
@@ -2324,7 +2328,7 @@ impl Encoder {
         c.args(["-enc_time_base", "1:1000"]);
         c.args(["-map_metadata", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-c:v", "ffv1", "-level", "3", "-pix_fmt", "gray", "-f", "matroska"]);
         c.arg(output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-        let mut e = Encoder::of(c, None)?;
+        let mut e = Encoder::of(c, output, None)?;
         e.frame(&grey_head(width, height))?;
         Ok(e)
     }
@@ -2445,9 +2449,11 @@ fn grey_head(width: u32, height: u32) -> Vec<u8> {
 }
 
 impl Drop for Encoder {
+    /// Of one that has not finished, as after a cancel: it ends by itself, and nobody waits for that.
     fn drop(&mut self) {
         drop(self.stdin.take());
-        end(&mut held(&self.child));
+        drop(held(&self.child).stderr.take());
+        crate::ending::gently(self.child.clone(), std::mem::take(&mut self.file));
     }
 }
 
@@ -2731,7 +2737,7 @@ mod probe_tests {
         let hangs = |script: &str| {
             let mut c = std::process::Command::new("sh");
             c.args(["-c", script]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-            Encoder::of(c, Some(Duration::from_millis(400))).unwrap()
+            Encoder::of(c, Path::new("hangs"), Some(Duration::from_millis(400))).unwrap()
         };
         let begun = Instant::now();
         let mut e = hangs("exec sleep 60");
@@ -2745,6 +2751,47 @@ mod probe_tests {
             std::thread::sleep(Duration::from_millis(500));
         }
         e.finish().unwrap();
+    }
+
+    /// An encoder that isn't wanted any more: nobody waits for it, it may end by itself, and is stopped when it doesn't.
+    /// Its file is let go of before anything else is done with it.
+    #[cfg(unix)]
+    #[test]
+    fn an_encoder_that_is_given_up_ends_by_itself() {
+        let dir = std::env::temp_dir().join(format!("tomada-given-up-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let given_up = |script: &str, file: &Path| {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", script, "sh"]).arg(file).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+            let mut e = Encoder::of(c, file, None).unwrap();
+            e.frame(&[0; 1000]).unwrap();
+            let (child, begun) = (e.child.clone(), Instant::now());
+            drop(e);
+            assert!(begun.elapsed() < Duration::from_millis(500), "nobody waits: {:?}", begun.elapsed());
+            (child, begun)
+        };
+        let seen = |file: &Path| {
+            let (file, (tell, told)) = (file.to_path_buf(), channel());
+            crate::ending::then(&file.clone(), move || tell.send(std::fs::read_to_string(&file).unwrap_or_default()).unwrap());
+            told
+        };
+        // Its input has ended, and it finishes what it was at.
+        let file = dir.join("gently");
+        let (child, _) = given_up("cat > /dev/null; sleep 0.3; echo whole > \"$1\"", &file);
+        assert_eq!(seen(&file).recv_timeout(Duration::from_secs(10)).unwrap(), "whole\n");
+        assert!(held(&child).try_wait().unwrap().unwrap().success());
+        // One that doesn't end is stopped, and another for the same file waits for that.
+        let file = dir.join("stopped");
+        let (child, begun) = given_up("cat > /dev/null; echo part > \"$1\"; exec sleep 60", &file);
+        let told = seen(&file);
+        crate::ending::wait(&file);
+        let took = begun.elapsed();
+        assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(10), "{took:?}");
+        assert_eq!(told.try_recv().unwrap(), "part\n", "done before anybody goes on");
+        assert!(!held(&child).try_wait().unwrap().unwrap().success());
+        // Of a file that nobody holds it is done now.
+        assert_eq!(seen(&file).try_recv().unwrap(), "part\n");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

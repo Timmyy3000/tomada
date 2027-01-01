@@ -53,6 +53,7 @@ pub(crate) fn with_engine(command: &mut Command) {
 /// To be called last, when the engine ends by itself. The guard goes first
 /// then, so that in a container nobody has to clear up after it.
 pub fn end() {
+    crate::ending::wait_for_all();
     #[cfg(unix)]
     guard::end();
 }
