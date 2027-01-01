@@ -2626,6 +2626,34 @@ pub fn import_media(conn: &mut Connection, info: &MediaInfo, index: &media::Inde
     Ok(())
 }
 
+/// Link media files with their frame indexes as they are stored. What is linked already stays.
+pub(crate) fn link_media(conn: &mut Connection, media: &[(MediaInfo, String)]) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+    for (info, index) in media {
+        tx.execute("INSERT OR IGNORE INTO media VALUES (?1, ?2, ?3)", params![info.hash, serde_json::to_string(info).expect("a record serialises"), index]).map_err(db)?;
+    }
+    tx.commit().map_err(db)
+}
+
+/// Unlink those of `media`, hash and stored path, that no revision names. Of those that are linked by that path: the
+/// hashes of the ones that were unlinked, and of the ones that are used.
+pub(crate) fn unlink_unused(conn: &mut Connection, media: &[(String, String)]) -> Result<(Vec<String>, Vec<String>)> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+    let linked: Vec<String> = media_infos(&tx)?.into_iter().filter(|info| media.iter().any(|(hash, path)| (hash, path) == (&info.hash, &info.path))).map(|info| info.hash).collect();
+    if linked.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let named = named_in_history(&tx)?;
+    let (used, unused): (Vec<String>, Vec<String>) = linked.into_iter().partition(|hash| named.contains(hash.as_bytes()));
+    tx.execute_batch(STAMPS).map_err(db)?;
+    for hash in &unused {
+        tx.execute("DELETE FROM media WHERE hash = ?1", [hash]).map_err(db)?;
+        tx.execute("DELETE FROM media_stamps WHERE hash = ?1", [hash]).map_err(db)?;
+    }
+    tx.commit().map_err(db)?;
+    Ok((unused, used))
+}
+
 /// Every look-up of an asset goes through the table (`+hash`): SQLite would compare the key with whole rows on its way
 /// down the tree, and read a few pictures of megabytes for each it is asked for. The table is a page for each,
 /// in which thousands of small drawings are looked through in under a millisecond.
@@ -2636,9 +2664,8 @@ fn embedded(conn: &Connection) -> Result<u64> {
     conn.query_row("SELECT coalesce(sum(length(bytes)), 0) FROM assets", [], |r| r.get::<_, i64>(0)).map(|n| n as u64).map_err(db)
 }
 
-/// The assets that no revision has ever named, so that no version, undo or step of the history can ask for one: hash,
-/// name and size, the largest first.
-fn never_placed(conn: &Connection) -> Result<Vec<AssetInfo>> {
+/// Every hash that a revision names, in what it did or in what takes it back.
+fn named_in_history(conn: &Connection) -> Result<std::collections::HashSet<Vec<u8>>> {
     let mut named = std::collections::HashSet::new();
     let mut q = conn.prepare("SELECT ops, inverse FROM revisions").map_err(db)?;
     let mut rows = q.query([]).map_err(db)?;
@@ -2649,6 +2676,13 @@ fn never_placed(conn: &Connection) -> Result<Vec<AssetInfo>> {
             brought::hashes_in(text, &mut named);
         }
     }
+    Ok(named)
+}
+
+/// The assets that no revision has ever named, so that no version, undo or step of the history can ask for one: hash,
+/// name and size, the largest first.
+fn never_placed(conn: &Connection) -> Result<Vec<AssetInfo>> {
+    let named = named_in_history(conn)?;
     let mut all = infos(conn, None, false)?;
     all.retain(|a| !named.contains(a.hash.as_bytes()));
     all.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.hash.cmp(&b.hash)));

@@ -22,6 +22,7 @@ mod bare;
 pub mod cache;
 pub mod captions;
 pub mod contract;
+pub mod copying;
 mod cueing;
 pub mod cutout;
 mod easing;

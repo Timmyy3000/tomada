@@ -204,16 +204,16 @@ timeline_inspect {"project":"film.toma"}
 - Taking a gap out by moving clip by clip. Group what comes after and move that.
 
 === film scenes | Scenes of a film | a long film in parts, each worked on by itself, also by two agents at once
-A scene is a timeline of its own inside the film, with its own clips, sound, captions, layers and moments, from 0 s on. The film shows it with a clip. (Not a scene in 3D: topic `3d`.)
+A scene is a timeline of its own in the film, with its own clips, sound, captions, layers and moments, from 0 s on. A clip shows it. (Not a 3D scene: topic `3d`.)
 
-**When to use it:** a film of several minutes with parts that stand alone, or two agents at work in one film. A change in a scene is quicker and nobody has to wait. For a short film take groups: topic `parts`.
+**When to use it:** a film of several minutes with parts that stand alone, or two agents in one film. A change in a scene is quicker. For a short film take groups: topic `parts`.
 
-1. **Make it** with `set_sequence`: `id`, and the `name` people see. With `file`, a `.toma` of the same size and rates, it is a copy of that film. With `clips`, `layers`, `cues` or a `group` these move into it, already placed, and look the same.
-2. **Fill it** with `edit_apply` and `sequence`. Times count from the start of the scene.
-3. **Place it** in the film, without `sequence`: `add_clip` with media `sequence:<id>` and `sound: true`. Do this once its sound is in it, or the film gets its picture alone.
-4. **Look at it** alone with `sequence` in `render_sheet`, `render_png`, `timeline_inspect` or `render_range`; then in the film, without.
+1. **Make it** with `set_sequence`: `id`, and the `name` people see. With `file`, a `.toma` of the same size and rates, it is a copy of that film. In another folder: the person takes "Scene from a project" in the app, or, if they want it, you copy it and its footage into the film's folder and `media_import` the footage. With `clips`, `layers`, `cues` or a `group` these move into it, already placed, and look the same.
+2. **Fill it** with `edit_apply` and `sequence`.
+3. **Place it** in the film, without `sequence`: `add_clip` with media `sequence:<id>` and `sound: true`. Do it once its sound is in it, or only the picture comes.
+4. **Look at it** with `sequence` in `render_sheet`, `render_png` or `timeline_inspect`; then in the film, without.
 
-Here `film.toma` is at revision 1, with `talk` from 0 to 8 s and `next` from 8 to 12 s.
+Here `film.toma` is at revision 1, with a clip from 0 to 8 s and one from 8 to 12 s.
 
 ```
 edit_apply {"project":"film.toma","expected_revision":1,"label":"A scene for the break","ops":[
@@ -224,11 +224,10 @@ edit_apply {"project":"film.toma","expected_revision":2,"sequence":"break","labe
 edit_apply {"project":"film.toma","expected_revision":3,"label":"The break goes in at 8 s","ops":[
   {"op":"shift_from","at":8,"by":4},
   {"op":"add_clip","id":"pause","media":"sequence:break","stream":"video","start":8,"duration":4,"sound":true}]}
-render_sheet {"project":"film.toma","sequence":"break"}
 ```
 
 - **Room:** `shift_from` moves all that begins at `at` or later. Clips that lie across it, such as music, stay: the reply names them in `stayed`. To close a hole, shorten first, then `shift_from` with `by` below 0.
-- **Two agents:** each in a scene of its own. An edit there still goes through when the film moved on elsewhere; the notes say what came between.
+- **Two agents:** each in a scene of its own. An edit there goes through when the film moved on elsewhere; the notes say what came between.
 - **Undo** with `sequence` takes back the last edit in that scene alone.
 - **Back into the film:** `remove_sequence` with `apart: true`.
 - **Whose words are where:** `timeline_inspect` with `find` names the `sequence` of each. `sequences` in it lists the scenes.
