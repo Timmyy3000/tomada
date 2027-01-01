@@ -385,7 +385,8 @@ fn a_matte_stays_on_its_source_frames() {
 fn a_matte_of_another_size_fits_its_source() {
     let root = Root::new("sizes");
     let mut s = Studio::new(&root);
-    root.media("square.mkv", "color=white:size=90x90:rate=30:duration=2", "");
+    // White from the start: made of another format first it is a little less on a Mac.
+    root.media("square.mkv", "color=white:size=90x90:rate=30:duration=2,format=rgb24", "");
     let square = s.import("square.mkv");
     for (w, h) in [(W / 2, H / 2), (W * 2, H * 2), (W / 2, H), (W / 4, H * 2)] {
         let (sx, sy) = (w as f64 / W as f64, h as f64 / H as f64);

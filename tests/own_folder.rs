@@ -41,7 +41,8 @@ fn mark() { if let Some(m) = std::env::var_os("TOMADA_TRIAL_MARK") { let _ = std
 pub extern "system" fn DllMain(_: *mut u8, why: u32, _: *mut u8) -> i32 { if why == 1 { mark() } 1 }
 #[cfg(not(windows))]
 #[used]
-#[link_section = ".init_array"]
+#[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
+#[cfg_attr(not(target_os = "macos"), link_section = ".init_array")]
 static START: extern "C" fn() = { extern "C" fn start() { mark() } start };
 "#;
 

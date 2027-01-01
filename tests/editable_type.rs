@@ -3,6 +3,8 @@
 //! agent story talks to the real `tomada-mcp` binary over stdio; the rest use
 //! the SDK. Rendering needs a graphics adapter (llvmpipe is enough).
 
+mod alike;
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -118,7 +120,7 @@ fn png_pixels(path: &Path) -> Vec<u8> {
 fn changed_box(a: &[u8], b: &[u8], width: u32) -> Option<PixelRect> {
     let mut r = PixelRect { x0: u32::MAX, y0: u32::MAX, x1: 0, y1: 0 };
     for (i, (p, q)) in a.chunks_exact(3).zip(b.chunks_exact(3)).enumerate() {
-        if p != q {
+        if alike::differs(p, q) {
             let (x, y) = (i as u32 % width, i as u32 / width);
             r = PixelRect { x0: r.x0.min(x), y0: r.y0.min(y), x1: r.x1.max(x + 1), y1: r.y1.max(y + 1) };
         }
@@ -371,7 +373,7 @@ fn an_agent_replaces_a_headline_and_edits_one_path() {
     assert_eq!((replay.revisions_verified, replay.head_revision), (7, 6));
     assert_eq!(replay.state_hash, whole["state_hash"].as_str().unwrap());
     for (revision, pixels) in [(1, &px_1), (2, &px_2), (3, &px_3), (4, &px_2), (5, &px_1), (6, &px_6)] {
-        assert!(sdk.render_pixels(p, Some(revision)).unwrap().1 == *pixels, "revision {revision} replays to the frame the agent saw");
+        assert!(alike::alike(&sdk.render_pixels(p, Some(revision)).unwrap().1, pixels), "revision {revision} replays to the frame the agent saw");
     }
     let history = sdk.history_list(p).unwrap();
     assert_eq!(history[2].ops, vec![Op::EditText { id: "headline".into(), start: 9, end: 14, text: "second".into() }], "the history keeps the edit as it was asked for");

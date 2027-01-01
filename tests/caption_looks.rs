@@ -1,6 +1,8 @@
 //! Captions that follow the voice: the spoken word in a colour, on a box, or
 //! words that come one by one, anywhere on the picture. Needs a graphics adapter.
 
+mod alike;
+
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
@@ -83,7 +85,7 @@ fn of(pixels: &[u8], rgb: [u8; 3]) -> Option<[usize; 4]> {
 }
 
 fn differ(a: &[u8], b: &[u8]) -> Option<[usize; 4]> {
-    bounds(|i| a[i..][..3] != b[i..][..3])
+    bounds(|i| alike::differs(&a[i..][..3], &b[i..][..3]))
 }
 
 const LIT: [u8; 3] = [0xff, 0xd6, 0x0a];
