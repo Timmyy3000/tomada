@@ -187,7 +187,7 @@ jobs:
       fail-fast: false
       matrix:
         who: [old, new]
-        what: ${{ fromJSON(contains(github.event.head_commit.message, '[eleven]') && '["eleven", "unseen"]' || contains(github.event.head_commit.message, '[rest]') && '["rest", "lines"]' || contains(github.event.head_commit.message, 'the release') && '["replace", "rest", "lines", "soft", "jump", "rename", "unseen", "eleven"]' || contains(github.event.head_commit.message, '[bringin]') && '["hear"]' || contains(github.event.head_commit.message, '[filmscenes]') && '["filmscenes"]' || contains(github.event.head_commit.message, '[ten]') && '["unseen"]' || contains(github.event.head_commit.message, '[nine]') && '["rename"]' || contains(github.event.head_commit.message, '[soft]') && '["jump"]' || contains(github.event.head_commit.message, '[big]') && '["big"]' || '["replace"]') }}
+        what: ${{ fromJSON(contains(github.event.head_commit.message, '[eleven]') && '["eleven", "unseen"]' || contains(github.event.head_commit.message, '[rest]') && '["rest", "lines"]' || contains(github.event.head_commit.message, 'the release') && '["replace", "rest", "lines", "soft", "jump", "rename", "unseen", "eleven"]' || contains(github.event.head_commit.message, '[bringin]') && '["gap"]' || contains(github.event.head_commit.message, '[filmscenes]') && '["filmscenes"]' || contains(github.event.head_commit.message, '[ten]') && '["unseen"]' || contains(github.event.head_commit.message, '[nine]') && '["rename"]' || contains(github.event.head_commit.message, '[soft]') && '["jump"]' || contains(github.event.head_commit.message, '[big]') && '["big"]' || '["replace"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
