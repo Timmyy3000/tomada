@@ -550,3 +550,51 @@ describe("an edit while the sound plays", () => {
     expect(s.change(like(3, "c"))).toBe(false);
   });
 });
+
+describe("coming in beside the page's own players", () => {
+  const RATE = 48000;
+  const pin: PreviewPin = { ...pinOf(RATE, [30n, 1n], 20), sound: () => "film" };
+  /** The page plays; what it plays at context time 10 is sample 96,000 of the film. */
+  const beside = () => {
+    const ctx = new FakeCtx(RATE);
+    ctx.currentTime = 10;
+    const src = new FakeSource();
+    const errors: unknown[] = [];
+    const s = new Scheduler(ctx, output, src, (e) => errors.push(e));
+    const at = s.join(pin, 10, 96_000);
+    return { ctx, src, s, at, errors };
+  };
+
+  it("is heard only once it is there, at the sample the page has come to, out of silence, and then goes on by itself", async () => {
+    const { ctx, src, s, at } = beside();
+    // Within a sample: what the clock says is no whole number of them.
+    expect(src.asked.map((a) => Math.round((a - 96_000) / 10))).toEqual([192, 2592]);
+    await ctx.play(10.3);
+    // The picture goes on meanwhile, by the same clock.
+    expect([s.heard(P), s.stalled(P), s.frameAt(P), ctx.started]).toEqual([true, false, 69, []]);
+    await src.answer();
+    await src.answer();
+    const when = (await at)!;
+    expect(when).toBeCloseTo(10.34, 4);
+    const [first] = ctx.started;
+    expect(first!.at).toBeCloseTo(when, 9);
+    expect(first!.right[0]).toBeCloseTo(1 / 241, 5);
+    expect(first!.right[240]).toBe(1);
+    while (ctx.currentTime < 14) {
+      await ctx.play(ctx.currentTime + 0.05);
+      while (src.pending.length) await src.answer();
+    }
+    for (const [i, n] of ctx.started.entries()) if (i) expect(n.at).toBeCloseTo(ctx.started[i - 1]!.at + ctx.started[i - 1]!.length / RATE, 9);
+    expect([s.frameAt(P), s.stats.underruns]).toEqual([180, 0]);
+  });
+
+  it("stopped before it is there, nothing of it is heard", async () => {
+    const { ctx, src, s, at, errors } = beside();
+    await ctx.play(10.12);
+    // Play stops where the page had come to.
+    expect(s.stop()).toBe(63);
+    await src.answer();
+    await src.answer();
+    expect([await at, ctx.started, errors]).toEqual([null, [], []]);
+  });
+});

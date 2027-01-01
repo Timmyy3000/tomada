@@ -8,7 +8,7 @@ import { useEditor, useEditorApi, type EditorState, type EditorStore } from "../
 import { blurOf, effectsOf } from "../../domain/effects";
 import { cutOf, dissolveAt } from "../../domain/transitions";
 import type { StoreApi } from "zustand";
-import { heardHere } from "../scenes/HearFilm";
+import { heardHere, placeHere } from "../scenes/HearFilm";
 import { trace, tracing } from "./trace";
 import { LOOKAHEAD_SETTLE_MS, assignElements, continues, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, nextPictures, nextVoices, picturesAt, sameMapping, withDissolve, seekTime, shouldSeek, shownOf, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
 import { heardByEngine, levelAt, masterAmp, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../../domain/mix";
@@ -20,7 +20,7 @@ import { isPrepared, useEnginePicture } from "./useEnginePicture";
 import { useLivePicture } from "../../live/useLivePicture";
 import { standsStill, usePictureLog } from "./usePictureLog";
 import { note } from "../../adapter/host/note";
-import { useScheduledAudio, useScheduledRoute, type AudioDriver } from "./useScheduledAudio";
+import { PAINT_AHEAD_MS, useBeside, useScheduledAudio, useScheduledRoute, type AudioDriver } from "./useScheduledAudio";
 
 /** Debug build for the 0046 gate (VITE_PCM_CAPTURE=1): the capture controls. Compiled out otherwise. */
 const CaptureControls = import.meta.env.VITE_PCM_CAPTURE === "1" ? lazy(() => import("./capture/CaptureControls")) : null;
@@ -52,9 +52,6 @@ export function Viewer() {
  * Drives the playhead from a wall clock while playing. External seeks during
  * playback rebase the clock; reaching the end stops playback there.
  */
-/** Paint is about one display frame after the rAF callback that draws it (ms). */
-const PAINT_AHEAD_MS = 1000 / 60;
-
 /**
  * Runs the playhead while playing. Returns whether the scheduled sound of this start has been heard yet, and whether
  * it is held in an underrun's gap.
@@ -109,7 +106,9 @@ function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: 
       setHeard(!!driver?.heard(now + PAINT_AHEAD_MS));
       setStalled(!!driver?.stalled(now + PAINT_AHEAD_MS));
       if (cur.frame !== last) base = { t: now, f: cur.frame };
-      const heardFrame = driver ? driver.frameAt(now + PAINT_AHEAD_MS) : null;
+      const at = driver ? driver.frameAt(now + PAINT_AHEAD_MS) : null;
+      // Where the sound changed over from the page to the engine, the two clocks can round to neighbouring frames.
+      const heardFrame = at === cur.frame - 1 ? cur.frame : at;
       // A busy page gets a frame stamped before this start: no time has passed yet, never less than none.
       const next = heardFrame ?? base.f + direction * Math.floor((Math.max(0, now - base.t) / 1000) * cur.fps);
       if (direction > 0 && next >= cur.max) {
@@ -425,7 +424,10 @@ function ViewerBody({ project }: { project: Project }) {
   // Scheduled preview sound (0046, behind a switch): the engine mixes the timeline, decided before Play.
   // In a scene with "Hear the film" on, the film is heard and nothing of the scene by itself.
   const film = useEditor(heardHere);
-  const scheduled = useScheduledRoute(api, project, isSource, forward, film);
+  const canHearFilm = useEditor((s) => placeHere(s) !== null);
+  const byEngine = useScheduledRoute(api, project, isSource, forward, film, canHearFilm);
+  const beside = useBeside(forward && !isSource, byEngine);
+  const scheduled = byEngine && !beside;
   /** Settles once the pictures at the playhead have presented: the first window waits for it (at most 300 ms). */
   const primed = useCallback(() => {
     if (keysNow.current.every((k) => presented.current.has(k))) return Promise.resolve();
@@ -434,7 +436,7 @@ function ViewerBody({ project }: { project: Project }) {
       setTimeout(resolve, 300);
     });
   }, []);
-  const audioDriver = useScheduledAudio(api, project, forward && scheduled, previewMuted, primed, scheduled, frame, film);
+  const audioDriver = useScheduledAudio(api, project, forward && byEngine, previewMuted, primed, byEngine || canHearFilm, frame, film, beside);
   const { heard: soundHeard, stalled } = usePlaybackClock(api, reverse ? -1 : 1, audioDriver);
   // Scheduled sound starts a little after Play or a seek (the picture's priming, the first window, the output
   // latency) and the playhead holds its frame until it is heard. Pictures start with it: started at once, a picture on
@@ -589,7 +591,7 @@ function ViewerBody({ project }: { project: Project }) {
   soundItems.current = assignElements(soundItems.current, [...heard, ...upcoming], shownOf);
   const slots = soundItems.current;
   const dropped = scheduled ? 0 : (timelineMix?.dropped ?? 0);
-  const unheard = !scheduled && !isSource && (film ? forward : heardByEngine(seq, frame));
+  const unheard = !byEngine && !isSource && (film ? forward : heardByEngine(seq, frame));
   const silent = previewMuted || reverse;
   useEffect(() => {
     if (forward) resumeMix();

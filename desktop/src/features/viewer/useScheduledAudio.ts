@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useReducer, useRef, type RefObject } from "react";
 import type { StoreApi } from "zustand";
 import type { Id, Project } from "../../domain/types";
 import { sequenceDuration } from "../../domain/edits";
@@ -6,8 +6,15 @@ import { heard, heardByEngine } from "../../domain/mix";
 import type { FilmPlace } from "../../domain/scenes";
 import { note } from "../../adapter/host/note";
 import type { EditorStore } from "../../state/store";
-import { reopenAt, scheduledRoute, setTrackMetersUnavailable } from "./mixer";
+import { pageHeard, pageSilentFrom, reopenAt, scheduledRoute, setTrackMetersUnavailable } from "./mixer";
 import { sampleOfFrame, Scheduler } from "./scheduler";
+
+/** Paint is about one display frame after the callback that draws it (ms). */
+export const PAINT_AHEAD_MS = 1000 / 60;
+/** The page's players are paused this long after the engine's mix came in (ms): faded out by then. */
+const OVERLAP_MS = 20;
+/** Further apart than this, in frames, the playhead was moved while the mix was on its way. */
+const MOVED = 4;
 
 /** Debug build for the 0046 gate: a one-shot PCM capture (capture/). Compiled out otherwise. */
 const CAPTURE = import.meta.env.VITE_PCM_CAPTURE === "1";
@@ -68,7 +75,7 @@ export interface AudioDriver {
  * runs (or can be made to run) at the project's sample rate. Once `playing` this way it stays so until playback stops:
  * the clip that needed it can be muted or taken out meanwhile, and the rest must not change over to elements for that.
  */
-export function useScheduledRoute(api: StoreApi<EditorStore>, project: Project, isSource: boolean, playing: boolean, film: FilmPlace | null = null): boolean {
+export function useScheduledRoute(api: StoreApi<EditorStore>, project: Project, isSource: boolean, playing: boolean, film: FilmPlace | null = null, canHearFilm = false): boolean {
   const stays = useRef(false);
   const must = !isSource && (!!film || (playing && stays.current) || heardByEngine(project.sequence));
   const r = must || (!isSource && scheduledAudioSwitch()) ? api.getState().client.previewAudio?.(project.id) : null;
@@ -79,7 +86,30 @@ export function useScheduledRoute(api: StoreApi<EditorStore>, project: Project, 
   useEffect(() => {
     if (must && rate !== undefined && !can) reopenAt(rate);
   }, [must, rate, can]);
+  // Where the film can be heard, the speakers run at its rate before Play: later that would be a hole in the sound.
+  useEffect(() => {
+    const own = canHearFilm && !playing ? api.getState().client.previewAudio?.(project.id)?.pin.rate : undefined;
+    if (own !== undefined && !scheduledRoute(own)) reopenAt(own);
+  }, [api, canHearFilm, playing, project.id]);
   return can;
+}
+
+/**
+ * While it plays through the page and then has to be the engine's (the first "Hear the film", an edit that needs it), both
+ * go on side by side until the engine's mix is there: a hole would be heard. `beside`: how to say that it is; null when
+ * the page plays alone or not at all. A play that is the engine's from its start has none.
+ */
+export function useBeside(forward: boolean, scheduled: boolean): (() => void) | null {
+  const page = useRef<"no" | "alone" | "beside">("no");
+  const [, again] = useReducer((n: number) => n + 1, 0);
+  const done = useRef(() => {
+    page.current = "no";
+    again();
+  });
+  if (!forward) page.current = "no";
+  else if (!scheduled) page.current = "alone";
+  else if (page.current === "alone") page.current = "beside";
+  return page.current === "beside" ? done.current : null;
 }
 
 /**
@@ -99,6 +129,8 @@ export function useScheduledAudio(
   frame: number,
   /** "Hear the film" is on: where it shows the open scene. */
   film: FilmPlace | null = null,
+  /** The page plays until this is called (useBeside). */
+  beside: (() => void) | null = null,
 ): RefObject<AudioDriver | null> {
   const driver = useRef<AudioDriver | null>(null);
   const scheduler = useRef<Scheduler | null>(null);
@@ -107,6 +139,8 @@ export function useScheduledAudio(
   /** Those of the project as it is now, for a start later in the play. */
   const latest = useRef({ film, tracks });
   latest.current = { film, tracks };
+  const besides = useRef(beside);
+  besides.current = beside;
 
   useEffect(() => {
     if (!active) return;
@@ -116,7 +150,8 @@ export function useScheduledAudio(
     const route = r && scheduledRoute(r.pin.rate);
     if (!r || !route) return;
     if (route.ctx.state === "suspended") void route.ctx.resume().catch(() => {});
-    setTrackMetersUnavailable(true);
+    const joining = besides.current;
+    if (!joining) setTrackMetersUnavailable(true);
     // A scheduler outlives a pause; after an output change its context is closed, so the next play makes a new one.
     if (scheduler.current?.ctx !== route.ctx) scheduler.current = new Scheduler(route.ctx, route.sum, r.engine, () => {});
     const s = scheduler.current;
@@ -141,8 +176,44 @@ export function useScheduledAudio(
         s.start(pin, frame, primed());
       });
     };
-    driver.current = { frameAt: (ms) => s.frameAt(ms), seek: play, heard: (ms) => s.heard(ms), stalled: (ms) => s.stalled(ms), fresh: true };
+    const own: AudioDriver = { frameAt: (ms) => s.frameAt(ms), seek: play, heard: (ms) => s.heard(ms), stalled: (ms) => s.stalled(ms), fresh: true };
+    let leave = () => {};
+    if (!joining) driver.current = own;
+    else {
+      let turn = 0;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let silenced = false;
+      // By the playhead, which the page's players follow: as it comes to a frame, that frame's first sample is heard.
+      const join = async (frame: number) => {
+        const mine = ++turn;
+        clearTimeout(timer);
+        // Moved just as it was to change over: the page plays on from there.
+        if (silenced) pageHeard();
+        silenced = false;
+        const pin = sound()?.pin ?? r.pin;
+        const when = await s.join(pin, s.outputTime(performance.now() + PAINT_AHEAD_MS), sampleOfFrame(frame, pin));
+        if (when === null || mine !== turn) return;
+        pageSilentFrom(when);
+        silenced = true;
+        timer = setTimeout(
+          () => {
+            leave();
+            setTrackMetersUnavailable(true);
+            own.fresh = false;
+            driver.current = own;
+            joining();
+          },
+          Math.max(0, when - route.ctx.currentTime) * 1000 + OVERLAP_MS,
+        );
+      };
+      const stop = api.subscribe((now, before) => {
+        if (now.frame === before.frame) return;
+        if (!turn || Math.abs((s.frameAt(performance.now() + PAINT_AHEAD_MS) ?? now.frame) - now.frame) > MOVED) void join(now.frame);
+      });
+      leave = () => (stop(), clearTimeout(timer), void turn++);
+    }
     return () => {
+      leave();
       driver.current = null;
       const ended = s.ended(performance.now());
       const run = s.firstRun;
@@ -162,6 +233,7 @@ export function useScheduledAudio(
       // At its end the film stays: the last frame is shown a moment before it is heard, and Play from there would play only that.
       if (resume !== null && !playing && frame < end) api.setState({ frame: Math.min(resume, end) });
       setTrackMetersUnavailable(false);
+      if (joining) pageHeard();
     };
   }, [api, active, project.id]);
 

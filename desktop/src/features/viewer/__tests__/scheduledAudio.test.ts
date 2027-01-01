@@ -4,15 +4,15 @@ import { createStore, type StoreApi } from "zustand";
 import type { PreviewPin } from "../../../adapter/engine/previewAudio";
 import type { Project, Track } from "../../../domain/types";
 import type { EditorStore } from "../../../state/store";
-import { heardTracks, useScheduledAudio } from "../useScheduledAudio";
+import { heardTracks, useBeside, useScheduledAudio } from "../useScheduledAudio";
 
 // One running context at 48 kHz, replaced when a test says (an output change); no window ever comes, so it is never
 // asked for a buffer. Each Scheduler made records the context it runs on.
 const audio = vi.hoisted(() => {
   const route = () => ({ ctx: { state: "running", currentTime: 0, sampleRate: 48000 }, sum: {}, monitor: { gain: { value: 1 } } });
-  return { route, now: route(), contexts: [] as unknown[], heard: null as number | null };
+  return { route, now: route(), contexts: [] as unknown[], heard: null as number | null, page: [] as unknown[] };
 });
-vi.mock("../mixer", () => ({ scheduledRoute: () => audio.now, setTrackMetersUnavailable: () => {} }));
+vi.mock("../mixer", () => ({ scheduledRoute: () => audio.now, setTrackMetersUnavailable: () => {}, pageSilentFrom: (when: number) => audio.page.push(when), pageHeard: () => audio.page.push("heard") }));
 vi.mock("../scheduler", async (orig) => {
   const real = await orig<typeof import("../scheduler")>();
   class Scheduler extends real.Scheduler {
@@ -138,5 +138,54 @@ describe("an edit during scheduled playback", () => {
     pin = { ...pin, revision: 4 };
     act(() => driver.seek(60));
     expect(asked.slice(4)).toEqual([4, 4]);
+  });
+});
+
+describe("the first \"Hear the film\" while it plays", () => {
+  it("leaves the page playing until the engine's mix is there, and only when the page played before", () => {
+    const { result, rerender } = renderHook(({ on, engine }) => useBeside(on, engine), { initialProps: { on: false, engine: false } });
+    rerender({ on: true, engine: false });
+    expect(result.current).toBeNull();
+    rerender({ on: true, engine: true });
+    const done = result.current!;
+    rerender({ on: true, engine: true });
+    expect(result.current).toBe(done);
+    act(() => done());
+    expect(result.current).toBeNull();
+    // Played by the engine from the start: nothing stands beside it.
+    rerender({ on: false, engine: true });
+    rerender({ on: true, engine: true });
+    expect(result.current).toBeNull();
+  });
+
+  it("the page falls silent just as the mix comes in, and the picture goes over to its clock after that", async () => {
+    vi.useFakeTimers();
+    try {
+      audio.now = audio.route();
+      audio.page.length = 0;
+      const placed: number[] = [];
+      Object.assign(audio.now.ctx, {
+        createBuffer: () => ({ copyToChannel: () => {} }),
+        createBufferSource: () => ({ connect: () => {}, disconnect: () => {}, stop: () => {}, start: (at: number) => placed.push(at) }),
+      });
+      const pin: PreviewPin = { project: "p.toma", revision: 1, fps: { n: 30n, d: 1n }, rate: 48000, total: 4_800_000 };
+      const engine = { window: async (_p: unknown, a: number, w: number) => ({ first: a, end: a + w, left: new Float32Array(w), right: new Float32Array(w), exact: true, sha256: "", stateHash: "h", reused: 0, decoded: 1 }), prewarm: async () => ({}) };
+      const api = createStore(() => ({ playing: true, frame: 90, project: null, client: { previewAudio: () => ({ engine, pin }) }, notify: () => {}, setPlaying: () => {} })) as unknown as StoreApi<EditorStore>;
+      const done = vi.fn();
+      const { result, unmount } = renderHook(() => useScheduledAudio(api, project([track("A1")]), true, false, () => Promise.resolve(), true, 0, null, done));
+      audio.page.length = 0;
+      // By the page's clock until then.
+      expect(result.current.current).toBeNull();
+      await act(async () => void (api.setState({ frame: 91 }), await vi.advanceTimersByTimeAsync(0)));
+      expect([placed.length > 0, audio.page]).toEqual([true, [placed[0]]]);
+      expect([result.current.current, done.mock.calls.length]).toEqual([null, 0]);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(100)));
+      expect(done).toHaveBeenCalledOnce();
+      expect(result.current.current).toMatchObject({ fresh: false });
+      unmount();
+      expect(audio.page.at(-1)).toBe("heard");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
