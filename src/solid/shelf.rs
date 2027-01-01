@@ -160,6 +160,11 @@ impl Leaf {
         if let From::Packed { whole, .. } = &self.from { *whole } else { self.bytes() }
     }
 
+    /// Whether unpacking it takes more memory than is spent on what nobody has asked for.
+    pub fn too_large(&self) -> bool {
+        matches!(&self.from, From::Packed { work, .. } if *work > AT_WORK)
+    }
+
     fn now(&self) -> Option<Arc<Pic>> {
         match &self.from {
             From::There(pic) => Some(pic.clone()),
@@ -212,6 +217,8 @@ pub fn clear() {
     let mut shelf = held(&SHELF);
     shelf.pics.clear();
     shelf.cleared += 1;
+    drop(shelf);
+    let_go();
 }
 
 static UNPACKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -223,7 +230,10 @@ pub fn count() -> u64 {
 
 /// Bytes unpacked and kept.
 pub fn kept() -> usize {
-    held(&SHELF).pics.iter().map(|p| p.data.len()).sum()
+    let shelf: usize = held(&SHELF).pics.iter().map(|p| p.data.len()).sum();
+    let mut beside = held(&BESIDE);
+    beside.settle();
+    shelf + beside.made.iter().map(|p| p.data.len()).sum::<usize>()
 }
 
 /// These, unpacked. Those of a file that are not there are made side by side, a few at a time.
@@ -232,10 +242,102 @@ pub fn unpacked(leaves: &[Arc<Leaf>]) -> Result<Vec<Arc<Pic>>> {
     made(leaves, cleared, &mut None)
 }
 
-/// These, unpacked and not kept: for the card, which then has them.
-pub fn in_passing(leaves: &[Arc<Leaf>]) -> Result<Vec<Arc<Pic>>> {
-    // It is never cleared so often.
-    made(leaves, u64::MAX, &mut None)
+/// What is unpacked for the card while nobody waits for it: one thread at a time, and what the last one made, until it is
+/// asked for or let go of.
+struct Beside {
+    thread: Option<std::thread::JoinHandle<Result<Vec<Arc<Pic>>>>>,
+    made: Vec<Arc<Pic>>,
+}
+static BESIDE: Mutex<Beside> = Mutex::new(Beside { thread: None, made: Vec::new() });
+
+impl Beside {
+    /// Takes what the thread made, if it has ended. An error of it, or None.
+    fn settle(&mut self) -> Option<Error> {
+        let thread = self.thread.take_if(|t| t.is_finished())?;
+        match thread.join().unwrap_or_else(|_| Err(unreadable())) {
+            Ok(pics) => self.made = pics,
+            Err(e) => return Some(e),
+        }
+        None
+    }
+}
+
+/// Those that such a thread has at work: whoever needs one of them waits for it, and for no other.
+static AT_IT: (Mutex<Vec<usize>>, std::sync::Condvar) = (Mutex::new(Vec::new()), std::sync::Condvar::new());
+
+struct AtIt(Vec<usize>);
+
+impl AtIt {
+    fn new(leaves: &[Arc<Leaf>]) -> AtIt {
+        let these: Vec<usize> = leaves.iter().map(|l| Arc::as_ptr(l) as usize).collect();
+        held(&AT_IT.0).extend(&these);
+        AtIt(these)
+    }
+
+    /// Waits until none of these is at work.
+    fn wait(leaves: &[Arc<Leaf>]) {
+        let mut at = held(&AT_IT.0);
+        while leaves.iter().any(|l| l.now().is_none() && at.contains(&(Arc::as_ptr(l) as usize))) {
+            at = AT_IT.1.wait(at).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+impl Drop for AtIt {
+    fn drop(&mut self) {
+        let mut at = held(&AT_IT.0);
+        for this in &self.0 {
+            if let Some(k) = at.iter().position(|a| a == this) {
+                at.swap_remove(k);
+            }
+        }
+        AT_IT.1.notify_all();
+    }
+}
+
+/// These, unpacked beside the caller and not kept: for the card, which then has them. None when `stop` ended the wait: a
+/// large picture takes as long as it takes, and whoever asks for another one does not wait for it. These are made to their
+/// end all the same, and are there when they are asked for again or drawn, until [`let_go`].
+pub fn beside(leaves: &[Arc<Leaf>], stop: &dyn Fn() -> bool) -> Result<Option<Vec<Arc<Pic>>>> {
+    let mut beside = held(&BESIDE);
+    let mut begun = false;
+    loop {
+        // Of an earlier one it is told when that is asked for again.
+        if let Some(e) = beside.settle().filter(|_| begun) {
+            return Err(e);
+        }
+        if beside.thread.is_none() {
+            let there: Option<Vec<Arc<Pic>>> = leaves.iter().map(|l| l.now()).collect();
+            if there.is_some() || begun {
+                beside.made.clear();
+                return there.map(Some).ok_or_else(unreadable);
+            }
+            // What was made before stays until then: some of these may be among it.
+            let (these, at_it) = (leaves.to_vec(), AtIt::new(leaves));
+            let work = move || {
+                let made = made_by(&these, None, &mut None);
+                // Only now: whoever waited for them finds them.
+                drop(at_it);
+                made
+            };
+            match std::thread::Builder::new().name("tomada-scene-pictures".into()).spawn(work) {
+                Ok(thread) => (beside.thread, begun) = (Some(thread), true),
+                Err(_) => return made_by(leaves, None, &mut None).map(Some),
+            }
+        }
+        if stop() {
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Nobody will ask for what was made beside, as the film plays, is another one, or has all its scenes on the card. What is
+/// at work is made to its end and goes then: so nobody waits for that either, and who needs one makes it.
+pub fn let_go() {
+    *held(&BESIDE) = Beside { thread: None, made: Vec::new() };
+    held(&AT_IT.0).clear();
+    AT_IT.1.notify_all();
 }
 
 /// How many drawings wait for pictures: what is unpacked ahead stands back until there is none.
@@ -261,11 +363,20 @@ fn unreadable() -> Error {
 
 /// `open`: the file read last, as more of it may be wanted next.
 fn made(leaves: &[Arc<Leaf>], cleared: u64, open: &mut Option<(Home, Arc<Vec<u8>>)>) -> Result<Vec<Arc<Pic>>> {
+    made_by(leaves, Some(cleared), open)
+}
+
+/// [`made`], or without `cleared` for the card alone: then they don't go on the shelf, and are made beside those of others.
+/// So no more than two lots are at work at once, each within [`AT_WORK`] but for a single picture that somebody needs.
+fn made_by(leaves: &[Arc<Leaf>], cleared: Option<u64>, open: &mut Option<(Home, Arc<Vec<u8>>)>) -> Result<Vec<Arc<Pic>>> {
     // Some of one file at a time, so that a picture that is needed waits for no more than those being made ahead.
     static OPENING: Mutex<()> = Mutex::new(());
     let mut out: Vec<Option<Arc<Pic>>> = leaves.iter().map(|s| s.now()).collect();
     while let Some(first) = out.iter().position(Option::is_none) {
-        let _alone = held(&OPENING);
+        let _alone = cleared.map(|_| {
+            AtIt::wait(leaves);
+            held(&OPENING)
+        });
         // Made meanwhile, some of them perhaps.
         for (o, leaf) in out.iter_mut().zip(leaves).filter(|(o, _)| o.is_none()) {
             *o = leaf.now();
@@ -325,9 +436,13 @@ fn made(leaves: &[Arc<Leaf>], cleared: u64, open: &mut Option<(Home, Arc<Vec<u8>
             let leaf = &leaves[i];
             let pic = pic.filter(|p| (p.width, p.height) == (leaf.width, leaf.height)).ok_or_else(unreadable)?;
             if let From::Packed { pic: kept, .. } = &leaf.from {
-                *held(kept) = Arc::downgrade(&pic);
+                let mut kept = held(kept);
+                // Made twice at once, it is the one that was there first.
+                out[i] = Some(kept.upgrade().unwrap_or_else(|| {
+                    *kept = Arc::downgrade(&pic);
+                    pic
+                }));
             }
-            out[i] = Some(pic);
         }
         // One whose thread fell over.
         if out[first].is_none() {
@@ -337,7 +452,7 @@ fn made(leaves: &[Arc<Leaf>], cleared: u64, open: &mut Option<(Home, Arc<Vec<u8>
     }
     let out: Vec<Arc<Pic>> = out.into_iter().flatten().collect();
     let mut shelf = held(&SHELF);
-    if shelf.cleared == cleared {
+    if Some(shelf.cleared) == cleared {
         for (leaf, pic) in leaves.iter().zip(&out) {
             if matches!(leaf.from, From::Packed { .. }) {
                 shelf.put(pic);
@@ -435,6 +550,63 @@ mod tests {
         let small = halved("sizes", &bytes, How { kind: Kind::Alone, halved: 1 });
         assert!(!Arc::ptr_eq(&whole, &small) && small.width == 320);
         assert!(!Arc::ptr_eq(&whole, &cells) && Arc::ptr_eq(&cells, &one("another project", &bytes, Kind::Cells(10, 2))));
+    }
+
+    /// One that is unpacked for nobody holds up whoever needs it, until it is there, and nobody else.
+    #[test]
+    fn only_who_needs_a_picture_waits_for_it() {
+        use sha2::Digest;
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let how = How { kind: Kind::Alone, halved: 0 };
+        let (bytes, reads) = (picture(41, 23), Arc::new(AtomicUsize::new(0)));
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (there, counted, wait) = (bytes.clone(), reads.clone(), Mutex::new(wait));
+        let read = move |_: &str| {
+            counted.fetch_add(1, SeqCst);
+            held(&wait).recv().unwrap();
+            Ok(there.clone())
+        };
+        let files = Arc::new(Files { whose: "slow".into(), read: Box::new(read) });
+        let slow = Leaf::packed(&files, "f", sha2::Sha256::digest(bytes.as_slice()).into(), 0..bytes.len(), how, (41, 23));
+        // Given up as soon as it is at work.
+        assert!(beside(&[slow.clone()], &|| reads.load(SeqCst) > 0).unwrap().is_none());
+        // Another is unpacked although that one never gets on.
+        assert_eq!(unpacked(&[one("quick", &picture(19, 11), Kind::Alone)]).unwrap().len(), 1);
+        // Who needs that one waits, and has it without reading it again.
+        let needs = std::thread::spawn({
+            let slow = slow.clone();
+            move || unpacked(&[slow]).unwrap().remove(0)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!needs.is_finished());
+        go.send(()).unwrap();
+        // For the case that another test let go of it meanwhile.
+        go.send(()).unwrap();
+        assert_eq!(needs.join().unwrap().width, 41);
+        // Let go of, it is waited for by nobody: who needs it reads it.
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let first = Arc::new(AtomicUsize::new(0));
+        let (there, counted, wait) = (bytes.clone(), first.clone(), Mutex::new(wait));
+        let read = move |_: &str| {
+            if counted.fetch_add(1, SeqCst) == 0 {
+                held(&wait).recv().unwrap();
+            }
+            Ok(there.clone())
+        };
+        let files = Arc::new(Files { whose: "gone".into(), read: Box::new(read) });
+        let gone = Leaf::packed(&files, "f", [8; 32], 0..bytes.len(), how, (41, 23));
+        assert!(beside(&[gone.clone()], &|| first.load(SeqCst) > 0).unwrap().is_none());
+        let_go();
+        assert_eq!(unpacked(&[gone]).unwrap()[0].width, 41);
+        go.send(()).unwrap();
+        // One that cannot be read is an error for whoever asks for it, also after it was given up once.
+        let broken = Arc::new(bytes[..bytes.len() / 2].to_vec());
+        let files = Arc::new(Files { whose: "broken".into(), read: Box::new(move |_| Ok(broken.clone())) });
+        let bad = Leaf::packed(&files, "f", [7; 32], 0..bytes.len(), how, (41, 23));
+        assert!(beside(&[bad.clone()], &|| true).unwrap().is_none());
+        assert!(beside(&[bad.clone()], &|| false).is_err() && unpacked(&[bad]).is_err());
+        // And the next is not taken for it.
+        assert_eq!(beside(&[one("next", &picture(23, 29), Kind::Alone)], &|| false).unwrap().unwrap().len(), 1);
     }
 
     /// What was begun before a rest and is done after it is not kept.

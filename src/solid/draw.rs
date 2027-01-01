@@ -174,7 +174,7 @@ struct Targets {
 }
 
 /// Most bytes of pictures unpacked and handed to the card in one go, and of such that nobody waits for: somebody who asks
-/// for a picture then waits until that is done. A larger one is only unpacked when it is drawn.
+/// for a picture then waits at most until the card has them, as they are unpacked beside it: see [`shelf::beside`].
 const AT_ONCE: usize = 64 << 20;
 const AT_ONCE_AHEAD: usize = 32 << 20;
 /// Most bytes of shapes and pictures kept for later, and of those that the last drawings used: a frame may
@@ -427,7 +427,14 @@ impl Gpu {
             };
             let some = &wanted[from..from + count];
             let sheets: Vec<Arc<Leaf>> = some.iter().map(|(s, _)| s.clone()).collect();
-            for ((sheet, encoded), pic) in some.iter().zip(if stop.is_some() { shelf::in_passing(&sheets)? } else { shelf::unpacked(&sheets)? }) {
+            let pics = match stop {
+                None => shelf::unpacked(&sheets)?,
+                Some(stop) => match shelf::beside(&sheets, stop)? {
+                    Some(pics) => pics,
+                    None => return Ok(None),
+                },
+            };
+            for ((sheet, encoded), pic) in some.iter().zip(pics) {
                 let view = Arc::new(OnCard { view: texture(device, queue, &pic, *encoded), bytes: pic.data.len() as u64 / 3 * 4 });
                 self.pics.push((Arc::downgrade(sheet), *encoded, Arc::downgrade(&view)));
                 there.push(view);
@@ -482,10 +489,14 @@ impl Gpu {
     }
 
     /// What `shape` takes on the card beside what is there, and what is in `new` already.
-    fn takes<'a>(&self, shape: &'a Shape, new: &mut std::collections::HashSet<(*const Leaf, bool)>) -> u64 {
+    fn takes(&self, shape: &Shape, new: &mut std::collections::HashSet<(*const Leaf, bool)>) -> u64 {
+        self.lacks(shape, new, |p| p.bytes() as u64 / 3 * 4) + shape.mesh.bytes() as u64
+    }
+
+    /// `of` each picture of `shape` that is neither there nor in `new` already, together.
+    fn lacks(&self, shape: &Shape, new: &mut std::collections::HashSet<(*const Leaf, bool)>, of: impl Fn(&Leaf) -> u64) -> u64 {
         let pics = shape.pics.iter().enumerate().filter_map(|(i, p)| Some((p.as_ref()?, i % 3 == 0)));
-        let pics: u64 = pics.filter(|(p, encoded)| self.view(p, *encoded).is_none() && new.insert((Arc::as_ptr(p), *encoded))).map(|(p, _)| p.bytes() as u64 / 3 * 4).sum();
-        pics + shape.mesh.bytes() as u64
+        pics.filter(|(p, encoded)| self.view(p, *encoded).is_none() && new.insert((Arc::as_ptr(p), *encoded))).map(|(p, _)| of(p)).sum()
     }
 
     /// What all of these take on the card, each shape and picture once.
@@ -523,12 +534,15 @@ impl Gpu {
             let there: std::collections::HashSet<&str> = self.shapes.iter().map(|s| s.key.as_str()).collect();
             let mut seen = std::collections::HashSet::new();
             let new: Vec<&Shape> = shapes.iter().map(|s| &**s).filter(|s| !there.contains(s.key.as_str()) && seen.insert(s.key.as_str())).collect();
-            let large = |s: &Shape| s.pics.iter().flatten().any(|p| p.whole() > AT_ONCE);
+            let large = |s: &Shape| s.pics.iter().flatten().any(|p| p.too_large());
             if new.is_empty() || new.iter().any(|s| self.unread.contains(&s.key) || large(s)) {
                 continue;
             }
             let mut pictures = std::collections::HashSet::new();
             let takes: Vec<u64> = new.iter().map(|s| self.takes(s, &mut pictures)).collect();
+            // So few at a time that little is lost when it is ended before they are whole.
+            let mut pictures = std::collections::HashSet::new();
+            let loads: Vec<u64> = new.iter().zip(&takes).map(|(s, takes)| self.lacks(s, &mut pictures, |p| p.whole() as u64).max(*takes)).collect();
             self.shapes.sort_by_key(|s| s.rank(now));
             // What they share with others is there, and stays.
             let stay = self.views(&new);
@@ -547,7 +561,7 @@ impl Gpu {
             let mut from = 0;
             while from < new.len() {
                 let mut bytes = 0;
-                let count = takes[from..].iter().take_while(|b| { bytes += **b; bytes <= AT_ONCE_AHEAD as u64 }).count().max(1);
+                let count = loads[from..].iter().take_while(|b| { bytes += **b; bytes <= AT_ONCE_AHEAD as u64 }).count().max(1);
                 let some = &new[from..from + count];
                 // One that cannot be read is told by the frame that needs it, and no room is made for it again.
                 let _there = match self.hand_over(device, queue, some, Some(stop)) {
@@ -569,6 +583,8 @@ impl Gpu {
             }
         }
         self.shapes.sort_by_key(|s| s.rank(now));
+        // It came to the end: what lay ready for it and was drawn meanwhile is of no more use.
+        shelf::let_go();
     }
 
     /// Its pictures are on the card.

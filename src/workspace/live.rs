@@ -353,6 +353,7 @@ impl Workspace {
         self.keys.clear();
         self.begun_with.clear();
         if playing {
+            crate::solid::shelf::let_go();
             let plan = self.small_plan.as_ref().map(|(.., plan)| plan);
             self.small.halt_but(|piece| plan.and_then(|plan| plan.get(piece)).is_some_and(|(.., played)| *played));
         }
