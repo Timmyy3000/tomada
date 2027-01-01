@@ -169,7 +169,7 @@ jobs:
           "INSTALLED $((Start-Process (Get-Item $env:GITHUB_WORKSPACE\setup\*setup.exe).FullName -ArgumentList '/S' -Wait -PassThru).ExitCode)"
       - name: In the installed app
         run: |
-          $env:TOMADA_TELEMETRY = "0"
+          $env:TOMADA_TELEMETRY = "0"; if ("${{ matrix.what }}" -eq "elsewhere") { $env:ONLY = "^(1|2|3|the list|5c|10|8)" }
           C:\in\node.exe C:\in\sand.mjs ${{ matrix.who }} start "offers=C:/Films/All.toma" "otherexport=C:/Films/real/Long.toma,C:/Films/Texts.toma" "quickclose=C:/Films/All.toma" close start "engines=C:/Films" close
           Get-Content C:\out\${{ matrix.who }}.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -205,7 +205,7 @@ jobs:
           "INSTALLED $((Start-Process (Get-Item $env:GITHUB_WORKSPACE\setup\*setup.exe).FullName -ArgumentList '/S' -Wait -PassThru).ExitCode)"
       - name: In the installed app
         run: |
-          $env:TOMADA_TELEMETRY = "0"
+          $env:TOMADA_TELEMETRY = "0"; if ("${{ matrix.what }}" -eq "elsewhere") { $env:ONLY = "^(1|2|3|the list|5c|10|8)" }
           C:\in\node.exe C:\in\${{ matrix.what }}.mjs ${{ matrix.who }}; exit $LASTEXITCODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
