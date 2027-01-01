@@ -148,10 +148,11 @@ Contract 0.105.0. With `"clear": true` on a part, what lies behind it shows wher
 | `scene` | A layer made with `set_scene`, there before this in the same edit or an earlier one. |
 | `at` | The point `[x, y, z]`. The layer's anchor is on it, which `set_layer` sets: its middle by default, and of a group that of the canvas. |
 | `unit` | How many canvas pixels of the layer are 1 in the scene. Left out, it is worked out so that the layer has its own size when it first shows, and is stored. |
+| `turn` | **Contract 0.106.0.** It lies in the scene, turned `[x, y, z]` degrees as a part's `turn`. `[-90, 0, 0]` is flat, as on a table. Left out, it is a sign that always faces the viewer. |
 
 `set_group` takes the same for a group as one. `null` lets go, and the layer is back where it was. Something that follows a clip has to lose the position keys measured for that first. It is the `follow` that also takes [a point of a clip](moving-graphics.md): one of the two at a time.
 
-- **It faces the viewer always,** level in the picture, and is as sharp as any layer at every size.
+- **Without `turn` it faces the viewer always,** level in the picture, and is as sharp as any layer at every size.
 - **Its own keys work on top,** in its own pixels: `position` moves it from its place, as far as it is from the layer's `x` and `y`, which do not count otherwise. `scale` and `rotation` go about the anchor. The groups round it move what comes of that, and keys on the scene's layer take it along.
 - **Effects of a layer** grow with it. Those of a group work on the finished picture of the group, as ever.
 - **`set_shutter`** on it blurs what the camera's way makes of it too.
@@ -160,6 +161,18 @@ Contract 0.105.0. With `"clear": true` on a part, what lies behind it shows wher
 - **A hidden scene** goes on lending its camera. To hide both, put them in a group. Before the scene begins and after it ends the camera stands as at its first or last moment.
 - **A scene that something holds on to** can't be removed alone: let go first, or remove both in one edit.
 - A group that holds on has only texts and drawings in it, and nothing in it holds on by itself.
+
+**With `turn` it is a sheet that lies there,** seen in perspective as a part would be:
+
+```json
+{ "op": "set_layer", "layer": "terms", "follow": { "scene": "ad", "at": [0, 0.01, 0.4], "turn": [-90, 0, 0] } }
+```
+
+- Its own keys and all its effects, such as a shadow or glow, are on the sheet and lie with it. A group is one sheet with all its layers on it, and its effects are done to the finished picture. Nothing else can lie between its layers in the order of the film.
+- **Seen from behind** it is mirrored, as print on glass. Exactly from its edge it is nothing. What reaches past the camera ends there.
+- **It has no light on it:** it keeps its colour, where a `word` part next to it is lit and in shadow. It throws no shadow either.
+- **Small print at a very flat angle can't be read,** as on a real table: a line 5 pixels high in the picture is one, however sharp it is. Turn the camera up, or make it larger.
+- It stays calm as the camera goes: far and flat parts are the mean of all that a pixel covers there.
 
 `layer_inspect` with `frame` says in `pose.held` where the point is on the canvas and how large that makes the layer. `at` is `null` behind the camera.
 
@@ -233,6 +246,6 @@ A `.glb` of glTF 2.0: triangles with their materials' colour, metal, roughness, 
 
 ## Not yet
 
-A text or drawing that lies in the scene or goes behind a part, one that holds on to a part that moves, animation inside models, lights of your own, light that glass bends, and one part held by another. Render people, liquids and full realism in a 3D program such as Blender, and import the clip.
+A text or drawing that goes behind a part, one that holds on to a part that moves, animation inside models, lights of your own, light that glass bends, and one part held by another. Render people, liquids and full realism in a 3D program such as Blender, and import the clip.
 
-An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.85.0 to one with a `roll`, and one before 0.89.0 to one with copies or a sheet, and one before 0.99.0 to one with a picture on a named `side`, and one before 0.105.0 to one with a part that is `clear` or has an `opacity` (Tomada 0.9.11 is the last that can't open it). A scene that is larger than an engine before 0.94.0 has room for, with more than 4 videos or 1,000,000 triangles as they were counted then, says so in the project (`large`, which Tomada sets itself), and is refused by those in the same way. So does one whose pictures an engine before 0.96.0 has no room for, as it used them larger than they are seen (`more_pictures`). And one before 0.100.0 to one with a layer or group that holds on to a point of a scene. That goes for a project that once had one, too, as its history still has it. One that has none is stored as before.
+An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.85.0 to one with a `roll`, and one before 0.89.0 to one with copies or a sheet, and one before 0.99.0 to one with a picture on a named `side`, and one before 0.105.0 to one with a part that is `clear` or has an `opacity` (Tomada 0.9.11 is the last that can't open it). A scene that is larger than an engine before 0.94.0 has room for, with more than 4 videos or 1,000,000 triangles as they were counted then, says so in the project (`large`, which Tomada sets itself), and is refused by those in the same way. So does one whose pictures an engine before 0.96.0 has no room for, as it used them larger than they are seen (`more_pictures`). And one before 0.100.0 to one with a layer or group that holds on to a point of a scene. And one before 0.106.0 to one in which such a layer or group has a `turn`. That goes for a project that once had one, too, as its history still has it. One that has none is stored as before.

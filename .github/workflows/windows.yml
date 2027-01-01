@@ -98,7 +98,7 @@ jobs:
       - if: matrix.part == 'tests'
         run: cargo test --locked --test follow --test fast_export --test live_refresh --test left_journal --test film_scenes_elsewhere
       - if: matrix.part == 'tests'
-        run: cargo nextest run --locked --no-fail-fast --test live
+        run: cargo nextest run --locked --no-fail-fast --test live --test progress_cancel
       - if: matrix.part == 'memory'
         run: cargo nextest run --locked --no-fail-fast --test live_memory
 

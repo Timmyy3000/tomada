@@ -23,7 +23,7 @@ use crate::contract::{Animated, Canvas, Clip, Code, Error, KeyValue, Keyframe, K
 use crate::effects::look::{self, Step};
 use crate::footage;
 use crate::groups::{self, within, LayerGroup};
-use crate::pose::Pose;
+use crate::pose::{Pose, Poser};
 use crate::render::Scope;
 use crate::shutter;
 use crate::svg::{self, Affine};
@@ -38,9 +38,9 @@ fn opacity_lane(g: &LayerGroup) -> Option<&Keyframes> {
     g.keyframes.iter().find(|l| l.property == Animated::Opacity)
 }
 
-/// Whether a group is, in some frame, one picture: it has opacity keys or effects.
+/// Whether a group is, in some frame, one picture: it has opacity keys or effects, or lies in a 3D scene.
 pub fn as_one(g: &LayerGroup) -> bool {
-    !g.effects.is_empty() || opacity_lane(g).is_some()
+    !g.effects.is_empty() || opacity_lane(g).is_some() || hold::lies(g)
 }
 
 fn drawn_with(g: &LayerGroup) -> bool {
@@ -122,6 +122,9 @@ struct Sweep {
     chain: Vec<(LayerGroup, bool)>,
     /// Beside each: the point of a 3D scene it holds on to.
     holds: Vec<Option<Hold>>,
+    /// The group round it that lies in a 3D scene, if one does: that one and those round it move
+    /// a flat picture with this one on it, and are not in the chain.
+    on: Option<String>,
 }
 
 impl Sweep {
@@ -133,7 +136,7 @@ impl Sweep {
         let chain: Vec<(LayerGroup, bool)> = round.iter().enumerate().map(|(i, g)| ((*g).clone(), i == last || (first == last && i < last))).collect();
         let moved = chain.iter().any(|(g, its)| *its && hold::moves(g));
         let holds = vec![None; chain.len()];
-        moved.then_some(Sweep { shutter, chain, holds })
+        moved.then_some(Sweep { shutter, chain, holds, on: None })
     }
 
     fn held(mut self, canvas: Canvas, leads: &Leads) -> Result<Sweep> {
@@ -141,6 +144,11 @@ impl Sweep {
             // One with nothing in it may be held to a scene that is gone.
             let Some(point) = hold::of_group(g).filter(|p| leads.contains_key(&p.scene)) else { continue };
             self.holds[i] = Some(Hold::new(point, self.chain[..i].iter().map(|(g, _)| g), canvas, leads)?);
+        }
+        if let Some(last) = self.chain.iter().rposition(|(g, _)| hold::lies(g)) {
+            self.on = Some(self.chain[last].0.group.clone());
+            self.chain.drain(..=last);
+            self.holds.drain(..=last);
         }
         Ok(self)
     }
@@ -151,11 +159,12 @@ impl Sweep {
     }
 
     /// Its picture at each moment of frame `k`: the maps from the canvas back to where it lies in the frame. Empty: it stands.
-    fn maps(&self, canvas: Canvas, rate: Time, k: i64) -> Result<Vec<Affine>> {
+    /// `flat` is where the flat picture it is on has it, if it is on one.
+    fn maps(&self, canvas: Canvas, rate: Time, k: i64, flat: Affine) -> Result<Vec<Affine>> {
         let (w, h) = (canvas.width as f64, canvas.height as f64);
         let (own, frame) = (Time::int(k).over(rate)?, Time::int(1).over(rate)?);
         let at = |t: Time| -> Result<Affine> {
-            self.chain.iter().zip(&self.holds).try_fold(svg::IDENTITY, |map, ((g, its), hold)| {
+            self.chain.iter().zip(&self.holds).try_fold(flat, |map, ((g, its), hold)| {
                 let (by, scale, rotation) = geometry(g, |keys| if *its && t != own { shutter::this_side(keys, own, t, frame) } else { own })?;
                 let pivot = g.anchor.map_or((w / 2.0, h / 2.0), |a| (w / 2.0 + a.x, h / 2.0 + a.y));
                 let map = match hold {
@@ -183,7 +192,7 @@ pub(crate) fn sweeps(tl: &Timeline, c: &Clip, canvas: Canvas, k: i64) -> Result<
     chain.reverse();
     for n in 1..=chain.len() {
         if let Some(sweep) = Sweep::of(&chain[..n]) {
-            if !sweep.maps(canvas, tl.frame_rate, k)?.is_empty() {
+            if !sweep.maps(canvas, tl.frame_rate, k, svg::IDENTITY)?.is_empty() {
                 return Ok(true);
             }
         }
@@ -207,7 +216,27 @@ pub(crate) struct Wholes {
     groups: Vec<(LayerGroup, Time)>,
     /// Beside each: how its picture is blurred as its keys move it.
     sweeps: Vec<Option<Sweep>>,
+    /// Beside each: how it lies in a 3D scene as one flat picture, if it does.
+    lying: Vec<Option<Lying>>,
     canvas: Canvas,
+}
+
+/// A group that lies in a 3D scene.
+struct Lying {
+    poser: Poser,
+    shutter: Option<u32>,
+    /// The groups round it whose own shutter blurs what their keys do.
+    still: Vec<String>,
+}
+
+impl Lying {
+    fn of(state: &State, g: &LayerGroup, leads: &Leads, sweep: Option<&Sweep>) -> Result<Option<Lying>> {
+        // One with nothing in it may be held to a scene that is gone.
+        let there = hold::of_group(g).is_some_and(|p| p.turn.is_some() && leads.contains_key(&p.scene));
+        let Some(tl) = state.timeline.as_ref().filter(|_| there) else { return Ok(None) };
+        let still = sweep.map_or(Vec::new(), |s| s.chain.iter().filter(|(_, its)| !its).map(|(g, _)| g.group.clone()).collect());
+        Ok(Some(Lying { poser: Poser::group(state, &g.group, tl.frame_rate, leads)?, shutter: sweep.map(|s| s.shutter), still }))
+    }
 }
 
 /// When a group begins, whatever of it is hidden.
@@ -268,12 +297,15 @@ fn overlaps(a: &Rect, b: &Rect) -> bool {
 
 impl Wholes {
     pub fn of(state: &State, leads: &Leads) -> Result<Wholes> {
-        let mut out = Wholes { groups: Vec::new(), sweeps: Vec::new(), canvas: state.canvas };
+        let mut out = Wholes { groups: Vec::new(), sweeps: Vec::new(), lying: Vec::new(), canvas: state.canvas };
         for g in state.layer_groups.iter().filter(|g| !g.hidden) {
-            let sweep = Sweep::of(&groups::around(state, Some(&g.group)).collect::<Vec<_>>()).map(|s| s.held(state.canvas, leads)).transpose()?;
+            let sweep = Sweep::of(&groups::around(state, Some(&g.group)).collect::<Vec<_>>());
+            let lying = Lying::of(state, g, leads, sweep.as_ref())?;
+            let sweep = sweep.map(|s| s.held(state.canvas, leads)).transpose()?;
             if as_one(g) || sweep.is_some() {
                 out.groups.push((g.clone(), began(state, &g.group)?));
                 out.sweeps.push(sweep);
+                out.lying.push(lying);
             }
         }
         Ok(out)
@@ -290,11 +322,17 @@ impl Wholes {
         round.map(|(g, _)| opacity_at(g, at)).product()
     }
 
+    /// Where the flat picture of the group at `path`, which lies in a 3D scene, has what is in it.
+    fn flat(&self, path: &str, frame: Option<(i64, Time)>) -> Result<Affine> {
+        let at = self.groups.iter().position(|(g, _)| g.group == path).and_then(|i| self.lying[i].as_ref()).zip(frame);
+        at.map_or(Ok(svg::IDENTITY), |(l, (k, _))| Ok(l.poser.flat_at(path, k)?.unwrap_or(svg::IDENTITY)))
+    }
+
     /// How a frame with `items` that show, in their order, is drawn as frame `k` of so many a second, or at rest.
     pub fn plan(&self, items: &[Item], frame: Option<(i64, Time)>, files: &look::Files) -> Result<Plan> {
         let at = frame.map(|(k, rate)| Time::int(k).over(rate)).transpose()?;
         let mut out = Plan::default();
-        for ((g, start), sweep) in self.groups.iter().zip(&self.sweeps) {
+        for (((g, start), sweep), lying) in self.groups.iter().zip(&self.sweeps).zip(&self.lying) {
             let inside: Vec<usize> = (0..items.len()).filter(|i| items[*i].path.is_some_and(|p| within(p, &g.group))).collect();
             let spoken = inside.iter().copied().find(|i| matches!(items[*i].place, Place::Caption(_)));
             let mut inside: Vec<usize> = inside.into_iter().filter(|i| Some(*i) != spoken).collect();
@@ -308,8 +346,11 @@ impl Wholes {
             // Seconds since the group began: moving it in time changes no picture.
             let time = at.map_or(Ok(0.0), |at| at.minus(*start).map(|t| t.as_f64()))?;
             let steps = look::stack(&g.effects, &g.keyframes, at, time, files, at)?;
-            let maps = sweep.as_ref().zip(frame).map_or(Ok(Vec::new()), |(s, (k, rate))| s.maps(self.canvas, rate, k))?;
-            if steps.is_empty() && fade >= 1.0 && maps.is_empty() {
+            // What lies in a scene is blurred as it is laid there.
+            let sweep = sweep.as_ref().filter(|_| !hold::lies(g));
+            let maps = sweep.zip(frame).map_or(Ok(Vec::new()), |(s, (k, rate))| s.maps(self.canvas, rate, k, s.on.as_ref().map_or(Ok(svg::IDENTITY), |on| self.flat(on, frame))?))?;
+            let sheet = lying.as_ref().zip(frame).map_or(Ok(None), |(l, (k, _))| l.poser.sheet(Some(&g.group), k, l.shutter, &l.still))?;
+            if steps.is_empty() && fade >= 1.0 && maps.is_empty() && sheet.is_none() {
                 continue;
             }
             let plain = steps.is_empty() && fade >= 1.0;
@@ -334,6 +375,11 @@ impl Wholes {
                 out.lifted.push(g.group.clone());
                 out.captioned.extend(joins.then(|| g.group.clone()));
             }
+            // The canvas as an effect of a group on a flat picture sees it.
+            let on = match self.groups.iter().rev().find(|(o, _)| o.group != g.group && within(&g.group, &o.group) && hold::lies(o)) {
+                Some((o, _)) if !steps.is_empty() => self.flat(&o.group, frame)?,
+                _ => svg::IDENTITY,
+            };
             for (a, b) in runs.into_iter().filter(|_| one && !plain) {
                 let (plates, mut groups) = spans(&items[a..=b]);
                 if joins {
@@ -342,16 +388,28 @@ impl Wholes {
                 }
                 out.identity.extend([a as u64, b as u64].iter().flat_map(|v| v.to_le_bytes()));
                 out.identity.extend(fade.to_le_bytes());
+                if on != svg::IDENTITY {
+                    out.identity.extend(on.iter().flat_map(|v| v.to_le_bytes()));
+                }
                 for step in &steps {
                     let id = step.identity();
                     out.identity.push(matches!(step, Step::Blur(_)) as u8);
                     out.identity.extend((id.len() as u64).to_le_bytes());
                     out.identity.extend(id);
                 }
-                out.scopes.push(Scope { plates, groups, steps: steps.clone(), fade: fade as f32, smear: Vec::new() });
+                out.scopes.push(Scope { plates, groups, steps: steps.clone(), fade: fade as f32, smear: Vec::new(), sheet: None, on });
+            }
+            if let Some(sheet) = sheet {
+                for (a, b) in moving {
+                    let (plates, groups) = spans(&items[a..=b]);
+                    out.identity.extend([a as u64, b as u64, sheet.back.len() as u64].iter().flat_map(|v| v.to_le_bytes()));
+                    out.identity.extend(sheet.bits());
+                    out.scopes.push(Scope { plates, groups, steps: Vec::new(), fade: 1.0, smear: Vec::new(), sheet: Some(sheet.clone()), on: svg::IDENTITY });
+                }
+                continue;
             }
             // Under its effects and its opacity: what its keys move goes by, and not what is done to the picture.
-            let Some(sweep) = sweep.as_ref().filter(|_| !maps.is_empty()) else { continue };
+            let Some(sweep) = sweep.filter(|_| !maps.is_empty()) else { continue };
             if self.alone(items, &moving, &g.group, sweep.shutter) {
                 continue;
             }
@@ -360,7 +418,7 @@ impl Wholes {
                 let (plates, groups) = spans(&items[a..=b]);
                 out.identity.extend([a as u64, b as u64, maps.len() as u64].iter().flat_map(|v| v.to_le_bytes()));
                 out.identity.extend(maps.iter().flatten().flat_map(|v| v.to_le_bytes()));
-                out.scopes.push(Scope { plates, groups, steps: Vec::new(), fade: 1.0, smear: maps.clone() });
+                out.scopes.push(Scope { plates, groups, steps: Vec::new(), fade: 1.0, smear: maps.clone(), sheet: None, on: svg::IDENTITY });
             }
         }
         Ok(out)
@@ -520,13 +578,13 @@ pub fn judge(before: &State, after: &State) -> Result<()> {
         if was.is_none() {
             was = Some(things(before)?);
         }
-        let old = before.layer_groups.iter().filter(|b| as_one(b) && b.effects.is_empty() == g.effects.is_empty());
+        let old = before.layer_groups.iter().filter(|b| as_one(b) && b.effects.is_empty() == g.effects.is_empty() && hold::lies(b) == hold::lies(g));
         let same = |b: &&LayerGroup| b.group == g.group || members(was.as_deref().unwrap_or_default(), &b.group) == members(&now, &g.group);
         if old.filter(same).any(|b| between(before, was.as_deref().unwrap_or_default(), b).is_some()) {
             continue;
         }
-        let what = if g.effects.is_empty() { "opacity keys" } else { "effects" };
-        return Err(invalid(format!("group {:?} has {what}, so it is drawn as one picture, and nothing else can lie inside a picture: {why}", g.group)));
+        let what = if hold::lies(g) { "lies in a 3D scene" } else if g.effects.is_empty() { "has opacity keys" } else { "has effects" };
+        return Err(invalid(format!("group {:?} {what}, so it is drawn as one picture, and nothing else can lie inside a picture: {why}", g.group)));
     }
     Ok(())
 }

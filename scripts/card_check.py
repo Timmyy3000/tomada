@@ -16,8 +16,9 @@ part of the film alone, the same few frames again and again for 45 seconds, to s
     python scripts/card_check.py --new tomada-mcp.exe --ffmpeg ffmpeg.exe --ffprobe ffprobe.exe --fast --film street.mp4
 
 About 20 minutes with films of 20 seconds: only `fast` of render_range, against the usual export. Whether it is offered,
-how long both take, how large the files are, how near they come to the film (PSNR, and VMAF where FFmpeg has it), and
-that an export whose encoder is ended half-way is the usual file. --film: a film of your own to try, beside those made.
+how long both take, how large the files are, how near they come to the film (PSNR, and VMAF where FFmpeg has it).
+The card's encoder is never ended by force here, which can upset its driver: tests/fast_export.rs has that case, without
+a card. --film: a film of your own to try, beside those made.
 """
 import argparse
 import hashlib
@@ -143,22 +144,6 @@ def near(made, film, size):
     return psnr.get("average"), psnr.get("y"), vmaf
 
 
-def end_encoder():
-    """End the FFmpeg that encodes on the card for this folder, and no other. Whether there was one."""
-    if os.name == "nt":
-        find = f"Get-CimInstance Win32_Process -Filter \"Name like 'ffmpeg%'\" | Where-Object {{ $_.CommandLine -like '*h264_nvenc*' -and $_.CommandLine -like '*{WORK.name}*' -and $_.CommandLine -notlike '*lavfi*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; 'ended' }}"
-        return "ended" in subprocess.run(["powershell", "-NoProfile", "-Command", find], capture_output=True, text=True).stdout
-    for p in Path("/proc").glob("[0-9]*"):
-        try:
-            said = (p / "cmdline").read_bytes().split(b"\0")
-            if b"rawvideo" in said and any(b"h264_nvenc" in w for w in said) and any(WORK.name.encode() in w for w in said):
-                os.kill(int(p.name), 9)
-                return True
-        except (OSError, IndexError):
-            pass
-    return False
-
-
 def fast(size, name):
     e = Engine(a.new)
     begun = time.time()
@@ -197,22 +182,6 @@ def fast(size, name):
     for which, r in all_runs:
         if frames := differ(most, r):
             print(f"    {which}: {len(frames)} of {len(r['frames'])} frames are others: {spans(frames)}")
-    # Ended half-way: a second of film is encoded by then, and more is to come.
-    hit = []
-
-    def later():
-        time.sleep(took["fast"] * 0.5)
-        for _ in range(50):
-            if end_encoder():
-                return hit.append(True)
-            time.sleep(0.1)
-
-    thread = threading.Thread(target=later)
-    thread.start()
-    r = one("fast", "ended.mp4")
-    thread.join()
-    left = [p.name for p in WORK.iterdir() if p.name.endswith(".tmp")]
-    print(f"  its encoder ended half-way: {bool(hit)}; then fast {r['fast']}, the usual file: {r['file_sha256'] == made['usual'][0]['file_sha256']}, {r['took']:.1f} s, left over: {left}; {[w for w in r['warnings'] if w.startswith('fast: ')]}", flush=True)
     e.close()
 
 

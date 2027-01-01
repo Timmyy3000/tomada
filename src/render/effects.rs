@@ -199,6 +199,7 @@ struct OwnGroup {
     over: usize,
     looks: Option<Looks>,
     smear: Vec<crate::svg::Affine>,
+    sheet: Option<crate::sheet::Sheet>,
     solid: Option<std::sync::Arc<crate::solid::draw::Frame>>,
 }
 
@@ -259,6 +260,7 @@ impl Frame {
                     over: g.over,
                     looks: g.looks.clone(),
                     smear: g.smear.clone(),
+                    sheet: g.sheet.clone(),
                     solid: g.solid.clone(),
                 })
                 .collect(),
@@ -308,6 +310,7 @@ impl Frame {
                 over: g.over,
                 looks: g.looks.clone(),
                 smear: g.smear.clone(),
+                sheet: g.sheet.clone(),
                 solid: g.solid.clone(),
             })
             .collect();

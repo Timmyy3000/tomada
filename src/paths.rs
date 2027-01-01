@@ -520,10 +520,10 @@ impl Root {
             return Err(refuse(format!("{path:?} exists and is not a regular file (symlinks and directories are never replaced)")));
         }
         let stem = format!(".{name}.{}-{}", std::process::id(), number());
-        let mut pending = Pending { tmp: target.with_file_name(format!("{stem}.tmp")), side: target.with_file_name(format!("{stem}.side.tmp")), target, path: path.to_string(), extension: extension.to_string(), overwrite, kept: Vec::new(), main: self.main.clone(), allowed: self.look(), cleared: self.cleared.clone(), _noted: None };
+        let mut pending = Pending { tmp: target.with_file_name(format!("{stem}.tmp")), side: target.with_file_name(format!("{stem}.side.tmp")), target, path: path.to_string(), extension: extension.to_string(), overwrite, kept: Vec::new(), main: self.main.clone(), allowed: self.look(), cleared: self.cleared.clone(), noted: None };
         pending.kept = kept.to_vec();
         pending.check()?;
-        pending._noted = leftovers::note(&[&pending.tmp, &pending.side]);
+        pending.noted = leftovers::note(&[&pending.tmp, &pending.side]);
         Ok(pending)
     }
 }
@@ -634,8 +634,8 @@ pub struct Pending {
     main: PathBuf,
     allowed: Arc<Allowed>,
     cleared: Arc<Mutex<Cleared>>,
-    /// Dropped after both files are removed, which is what it is about.
-    _noted: Option<Noted>,
+    /// Let go of after both files are removed, which is what it is about.
+    noted: Option<Noted>,
 }
 
 impl Pending {
@@ -720,16 +720,21 @@ impl Pending {
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        for file in [&self.tmp, &self.side] {
-            // Windows may hold a file for a moment after the program that
-            // wrote it was stopped.
-            for _ in 0..20 {
-                match fs::remove_file(file) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(std::time::Duration::from_millis(25)),
-                    _ => break,
+        let (tmp, files, noted) = (self.tmp.clone(), [self.tmp.clone(), self.side.clone()], self.noted.take());
+        // An encoder that was cancelled may still be letting go of them.
+        crate::ending::then(&tmp, move || {
+            for file in files {
+                // Windows may hold a file for a moment after the program that
+                // wrote it was stopped.
+                for _ in 0..20 {
+                    match fs::remove_file(&file) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(std::time::Duration::from_millis(25)),
+                        _ => break,
+                    }
                 }
             }
-        }
+            drop(noted);
+        });
     }
 }
 
