@@ -39,7 +39,7 @@ it("is off at first, offered once where the scene is silent and somebody speaks,
   expect(button()).toBeNull();
   await enter(12);
   expect(now().hearFilm).toBe(false);
-  expect(screen.getByText(/^This scene has no sound of its own\. You can hear the film here/)).toBeInTheDocument();
+  expect(screen.getByText("This scene has no sound of its own.")).toBeInTheDocument();
   await user.click(screen.getByTitle("What the film plays at this place, with the voice and the music"));
   expect([now().hearFilm, now().toast]).toEqual([true, null]);
   expect(heardHere(now())).toEqual({ from: s(4), to: s(24), by: s(629 - 4) });
