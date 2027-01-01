@@ -201,6 +201,86 @@ describe("a project brought in as a scene", () => {
     expect(seq()).toEqual(before);
   });
 
+  describe("from another folder", () => {
+    const GB = 1e9;
+    /** "First walkthrough" plays two files of its own folder and one from elsewhere. */
+    async function far({ room = 50 * GB, elsewhere = true } = {}) {
+      const allowed = new Set<string>();
+      let copy!: { onProgress: (p: { percent: number; stage: string }) => void; done: () => void; signal: AbortSignal };
+      const calls: unknown[] = [];
+      const all = await dialog((client) => {
+        const fits = client.projectFits.bind(client);
+        const file = (name: string, bytes: number, away = false) => ({ hash: name, name, path: `${away ? "E:\\Stock" : "D:\\Boats\\media"}\\${name}`, bytes, elsewhere: away, network: false, allowed: allowed.has(away ? "all" : "own") });
+        Object.assign(client, {
+          projectFits: async (id: string, path: string) => ({ ...(await fits(id, path)), ...(path.includes("Slow") ? {} : { room, copies: [file("a.mp4", 1.2 * GB), file("b.mp4", 0.6 * GB), ...(elsewhere ? [file("gulls.wav", 0.3 * GB, true)] : [])] }) }),
+          allowFootage: async (_id: string, path: string, rest: boolean) => void (calls.push(["allow", path.split("/").at(-1), rest]), allowed.add("own"), rest && allowed.add("all")),
+          copyFootage: (_id: string, files: string[], o: { signal: AbortSignal; onProgress: (p: { percent: number; stage: string }) => void }) => {
+            calls.push(["copy", files.length]);
+            return new Promise<void>((done, stop) => {
+              copy = { ...o, done };
+              o.signal.addEventListener("abort", () => stop(new Error("stopped")));
+            });
+          },
+          footageDone: async (_id: string, keep: boolean) => void calls.push(["done", keep]),
+        });
+      });
+      const other = within(all.box).getByRole("checkbox", { name: /First walkthrough/ });
+      await waitFor(() => expect(other).toHaveTextContent(elsewhere ? /2\.1 GB to copy$/ : /1\.8 GB to copy$/));
+      // Nothing of it is allowed before it is ticked.
+      expect(calls).toEqual([]);
+      await all.user.click(other);
+      await waitFor(() => expect(calls).toHaveLength(1));
+      return { ...all, other, calls, copy: () => copy };
+    }
+
+    it("says how much is copied, asks for what lies elsewhere, and copies while one goes on working", async () => {
+      const { now, seq, user, box, calls, copy } = await far();
+      expect(calls).toEqual([["allow", "First walkthrough.toma", false]]);
+      expect(await within(box).findByText("3 files, 2.1 GB, will be copied into this film’s folder.")).toBeInTheDocument();
+      await user.click(within(box).getByRole("button", { name: "Bring in" }));
+      const question = await screen.findByRole("dialog", { name: "Allow these files?" });
+      expect(within(question).getByText("E:\\Stock\\gulls.wav")).toBeInTheDocument();
+      expect(within(question).queryByText(/a\.mp4/)).toBeNull();
+      await user.click(within(question).getByRole("button", { name: "Allow file" }));
+      await waitFor(() => expect(calls.at(-1)).toEqual(["copy", 1]));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      act(() => copy().onProgress({ percent: 57.2, stage: "" }));
+      expect(now().toast).toMatchObject({ text: "Copying 1.2 of 2.1 GB", cancellable: true });
+      // Edits don't wait for it.
+      await act(async () => void (await now().edit({ type: "nameScene", id: sceneIdOf(3), name: "Ice" }, "Renamed", "Rename")));
+      expect(seq().scenes!.find((x) => x.id === sceneIdOf(3))!.name).toBe("Ice");
+      expect(seq().scenes).toHaveLength(16);
+      await act(async () => copy().done());
+      await waitFor(() => expect(seq().scenes).toHaveLength(17));
+      expect([scenesIn(seq())[11]!.scene.name, calls.at(-1), now().footage]).toEqual(["First walkthrough", ["done", true], null]);
+      expect(now().toast?.text).toMatch(/^Brought in First walkthrough as a scene\./);
+    });
+
+    it("leaves out what isn't allowed, and stops without a trace", async () => {
+      const { now, seq, user, box, other, calls } = await far();
+      await user.click(within(box).getByRole("button", { name: "Bring in" }));
+      await user.click(within(await screen.findByRole("dialog", { name: "Allow these files?" })).getByRole("button", { name: "Don’t allow" }));
+      expect(await screen.findByText("First walkthrough stays out: it plays files that you didn’t allow.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Bring in" })).toBeDisabled();
+      expect(calls).toHaveLength(1);
+      // Clicked again, it is asked about again.
+      await user.click(screen.getByRole("checkbox", { name: /First walkthrough/ }));
+      await user.click(screen.getByRole("button", { name: "Bring in" }));
+      await user.click(within(await screen.findByRole("dialog", { name: "Allow these files?" })).getByRole("button", { name: "Allow file" }));
+      await waitFor(() => expect(calls.at(-1)).toEqual(["copy", 1]));
+      await act(async () => now().cancelFootage());
+      await waitFor(() => expect(calls.at(-1)).toEqual(["done", false]));
+      expect([now().toast?.text, seq().scenes!.length, now().footage]).toEqual(["Stopped. Nothing was brought in.", 16, null]);
+      expect(other).toBeDefined();
+    });
+
+    it("says when there is no room, before anything is copied", async () => {
+      const { box } = await far({ room: 1.4 * GB, elsewhere: false });
+      expect(await within(box).findByText("There isn’t enough free space for this film’s folder: 1.8 GB are needed, 1.4 GB are free.")).toBeInTheDocument();
+      expect(within(box).getByRole("button", { name: "Bring in" })).toBeDisabled();
+    });
+  });
+
   it("starts an empty film with them, in the size and rate of the first, as one step", async () => {
     const client = new FixtureClient();
     putSceneFilm(client);

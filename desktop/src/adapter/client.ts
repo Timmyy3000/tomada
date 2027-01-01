@@ -183,12 +183,29 @@ export interface ProjectFit {
   over?: number;
   /** Its effects that this computer doesn't draw until the person allows them. */
   effects?: string[];
+  /** What would have to be copied for it. */
+  copies?: FootageCopy[];
+  /** Bytes the film's drive has room for. Absent: not known. */
+  room?: number;
   /** Its size and rates. Absent: a still picture. */
   format?: FilmFormat;
   /** Why it can't come in, in a sentence; null when it can. */
   why: string | null;
   /** The same for a film that has its size and rates. */
   whyElse: string | null;
+}
+
+/** A file a project plays that isn't in reach of this film: it is copied into the film's folder when the project comes in. */
+export interface FootageCopy {
+  hash: string;
+  name: string;
+  /** Whole, as the engine reads it. Nothing has looked at it while it isn't `allowed`. */
+  path: string;
+  bytes: number;
+  /** Not in the project's own folder: the person is asked. */
+  elsewhere: boolean;
+  network: boolean;
+  allowed: boolean;
 }
 
 /** A step made elsewhere, by its revision, and what its maker calls itself. */
@@ -269,6 +286,12 @@ export interface TomadaClient {
   /** What that engine is to open and draw: the project's file from its root, and the revision shown. Null when the project isn't open, or its files aren't all allowed. */
   /** Whether the film of the project at the path `file` can be a scene of this one. */
   projectFits?(projectId: Id, file: string): Promise<ProjectFit>;
+  /** Let the engine read what the project at `file` plays, for bringing it in: what lies in its own folder, and with `all`, on the person's word, the rest too. */
+  allowFootage?(projectId: Id, file: string, all: boolean): Promise<void>;
+  /** Copy what these projects play into the film's folder, as one. The film doesn't change by it, and edits don't wait. */
+  copyFootage?(projectId: Id, files: string[], options: { signal: AbortSignal; onProgress: (p: ExportProgress) => void }): Promise<void>;
+  /** The projects are in (`keep`), or are not: then the copies go again. What was allowed for it isn't any more. */
+  footageDone?(projectId: Id, keep: boolean): Promise<void>;
   /** A small picture of a scene of the film, as `stamp` names what is in it (FilmScene). Null when there is none to have. */
   scenePicture?(projectId: Id, scene: Id, stamp: string, signal?: AbortSignal): Promise<string | null>;
   livePicture?(projectId: Id): { /** The scene that is shown alone; absent for the film. */ sequence?: string; project: string; revision: number; /** Goes up when another film takes the file's place. */ copy?: number } | null;

@@ -164,24 +164,28 @@ const readable = (text: string) => `min(68px, ${text.length * 0.8}ch)`;
 export function useWork() {
   const api = useEditorApi();
   const copying = useEditor((s) => s.projectCopy?.status === "running");
-  const cancellable = useEditor((s) => (s.exporting ? !!s.client.backgroundExport : s.projectCopy?.status === "running"));
+  // It says itself how far it is, in bytes.
+  const footage = useEditor((s) => s.footage?.percent ?? null);
+  const cancellable = useEditor((s) => (s.exporting ? !!s.client.backgroundExport : s.projectCopy?.status === "running" || s.footage !== null));
   const progress = useEditor((s) => (s.projectCopy?.status === "running" ? s.projectCopy.progress : s.exportProgress));
   return {
-    copying,
+    copying: copying || footage !== null,
+    footage,
     cancellable,
     progress,
-    cancel: () => (copying ? api.getState().cancelProjectCopy() : api.getState().cancelExport()),
-    cancelTitle: copying ? "Stop the copy. Nothing is saved." : "Stop the export. Nothing is saved.",
+    cancel: () => (copying ? api.getState().cancelProjectCopy() : footage !== null ? api.getState().cancelFootage() : api.getState().cancelExport()),
+    cancelTitle: footage !== null ? "Stop copying. Nothing is brought in." : copying ? "Stop the copy. Nothing is saved." : "Stop the export. Nothing is saved.",
   };
 }
 
 /** Its percent as a value screen readers can ask for, outside any live region so it isn't read out as it changes. */
 export function WorkBar() {
-  const { copying, progress } = useWork();
+  const { copying, footage, ...work } = useWork();
+  const progress = footage === null ? work.progress : { percent: Math.round(footage), stage: "" };
   return progress ? (
     <span
       role="progressbar"
-      aria-label={copying ? "Editable copy" : "Export"}
+      aria-label={footage !== null ? "Files for scenes" : copying ? "Editable copy" : "Export"}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={progress.percent}
