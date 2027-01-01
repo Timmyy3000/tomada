@@ -155,12 +155,12 @@ export function useScheduledAudio(
         );
       }
       const resume = s.stop();
-      // Paused: the playhead stays on the first sample not heard.
+      // Paused: the playhead stays on the first sample not heard, in the film that was heard: a scene that was opened meanwhile has times of its own.
       const { playing, frame, project: now } = api.getState();
       // The clock goes on past the last sound, and by a moment past the end.
       const end = now ? sequenceDuration(now.sequence) : Infinity;
       // At its end the film stays: the last frame is shown a moment before it is heard, and Play from there would play only that.
-      if (resume !== null && !playing && frame < end) api.setState({ frame: Math.min(resume, end) });
+      if (resume !== null && !playing && now?.id === project.id && frame < end) api.setState({ frame: Math.min(resume, end) });
       setTrackMetersUnavailable(false);
     };
   }, [api, active, project.id]);
