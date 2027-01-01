@@ -8,7 +8,7 @@ import { useEditor, useEditorApi, type EditorState, type EditorStore } from "../
 import { blurOf, effectsOf } from "../../domain/effects";
 import { cutOf, dissolveAt } from "../../domain/transitions";
 import type { StoreApi } from "zustand";
-import { heardHere } from "../scenes/HearFilm";
+import { heardHere, placeHere } from "../scenes/HearFilm";
 import { trace, tracing } from "./trace";
 import { LOOKAHEAD_SETTLE_MS, assignElements, continues, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, nextPictures, nextVoices, picturesAt, sameMapping, withDissolve, seekTime, shouldSeek, shownOf, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
 import { heardByEngine, levelAt, masterAmp, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../../domain/mix";
@@ -425,7 +425,8 @@ function ViewerBody({ project }: { project: Project }) {
   // Scheduled preview sound (0046, behind a switch): the engine mixes the timeline, decided before Play.
   // In a scene with "Hear the film" on, the film is heard and nothing of the scene by itself.
   const film = useEditor(heardHere);
-  const scheduled = useScheduledRoute(api, project, isSource, forward, film);
+  const canHearFilm = useEditor((s) => placeHere(s) !== null);
+  const scheduled = useScheduledRoute(api, project, isSource, forward, canHearFilm);
   /** Settles once the pictures at the playhead have presented: the first window waits for it (at most 300 ms). */
   const primed = useCallback(() => {
     if (keysNow.current.every((k) => presented.current.has(k))) return Promise.resolve();

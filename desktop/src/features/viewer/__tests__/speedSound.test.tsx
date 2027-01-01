@@ -28,6 +28,15 @@ const engine = { pin: { rate: 48000 } };
 beforeEach(() => void (mixer.rate = 44100));
 
 describe("the sound of a clip at another speed", () => {
+  it("is the engine's too in a scene where the film can be heard, before it is: nothing changes over at the switch", async () => {
+    const { project } = await open();
+    mixer.rate = 48000;
+    const { result, rerender } = renderHook(({ can }) => useScheduledRoute(asking(engine), project, false, false, can), { initialProps: { can: false } });
+    expect(result.current).toBe(false);
+    rerender({ can: true });
+    expect(result.current).toBe(true);
+  });
+
   it("is the engine's, whatever the switch says, at the film's own rate", async () => {
     const { project, half } = await open();
     const { result, rerender } = renderHook(({ p, source }) => useScheduledRoute(asking(engine), p, source, false), { initialProps: { p: project, source: false } });
