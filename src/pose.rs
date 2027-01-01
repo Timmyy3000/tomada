@@ -12,6 +12,7 @@ use crate::hold::{self, Hold, Leads};
 use crate::contract::{Animated, Code, Error, KeyValue, Keyframe, Keyframes, Layer, PoseInspection, Rect, Result, State, Time, MAX_SCALE};
 use crate::motion::rig::Span;
 use crate::motion::sin_turns;
+use crate::sheet::{self, Sheet, M3};
 use crate::shutter;
 use crate::staging::Anchor;
 use crate::svg::{self, Affine, IDENTITY};
@@ -45,6 +46,27 @@ struct Around {
 }
 
 impl Around {
+    /// The groups at `path` and round it that move, turn or fade what is in them, the outermost first.
+    fn all(state: &State, path: Option<&str>) -> Vec<Around> {
+        let middle = (state.canvas.width as f64 / 2.0, state.canvas.height as f64 / 2.0);
+        // The keys of a group's effects are no matter of its layers.
+        let lanes = |g: &crate::groups::LayerGroup| g.keyframes.iter().filter(|l| l.property != Animated::Effect).cloned().collect::<Vec<_>>();
+        let keyed = crate::groups::around(state, path).filter(|g| crate::hold::poses(g));
+        keyed.map(|g| Around { path: g.group.clone(), lanes: lanes(g), pivot: g.anchor.map_or(middle, |a| (middle.0 + a.x, middle.1 + a.y)), hold: None }).collect()
+    }
+
+    /// How its keys have it.
+    fn at(&self, t: Time, own: Time, frame: Time) -> Result<Pose> {
+        let mut g = Pose::moved((0.0, 0.0), self.pivot, (0.0, 0.0), (1.0, 1.0), 0.0);
+        between(&self.lanes, t, own, frame, &mut g)?;
+        g.by = (g.x, g.y);
+        Ok(g)
+    }
+
+    fn lies(&self) -> bool {
+        self.hold.as_ref().is_some_and(Hold::lies)
+    }
+
     fn moves(&self) -> bool {
         self.hold.is_some() || moving(&self.lanes)
     }
@@ -118,15 +140,26 @@ impl Poser {
 
     /// The same layer moved by the keys of the groups it is in as well.
     pub fn grouped(mut self, state: &State, layer: &Layer) -> Poser {
-        let middle = (state.canvas.width as f64 / 2.0, state.canvas.height as f64 / 2.0);
-        // The keys of a group's effects are no matter of its layers.
-        let lanes = |g: &crate::groups::LayerGroup| g.keyframes.iter().filter(|l| l.property != Animated::Effect).cloned().collect::<Vec<_>>();
-        let keyed = crate::groups::around(state, crate::groups::of(layer)).filter(|g| crate::hold::poses(g));
         self.shutter = crate::groups::shutter(state, layer);
-        self.groups = keyed
-            .map(|g| Around { path: g.group.clone(), lanes: lanes(g), pivot: g.anchor.map_or(middle, |a| (middle.0 + a.x, middle.1 + a.y)), hold: None })
-            .collect();
+        self.groups = Around::all(state, crate::groups::of(layer));
         self
+    }
+
+    /// What decides how a group lies that lies in a 3D scene as one flat picture. See [`Poser::sheet`].
+    pub fn group(state: &State, path: &str, rate: Time, leads: &Leads) -> Result<Poser> {
+        let nowhere = Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 };
+        let mut out = Poser { lanes: Vec::new(), start: Time::ZERO, rate, rest: Pose::moved((0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (1.0, 1.0), 0.0), groups: Around::all(state, Some(path)), hold: None, bounds: nowhere, shutter: None };
+        out.hold_groups(state, leads)?;
+        Ok(out)
+    }
+
+    fn hold_groups(&mut self, state: &State, leads: &Leads) -> Result<()> {
+        for a in &mut self.groups {
+            let of = state.layer_groups.iter().find(|g| g.group == a.path).and_then(hold::of_group);
+            let Some(point) = of else { continue };
+            a.hold = Some(Hold::new(point, crate::groups::around(state, Some(&a.path)).filter(|g| g.group != a.path), state.canvas, leads)?);
+        }
+        Ok(())
     }
 
     /// The same layer, and the groups round it, held where the cameras of `leads` see their points.
@@ -134,11 +167,7 @@ impl Poser {
         if let Some(point) = hold::of_layer(layer) {
             self.hold = Some(Hold::new(point, crate::groups::around(state, crate::groups::of(layer)), state.canvas, leads)?);
         }
-        for a in &mut self.groups {
-            let of = state.layer_groups.iter().find(|g| g.group == a.path).and_then(hold::of_group);
-            let Some(point) = of else { continue };
-            a.hold = Some(Hold::new(point, crate::groups::around(state, Some(&a.path)).filter(|g| g.group != a.path), state.canvas, leads)?);
-        }
+        self.hold_groups(state, leads)?;
         Ok(self)
     }
 
@@ -203,6 +232,10 @@ impl Poser {
     /// canvas back to where the layer lies at the frame's own time. Empty: only there.
     /// Without the keys of the groups in `carried`, whose whole picture is blurred.
     pub fn smear(&self, frame: i64, carried: &[String]) -> Result<Vec<Affine>> {
+        // Of one that lies in a scene [`Poser::sheet`] has it.
+        if self.lies() {
+            return Ok(Vec::new());
+        }
         let goes = moving(&self.lanes) || self.hold.is_some() || self.groups.iter().any(|a| !carried.contains(&a.path) && a.moves());
         let Some(shutter) = self.shutter.filter(|_| goes) else { return Ok(Vec::new()) };
         let own = self.at(frame)?;
@@ -236,42 +269,147 @@ impl Poser {
         self.posed(t, own, lifted, still, &[])
     }
 
+    /// Whether it lies in a 3D scene itself, and not a group round it.
+    pub fn lies(&self) -> bool {
+        self.hold.as_ref().is_some_and(Hold::lies)
+    }
+
+    /// Whether it is drawn on a flat picture that lies in a 3D scene: its own, or that of a group round it.
+    pub fn on_sheet(&self) -> bool {
+        self.lies() || self.groups.iter().any(Around::lies)
+    }
+
+    /// How the flat picture of what lies in a 3D scene is laid into output frame `frame`: that of the layer
+    /// itself, or of the group at `path`. While the shutter is open so long, the groups in `still` lie as at the
+    /// frame's own time. `None`: it does not lie in one, or nothing of it is seen.
+    pub fn sheet(&self, path: Option<&str>, frame: i64, shutter: Option<u32>, still: &[String]) -> Result<Option<Sheet>> {
+        let which = match path {
+            None if self.lies() => None,
+            Some(path) if self.groups.iter().any(|a| a.path == path && a.lies()) => self.groups.iter().position(|a| a.path == path),
+            _ => return Ok(None),
+        };
+        let own = Time::int(frame).over(self.rate)?;
+        let Some(flat) = self.flat(which, own)? else { return Ok(None) };
+        // From where it rests, its own keys and all.
+        let keys = |t: Time| if which.is_some() { Ok(IDENTITY) } else { self.alone(t, own).map(|p| p.map()) };
+        let all = |t: Time| -> Result<Option<M3>> { let keys = keys(t)?; Ok(self.forth(which, t, own, still)?.map(|m| sheet::mul(&m, &sheet::of(keys)))) };
+        let Some(there) = all(own)? else { return Ok(None) };
+        let on = svg::compose(flat, keys(own)?);
+        let times = match (shutter, self.frame_of(which)) {
+            (Some(shutter), Some(canvas)) => {
+                let rest = if which.is_some() { canvas } else { self.bounds };
+                shutter::moments(frame, self.rate, shutter, |looks| Ok(sheet::way(&looks.iter().map(|t| all(*t)).collect::<Result<Vec<_>>>()?, &there, rest, canvas)))?
+            }
+            _ => Vec::new(),
+        };
+        // At a moment when it is nowhere, every pixel is behind the camera.
+        let back = |m: Option<M3>| m.and_then(|m| sheet::inverse(&m)).map_or([[0.0; 3]; 3], |back| sheet::mul(&sheet::of(on), &back));
+        let back = if times.is_empty() { vec![back(Some(there))] } else { times.iter().map(|t| Ok(back(all(*t)?))).collect::<Result<Vec<_>>>()? };
+        let rest = map_rect(on, if which.is_some() { self.frame_of(which).unwrap_or(self.bounds) } else { self.bounds });
+        Ok(Some(Sheet { back, rest }))
+    }
+
+    /// How its own flat picture is laid into output frame `frame`: [`Poser::sheet`] with its own shutter.
+    pub fn own_sheet(&self, frame: i64, carried: &[String]) -> Result<Option<Sheet>> {
+        self.sheet(None, frame, self.shutter, carried)
+    }
+
+    /// How many pixels of the flat picture it is on are one of the canvas it was made for. 1: it is on none.
+    pub fn grown(&self, frame: i64) -> Result<f64> {
+        let which = if self.lies() { None } else { self.groups.iter().rposition(Around::lies) };
+        if !self.on_sheet() {
+            return Ok(1.0);
+        }
+        Ok(self.flat(which, self.now(frame)?)?.map_or(1.0, |m| m[0]))
+    }
+
+    /// Where the flat picture of the group at `path` has what is in it, in output frame `frame`. See [`Poser::sheet`].
+    pub fn flat_at(&self, path: &str, frame: i64) -> Result<Option<Affine>> {
+        self.flat(self.groups.iter().position(|a| a.path == path && a.lies()), Time::int(frame).over(self.rate)?)
+    }
+
+    /// From where the layer is drawn in output frame `frame` to the canvas, when that is on a flat picture
+    /// that lies in a 3D scene.
+    pub fn through(&self, frame: i64) -> Result<Option<M3>> {
+        Ok(self.any_sheet(frame)?.and_then(|s| sheet::inverse(&s.back[0])))
+    }
+
+    /// The flat picture it is on, its own or that of a group round it, at the frame's own time.
+    pub fn any_sheet(&self, frame: i64) -> Result<Option<Sheet>> {
+        let round = self.groups.iter().rev().find(|a| a.lies()).map(|a| a.path.as_str());
+        if self.on_sheet() { self.sheet(if self.lies() { None } else { round }, frame, None, &[]) } else { Ok(None) }
+    }
+
+    fn frame_of(&self, which: Option<usize>) -> Option<Rect> {
+        which.map_or(self.hold.as_ref(), |i| self.groups[i].hold.as_ref()).map(Hold::frame)
+    }
+
+    /// From the resting layer, or the group in that place, to the canvas, where it lies in a 3D scene. The keys of
+    /// the group are in it, and those of the layer are not. `None`: it is nowhere.
+    fn forth(&self, which: Option<usize>, t: Time, own: Time, still: &[String]) -> Result<Option<M3>> {
+        let mut round = self.rest;
+        self.carried(which.unwrap_or(self.groups.len()), t, own, &[], still, &[], &mut round)?;
+        let (hold, pivot, t) = match which {
+            None => (&self.hold, self.rest.pivot, t),
+            Some(i) => (&self.groups[i].hold, self.groups[i].pivot, if still.contains(&self.groups[i].path) { own } else { t }),
+        };
+        let Some(m) = hold.as_ref().map(|h| h.laid(t, own, pivot)).transpose()?.flatten() else { return Ok(None) };
+        let m = sheet::mul(&sheet::of(round.outer), &m);
+        Ok(Some(match which {
+            None => m,
+            Some(i) => sheet::mul(&m, &sheet::of(self.groups[i].at(t, own, Time::int(1).over(self.rate)?)?.map())),
+        }))
+    }
+
+    /// Where its flat picture has it: the same at every moment of a frame. `None`: nothing of it is seen.
+    fn flat(&self, which: Option<usize>, own: Time) -> Result<Option<Affine>> {
+        let (Some(m), Some(canvas)) = (self.forth(which, own, own, &[])?, self.frame_of(which)) else { return Ok(None) };
+        let there = if which.is_some() { canvas } else { map_rect(self.alone(own, own)?.map(), self.bounds) };
+        Ok(sheet::inverse(&m).and_then(|_| sheet::drawn(&m, there, canvas)))
+    }
+
+    /// How its own keys alone have it.
+    fn alone(&self, t: Time, own: Time) -> Result<Pose> {
+        let mut p = self.rest;
+        between(&self.lanes, t.minus(self.start)?, own.minus(self.start)?, Time::int(1).over(self.rate)?, &mut p)?;
+        p.by = (p.x - self.rest.x, p.y - self.rest.y);
+        Ok(p)
+    }
+
     /// The same without what the groups in `without` do.
     fn posed(&self, t: Time, own: Time, lifted: &[String], still: &[String], without: &[String]) -> Result<Pose> {
-        let at = t.minus(self.start)?;
+        let mut p = self.alone(t, own)?;
+        self.carried(self.groups.len(), t, own, lifted, still, without, &mut p)?;
+        match self.lies() {
+            true => p.on(self.flat(None, own)?),
+            false => p.held(&self.hold, t, own, self.rest.pivot)?,
+        }
+        Ok(p)
+    }
+
+    /// What the first `count` of its groups do to it.
+    #[allow(clippy::too_many_arguments)]
+    fn carried(&self, count: usize, t: Time, own: Time, lifted: &[String], still: &[String], without: &[String], p: &mut Pose) -> Result<()> {
         let frame = Time::int(1).over(self.rate)?;
-        let mut p = self.rest;
-        between(&self.lanes, at, own.minus(self.start)?, frame, &mut p)?;
-        p.by = (p.x - self.rest.x, p.y - self.rest.y);
-        // A point behind the camera is nowhere, and what holds on to it is not drawn.
-        let held = |p: &mut Pose, hold: &Option<Hold>, t: Time, pivot: (f64, f64)| -> Result<()> {
-            let Some(hold) = hold else { return Ok(()) };
-            let (map, size) = hold.map(t, own, pivot)?.unwrap_or(([0.0; 6], 1.0));
-            // However near it is, no more than a layer may be scaled.
-            let most = (MAX_SCALE / (p.outer_size * size * p.scale.0.max(p.scale.1).max(1.0))).min(1.0);
-            let about = svg::point(map, pivot.0, pivot.1);
-            let [a, b, c, d, ..] = map.map(|v| v * most);
-            p.outer = svg::compose(p.outer, [a, b, c, d, about.0 - a * pivot.0 - c * pivot.1, about.1 - b * pivot.0 - d * pivot.1]);
-            p.outer_size *= size * most;
-            Ok(())
-        };
-        for Around { path, lanes, pivot, hold } in self.groups.iter().filter(|a| !without.contains(&a.path)) {
-            let t = if still.contains(path) { own } else { t };
-            held(&mut p, hold, t, *pivot)?;
-            let mut g = Pose::moved((0.0, 0.0), *pivot, (0.0, 0.0), (1.0, 1.0), 0.0);
-            between(lanes, t, own, frame, &mut g)?;
-            g.by = (g.x, g.y);
+        for (i, a) in self.groups[..count].iter().enumerate().filter(|(_, a)| !without.contains(&a.path)) {
+            let t = if still.contains(&a.path) { own } else { t };
+            let mut g = a.at(t, own, frame)?;
+            if !lifted.contains(&a.path) {
+                p.opacity *= g.opacity;
+            }
+            if a.lies() {
+                // Its keys and all round it move the flat picture, and not what is on that.
+                p.on(self.flat(Some(i), own)?);
+                continue;
+            }
+            p.held(&a.hold, t, own, a.pivot)?;
             // However the groups are nested, and whatever a file asks for, no more than one layer may.
             let most = MAX_SCALE / (p.outer_size * p.scale.0.max(p.scale.1).max(1.0));
             g.scale = (g.scale.0.min(most), g.scale.1.min(most));
             p.outer = svg::compose(p.outer, g.map());
             p.outer_size *= g.size();
-            if !lifted.contains(path) {
-                p.opacity *= g.opacity;
-            }
         }
-        held(&mut p, &self.hold, t, self.rest.pivot)?;
-        Ok(p)
+        Ok(())
     }
 }
 
@@ -312,6 +450,26 @@ impl Pose {
             outer: IDENTITY,
             outer_size: 1.0,
         }
+    }
+
+    /// Held where the camera sees a point, as a sign.
+    fn held(&mut self, hold: &Option<Hold>, t: Time, own: Time, pivot: (f64, f64)) -> Result<()> {
+        let Some(hold) = hold else { return Ok(()) };
+        // A point behind the camera is nowhere, and what holds on to it is not drawn.
+        let (map, size) = hold.map(t, own, pivot)?.unwrap_or(([0.0; 6], 1.0));
+        // However near it is, no more than a layer may be scaled.
+        let most = (MAX_SCALE / (self.outer_size * size * self.scale.0.max(self.scale.1).max(1.0))).min(1.0);
+        let about = svg::point(map, pivot.0, pivot.1);
+        let [a, b, c, d, ..] = map.map(|v| v * most);
+        self.outer = svg::compose(self.outer, [a, b, c, d, about.0 - a * pivot.0 - c * pivot.1, about.1 - b * pivot.0 - d * pivot.1]);
+        self.outer_size *= size * most;
+        Ok(())
+    }
+
+    /// On a flat picture of its own. `None`: nothing of that is seen.
+    fn on(&mut self, flat: Option<Affine>) {
+        self.outer = flat.unwrap_or([0.0; 6]);
+        self.outer_size = flat.map_or(1.0, |m| m[0]);
     }
 
     /// Where a point of the resting layer goes.

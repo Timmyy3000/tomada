@@ -2,10 +2,19 @@
 
 ## Unreleased
 
-- **A long film can be made of scenes.** Each scene is a timeline of its own, with its clips, sound, captions and graphics, and lies in the film as one clip. Two agents can work in one film at the same time, each in a scene, and undo in a scene leaves the rest as it is. See [scenes of a film](docs/film-scenes.md).
+- **Letters on a window:** 3D parts can be clear, so that what stands behind them shows: a sign with a soft edge, a glass box, or a model with clear materials. Tomada 0.9.11 and older can't open a film that uses this.
+- **A long film can be made of scenes.** Each scene is a timeline of its own, with its clips, sound, captions and graphics, and lies in the film as one clip. Two agents can work in one film at the same time, each in a scene, and undo in a scene leaves the rest as it is. Tomada 0.9.11 and older can't open a film that has scenes; films without them open there as before. See [scenes of a film](docs/film-scenes.md).
 - **A film you have becomes a scene of another one:** your agent brings in a whole project of the same size and frame rate, with its clips, sound, captions and graphics. The project itself stays as it is.
 - **A part of a film becomes a scene, and a scene becomes a part of the film again.** Your agent names the clips, texts and captions or a group. Every picture and every sound stays as it was; where that can't be, nothing is changed and you hear what is in the way.
 - **Making room in one step:** your agent can move everything that comes after a point, with captions, titles and sound staying together. What lies across that point, such as music, stays.
+- **Large photos in 3D models are made ready too.** A 3D scene with photos of 17 to 38 megapixels in its models was not made ready while the preview stood still, so the first jump to it had to wait for them.
+- Cancel an export, and its encoder now gets a moment to end by itself before it is stopped. With **Fast export** that is easier on the graphics card. You can start the next export at once, as before.
+- **Words and drawings can lie in a 3D scene,** such as small print on a table. They are seen in perspective as a sheet there would be, go with the camera, and are mirrored from behind. They are drawn over the scene: a part in front of them does not hide them yet. Tomada 0.9.11 and older can't open a film with one. See [texts and drawings at a place in the scene](docs/scenes.md#texts-and-drawings-at-a-place-in-the-scene).
+
+## 0.9.11 (1 January 2027)
+
+Labels stay in place in a 3D scene while the camera moves. Thin lines in your agent's effects can be smooth. And captions with accents, French spaces or long Chinese lines no longer stop a picture from being drawn.
+
 - **A caption with more than 512 characters in a row without a space,** as in Chinese, is broken into lines and drawn. Before, it was taken and then stopped every picture it was in.
 - **Captions take the narrow space French has before "!" and "?",** and other special spaces, also when the font has none of its own. A letter whose accent no single font has with it is refused as you write it; before, such a caption was taken and then no picture with it could be drawn.
 - **Smooth lines in an effect that draws its own picture:** with `"samples": 4` in its file, thin lines and edges are no longer jagged. Tomada 0.9.10 and older open a film that uses such an effect, but can't draw it.
