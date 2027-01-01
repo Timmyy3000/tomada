@@ -8,7 +8,7 @@ permissions:
 env:
   GH_TOKEN: ${{ github.token }}
   R: ${{ github.repository }}
-  WIN_RUN: "53080818123"
+  WIN_RUN: "53086766224"
   MAC_RUN: "52034406054"
 jobs:
   windows:
