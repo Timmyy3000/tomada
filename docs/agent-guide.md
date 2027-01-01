@@ -361,20 +361,20 @@ render_png {"project":"film.toma","frame":112}
 
 ## 3D
 
-- **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` removes a part.
-- **A part** is one of: `model` (hash of a .glb up to 16 MB from `asset_import`, `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; a hole goes round the other way), `profile` (points `[radius, height]` turned round, for a cup), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
-- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, the last three 0 to 1, `glow`. `round`, `corner`: a box's edges; `depth`: of a word or outline.
-- **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front: leave room round a logo. `wrap` true: all round a cup, can or ball. `side` `top`: a box's top alone. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
-- **`camera`:** `eye`, `at`, `fov`, `blur` for a soft background (0.02). Without `eye` and `at` all is in view. Over the top it ends upside down: key `camera.roll` 0 to 180.
-- **`ground`:** `kind` `none`, `shadow` or `table` (white, `size`, `color`). **`light`:** `strength`, `color`, `turn`.
-- **Rain round it:** an effect file with `camera` in `inputs`, and `follow`: the scene's layer.
-- **A label in it:** `set_layer` or `set_group` with `follow` `{"scene":"product","at":[0,1,0]}`. It goes with the camera, faces the viewer and lies over all parts.
-- **Movement:** `set_keyframes` with `property` `scene` and `param` such as `camera.eye`, `light.turn`, `cup.turn`. `set_shutter` 180 blurs what is fast.
+- **`set_scene`** with `layer` and `scene` makes the layer; later ones change what they name, `null` removes a part.
+- **A part** is one of: `model` (hash of a .glb from `asset_import`, `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; holes go the other way round), `profile` (points `[radius, height]` turned round), or `shape` `box`, `ball` or `cylinder` with `size` `[w, h, d]`.
+- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, 0 to 1; `glow`; `opacity` 0.3 for glass. `round`, `corner`: a box's edges; `depth`: of a word or outline.
+- **A picture on it:** `picture`, a PNG's hash; clear places show `color`, or with `clear` true what lies behind (models too). It fills the front: leave room round a logo. `wrap` true: all round a cup or ball. `side` `top`: a box's top. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
+- **`camera`:** `eye`, `at`, `fov`, `blur` 0.02: soft background. Without both all is in view. Over the top: key `camera.roll` 0 to 180.
+- **`ground`:** `kind` `none`, `shadow` or `table` (`size`, `color`). **`light`:** `strength`, `color`, `turn`.
+- **Rain round it:** an effect file with `inputs` `camera`, `follow`: the layer.
+- **A label in it:** `set_layer` or `set_group`, `follow` `{"scene":"product","at":[0,1,0]}`. It goes with the camera, faces the viewer and lies over all parts. `"turn":[-90,0,0]` in it: flat as on a table, in its own colour. Small print can't be read at a very flat angle.
+- **Movement:** `set_keyframes`, `property` `scene`, `param` such as `camera.eye`, `cup.turn`. `set_shutter` 180 blurs what is fast.
 
 `film.toma` is at revision 1 and lasts at least 6 s.
 
 ```
-edit_apply {"project":"film.toma","expected_revision":1,"label":"A cup that turns","ops":[
+edit_apply {"project":"film.toma","expected_revision":1,"ops":[
   {"op":"set_scene","layer":"product","scene":{"ground":{"kind":"shadow"},"parts":{
     "cup":{"profile":[[0,0],[0.4,0],[0.45,0.05],[0.5,1],[0.46,1],[0.42,0.08],[0,0.08]],"color":"#f3efe6","rough":0.3,"coat":1},
     "handle":{"outline":"M0 0C60 0 60 70 0 70V56C40 56 40 14 0 14Z","depth":0.16,"round":0.05,"scale":0.6,"at":[0.68,0.2,0],"color":"#f3efe6","rough":0.3,"coat":1}}}},
@@ -383,15 +383,15 @@ edit_apply {"project":"film.toma","expected_revision":1,"label":"A cup that turn
 render_sheet {"project":"film.toma","of":"product"}
 ```
 
-**Check:** a large `render_png`. `layer_inspect` has the places.
+**Check:** a large `render_png`; `layer_inspect` for places.
 
-**Time:** without a graphics card (adapter: software) 1080p takes 3 to 25 s a frame. Draft: `scale` 0.33.
+**Time:** without a graphics card 1080p: 3 to 25 s a frame. Draft: `scale` 0.33; glass has 8 steps there: judge a `render_png`.
 
 **Usual mistakes**
 - `color` colours all of a model. For one: `materials` `{"<name>":{"color":"#1d4ed8"}}`; `layer_inspect` has the names.
 - Parts turn where they stand: turn the camera.
 - Many alike: topic 3d copies.
-- People, liquid, glass: topic shots.
+- People, liquid: topic shots.
 
 ## Many in 3D
 

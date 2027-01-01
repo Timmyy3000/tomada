@@ -262,7 +262,7 @@ export interface EngineStatus {
     /** What is set on groups of them (0.44.0); a layer names its group by path. */
     layer_groups?: EngineLayerGroup[];
     moments?: EngineMoment[];
-    /** The scenes of the film with all that is in them (0.999.0, docs/film-scenes.md), in the order they were made. */
+    /** The scenes of the film with all that is in them (0.103.0, docs/film-scenes.md), in the order they were made. */
     sequences?: EngineSequence[];
     /** Absent on projects created without a frame rate (stills and motion only). */
     timeline?: EngineTimeline;
@@ -382,7 +382,7 @@ export interface EngineRedo {
 export type EngineOp =
   /** `sound`: with the sound of the same file or scene, as a second clip linked to it. */
   | { op: "add_clip"; id: string; media: string; stream: "video" | "audio"; track: number; start: Time; source_in: Time; duration: Time; sound?: true }
-  /** Scenes of the film (0.999.0): made or named, removed, and room made in the film or closed. */
+  /** Scenes of the film (0.103.0): made or named, removed, and room made in the film or closed. */
   | { op: "set_sequence"; id: string; name?: string }
   /** Out of what is in the film, which `clip` then shows in its place, or the film of another project. */
   | { op: "set_sequence"; id: string; name: string; clip: string; clips: string[]; layers?: string[]; cues?: string[] }
@@ -537,6 +537,6 @@ export interface TimelineDiff {
   tracks: { video_top?: number; audio_top?: number };
   /** Other parts that differ (canvas, background, layers, timeline): read project_status again. */
   sections: string[];
-  /** Scenes that were made, removed or changed (0.999.0): read again too. */
+  /** Scenes that were made, removed or changed (0.103.0): read again too. */
   sequences?: string[];
 }

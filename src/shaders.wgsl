@@ -459,3 +459,109 @@ fn fs_smear(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     return sum * (smear.margin.z / f32(n));
 }
+
+// ---------- sheet: a flat picture that lies in a 3D scene, as the scene's camera sees it ----------
+
+struct Sheet {
+    head: vec4<f32>, // opacity; how many moments; the most looks of a pixel at one; how often the picture is halved
+    // Three for each moment: the rows of the map from the canvas to the texels of the picture. The last is one
+    // over how far away it is there, and 1 at the nearest that is drawn.
+    at: array<vec4<f32>, 192>,
+};
+@group(0) @binding(0) var<uniform> sheet: Sheet;
+// The picture halved once, three and five times, below each other, and two, four and six times.
+@group(0) @binding(2) var odd_tex: texture_2d<f32>;
+@group(0) @binding(3) var even_tex: texture_2d<f32>;
+
+fn halved(p: vec2<i32>, level: i32) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(layer_tex));
+    let own = vec2<i32>(size.x >> u32(level), size.y >> u32(level));
+    if (p.x < 0 || p.y < 0 || p.x >= own.x || p.y >= own.y) {
+        return vec4<f32>(0.0);
+    }
+    if (level == 0) {
+        return textureLoad(layer_tex, p, 0);
+    }
+    var top = 0;
+    for (var l = level - 2; l > 0; l = l - 2) {
+        top = top + (size.y >> u32(l));
+    }
+    let q = p + vec2<i32>(0, top);
+    if ((level & 1) == 1) {
+        return textureLoad(odd_tex, q, 0);
+    }
+    return textureLoad(even_tex, q, 0);
+}
+
+fn between_four(s: vec2<f32>, level: i32) -> vec4<f32> {
+    let t = s / f32(1i << u32(level)) - vec2<f32>(0.5, 0.5);
+    let i = floor(t);
+    let f = t - i;
+    let p = vec2<i32>(i);
+    return mix(mix(halved(p, level), halved(p + vec2<i32>(1, 0), level), f.x), mix(halved(p + vec2<i32>(0, 1), level), halved(p + vec2<i32>(1, 1), level), f.x), f.y);
+}
+
+@fragment
+fn fs_sheet(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let n = i32(sheet.head.y);
+    let at = vec3<f32>(pos.xy, 1.0);
+    let size = vec2<f32>(textureDimensions(layer_tex));
+    var sum = vec4<f32>(0.0);
+    for (var k = 0; k < n; k = k + 1) {
+        let a = sheet.at[k * 3];
+        let b = sheet.at[k * 3 + 1];
+        let c = sheet.at[k * 3 + 2];
+        let w = dot(c.xyz, at);
+        // Behind the camera, or too near to it.
+        if (!(w > 0.0 && w <= 1.0)) {
+            continue;
+        }
+        let s = vec2<f32>(dot(a.xyz, at), dot(b.xyz, at)) / w;
+        // What of the picture this pixel covers: how far it goes from here to the next one across, and down.
+        let x = (vec2<f32>(a.x, b.x) - s * c.x) / w;
+        let y = (vec2<f32>(a.y, b.y) - s * c.y) / w;
+        let p = x.x * x.x + y.x * y.x;
+        let q = x.x * x.y + y.x * y.y;
+        let r = x.y * x.y + y.y * y.y;
+        let most = (p + r) * 0.5 + sqrt((p - r) * (p - r) * 0.25 + q * q);
+        let long = sqrt(max(most, 1.0e-20));
+        let short = abs(x.x * y.y - x.y * y.x) / long;
+        if (s.x < -long - 1.0 || s.y < -long - 1.0 || s.x > size.x + long + 1.0 || s.y > size.y + long + 1.0) {
+            continue;
+        }
+        // Along its longer side.
+        var along = vec2<f32>(1.0, 0.0);
+        if (abs(q) > 1.0e-6 * most) {
+            along = normalize(vec2<f32>(most - r, q));
+        } else if (r > p) {
+            along = vec2<f32>(0.0, 1.0);
+        }
+        // One that faces the viewer needs one look.
+        let looks = clamp(ceil(long / max(short, 1.0) - 0.25), 1.0, sheet.head.z);
+        let level = clamp(log2(max(max(short, long / looks), 1.0)), 0.0, sheet.head.w);
+        let low = i32(floor(level));
+        let part = level - f32(low);
+        var mean = vec4<f32>(0.0);
+        for (var i = 0; i < i32(looks); i = i + 1) {
+            let there = s + along * (((f32(i) + 0.5) / looks - 0.5) * long);
+            var seen = between_four(there, low);
+            if (part > 0.0) {
+                seen = mix(seen, between_four(there, low + 1), part);
+            }
+            mean = mean + seen;
+        }
+        sum = sum + mean / looks;
+    }
+    return sum * (sheet.head.x / f32(n));
+}
+
+struct Half {
+    at: vec4<f32>, // the rows above the larger picture in its texture, and above the smaller one in its own
+};
+@group(0) @binding(0) var<uniform> half_of: Half;
+
+@fragment
+fn fs_half(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(i32(floor(pos.x)), i32(floor(pos.y)) - i32(half_of.at.y)) * 2 + vec2<i32>(0, i32(half_of.at.x));
+    return (textureLoad(layer_tex, p, 0) + textureLoad(layer_tex, p + vec2<i32>(1, 0), 0) + textureLoad(layer_tex, p + vec2<i32>(0, 1), 0) + textureLoad(layer_tex, p + vec2<i32>(1, 1), 0)) * 0.25;
+}
