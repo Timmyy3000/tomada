@@ -35,15 +35,6 @@ fn plainly_in(folder: &Path, names: &[String]) -> Option<std::fs::Metadata> {
     last.filter(|m| m.is_file())
 }
 
-/// A folder that goes again while nothing is in it.
-struct MadeFolder(PathBuf);
-
-impl Drop for MadeFolder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir(&self.0);
-    }
-}
-
 fn megabytes(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1e6)
 }
@@ -203,11 +194,9 @@ impl Workspace {
         }
         let dir = folder.join("media");
         let writing = |e: std::io::Error| Error::new(Code::Io, format!("writing {}: {e}", dir.display()));
-        let mut made = None;
         if std::fs::symlink_metadata(&dir).is_err() {
             room_for(&folder, sum(wanted))?;
-            std::fs::create_dir(&dir).map_err(writing)?;
-            made = Some(MadeFolder(dir.clone()));
+            copies.make(&dir).map_err(writing)?;
         }
         let real = self.root.folder_in(&folder, "media").ok_or_else(|| Error::new(Code::UnsafePath, format!("{} is no folder this engine may write to, and the footage is copied there", dir.display())))?;
         let beside = |hash: &str, file: PathBuf, new: bool, stamp: store::Stamp, root: &Root| Beside {
@@ -219,7 +208,6 @@ impl Workspace {
             size: stamp.size,
             modified_ns: stamp.modified_ns,
             sample: stamp.sample,
-            folder: made.as_ref().map(|m| m.0.clone()),
         };
         // First what is there already: that needs no room.
         let mut todo = Vec::new();

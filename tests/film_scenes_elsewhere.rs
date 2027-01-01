@@ -326,9 +326,15 @@ impl Program {
         p
     }
 
-    fn send(&mut self, method: &str, params: Value) -> Value {
-        use std::io::{BufRead, Write};
+    /// Ask, and don't wait for the answer.
+    fn ask(&mut self, method: &str, params: Value) {
+        use std::io::Write;
         writeln!(self.0.stdin.as_mut().unwrap(), "{}", json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })).unwrap();
+    }
+
+    fn send(&mut self, method: &str, params: Value) -> Value {
+        use std::io::BufRead;
+        self.ask(method, params);
         loop {
             let mut line = String::new();
             assert!(self.1.read_line(&mut line).unwrap() > 0, "the engine ended");
@@ -370,6 +376,46 @@ fn an_engine_that_was_stopped_by_force_leaves_its_copies_to_the_next_one() {
     }
     assert_eq!((d.beside(), d.linked()), (vec![FILM.to_string(), "media/v.mp4".into()], 1));
     d.ws.render_frame_pixels_clean(FILM, None, 3).unwrap();
+}
+
+/// Nothing is there by its name yet, and the folder is: one that was made for the copy goes, and one of the person's stays.
+#[test]
+fn an_engine_that_was_stopped_by_force_while_it_copied_leaves_no_folder() {
+    let mut d = Desk::new("halfway");
+    let part = d.part("talk", "testsrc2");
+    let (video, media) = (d.base.join("talk/media/v.mp4"), d.base.join("film/media"));
+    // So large that it is at work for a while. It is never read to its end, so its hash doesn't matter.
+    let large = 1_u64 << 30;
+    std::fs::File::options().write(true).open(&video).unwrap().set_len(large).unwrap();
+    forge(&part, "bytes", large as i64);
+    d.allow(&[&part, &video]);
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let begun = std::time::Instant::now();
+        while !done() {
+            assert!(begun.elapsed().as_secs() < 30, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    let unfinished = || std::fs::read_dir(&media).is_ok_and(|mut files| files.next().is_some());
+    for theirs in [false, true] {
+        if theirs {
+            std::fs::create_dir(&media).unwrap();
+        }
+        let mut first = Program::start(&d);
+        first.ask("tools/call", json!({ "name": "footage_copy", "arguments": { "project": FILM, "files": [part] } }));
+        until("it begins to copy", &unfinished);
+        drop(first);
+        assert!(unfinished() && !media.join("v.mp4").exists(), "it was stopped while it copied");
+        let _next = Program::start(&d);
+        until("the unfinished file goes", &|| !unfinished());
+        if theirs {
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            assert!(media.exists(), "the folder was the person's");
+        } else {
+            until("the folder goes", &|| !media.exists());
+            d.untouched("stopped while it copied");
+        }
+    }
 }
 
 #[test]
