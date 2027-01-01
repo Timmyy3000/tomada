@@ -1,4 +1,7 @@
 import { afterAll, describe, expect, it } from "vitest";
+import { chosenFor, formatOf, makeProblem } from "../../../domain/sceneEdits";
+import { partsOf } from "../../../domain/parts";
+import { plainError } from "../errors";
 import { sceneLock, scenesIn, unheard } from "../../../domain/scenes";
 import type { EditOp } from "../../../domain/edits";
 import { heardByEngine } from "../../../domain/mix";
@@ -19,7 +22,7 @@ interface Fs {
 }
 type Spawn = (c: string, a: string[], o: object) => { status: number | null; stderr: string };
 
-describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0)("scenes of a film in the engine (TOMADA_MCP)", { timeout: 60_000 }, () => {
+describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.103.0") < 0)("scenes of a film in the engine (TOMADA_MCP)", { timeout: 60_000 }, () => {
   const procs: NodeTransport[] = [];
   afterAll(() => procs.forEach((p) => p.kill()));
 
@@ -223,9 +226,10 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
     const { width, height } = film.sequence.frame;
     const files = [await part("part 1", { width, height }, "2", { op: "set_master_gain", gain_db: -6 }), await part("part 2", { width, height }, "4")];
     const fits = await Promise.all(files.map((f) => client.projectFits(id, f)));
-    expect(fits).toEqual([{ seconds: 2, layers: 1, clips: 1, sounds: 1, gainDb: -6, why: null }, { seconds: 4, layers: 1, clips: 1, sounds: 1, why: null }]);
-    expect((await client.projectFits(id, await part("slow", { width, height, frame_rate: "25" }, "2"))).why).toBe("It has 25 frames a second, this film 30.");
-    expect((await client.projectFits(id, await part("small", { width: 640, height: 360 }, "2"))).why).toBe(`It is 640 × 360, this film ${width} × ${height}.`);
+    const format = formatOf(film.sequence);
+    expect(fits).toEqual([{ seconds: 2, layers: 1, clips: 1, sounds: 1, gainDb: -6, format, why: null, whyElse: null }, { seconds: 4, layers: 1, clips: 1, sounds: 1, format, why: null, whyElse: null }]);
+    expect((await client.projectFits(id, await part("slow", { width, height, frame_rate: "25" }, "2"))).why).toBe("It has 25 frames a second, this film has 30.");
+    expect((await client.projectFits(id, await part("small", { width: 640, height: 360 }, "2"))).why).toBe(`It is 640 × 360, this film is ${width} × ${height}.`);
     await expect(client.projectFits(id, "/tmp/elsewhere.toma")).rejects.toThrow(/^It lies outside the folder this film works in/);
     const fs = await nodeModule<{ writeFile(p: string, text: string): Promise<void> }>("node:fs/promises");
     await fs.writeFile(`${root}/no.toma`, "Not a project.");
@@ -242,6 +246,73 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.999.0") < 0
     await open();
     const back = await client.undo(id);
     expect([scenesIn(back!.sequence).length, start(back!, "after")]).toEqual([1, 90]);
+  });
+
+  it("makes a scene of what is selected, and takes it apart into a group: the film stays as it was", async () => {
+    const { client, id, open, edit, agent, text } = await setup();
+    await agent(null, text("title", "3", "1"), { op: "group_range", group: "End", clips: ["after"], layers: ["title"] });
+    const before = (await open()).sequence;
+    const chosen = chosenFor(before, [], "End");
+    expect([chosen.clips.map((c) => c.id), chosen.layers.map((l) => l.id), makeProblem(before, chosen, () => "")]).toEqual([["after"], ["title"], null]);
+    const made = await edit(id, { type: "makeScene", id: "end", clipId: "c-end", name: "End", clipIds: [], group: "End" }, "Make a scene");
+    const placed = scenesIn(made.sequence)[1]!;
+    expect([placed.scene.name, placed.scene.runs, placed.scene.clips, placed.scene.layers, placed.clip.id, placed.clip.start, placed.clip.duration]).toEqual(["End", 60, 1, 1, "c-end", 90, 60]);
+    expect([made.sequence.layers, made.sequence.clips.some((c) => c.id === "after"), start(made, "voice")]).toEqual([undefined, false, 60]);
+    const inside = await open(sceneId(id, "end"));
+    expect([start(inside, "after"), inside.sequence.layers!.map((l) => [l.id, l.start])]).toEqual([0, [["title", 0]]]);
+
+    await open();
+    const apart = await edit(id, { type: "apartScene", clipId: "c-end" }, "Take apart");
+    expect([scenesIn(apart.sequence).length, start(apart, "after")]).toEqual([1, 90]);
+    expect(partsOf(apart.sequence).map((p) => p.path)).toContain("End");
+    expect(apart.sequence.layers!.map((l) => [l.id, l.start])).toEqual([["title", 90]]);
+    // Each is a step of its own.
+    await client.undo(id);
+    expect(scenesIn((await client.undo(id))!.sequence)).toHaveLength(1);
+    const now = (await open()).sequence;
+    expect([now.clips, now.layers]).toEqual([before.clips, before.layers]);
+  });
+
+  it("says in plain words why a scene can't be made of it, or taken apart", async () => {
+    const { id, open, edit, agent, text } = await setup();
+    // A text under what is selected, and over the picture that is as well.
+    await agent(null, text("low", "3", "2"), text("high", "3", "2"));
+    await open();
+    const why = (op: EditOp) => edit(id, op).then(() => "It went through.", (e: unknown) => plainError(e).text);
+    await agent(null, { op: "group_range", group: "Pair", clips: ["after"], layers: ["high"] });
+    await open();
+    expect(await why({ type: "makeScene", id: "x", clipId: "c-x", name: "X", clipIds: [], group: "Pair" })).toBe("A text or graphic that isn’t selected lies between them in the picture at 0:03. Select it too, or move it away.");
+    // The film shows only the middle of the scene, and the text in it has a motion.
+    await agent("one", { op: "set_keyframes", layer: "hello", property: "opacity", keys: [{ at: "0", value: 0 }, { at: "2", value: 1 }] });
+    await open();
+    await edit(id, { type: "trim", clipId: "shown", edge: "start", delta: 30 });
+    expect(await why({ type: "apartScene", clipId: "shown" })).toBe("The picture and the sound of this scene show different parts of it. Give both the same start and end first.");
+    await edit(id, { type: "trim", clipId: "shown-sound", edge: "start", delta: 30 });
+    expect(await why({ type: "apartScene", clipId: "shown" })).toMatch(/^The film shows only a part of this scene, and something in it can’t be cut off there\./);
+  });
+
+  it("starts an empty film with a project of another size and rate, as long as that plays by itself, in one step", async () => {
+    const { client, mcp, media, root } = await setup();
+    const project = "own.toma";
+    await mcp.callTool("project_create", { project, width: 640, height: 360, frame_rate: "24" });
+    await mcp.callTool("media_import", { project, path: "a.mp4" });
+    // Its target is 1 s, and it plays for 2.
+    await mcp.callTool("edit_apply", { project, expected_revision: 0, batch_id: "fill", ops: [{ op: "add_clip", id: "v", media, stream: "video", track: 0, start: "0", source_in: "0", duration: "2" }, { op: "set_target_duration", duration: "1" }] });
+    const { id } = await client.createProject({ name: "Whole", folder: client.defaultFolder });
+    const film = await client.openProject(id);
+    client.showing(id);
+    const fit = await client.projectFits(id, `${root}/${project}`);
+    expect(fit).toMatchObject({ seconds: 2, over: 1, format: { width: 640, height: 360, rate: "24", audioRate: 48000 }, whyElse: null });
+    expect(fit.why).toMatch(/^It is 640 × 360, this film is /);
+    const r = await client.applyEdit(id, { type: "importScenes", at: 0, format: fit.format!, scenes: [{ id: "own", clipId: "c-own", name: "Own", file: project, duration: 48, sound: false }] }, "Bring in Own");
+    expect([r.sequence.fps, r.sequence.frame.width, r.sequence.frame.height]).toEqual([24, 640, 360]);
+    expect(scenesIn(r.sequence).map(({ scene, clip }) => [scene.runs, clip.start, clip.duration])).toEqual([[48, 0, 48]]);
+    // Exported by itself it is as long: a target is a goal, and cuts nothing.
+    const fs = await nodeModule<{ mkdir(p: string): Promise<void> }>("node:fs/promises");
+    await fs.mkdir(`${root}/exports`);
+    expect((await client.exportVideo(project)).frames).toBe(48);
+    const back = await client.undo(id);
+    expect([back!.sequence.fps, back!.sequence.frame, back!.sequence.clips]).toEqual([film.sequence.fps, film.sequence.frame, []]);
   });
 
   it("asks only for the scenes that are others now, and has all of them", async () => {

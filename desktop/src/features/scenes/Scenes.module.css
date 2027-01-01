@@ -83,5 +83,6 @@
 .file strong, .file small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file small { color: var(--color-text-muted); font-size: 12.5px; }
 .note, .lacks { margin: 0; color: var(--color-text-muted); font-size: 13px; line-height: 19px; }
+.note + .note { margin-top: 8px; }
 .lacks { margin-bottom: 10px; color: var(--color-warning); }
 .lacks p { margin: 0; }

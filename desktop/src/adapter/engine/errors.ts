@@ -1,4 +1,6 @@
+import { formatCompact } from "../../domain/time";
 import type { EngineErrorCode } from "./mcp";
+import { parseTime, toNumber } from "./time";
 
 /*
  * Engine refusals in plain words. The engine's messages are written for
@@ -35,6 +37,11 @@ export function cleanEngineMessage(message: string): string {
 
 /** "850 MB", "1.2 GB", from the engine's whole megabytes. */
 const megabytes = (n: string) => (Number(n) >= 1000 ? `${(Number(n) / 1000).toFixed(1)} GB` : `${n} MB`);
+
+/** What people call the three things that are drawn, in a sentence about one of them. */
+const LYING: Record<string, string> = { layer: "A text or graphic", clip: "A clip", caption: "A caption" };
+/** "1:23" of the engine's exact seconds, which can be a fraction. */
+const clockOf = (t: string) => formatCompact(Math.floor(toNumber(parseTime(t))), 1);
 
 /** Engine track numbers are 0-based; people see V1, A1. */
 const trackName = (stream: string, n: string) => `${/^audio$/i.test(stream) ? "A" : "V"}${Number(n) + 1}`;
@@ -114,6 +121,27 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   { re: /^Group "([^"]*)" has .*drawn as one picture, .*: transition /i, say: ([group]) => `“${group}” is shown as one picture, and a transition joins a clip in it to one outside. Remove the transition, or put both clips in the group.` },
   { re: /^Group "([^"]*)" has .*drawn as one picture, /i, say: ([group]) => `“${group}” is shown as one picture, so nothing else can lie between its parts. Put it in the group too, or above or below all of it.` },
   { re: /^Group "([^"]*)" has clips in it, and a clip is scaled the same/i, say: ([group]) => `“${group}” is stretched in one direction, and clips can’t be. Ask the chat to scale it the same both ways first.` },
+  // A part of the film made into a scene, and one taken apart (docs/film-scenes.md): what would look or sound different.
+  { re: /^(Layer|Clip|Caption) "[^"]*" is drawn (?:under|over) .* at (\S+) s, and would be (?:under|over) the whole scene/i, say: ([kind, at]) => `${LYING[kind!.toLowerCase()]} that isn’t selected lies between them in the picture at ${clockOf(at!)}. Select it too, or move it away.` },
+  { re: /^(?:Layer|Clip|Caption) "[^"]*" is drawn under .* at (\S+) s, and would be over it with(?:out)? the scene between them/i, say: ([at]) => `Two things that lie over each other at ${clockOf(at!)} would change places in the picture. Move one of them away first.` },
+  { re: /^(Layer|Clip|Caption) "[^"]*" is drawn over the scene and its caption/i, say: ([kind]) => `${LYING[kind!.toLowerCase()]} lies over the captions of this scene, and the film’s captions lie over everything. Move one of them away first.` },
+  { re: /^Clip "[^"]*" lies on video track (\d+) at (\S+) s, where the scene would/i, say: ([n, at]) => `Another clip is on ${trackName("video", n!)} at ${clockOf(at!)}, where the scene would lie. Select it too, or move it to another track.` },
+  { re: /^Group "([^"]*)" has something set on it, and .* would go into the scene/i, say: ([group]) => `Only some of the group “${group}” is selected. Select all of it, or none.` },
+  { re: /^Transition "[^"]*" goes from clip .* would go into the scene/i, say: () => "A transition joins one of these clips to one that isn’t selected. Select both, or remove the transition first." },
+  { re: /^Clip "[^"]*" is turned down under clip .* a scene hears only its own sound/i, say: () => "One of these sounds gets quieter under another that isn’t selected. Select both, or leave it out." },
+  { re: /^Layer "[^"]*" has no end, so it stays to the end of the film/i, say: () => "One of these texts or graphics stays to the end of the film, and the scene ends before that. Give it an end first, or leave it out." },
+  { re: /\bName both, or neither/i, say: () => "Something here moves along with something that isn’t selected. Select both, or neither." },
+  { re: /^The film shows sequence "[^"]*" from .* Let clip /i, say: () => "The film shows only a part of this scene, and something in it can’t be cut off there. Let the film show all of it first." },
+  { re: /^Caption "[^"]*" would go into the scene, and the caption track is locked/i, say: () => "The captions are locked. Unlock them first." },
+  { re: /^The caption track of sequence "[^"]*" is locked/i, say: () => "The captions in this scene are locked. Open the scene and unlock them first." },
+  { re: /^The captions of sequence "[^"]*" would come into the film, whose caption track is locked/i, say: () => "The film’s captions are locked. Unlock them first." },
+  { re: /^The captions of sequence .* look different from those of the film/i, say: () => "The captions in this scene look different from the film’s, and a film has one look for all of them. Make them alike first." },
+  { re: /^Clip "[^"]*" in group .* would be turned down under clip/i, say: () => "A sound in this scene would get quieter under one of the film’s. Turn that off inside the scene first." },
+  { re: /^Clip "[^"]*", the sound of the scene, has a fade or a level that changes/i, say: () => "The sound of this scene has a fade or a volume change in the film. Take that off first, and make it inside the scene." },
+  { re: /^Clip "[^"]*", which shows the scene, is hidden/i, say: () => "The scene is hidden. Show it first." },
+  { re: /^Video track \d+ of sequence .* is hidden or locked/i, say: () => "A track inside this scene is hidden or locked. Change that first." },
+  { re: /^Clip .* show and play different parts of sequence/i, say: () => "The picture and the sound of this scene show different parts of it. Give both the same start and end first." },
+  { re: /^Layer "[^"]*" in sequence .* Give it a start and a duration/i, say: () => "A text or graphic in this scene has no end of its own. Give it one inside the scene first." },
   // Held at a point of a 3D scene (0.100.0, docs/scenes.md there).
   { re: /\bholds? on to a point of "[^"]*", (?:and there is no such layer|which is no 3D scene)/i, say: () => "Something is held at a point in this 3D scene. Let go of it first, or delete both together." },
   { re: /^Group "([^"]*)" holds on to a point of a 3D scene as one, and without it/i, say: ([group]) => `“${group}” is held at a point in a 3D scene. Let go of it first, then ungroup.` },

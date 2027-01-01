@@ -62,7 +62,7 @@ export function TimelineToolbar({
       </div>
     );
   }
-  // Empty: Import and dropping are the only actions (founder decision); there is nothing to add into, zoom or cut.
+  // Empty: Import, dropping and finished projects are the only actions, all in the bed (EmptyBed); there is nothing to add into, zoom or cut.
   if (empty) {
     return (
       <div className={styles.toolbar} role="toolbar" aria-label="Timeline tools">

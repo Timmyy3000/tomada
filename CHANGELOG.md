@@ -6,6 +6,11 @@
 - **A film you have becomes a scene of another one:** your agent brings in a whole project of the same size and frame rate, with its clips, sound, captions and graphics. The project itself stays as it is. If it lies in another folder, its footage is copied beside your film, so the film keeps playing when that folder goes.
 - **A part of a film becomes a scene, and a scene becomes a part of the film again.** Your agent names the clips, texts and captions or a group. Every picture and every sound stays as it was; where that can't be, nothing is changed and you hear what is in the way.
 - **Making room in one step:** your agent can move everything that comes after a point, with captions, titles and sound staying together. What lies across that point, such as music, stays.
+
+## 0.9.11 (1 January 2027)
+
+Labels stay in place in a 3D scene while the camera moves. Thin lines in your agent's effects can be smooth. And captions with accents, French spaces or long Chinese lines no longer stop a picture from being drawn.
+
 - **A caption with more than 512 characters in a row without a space,** as in Chinese, is broken into lines and drawn. Before, it was taken and then stopped every picture it was in.
 - **Captions take the narrow space French has before "!" and "?",** and other special spaces, also when the font has none of its own. A letter whose accent no single font has with it is refused as you write it; before, such a caption was taken and then no picture with it could be drawn.
 - **Smooth lines in an effect that draws its own picture:** with `"samples": 4` in its file, thin lines and edges are no longer jagged. Tomada 0.9.10 and older open a film that uses such an effect, but can't draw it.
