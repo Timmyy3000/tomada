@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 (1 January 2027)
+
+Build a long film out of scenes, each with a timeline of its own. Two agents can work in it at once, each in a scene. And in 3D, parts can be see-through and words can lie flat on a table.
 
 - **Letters on a window:** 3D parts can be clear, so that what stands behind them shows: a sign with a soft edge, a glass box, or a model with clear materials. Tomada 0.9.11 and older can't open a film that uses this.
 - **A long film can be made of scenes.** Each scene is a timeline of its own, with its clips, sound, captions and graphics, and lies in the film as one clip. Two agents can work in one film at the same time, each in a scene, and undo in a scene leaves the rest as it is. Tomada 0.9.11 and older can't open a film that has scenes; films without them open there as before. See [scenes of a film](docs/film-scenes.md).
