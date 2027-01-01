@@ -92,21 +92,26 @@ describe("pictures wait for the scheduled sound", () => {
 });
 
 describe("where the playhead stays", () => {
-  const stopped = (frame: number, heard: number) => {
+  const stopped = (frame: number, heard: number, opened?: string) => {
     const pin: PreviewPin = { project: "p.toma", revision: 1, fps: { n: 30n, d: 1n }, rate: 48000, total: 1_440_000 };
     const engine = { window: () => new Promise<never>(() => {}), prewarm: async () => ({}) };
     const film = { id: "p", sequence: { tracks: [track("A1")], clips: [{ id: "c", start: 0, duration: 900 }] } } as unknown as Project;
     const api = createStore(() => ({ playing: true, frame, project: film, client: { previewAudio: () => ({ engine, pin }) }, notify: () => {}, setPlaying: () => {} })) as unknown as StoreApi<EditorStore>;
-    const { rerender } = renderHook(({ active }) => useScheduledAudio(api, film, active, false, () => Promise.resolve(), true, 0), { initialProps: { active: true } });
+    const { rerender } = renderHook(({ active, shown }) => useScheduledAudio(api, shown, active, false, () => Promise.resolve(), true, 0), { initialProps: { active: true, shown: film } });
     audio.heard = heard;
-    api.setState({ playing: false });
-    rerender({ active: false });
+    const shown = opened === undefined ? film : { ...film, id: opened };
+    api.setState({ playing: false, project: shown });
+    rerender({ active: false, shown });
     audio.heard = null;
     return api.getState().frame;
   };
 
   it("paused: on the first sample not heard, which is a little before the picture", () => {
     expect(stopped(420, 418)).toBe(418);
+  });
+
+  it("another version or film opened while it played: at the place that one was opened at", () => {
+    expect(stopped(30, 418, "p of another version")).toBe(30);
   });
 
   it("at the end of the film: there, so that Play starts it again from its top", () => {
