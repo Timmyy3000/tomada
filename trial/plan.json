@@ -1,8 +1,8 @@
 {
-  "old": "v0.9.9",
-  "old_sha256": "32f2dd5c3c271d960458bc1d13707053a2d82ef42eaed517524d194a834084b2",
-  "version": "0.9.10",
-  "run": "",
-  "public": true,
-  "says": "Long films with many texts and graphics are quicker to work on. Your agent finds words in a film at once. And in a 3D scene, a picture or video can lie on top of a box, like a page on a table."
+  "old": "v0.9.10",
+  "old_sha256": "73e28a0ff07b70a33bdcda68662b6b9454ad1cb539d70b7f1826d457dee7385c",
+  "version": "0.9.11",
+  "run": "53064175450",
+  "public": false,
+  "says": "Labels stay in place in a 3D scene while the camera moves. Thin lines in your agent's effects can be smooth. And captions with accents, French spaces or long Chinese lines no longer stop a picture from being drawn."
 }
