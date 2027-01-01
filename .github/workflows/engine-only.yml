@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: 788fda6e464953ba8298df371b1fa1e73ff27e08
+          ref: 4b399067abaae45d68ca856aa6f2dcea2bf01466
           path: engine-pin
           persist-credentials: false
       - run: rustup toolchain install 1.91.1 --profile minimal
