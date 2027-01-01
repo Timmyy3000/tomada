@@ -2,7 +2,7 @@
   "old": "v0.9.10",
   "old_sha256": "73e28a0ff07b70a33bdcda68662b6b9454ad1cb539d70b7f1826d457dee7385c",
   "version": "0.9.11",
-  "run": "53064175450",
-  "public": false,
+  "run": "",
+  "public": true,
   "says": "Labels stay in place in a 3D scene while the camera moves. Thin lines in your agent's effects can be smooth. And captions with accents, French spaces or long Chinese lines no longer stop a picture from being drawn."
 }
