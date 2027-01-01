@@ -54,6 +54,8 @@ export interface Layer {
   blend?: string;
   /** The clip whose picture it sticks to: its position keys were measured from a point of that. */
   follows?: Id;
+  /** The 3D scene at a point of which it is held, by itself or with a group round it: its place in the picture is then the camera's to say. */
+  holds?: { scene: Id; group?: string };
   /** The moment its start hangs on, and how long after it. */
   startsOn?: { moment: Id; by: Frames };
   /** The same for its end. Its length goes by `end`: where the moment lies before its start, it keeps the one it had. */
@@ -153,6 +155,8 @@ export interface LayerGroup {
   tied?: Hangs[];
   /** The clip whose picture it sticks to, as a layer's. */
   follows?: Id;
+  /** The 3D scene at a point of which all of it is held. */
+  holds?: { scene: Id };
 }
 
 /** A group's own name, without those it is in. */
@@ -176,6 +180,9 @@ export function withGroups(layers: readonly Layer[], groups: readonly LayerGroup
       if (own || by) out[flag] = true;
       if (by) out.held = { ...out.held, [flag]: { by, own } };
     }
+    if (l.holds?.group !== undefined) delete out.holds;
+    const round = groups.find((g) => g.holds && within(l.group, g.path));
+    if (round) out.holds = { ...round.holds!, group: round.path };
     const moving = groups.filter((g) => g.keyframes?.length && within(l.group, g.path));
     if (moving.length) out.carried = Object.fromEntries(moving.map((g) => [g.path, g.keyframes!.some((k) => k.property !== "opacity") ? "moves" : "fades"]));
     return out;

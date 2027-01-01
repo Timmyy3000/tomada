@@ -115,6 +115,80 @@ describe.skipIf(!BIN)("new kinds of layers in the engine (TOMADA_MCP)", { timeou
     expect(layer().follows).toBe("card");
   });
 
+  it("has a label held in a 3D scene where the camera shows it, moves it by no hand, and lets go of it", async () => {
+    const fs = await nodeModule<Fs & { mkdir(p: string): Promise<unknown> }>("node:fs/promises");
+    const os = await nodeModule<{ tmpdir(): string }>("node:os");
+    const root = await fs.realpath(await fs.mkdtemp(`${os.tmpdir()}/tomada-held-`));
+    await fs.mkdir(`${root}/preview`);
+    const spawn = async () => {
+      const t = await spawnEngine(BIN!, root);
+      procs.push(t);
+      return t;
+    };
+    const client = new EngineClient(await spawn(), root, { mediaPresent: async () => true, now: () => 1, exportEngine: spawn, mediaUrl: (abs: string) => abs, previewFolder: async () => ({ folder: "preview", files: [], remove: async () => {}, bytes: async () => 1, free: async () => null }) });
+    await client.connect();
+    const { id } = await client.createProject({ name: "Held", folder: client.defaultFolder });
+    const mcp = new McpClient(await spawn());
+    await mcp.initialize();
+    const label = (name: string, more = {}) => ({ op: "add_vector", id: name, path: "M0 0H100V40H0Z", fill: "#ff0000", x: 300, y: 200, start: "0", duration: "2", ...more });
+    const follow = (at: number[]) => ({ scene: "room", at });
+    await mcp.callTool("edit_apply", {
+      project: id,
+      expected_revision: 0,
+      batch_id: "room",
+      ops: [
+        { op: "set_scene", layer: "room", scene: { camera: { eye: [0, 0, 10], at: [0, 0, 0], fov: 30 }, parts: { far: { shape: "ball", size: [0.01, 0.01, 0.01], at: [0, 0, -50] } } } },
+        { op: "set_layer", layer: "room", start: "0", duration: "2" },
+        { op: "set_keyframes", layer: "room", property: "scene", param: "camera.eye", keys: [{ at: "0", value: [0, 0, 10] }, { at: "1", value: [0, 0, 5], ease: "linear" }] },
+        label("price"),
+        label("passed"),
+        label("sign", { group: "Sign" }),
+        label("sign-2", { group: "Sign", y: 260 }),
+      ],
+    });
+    await mcp.callTool("edit_apply", { project: id, expected_revision: 1, batch_id: "hold", ops: [{ op: "set_layer", layer: "price", follow: follow([1, 0.5, 0]) }, { op: "set_layer", layer: "passed", follow: follow([0, 0, 6]) }, { op: "set_group", group: "Sign", follow: follow([-1, 0, 0]) }] });
+    let seq = (await client.openProject(id)).sequence;
+    const layer = (name: string) => seq.layers!.find((l) => l.id === name)!;
+    expect(["price", "sign"].map((n) => layer(n).holds)).toEqual([{ scene: "room" }, { scene: "room", group: "Sign" }]);
+    expect(seq.layerGroups!.find((g) => g.path === "Sign")!.holds).toEqual({ scene: "room" });
+
+    // The box is round what is drawn, near and far, also when one jumps back.
+    const { width, height } = seq.frame;
+    for (const frame of [0, 15, 30, 0]) {
+      const box = (await client.layerBoxes(id, frame))!.get("price")!;
+      const { region } = await mcp.callTool<{ region: { x0: number; y0: number; x1: number; y1: number } }>("render_png", { project: id, frame, output: "preview/one.png", overwrite: true, only: [{ layer: "price" }] });
+      expect([box.x0 - region.x0, box.y0 - region.y0, box.x1 - region.x1, box.y1 - region.y1].every((d) => Math.abs(d) <= 2), `${frame}: ${JSON.stringify([box, region])}`).toBe(true);
+      const one = height / 2 / Math.tan(Math.PI / 12) / (10 - Math.min(frame / seq.fps, 1) * 5);
+      expect([(box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2].map(Math.round)).toEqual([width / 2 + one, height / 2 - one / 2].map(Math.round));
+    }
+    // The camera has gone by this one: nothing is left of it, and no box.
+    expect((await client.layerBoxes(id, 15))!.has("passed")).toBe(true);
+    expect((await client.layerBoxes(id, 29))!.has("passed")).toBe(false);
+
+    const edit = async (ids: string[], act: LayerAct, group?: string) => void (seq = (await client.applyEdit(id, { type: "layers", ids, ...(group ? { group } : {}), act })).sequence);
+    await expect(edit(["price"], { do: "place", x: 500 })).rejects.toThrow("held at a point in a 3D scene");
+    await expect(edit(["sign", "sign-2"], { do: "move", dx: 10, dy: 0 }, "Sign")).rejects.toThrow("held at a point in a 3D scene");
+    // Half as large again it is still at its point.
+    const middle = async () => {
+      const b = (await client.layerBoxes(id, 15))!.get("price")!;
+      return { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2, wide: b.x1 - b.x0 };
+    };
+    const was = await middle();
+    await edit(["price"], { do: "scale", to: 150 });
+    const now = await middle();
+    expect([Math.abs(now.x - was.x) < 1, Math.abs(now.y - was.y) < 1, Math.round((now.wide / was.wide) * 10)]).toEqual([true, true, 15]);
+    expect(layer("price").holds).toEqual({ scene: "room" });
+    // The scene can't go alone.
+    await expect(client.applyEdit(id, { type: "removeLayers", ids: ["room"] })).rejects.toThrow(/holds? on to a point of "room"/);
+    // Let go, each is where its own numbers say.
+    await edit(["price"], { do: "letGo" });
+    expect(layer("price").holds).toBeUndefined();
+    expect(Math.round((await middle()).x)).toBe(350);
+    await edit(["sign", "sign-2"], { do: "letGo" }, "Sign");
+    expect([layer("sign").holds, seq.layerGroups?.find((g) => g.path === "Sign")?.holds]).toEqual([undefined, undefined]);
+    mcp.close();
+  });
+
   it("knows a 3D scene and what is in it, and changes by hand what can be", async () => {
     const fs = await nodeModule<Fs>("node:fs/promises");
     const os = await nodeModule<{ tmpdir(): string }>("node:os");

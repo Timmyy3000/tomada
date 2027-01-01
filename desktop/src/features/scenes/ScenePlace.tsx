@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ChevronDown, Film } from "lucide-react";
+import { ArrowLeft, ChevronDown, Film, Lock } from "lucide-react";
 import { Menu } from "../../components/Menu";
 import { Popover } from "../../components/Popover";
-import { scenesIn, wholeFilm } from "../../domain/scenes";
+import { sceneLock, scenesIn, wholeFilm } from "../../domain/scenes";
 import { sequenceDuration } from "../../domain/edits";
 import { formatCompact } from "../../domain/time";
 import { sceneOf } from "../../domain/versions";
 import { keyLabel } from "../../platform";
 import { useEditor, useEditorApi } from "../../state/store";
 import { shortName, useAgentWork } from "../timeline/agentWork";
+import type { FilmScene } from "../../domain/types";
+import { useScenePicture } from "./useScenePicture";
 import css from "./Scenes.module.css";
 
 /**
@@ -22,16 +24,19 @@ export function ScenePlace() {
   const [open, setOpen] = useState(false);
   const busy = useAgentWork((s) => (s.quiet || !s.by ? undefined : s.steps[0]?.scene));
   const by = useAgentWork((s) => s.by);
+  /** The clip it was entered by. */
+  const entered = useEditor((s) => s.sceneClip);
   if (!project) return null;
   const film = wholeFilm(project);
   const scenes = scenesIn(film);
   const here = sceneOf(project.id);
   if (!scenes.length && here === null) return null;
-  const at = scenes.find((s) => s.scene.id === here);
+  const at = scenes.find((s) => s.scene.id === here && s.clip.id === entered) ?? scenes.find((s) => s.scene.id === here);
   const name = at?.scene.name ?? film.scenes?.find((s) => s.id === here)?.name ?? "Scene";
-  const go = (scene: string | null) => () => {
+  const lock = here === null ? null : sceneLock(film, here);
+  const go = (scene: string | null, clip?: string) => () => {
     setOpen(false);
-    void api.getState().openScene(scene);
+    void api.getState().openScene(scene, clip);
   };
   return (
     <span className={css.place}>
@@ -49,8 +54,8 @@ export function ScenePlace() {
           onClose={() => setOpen(false)}
           label="Scenes"
           trigger={
-            <button type="button" className={css.here} data-popover-trigger aria-haspopup="menu" aria-expanded={open} aria-label={here === null ? undefined : `Scene ${at?.n ?? ""}, ${name}`} title={here === null ? "Go to a scene" : name} onClick={() => setOpen((o) => !o)}>
-              {here === null ? <span>{scenes.length === 1 ? "1 scene" : `${scenes.length} scenes`}</span> : <><b>{at?.n}</b><span>{name}</span></>}
+            <button type="button" className={css.here} data-popover-trigger aria-haspopup="menu" aria-expanded={open} aria-label={here === null ? undefined : `Scene ${at?.n ?? ""}, ${name}${lock ? ", locked" : ""}`} title={here === null ? "Go to a scene" : (lock ?? name)} onClick={() => setOpen((o) => !o)}>
+              {here === null ? <span>{scenes.length === 1 ? "1 scene" : `${scenes.length} scenes`}</span> : <><b>{at?.n}</b><span>{name}</span>{lock && <Lock size={13} aria-label="Locked" />}</>}
               <ChevronDown size={14} aria-hidden />
             </button>
           }
@@ -64,9 +69,9 @@ export function ScenePlace() {
               </button>
             )}
             {scenes.map(({ n, scene, clip }) => (
-              <button key={clip.id} type="button" role="menuitemradio" aria-checked={scene.id === here} aria-label={`Scene ${n}, ${scene.name}, at ${formatCompact(clip.start, film.fps)}`} className={css.row} onClick={go(scene.id)}>
+              <button key={clip.id} type="button" role="menuitemradio" aria-checked={clip.id === at?.clip.id} aria-label={`Scene ${n}, ${scene.name}, at ${formatCompact(clip.start, film.fps)}`} className={css.row} onClick={go(scene.id, clip.id)}>
                 <b>{n}</b>
-                <i style={scene.picture ? { backgroundImage: `url("${scene.picture}")` } : undefined} />
+                <Shot of={scene} />
                 <span>{scene.name}</span>
                 {by && busy === scene.id ? <em data-at-work>{shortName(by)}</em> : <em>{formatCompact(clip.start, film.fps)}</em>}
               </button>
@@ -77,6 +82,11 @@ export function ScenePlace() {
       <span className={css.rule} />
     </span>
   );
+}
+
+function Shot({ of }: { of: FilmScene }) {
+  const shot = useScenePicture(of);
+  return <i style={shot ? { backgroundImage: `url("${shot}")` } : undefined} />;
 }
 
 /** One that was just made waits for its name, and keeps the one it has when none is typed. */

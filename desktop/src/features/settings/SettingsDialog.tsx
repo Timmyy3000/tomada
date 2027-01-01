@@ -1,3 +1,4 @@
+import { wholeFilm } from "../../domain/scenes";
 import { useEffect, useId, useReducer, useRef, useState } from "react";
 import { Activity, Clapperboard, Info, Keyboard, MessageSquare, Palette as PaletteIcon, Search, ShieldCheck, X } from "lucide-react";
 import { COMPUTER } from "../../platform";
@@ -70,7 +71,7 @@ export function SettingsDialog({ page, onPage, onClose }: { page: SettingsPage; 
   const api = useEditorApi();
   const project = useEditor((s) => (s.screen === "editor" ? s.project : null));
   // Here and not on the page, so what was typed stays while another page is looked at.
-  const [start] = useState(() => draftOf(project?.name ?? "", project?.sequence));
+  const [start] = useState(() => draftOf(project?.name ?? "", project ? wholeFilm(project) : undefined));
   const form = useProjectForm({
     mode: "edit",
     initial: start,

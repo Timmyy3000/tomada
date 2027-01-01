@@ -53,6 +53,7 @@ mod tests {
             "speed",
             "moments",
             "parts",
+            "film scenes",
             "titles",
             "text",
             "effects",
@@ -200,6 +201,7 @@ mod tests {
             scene_use
             screen
             seconds
+            sequences
             shade
             shadow
             shape
@@ -214,6 +216,7 @@ mod tests {
             spring
             stale_revision
             start
+            stayed
             step
             strength
             svg

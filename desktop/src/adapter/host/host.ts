@@ -72,17 +72,16 @@ export async function pickWorkspace(): Promise<string | null> {
   return picked;
 }
 
-/** Ask for media files. Picking a file adds it to the fs scope so it can be copied in. */
-export async function pickMedia(): Promise<string[]> {
-  const picked = await openDialog({
-    multiple: true,
-    directory: false,
-    title: "Choose media",
-    filters: [{ name: "Video, sound and images", extensions: [...MEDIA_EXTENSIONS] }],
-  });
+/** Ask for files, several at once. Picking a file adds it to the fs scope. */
+async function pickFiles(title: string, name: string, extensions: string[]): Promise<string[]> {
+  const picked = await openDialog({ multiple: true, directory: false, title, filters: [{ name, extensions }] });
   if (picked === null) return [];
   return Array.isArray(picked) ? picked : [picked];
 }
+/** Ask for media files, so they can be copied in. */
+export const pickMedia = (): Promise<string[]> => pickFiles("Choose media", "Video, sound and images", [...MEDIA_EXTENSIONS]);
+/** Ask for projects to look into. None is opened by it. */
+export const pickProjects = (): Promise<string[]> => pickFiles("Choose projects", "Tomada project", ["toma"]);
 
 /** A native refusal is a plain sentence, thrown as text: an Error, as everything here expects. */
 const ask = <T>(command: string, args?: Record<string, unknown>): Promise<T> => invoke<T>(command, args).catch((e: unknown) => Promise.reject(e instanceof Error ? e : new Error(String(e))));
@@ -433,6 +432,7 @@ export interface Host {
   pickWorkspace(): Promise<string | null>;
   pickMedia(): Promise<string[]>;
   pickProject(): Promise<string | null>;
+  pickProjects(): Promise<string[]>;
   openChosenProject(path: string): Promise<string>;
   lookAtChosenProject(path: string): Promise<string>;
   projectFiles(paths: string[]): Promise<(number | null)[]>;
@@ -474,6 +474,7 @@ export const host: Host = {
   pickWorkspace,
   pickMedia,
   pickProject,
+  pickProjects,
   openChosenProject,
   lookAtChosenProject,
   projectFiles,

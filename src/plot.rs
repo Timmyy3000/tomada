@@ -705,23 +705,33 @@ fn there(state: &State, group: &str, read: impl Fn(&str) -> Result<Vec<u8>>) -> 
     Ok(Some(There { name: name.to_string(), group: v.staging.group.clone(), asked, lead: curve.minus(start)? }))
 }
 
-/// The graphs of a state, in paint order. A graph is a group with a curve in it whose file says
+/// The graphs of a state, in paint order: those of the film, then those of each of its scenes. A graph is a group with a curve in it whose file says
 /// what it was asked with, as [`there`] finds it. `read` gives the beginning of an SVG of the
 /// project and the size of all of it. A file may be a stranger's: one that cannot be read, or
 /// says nothing that is a formula, is a drawing like any other.
 pub(crate) fn graphs(state: &State, mut read: impl FnMut(&str, usize) -> Option<(Vec<u8>, usize)>) -> Vec<Graph> {
-    let mut known: HashMap<&str, Option<(String, Option<Frame>, Vec<&'static str>)>> = HashMap::new();
-    let mut left = READ;
+    let (mut known, mut left) = (HashMap::new(), READ);
+    let mut out = graphs_of(None, &state.layers, &mut known, &mut left, &mut read);
+    for s in &state.sequences {
+        out.extend(graphs_of(Some(&s.id), &s.layers, &mut known, &mut left, &mut read));
+    }
+    out
+}
+
+/// What the files say that were looked at already: the formula, the frame and what was left out of a graph, or that it is none.
+type Told<'a> = HashMap<&'a str, Option<(String, Option<Frame>, Vec<&'static str>)>>;
+
+fn graphs_of<'a>(sequence: Option<&str>, layers: &'a [Layer], known: &mut Told<'a>, left: &mut usize, read: &mut impl FnMut(&str, usize) -> Option<(Vec<u8>, usize)>) -> Vec<Graph> {
     let mut found: Vec<(&crate::contract::Vector, &str, &str, String, Option<Frame>, Vec<&'static str>)> = Vec::new();
-    for l in &state.layers {
+    for l in layers {
         let Layer::Vector(v) = l else { continue };
         let (Some(name), Some(group)) = (v.id.strip_suffix("-curve"), v.staging.group.as_deref()) else { continue };
         if v.svg.is_empty() {
             continue;
         }
         let y = known.entry(&v.svg).or_insert_with(|| {
-            let (head, all) = read(&v.svg, HEAD).filter(|_| left > 0)?;
-            left = left.saturating_sub(all);
+            let (head, all) = read(&v.svg, HEAD).filter(|_| *left > 0)?;
+            *left = left.saturating_sub(all);
             let asked = before(&head)?;
             let without = asked.without();
             Some((told(&asked.y?)?, asked.frame, without))
@@ -734,7 +744,7 @@ pub(crate) fn graphs(state: &State, mut read: impl FnMut(&str, usize) -> Option<
         return Vec::new();
     }
     let mut within: HashMap<&str, Vec<&Layer>> = HashMap::new();
-    for l in &state.layers {
+    for l in layers {
         if let Some(group) = l.staging().and_then(|s| s.group.as_deref()) {
             within.entry(group).or_default().push(l);
         }
@@ -743,7 +753,7 @@ pub(crate) fn graphs(state: &State, mut read: impl FnMut(&str, usize) -> Option<
         let all = || within.get(group).into_iter().flatten().filter(|l| own(l.id(), name, &without));
         let axes = all().find_map(|l| if let Layer::Vector(v) = l { Some(v).filter(|v| v.id.ends_with("-axes")) } else { None });
         let frame = frame.and_then(|f| lies(f, curve, axes));
-        let mut g = Graph { group: group.into(), y, frame, axes: None, curves: Vec::new(), points: Vec::new(), values: Vec::new(), formulas: Vec::new(), numbers: Vec::new() };
+        let mut g = Graph { sequence: sequence.map(str::to_string), group: group.into(), y, frame, axes: None, curves: Vec::new(), points: Vec::new(), values: Vec::new(), formulas: Vec::new(), numbers: Vec::new() };
         for id in all().map(|l| l.id()) {
             match &id[name.len() + 1..] {
                 "axes" => g.axes = Some(id.to_string()),

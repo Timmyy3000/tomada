@@ -220,6 +220,9 @@ pub struct EffectUse {
     /// The transition, which `id` names too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<String>,
+    /// The scene of the film that it is in. Absent: the film itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<String>,
     pub id: String,
     pub hash: String,
 }

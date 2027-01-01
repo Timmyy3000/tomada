@@ -13,6 +13,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Speed](#speed): faster, slower, backwards, a held frame
 - [Moments](#moments): keep titles, shakes and level dips on a word, also after a new take
 - [Parts of a film](#parts-of-a-film): move, hide, trim or remove a whole stretch with everything in it
+- [Scenes of a film](#scenes-of-a-film): a long film in parts, each worked on by itself, also by two agents at once
 - [Titles and motion](#titles-and-motion): text, keyframes, counters, shapes, groups
 - [Text](#text): words on the beat, letters one by one, and what else a line can do
 - [Effects and looks](#effects-and-looks): green screens, sparks, light, one look over a film
@@ -242,6 +243,43 @@ timeline_inspect {"project":"film.toma"}
 - `dx`, `dy` on a part with clips: those are for groups with nothing but text and graphics. Keys in `set_group` move clips too.
 - Taking a gap out by moving clip by clip. Group what comes after and move that.
 
+## Scenes of a film
+
+A scene is a timeline of its own inside the film, with its own clips, sound, captions, layers and moments, from 0 s on. The film shows it with a clip. (A scene in 3D is something else: topic `3d`.)
+
+**When to use it:** a film of several minutes with parts that stand alone, or two agents at work in one film. A change in a scene is quicker, its undo takes back nothing elsewhere, and nobody has to wait. For a short film, or to move a stretch once, take groups: topic `parts`.
+
+1. **Make it** with `set_sequence`: `id`, and the `name` people see. With `file`, a `.toma` of the same size and rates, it is a copy of that film.
+2. **Fill it** with `edit_apply` and `sequence`. Times count from the start of the scene.
+3. **Place it** in the film, without `sequence`: `add_clip` with media `sequence:<id>` and `sound: true`. Do this once its sound is in it, or the film gets its picture alone.
+4. **Look at it** alone with `sequence` in `render_sheet`, `render_png`, `timeline_inspect` or `render_range`; then in the film, without.
+
+Here `film.toma` is at revision 1, with `talk` from 0 to 8 s and `next` from 8 to 12 s.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"A scene for the break","ops":[
+  {"op":"set_sequence","id":"break","name":"The break"}]}
+edit_apply {"project":"film.toma","expected_revision":2,"sequence":"break","label":"Its title and music","ops":[
+  {"op":"add_text","id":"title","text":"Later that day","font":"DM Sans 700","size_px":120,"x":960,"y":560,"align":"center","start":1,"duration":3},
+  {"op":"add_clip","id":"music","media":"<hash of music.wav>","stream":"audio","track":0,"start":0,"duration":4}]}
+edit_apply {"project":"film.toma","expected_revision":3,"label":"The break goes in at 8 s","ops":[
+  {"op":"shift_from","at":8,"by":4},
+  {"op":"add_clip","id":"pause","media":"sequence:break","stream":"video","start":8,"duration":4,"sound":true}]}
+render_sheet {"project":"film.toma","sequence":"break"}
+```
+
+- **Room:** `shift_from` moves all that begins at `at` or later. Clips that lie across it, such as music, stay: the reply names them in `stayed`. To close a hole, shorten first, then `shift_from` with `by` below 0.
+- **Two agents:** each in a scene of its own. An edit there still goes through when the film moved on elsewhere; the notes say what came between.
+- **Undo** with `sequence` takes back the last edit in that scene alone.
+- **Whose words are where:** `timeline_inspect` with `find` names the `sequence` of each. `sequences` in it lists the scenes.
+
+**Not possible yet:** a scene in a scene; a speed, effect, mask, keys, size or transition on a scene. Make the change inside it.
+
+**Usual mistakes**
+- An edit without `sequence`: it lands in the film, over the scene.
+- Times of the film inside a scene. Take off where its clip starts, and add its `source_in`.
+- A longer scene, and its clip as before: `trim_clip` it, after `shift_from`.
+
 ## Titles and motion
 
 - `add_text`: `x`, `y` is a point on its baseline, in canvas pixels from the top left; `align` says which part of the line sits there. Fonts go by name: `DM Sans 700`, `Noto Sans 400`, or a font file you imported.
@@ -295,12 +333,12 @@ render_sheet {"project":"film.toma","of":"line"}
 
 ## Effects and looks
 
-- **Green or blue screen:** put the clip on a track above the new background and give it `green_screen` with `add_effect`. Its `key` is the screen's colour beside the subject: read it in a frame. Then look with its `view` at `matte`: the subject white, the rest black. Screen left over: more `tolerance`. Holes in the subject: less, or less `softness`. In dark metal or glass: `shade`, up to 0.6. Lamps outside the screen: `set_mask`. A person without a screen: topic cutouts.
+- **Green or blue screen:** put the clip on a track above the new background and give it `green_screen` with `add_effect`. Its `key` is the screen's colour beside the subject: read it in a frame. Then see its `view` `matte`: the subject white, the rest black. Screen left over: more `tolerance`. Holes in the subject: less, or less `softness`. In dark metal or glass: `shade`, up to 0.6. Lamps outside the screen: `set_mask`. A person without a screen: topic cutouts.
 - **Sparks:** `add_vector` with `effect` and no `svg` or `path` is an empty layer for an effect that draws by itself. The burst begins when the layer does, so `set_layer` with `start` moves it, and `update_effect` changes its colour: the effect's id is the layer's. One more burst: one more layer. With `ground` they bounce.
 - **Light adds up:** give such a layer `blend` `add` or `screen` with `set_layer`. `multiply` darkens, for shadows and paper.
-- **A label that sticks to something moving:** place the layer as it should lie in one frame, in an edit before. Then `set_layer` with `follow`: `clip`, `x` and `y` of a point with an edge or a pattern on the thing, and `at`, the time you see it there. The note says from when to when it held, and when to look for yourself. It does not turn or grow with the thing. A label of several layers, a clip, or a robot with its shadow: put them in a group, and give `follow` to `set_group`. When the clip is later moved, trimmed or framed anew, the keys stay: clear them, place the layer, send `follow` again.
+- **A label that sticks to something moving:** place the layer as it should lie in one frame, in an edit before. Then `set_layer` with `follow`: `clip`, `x` and `y` of a point with an edge or a pattern on the thing, and `at`, the time you see it there. The note says when it held, and when to look for yourself. It does not turn or grow with the thing. Several layers, a clip or a robot with its shadow: group them, and give `follow` to `set_group`. When the clip is moved, trimmed or framed anew, the keys stay: clear them, place the layer, send `follow` again.
 - **One look for all of it:** put clips and layers in a group with `group_range`, then `add_effect` with `group` and `grade`: colours for shadows, midtones and highlights, where grey is neutral. Set single shots right with `colour_adjust` before.
-- **Something else:** `effect_read` with `template`, or `sparks` for one that draws from nothing, then `effect_create` and `effect_test`. Work all of it out from the time and the seed.
+- **Something else:** `effect_read` with `template`, or `sparks` for one that draws from nothing, then `effect_create` and `effect_test`. Work all of it out from the time and the seed. Jagged lines: `"samples": 4` in its manifest, up to 4 times as slow.
 
 Here `film.toma` is at revision 1, with `talk` from 0 to 8 s on a canvas of 1920 × 1080.
 

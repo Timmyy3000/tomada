@@ -143,10 +143,10 @@ The geometry, for a viewer that draws captions itself, with `size` as s: the box
 These ops are refused with `invalid_op` when any of the following holds:
 - a cue has no text (no character that is not Unicode White_Space), more
   than 1000 characters (Unicode scalar values), a blank line, a line break
-  at its start or end, a control character other than `\n`, a start
+  at its start or end, a control character or line break other than `\n`, a start
   before 0, or a start or end after 1,000,000 s or with a denominator over
   1,000,000;
-- a cue's text has a character that none of its fonts has. The fonts are the
+- a cue's text has a character that none of its fonts has, or a letter with a mark, such as an accent, that no single font has both of. Special spaces, such as the narrow one before a French exclamation mark, need none: they are drawn from the font's plain space. The fonts are the
   cue's `font`, then the track's, then the bundled DM Sans, then the bundled
   Noto Sans, which adds Greek, Cyrillic and Vietnamese. A `\n` needs no
   glyph. The message names the character and its script. A style change
@@ -230,10 +230,13 @@ draw each cue on the frames from its start to its end, above every clip and
 layer. A cue's text is shaped like a text layer's: right-to-left and joined
 scripts, and font fallback. Every character has a glyph, because the ops
 refuse text that does not.
-Lines break at `\n` and wrap at spaces to 90% of the canvas width; the
-engine wraps, and a preview is what an export shows. Lines are 1.25 × `size`
-apart. The block is centred horizontally. With `bottom` and `top` it sits 8%
-of the canvas height from that edge; with `middle` it is centred.
+Lines break at `\n` and wrap at spaces to 90% of the canvas width, or after
+512 characters. A stretch of more than 512 characters without a space is
+broken to that width too: where its script allows it, such as between Chinese
+characters, and otherwise between any two letters. The engine wraps, and a
+preview is what an export shows. Lines are 1.25 × `size` apart. The block is
+centred horizontally. With `bottom` and `top` it sits 8% of the canvas height
+from that edge; with `middle` it is centred.
 
 The text is `color`, white by default. The outline is everything within
 `outline_width` of a letter, so its corners are round. It lies behind the

@@ -103,7 +103,7 @@ impl Workspace {
         }
         let conn = self.open(project)?;
         let library = self.library(&conn)?;
-        let (_, state, _) = store::replay(&conn, Some(expected_revision))?;
+        let (_, state, _) = self.film(&conn, Some(expected_revision))?;
         let tl = timeline::of(&state)?;
         let only = order.clip.as_deref().map(|id| sound_of(tl, id)).transpose()?;
         // All that is said, also by others: nobody is cut off by another's pause.
@@ -296,7 +296,7 @@ impl Workspace {
             let op = [Op::TakeOut { stretches: gone.clone(), clips }];
             if order.list {
                 // Everything short of making it, so that the list says what the cut would.
-                match store::rehearse(&mut self.open(project)?, branch, expected_revision, &op) {
+                match store::rehearse(&mut self.open(project)?, branch, self.sequence.as_deref(), expected_revision, &op) {
                     Ok(commit) => made.notes = commit.notes,
                     Err(e) if e.code == Code::StaleRevision => return Err(e),
                     Err(e) => {
@@ -313,7 +313,7 @@ impl Workspace {
         }
         // Where that is now, in which clip: what the next edit needs.
         let changed = made.state_hash.is_some();
-        let after = if changed { Some(store::replay(&self.open(project)?, Some(made.revision))?.1) } else { None };
+        let after = if changed { Some(self.film(&self.open(project)?, Some(made.revision))?.1) } else { None };
         let tl = timeline::of(after.as_ref().unwrap_or(&state))?;
         let at = |t: i64| -> Result<i64> {
             let t = Time::int(t).over(Time::int(1000))?;
@@ -329,8 +329,9 @@ impl Workspace {
         let first = made.left.iter().find(|r| r.0 != "sound" && r.0 != "pause");
         if let Some((_, start, end, _, clip)) = first.filter(|_| changed || made.out.is_empty()) {
             let op = serde_json::json!({ "op": "take_out", "stretches": [[format!("{start}/1000"), format!("{end}/1000")]], "clips": [clip] });
-            made.summary.push_str(&format!("; {words_left} ums are still in, because a cut could clip the word beside them: have the person listen to those in left. Whoever cuts one that was not listened to names it afterwards as cut without having been heard, with its time, so that the person can check it. Each goes with edit_apply, the last one first, such as {op}"));
+            made.summary.push_str(&format!("; {words_left} ums are still in, because a cut could clip the word beside them: have the person listen to those in left. Whoever cuts one that was not listened to names it afterwards as cut without having been heard, with its time, so that the person can check it. Each goes with edit_apply{}, the last one first, such as {op}", self.sequence.as_ref().map_or(String::new(), |id| format!(" and sequence {id:?}"))));
         }
+        made.summary.push_str(&super::speech::in_scenes(&state, order.clip.as_deref()));
         Ok(made)
     }
 }

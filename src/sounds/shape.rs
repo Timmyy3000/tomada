@@ -50,6 +50,7 @@ pub fn all() -> &'static [Shaper] {
                 reach: None,
                 soft: None,
                 past_edge: false,
+                samples: 1,
             },
         };
         let amount = |default| number(AMOUNT, "Amount", "fraction", 0.0, 1.0, default);

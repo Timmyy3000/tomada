@@ -22,6 +22,8 @@ export interface Row {
   state_hash?: string;
   /** The step this one made everything as it was at (edit_undo with `to`). */
   restores?: number;
+  /** The scene of the film it was made in, and in no other place. */
+  scene?: string;
 }
 
 export interface Step {
@@ -63,6 +65,23 @@ export const batchId = {
   /** The group an edit had put out of reach, brought back: all of it, or its first `n` steps. */
   back: (by: number, id: string, n?: number) => `back-${by}${n === undefined ? "" : `.${n}`}-${id}`,
 };
+
+/**
+ * The history of one scene up to `head`: the steps made in it, each after the one before. An undo or redo is of the scene
+ * its edit is of. Null when the rows don't go back to the opening.
+ */
+export function inOneScene(floor: number, head: number, rows: ReadonlyMap<number, Row>, scene: string): { rows: Map<number, Row>; head: number } | null {
+  const mine: Row[] = [];
+  for (let at: number | null | undefined = head; at != null && at > floor; ) {
+    const r = rows.get(at);
+    if (!r) return null;
+    let of: Row | undefined = r;
+    while (of && of.kind !== "edit") of = rows.get(of.undoes ?? of.redoes ?? NaN);
+    if (of?.scene === scene) mine.push(r);
+    at = r.parent;
+  }
+  return { rows: new Map(mine.map((r, i) => [r.revision, { ...r, parent: mine[i + 1]?.revision ?? floor }])), head: mine[0]?.revision ?? floor };
+}
 
 /** The edits in the film right after step `at`, and where the rows known end (domain/history.ts). */
 export const filmAt = (rows: ReadonlyMap<number, Row>, at: number) =>

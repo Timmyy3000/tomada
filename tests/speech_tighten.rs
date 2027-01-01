@@ -190,6 +190,26 @@ fn fillers_and_long_pauses_go_in_one_edit_and_no_word_does() {
     t.ws.project_replay(P).unwrap();
 }
 
+/// In a scene it is the scene's talk that is cut, and the list says what that cut would do.
+#[test]
+fn a_talk_in_a_scene_is_cut_there() {
+    let mut t = talk("scene", LINE, &[]);
+    let film = t.tighten(&TightenOrder { list: true, ..Default::default() });
+    let long = t.clip("talk").duration;
+    t.edit(json!([{ "op": "remove_clip", "id": "talk" }, { "op": "set_sequence", "id": "a" }]));
+    let add = json!([{ "op": "add_clip", "id": "talk", "media": t.media, "stream": "video", "track": 0, "start": 0, "duration": long, "sound": true }]);
+    t.ws.set_sequence(Some("a"));
+    t.edit(add);
+    let list = t.tighten(&TightenOrder { list: true, ..Default::default() });
+    assert_eq!((&list.out, &list.notes, &list.summary), (&film.out, &film.notes, &film.summary));
+    let made = t.tighten(&TightenOrder::default());
+    assert_eq!(made.out, film.out);
+    t.ws.set_sequence(None);
+    let state = t.state();
+    assert!(state.timeline.unwrap().clips.is_empty() && state.sequences[0].clips.len() == 8);
+    t.ws.project_replay(P).unwrap();
+}
+
 /// Taking a filler out changes no caption but in its time.
 #[test]
 fn captions_read_the_same_before_and_after() {
