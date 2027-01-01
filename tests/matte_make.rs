@@ -147,6 +147,15 @@ fn in_step(rgb: &[u8], what: &str) {
     assert!((57..=61).contains(&red) && wall <= 10, "{what}: {red} of 60 red pixels, and {wall} of the wall");
 }
 
+/// Waits until no part file is in `dir`: an encoder that isn't wanted any more has a moment to let go of its own.
+fn let_go(dir: &std::path::Path) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::fs::read_dir(dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".tmp")) {
+        assert!(std::time::Instant::now() < until, "a part file is left in {dir:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn a_clip_is_cut_out_masked_and_made_only_once() {
     let root = Root::new("clip");
@@ -471,6 +480,7 @@ fn what_cannot_be_made_is_refused_and_a_cancel_leaves_nothing() {
     };
     ws.set_job(watched);
     assert_eq!(ws.matte_make_with(P, &whole, &mut Colours::default()).unwrap_err().code, Code::Cancelled);
+    let_go(&root.0.join("mattes"));
     let left: Vec<_> = std::fs::read_dir(root.0.join("mattes")).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert!(left.is_empty(), "{left:?}");
 }
