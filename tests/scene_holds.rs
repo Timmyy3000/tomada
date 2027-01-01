@@ -341,6 +341,33 @@ fn what_would_lose_or_spoil_a_hold_is_refused_or_told() {
     assert!(s.red(5).unwrap().2 > 200.0);
 }
 
+/// A label lies over all parts, also over glass and what is clear in front of its place, and is as red there as without.
+#[test]
+fn a_label_lies_over_glass_in_front_of_it() {
+    let mut s = Studio::new("glass");
+    s.edit(json!([square("label"), hold("label", [0.0, 0.0, 0.0])]));
+    let alone = s.red(0).unwrap();
+    let raw = [255u8, 255, 255, 128].repeat(16);
+    std::fs::write(s.root.join("raw"), raw).unwrap();
+    assert!(Command::new("ffmpeg").current_dir(&s.root).args(["-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "4x4", "-i", "raw", "half.png"]).status().unwrap().success());
+    let half = s.call("asset_import", json!({ "path": "half.png", "kind": "image" })).unwrap()["hash"].clone();
+    for (what, part) in [
+        ("glass", json!({ "shape": "box", "color": "#ffffff", "opacity": 0.5 })),
+        ("clear", json!({ "shape": "box", "picture": half, "clear": true })),
+        ("both", json!({ "shape": "box", "picture": half, "clear": true, "opacity": 0.5 })),
+        ("solid", json!({ "shape": "box", "color": "#ffffff" })),
+    ] {
+        let mut part = part;
+        (part["size"], part["at"], part["glow"]) = (json!([4, 4, 0.01]), json!([0, -2, 1]), json!(1));
+        s.edit(json!([{ "op": "set_scene", "layer": "room", "scene": { "parts": { "pane": part } } }]));
+        let (_, px) = s.frame(0);
+        let beside = px[(H / 2 * W + W / 2 + 25) * 3..][..3].to_vec();
+        assert!(beside[0] > 40 && beside[0] == beside[1], "{what}: the pane is there: {beside:?}");
+        near(s.red(0), alone);
+        s.edit(json!([{ "op": "set_scene", "layer": "room", "scene": { "parts": { "pane": null } } }]));
+    }
+}
+
 #[test]
 fn a_clip_and_a_scene_do_not_both_move_it() {
     let mut s = Studio::new("clip");

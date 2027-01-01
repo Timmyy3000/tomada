@@ -31,6 +31,8 @@ impl Files {
 pub enum Kind {
     /// One in a model's file.
     Model,
+    /// The same, with the colours of a material that is clear in part.
+    Clear,
     /// A file of its own, laid on a part.
     Alone,
     /// One of many cells, in so many columns and rows.
@@ -48,7 +50,7 @@ impl How {
     /// The size it is used at, of one that is `whole` in its file.
     pub fn size(self, whole: (u32, u32)) -> (u32, u32) {
         let (width, height) = match self.kind {
-            Kind::Model => glb::smaller(whole, glb::USED_SIDE),
+            Kind::Model | Kind::Clear => glb::smaller(whole, glb::USED_SIDE),
             Kind::Alone => glb::smaller(whole, ALONE_SIDE),
             Kind::Cells(columns, rows) => glb::cells(whole, columns, rows).0,
         };
@@ -60,6 +62,7 @@ impl How {
         let pic = glb::picture(bytes, u64::MAX)?;
         let pic = match self.kind {
             Kind::Model => glb::small(pic, glb::USED_SIDE),
+            Kind::Clear => glb::small(glb::filled(pic), glb::USED_SIDE),
             Kind::Alone => glb::small(glb::filled(pic), ALONE_SIDE),
             Kind::Cells(columns, rows) => glb::tiled(glb::filled(pic), columns, rows).0,
         };

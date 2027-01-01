@@ -266,9 +266,42 @@ impl Copies {
         out
     }
 
-    /// `piece`: where a shape lies within one copy, which is `high`.
-    pub fn laid(&self, sheet: Option<&Sheet>, piece: M4, high: f64) -> Crowd {
+    /// How far each copy goes on in [`super::draw::ORDERS`] from the part's own, so that those beside, above and behind one
+    /// another go by different ones, and so do those across a ring. `pieces`: how many each copy has that are clear, which
+    /// take one after the other: up to three of them are kept apart from those of the next copy too.
+    fn orders(&self, pieces: usize) -> Vec<usize> {
+        const N: usize = super::draw::ORDERS;
+        let step = if pieces > 1 { 7 } else { 1 };
+        match (&self.grid, &self.ring) {
+            (Some(g), _) => {
+                let (w, h) = (g.count[0] as usize, g.count[1] as usize);
+                (0..self.count()).map(|i| (i / w / h + 3 * (i / w % h) + 5 * (i % w)) * step % N).collect()
+            }
+            (_, Some(r)) => {
+                let (n, along) = (r.count as usize, r.along as usize);
+                let row = 5 * step % N;
+                let off = |a: usize, b: usize| ((a + N - b) % N).min((b + N - a) % N);
+                let mut round = vec![0usize];
+                for k in 1..n {
+                    // Nor may it be as far from the one beside it as a row is from the next.
+                    let beside = |c: usize, at: usize, apart: usize| off(c, round[at]) >= apart && off(c, round[at]) != row;
+                    // Of an odd number none is right across, but two nearly.
+                    let across = |c: usize, apart: usize| k < n / 2 || ((k - n / 2).saturating_sub(1)..(k - n / 2 + 2).min(k)).all(|at| off(c, round[at]) >= if at + n / 2 == k || k + n / 2 == at + n { apart } else { 1 });
+                    let fits = |c: usize, apart: usize| beside(c, k - 1, apart) && (k + 1 < n || beside(c, 0, apart)) && across(c, apart);
+                    // Where there is none so far from all of these, one that is as far as can be.
+                    let next = (1..=pieces.clamp(1, 3)).rev().find_map(|apart| (1..N).map(|s| (round[k - 1] + s * step) % N).find(|c| fits(*c, apart)));
+                    round.push(next.expect("at most nine of sixteen are the same as another or a row from it"));
+                }
+                (0..self.count()).map(|i| if r.axis == Axis::Y { round[i % n] + row * (i / n) } else { round[i / along] + row * (i % along) } % N).collect()
+            }
+            _ => (0..self.count()).map(|i| i * step % N).collect(),
+        }
+    }
+
+    /// `piece`: where a shape lies within one copy, which is `high`. `clear`: how many pieces of each are.
+    pub fn laid(&self, sheet: Option<&Sheet>, piece: M4, high: f64, clear: usize) -> Crowd {
         let all = self.all(high);
+        let orders = self.orders(clear);
         let (scale, off) = (piece[0][0].max(1e-30), [piece[3][0], piece[3][1], piece[3][2]]);
         let each = sheet.map_or(0, |s| s.frames.unwrap_or(1)) as usize;
         let cells = sheet.map_or(1, Sheet::cells) as usize;
@@ -280,15 +313,16 @@ impl Copies {
             let first = cell.map_or(i.saturating_mul(each), |c| c as usize) % cells;
             let row = |r: usize| [place[0][r], place[1][r], place[2][r], by[r]];
             let mut out = [0.0f32; ROW];
-            [row(0), row(1), row(2), c].iter().flatten().chain([&(first as f64)]).zip(&mut out).for_each(|(v, o)| *o = *v as f32);
+            [row(0), row(1), row(2), c].iter().flatten().chain([&(first as f64), &(orders[i] as f64)]).zip(&mut out).for_each(|(v, o)| *o = *v as f32);
             out
         });
         Crowd { rows: rows.collect(), places: all.iter().map(|(place, ..)| *place).collect() }
     }
 }
 
-/// What the card is told of each copy: three rows of its place, its colour and whether it has one, its first cell.
-pub const ROW: usize = 17;
+/// What the card is told of each copy: three rows of its place, its colour and whether it has one, its first
+/// cell, and what tells it from the copies round it.
+pub const ROW: usize = 18;
 
 /// The place in such a row.
 pub fn moved_by(r: &[f32; ROW]) -> M4 {
@@ -305,7 +339,7 @@ pub struct Crowd {
 }
 
 /// One that is where its part is.
-pub const ALONE: [f32; ROW] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+pub const ALONE: [f32; ROW] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 
 impl Crowd {
     /// The box round copies of a thing that lies between `low` and `high`, within the part.
