@@ -12,7 +12,7 @@ import { pinOf, PreviewAudio, type PreviewPin } from "./previewAudio";
 import { sequenceDuration } from "../../domain/edits";
 import { markParts } from "../../domain/parts";
 import type { ProviderEvent } from "../../../agent-host/events";
-import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
+import type { AgentConnection, ChatMessage, Frames, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportQuality, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, ProjectFit, TomadaClient, FramePart, FrameParts } from "../client";
 import { CAPTION_FONT, CAPTION_LOOK, CLIP_GROUPS, CLIP_SPEED, exportOutsideRoot, factsOf, graphicsEnd, pictureEnd, HELD_KEYS, LAYER_STATE, LINKS, layerGroupsOf, layersOf, mediaInLayers, mergeLocal, momentsOf, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
@@ -26,7 +26,7 @@ import type { FeedbackSent, Sharing } from "../../domain/sharing";
 import type { BranchNotice, EngineBranch, EngineClip, EngineCommit, EngineFit, EngineGraph, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineSequence, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
 import { formatOf, formatProblem, type FilmFormat } from "../../domain/sceneEdits";
 import { hash } from "../../domain/hash";
-import { sceneAsset, sceneIn, withScenes } from "../../domain/scenes";
+import { sceneAsset, sceneIn, withScenes, type FilmPlace } from "../../domain/scenes";
 import { compareVersions, EXPECTED_ENGINE_CONTRACT, parseVersion } from "../host/engineVersion";
 
 /** The only engine contract this client speaks. */
@@ -542,6 +542,18 @@ export class EngineClient implements TomadaClient {
     const numbers = tracks?.map(parseTrackId).filter((r): r is TrackRef => r?.stream === "audio").map((r) => r.track);
     const hidden = ((o.state.layer_groups as EngineLayerGroup[] | undefined) ?? []).filter((g) => g.hidden).map((g) => g.group);
     return { engine: this.preview, pin: { ...pinOf(o.rel, o.head, this.told(o).timeline, numbers, hidden, o.state.layers), ...inScene(o.id) } };
+  }
+
+  /** What the film plays at `place`, where it shows the open scene, on the scene's clock. `tracks`: the film's. */
+  previewFilm(projectId: Id, place: FilmPlace, tracks?: Id[]): { engine: PreviewAudio; pin: PreviewPin } | null {
+    const o = this.open.get(projectId);
+    if (!o || sceneOf(projectId) === null || !this.whole.has(filmOf(projectId))) return null;
+    const own = this.previewAudio(projectId);
+    const film = this.previewAudio(this.filmAround(o).id, tracks);
+    if (!own || !film) return null;
+    const samples = (f: Frames) => Math.round((f * own.pin.rate * Number(own.pin.fps.d)) / Number(own.pin.fps.n));
+    const at = { by: samples(place.by), from: samples(place.from), to: samples(place.to) };
+    return { engine: own.engine, pin: { ...own.pin, film: { pin: film.pin, ...at }, sound: () => `film ${JSON.stringify(at)} ${JSON.stringify(film.pin.tracks)} ${film.pin.sound!()}` } };
   }
 
   /** The film's length in frames, its rate, and the name it was given. */

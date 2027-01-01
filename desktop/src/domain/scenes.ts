@@ -1,7 +1,9 @@
 import { cuesOf } from "./captions";
+import { isAudible } from "./edits";
 import { heldBy } from "./layers";
 import { momentsOn } from "./moments";
 import { shifted } from "./parts";
+import { asFilmed } from "./speed";
 import { filmOf, sceneOf } from "./versions";
 import type { Clip, Cue, FilmScene, Frames, Id, MediaAsset, Project, SceneName, Sequence, Track } from "./types";
 
@@ -294,6 +296,38 @@ export function newSceneAt(film: Sequence, frame: Frames): { at: Frames; after?:
   const cuts = film.clips.filter((c) => pictures.has(c.trackId)).flatMap((c) => [c.start, end(c)]);
   const next = Math.min(...cuts.filter((at) => at >= frame));
   return { at: Number.isFinite(next) ? next : Math.max(0, ...film.clips.map(end), film.graphicsEnd ?? 0) };
+}
+
+/** Where the film shows the open scene: the clip it was entered by, and which frames of the scene are in it. Null in the film, and where the clip goes at another speed. */
+export function filmHere(project: Pick<Project, "id" | "film">, entered: Id | null): FilmPlace | null {
+  const id = sceneOf(project.id);
+  if (!project.film || id === null) return null;
+  const all = scenesIn(project.film).filter((s) => s.scene.id === id);
+  const clip = (all.find((s) => s.clip.id === entered) ?? all[0])?.clip;
+  return clip && asFilmed(clip) ? placeOf(clip) : null;
+}
+export interface FilmPlace {
+  /** The frames of the scene that the film shows, `to` not included. */
+  from: Frames;
+  to: Frames;
+  /** From a frame of the scene to that of the film. */
+  by: Frames;
+}
+// One for each clip: what is asked of a store has to be the same thing while nothing changed.
+const places = new WeakMap<Clip, FilmPlace>();
+function placeOf(clip: Clip): FilmPlace {
+  let at = places.get(clip);
+  if (!at) places.set(clip, (at = { from: clip.sourceIn, to: clip.sourceIn + clip.duration, by: clip.start - clip.sourceIn }));
+  return at;
+}
+
+/** What is said in the film while it shows the scene, on the scene's clock: its own clips on tracks for a voice, cut to that place. */
+export function filmVoice(film: Sequence, { from, to, by }: FilmPlace): Clip[] {
+  const voices = new Set(film.tracks.filter((t) => t.ref.startsWith("A") && t.role !== "music" && t.role !== "effects" && isAudible(film, t.id)).map((t) => t.id));
+  return film.clips.flatMap((c) => {
+    const [start, stop] = [Math.max(from, c.start - by), Math.min(to, end(c) - by)];
+    return voices.has(c.trackId) && !c.scene && stop > start ? [{ ...c, start, duration: stop - start, sourceIn: c.sourceIn + start - (c.start - by) }] : [];
+  });
 }
 
 /** The whole film, also while one of its scenes is open. */

@@ -5,6 +5,7 @@ import type { TimedWord } from "../domain/captions";
 import type { HistoryPage } from "../domain/history";
 import type { LiveTransport } from "../live/engine";
 import type { EnginePicture } from "./engine/engineClient";
+import type { FilmPlace } from "../domain/scenes";
 import type { PreviewAudio, PreviewPin } from "./engine/previewAudio";
 import type { Answers, ProviderEvent, Reply } from "../../agent-host/events";
 import type { AgentConnection, AgentModel, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../domain/types";
@@ -253,6 +254,8 @@ export interface TomadaClient {
    * client can't, or the project isn't open. Absent: preview sound plays through media elements.
    */
   previewAudio?(projectId: Id, tracks?: Id[]): { engine: PreviewAudio; pin: PreviewPin } | null;
+  /** The same of an open scene, with what the film around it plays at `place` in place of its own sound. `tracks`: the film's. */
+  previewFilm?(projectId: Id, place: FilmPlace, tracks?: Id[]): { engine: PreviewAudio; pin: PreviewPin } | null;
 
   /**
    * Engine mode, desktop app: the engine's own picture of the project as this client shows it, for what the viewer

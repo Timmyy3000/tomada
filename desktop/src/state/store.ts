@@ -17,7 +17,7 @@ import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
 import { assetOf } from "../domain/clips";
 import { clipName } from "../domain/clips";
 import { apartProblem, chosenFor, formatOf, formatProblem, isEmpty, makeProblem, placeImports } from "../domain/sceneEdits";
-import { beyond, EMPTY_SECONDS, filmProject, soundRowFor, unheard, type PlacedScene, newSceneAt, planScene, roomSays, sceneLock, sceneName, scenesIn, wholeFilm, type SceneOp } from "../domain/scenes";
+import { beyond, EMPTY_SECONDS, filmHere, filmVoice, filmProject, soundRowFor, unheard, type PlacedScene, newSceneAt, planScene, roomSays, sceneLock, sceneName, scenesIn, wholeFilm, type SceneOp } from "../domain/scenes";
 import { fileOf, filmOf, MAIN, sceneId, sceneOf, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
 import { whoName, whoOf } from "../domain/history";
 import { handsOff } from "./handsOff";
@@ -79,6 +79,8 @@ const save = (key: string, value: string) => {
   }
 };
 const ROW_KEY = "tomada.rows.";
+/** Whether the film is heard in its scenes. Once it was offered there is an answer, also when none was given. */
+const HEAR_KEY = "tomada.hearFilm.";
 /** The version of each film that was open last. */
 export const VERSION_KEY = "tomada.version.";
 const savedRows = (project: Id) => {
@@ -181,7 +183,7 @@ export interface Toast {
   text: string;
   undoable: boolean;
   /** Offer Redo (after an undo that took a lot away), or to bring back what waited for Redo when this edit was made. */
-  offer?: "redo" | "bringBack";
+  offer?: "redo" | "bringBack" | "hearFilm";
   /** Offer to open this version of the film (the engine's name for it), while `projectId` is open. */
   version?: string;
   /** The version the text names, where it doesn't offer to open it: when that gets another name, so does the text. */
@@ -401,6 +403,9 @@ export interface EditorActions {
   takeSceneApart(clipId: Id): Promise<boolean>;
   /** Bring the films of these projects in as scenes, in this order, behind the one under the playhead or at the next cut: one step. An empty film takes the size and rates of the first. Says why it couldn't, or null. */
   importScenes(from: readonly { file: string; name: string; fit: ProjectFit }[]): Promise<string | null>;
+  /** In a scene, what the film plays there is heard in place of the scene's own sound. Kept for the film on this computer. */
+  hearFilm: boolean;
+  setHearFilm(on: boolean): void;
   /** Effects came in that wait for the person's word: the viewer asks at once, as long as the playhead stays there. */
   effectsAsk: { projectId: Id; frame: Frames } | null;
   /** The dialog that chooses a project to bring in is open. */
@@ -1452,6 +1457,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         lastImport,
         namingScene: false,
         sceneImport: false,
+        hearFilm: saved(HEAR_KEY + file) === "1",
         effectsAsk: null,
         ...place,
         // Rejections are listed in the Media panel, so make sure it's the one showing.
@@ -1687,6 +1693,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
       namingScene: false,
       sceneClip: null,
+      hearFilm: false,
+      setHearFilm: (on) => {
+        const p = get().project;
+        if (p) save(HEAR_KEY + fileOf(p.id), on ? "1" : "0");
+        set((s) => ({ hearFilm: on, ...(s.toast?.offer === "hearFilm" ? { toast: null } : {}) }));
+      },
       effectsAsk: null,
       openScene: async (scene, clipId) => {
         const from = get().project;
@@ -1731,6 +1743,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             return false;
           }
         });
+        // A scene without a sound of its own, where somebody speaks in the film: that it can be heard is said once.
+        const s = get();
+        const place = opened && scene !== null && s.project && client.previewFilm ? filmHere(s.project, s.sceneClip) : null;
+        if (place && saved(HEAR_KEY + fileOf(to)) === null && !s.project!.film!.scenes!.find((x) => x.id === scene)?.sounds && filmVoice(s.project!.film!, place).length) {
+          save(HEAR_KEY + fileOf(to), "0");
+          set({ toast: { id: ++toastId, text: "This scene has no sound of its own. You can hear the film here.", undoable: false, offer: "hearFilm", projectId: to } });
+        }
         if (opened && scene === null)
           for (const s of scenesIn(get().project!.sequence)) {
             const id = sceneId(to, s.scene.id);
