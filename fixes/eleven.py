@@ -22,14 +22,13 @@ def make(root=None, e=None):
     got, why = e.edit(back, {"op": "set_captions", "captions": {"cues": [{"id": "one", "start": 0, "end": 3, "text": "First line"}, {"id": "two", "start": 3, "end": 6, "text": "Second line"}], "style": {"font": h, "size": 60}}}, film=f); say(got is not None, "captions in the other font", why)
     f = "chinese.toma"; e.call("project_create", f, width=1280, height=720, frame_rate="24"); h = chinese(e, f); got, why = e.edit(back, {"op": "set_captions", "captions": {"cues": [{"id": "one", "start": 0, "end": 6, "text": "短"}], "style": {"font": h, "size": 24}}}, film=f); say(got is not None, "a Chinese caption", why)
 def chinese(e, f):
-    """A font with Chinese that the engine takes: one of this computer."""
-    said = []
-    for p in ("simhei.ttf", "Deng.ttf", "msyh.ttc", "simsun.ttc", "NotoSansSC-VF.ttf"):
-        if not os.path.exists("C:/Windows/Fonts/" + p): continue
-        shutil.copy("C:/Windows/Fonts/" + p, e.root + "/" + p); got, why = e.ask("asset_import", f, path=p, kind="font")
-        if got: print("      the Chinese font is", p); return got["hash"]
-        said.append(p + ": " + why[:120])
-    raise SystemExit("no font with Chinese: " + "; ".join(said))
+    """A font with these Chinese characters, cut out of one of this computer's collections: Tomada takes single fonts."""
+    made = e.root + "/chinese.ttf"
+    if not os.path.exists(made):
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "fonttools"], check=True, capture_output=True)
+        from fontTools import subset, ttLib
+        font = ttLib.TTFont("C:/Windows/Fonts/msyh.ttc", fontNumber=0); cut = subset.Subsetter(subset.Options()); cut.populate(text="漢字的字幕很長短 !abcdefghijklmnopqrstuvwxyz"); cut.subset(font); font.save(made)
+    return e.call("asset_import", f, path="chinese.ttf", kind="font")["hash"]
 def held():
     """A label at a point of a scene: where the camera shows the point, all through the move and after another move."""
     e = open_it(NEW, "held"); f = "film.toma"; stage(e, f); free = middle(e, f, 40, "held-free"); say(free and abs(free[0] - 130) < 1.5 and abs(free[1] - 130) < 1.5, "free, it lies where it was put", free)
@@ -41,11 +40,11 @@ def held():
     dist = lambda t: math.dist(eye(t), P); a, b = min(sizes, key=lambda n: dist(n / 24)), max(sizes, key=lambda n: dist(n / 24)); say(sizes[a] > sizes[b] * 1.2, "nearer to the camera it is larger", sizes)
     other = [(0, (0, 2.2, 7)), (2, (-3, 1, 5)), (4, (0, 3, 6))]; got, why = e.edit(move(other), film=f); say(got is not None, "another camera move", why); was = list(KEYS); KEYS[:] = other
     for n in (24, 48, 84): m = middle(e, f, n, f"held-other-{n}"); x, y = seen_at(P, n / 24); say(m and abs(m[0] - x) < 1.5 and abs(m[1] - y) < 1.5, f"after it, frame {n}: still at the point", f"{m} for {x:.1f}, {y:.1f}")
-    KEYS[:] = was; got, why = e.edit({"op": "set_layer", "layer": "label", "follow": None}, film=f); m = middle(e, f, 40, "held-letgo"); say(m and m[:2] == free[:2], "let go, it is back where it was", (why, m, free)); got, why = e.edit({"op": "set_layer", "layer": "label", "follow": {"scene": "things", "at": P}}, film=f); got, why = e.edit({"op": "remove_layer", "id": "things"}, film=f); say(got is None and "hold" in why, "the scene can't go from under it", why)
+    got, why = e.edit({"op": "set_layer", "layer": "label", "follow": None}, film=f); m = middle(e, f, 40, "held-letgo"); say(m and m[:2] == free[:2], "let go, it is back where it was", (why, m, free)); got, why = e.edit({"op": "set_layer", "layer": "label", "follow": {"scene": "things", "at": P}}, film=f); got, why = e.edit({"op": "remove_layer", "id": "things"}, film=f); say(got is None and "hold" in why, "the scene can't go from under it", why)
     # The film in motion: the exported frames are the single ones.
     e.call("render_range", f, output="held.mkv", overwrite=True); ok = 0
     for n in (12, 48, 90): ff("-i", f"{e.root}/held.mkv", "-vf", f"select=eq(n\\,{n})", "-frames:v", 1, f"{e.root}/x{n}.png"); box = patch(f"{e.root}/x{n}.png", "green"); x, y = seen_at(P, n / 24); ok += bool(box) and abs((box[0] + box[1] + 1) / 2 - x) < 1.5 and abs((box[2] + box[3] + 1) / 2 - y) < 1.5
-    say(ok == 3, "and in the export", ok); e.close()
+    KEYS[:] = was; say(ok == 3, "and in the export", ok); e.close()
 RING = '''/* tomada effect
 { "name": "NAME", "version": "1.0.0", "description": "A thin ring.", "use_when": "A trial.", "fails_when": "Never.", "kind": "generator", "inputs": []MORE }
 */
