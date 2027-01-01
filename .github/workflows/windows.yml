@@ -94,8 +94,9 @@ jobs:
       - uses: ./.github/actions/nextest
       # The second: the card's encoder is asked, and where there is none, as here, the file is the usual one.
       # And the watch of a project's file, which must let others rename over it here.
+      # And footage of a project from another folder: links, drives and network paths are their own here.
       - if: matrix.part == 'tests'
-        run: cargo test --locked --test follow --test fast_export --test live_refresh --test left_journal
+        run: cargo test --locked --test follow --test fast_export --test live_refresh --test left_journal --test film_scenes_elsewhere
       - if: matrix.part == 'tests'
         run: cargo nextest run --locked --no-fail-fast --test live
       - if: matrix.part == 'memory'
