@@ -14,6 +14,8 @@ import type { EngineTimeline } from "./wire";
 export interface PreviewPin {
   /** Project path relative to the root, as the engine names it. */
   project: string;
+  /** The scene of the film that is heard alone, on its own clock; absent for the film. */
+  sequence?: string;
   revision: number;
   /** The timeline's exact frame rate p/q and sample rate R, before the UI rounds anything. */
   fps: Rational;
@@ -172,7 +174,7 @@ export class PreviewAudio {
   }
 
   private args(pin: PreviewPin, a: number, n: number) {
-    return { project: pin.project, revision: pin.revision, start_sample: a, n_samples: n, ...(pin.tracks ? { tracks: pin.tracks } : {}) };
+    return { project: pin.project, ...(pin.sequence === undefined ? {} : { sequence: pin.sequence }), revision: pin.revision, start_sample: a, n_samples: n, ...(pin.tracks ? { tracks: pin.tracks } : {}) };
   }
 
   /** Samples [a, min(a + w, N)) of the pinned mix. */

@@ -203,6 +203,43 @@ timeline_inspect {"project":"film.toma"}
 - `dx`, `dy` on a part with clips: those are for groups with nothing but text and graphics. Keys in `set_group` move clips too.
 - Taking a gap out by moving clip by clip. Group what comes after and move that.
 
+=== film scenes | Scenes of a film | a long film in parts, each worked on by itself, also by two agents at once
+A scene is a timeline of its own inside the film, with its own clips, sound, captions, layers and moments, from 0 s on. The film shows it with a clip. (Not a scene in 3D: topic `3d`.)
+
+**When to use it:** a film of several minutes with parts that stand alone, or two agents at work in one film. A change in a scene is quicker and nobody has to wait. For a short film take groups: topic `parts`.
+
+1. **Make it** with `set_sequence`: `id`, and the `name` people see. With `file`, a `.toma` of the same size and rates, it is a copy of that film. With `clips`, `layers`, `cues` or a `group` these move into it, already placed, and look the same.
+2. **Fill it** with `edit_apply` and `sequence`. Times count from the start of the scene.
+3. **Place it** in the film, without `sequence`: `add_clip` with media `sequence:<id>` and `sound: true`. Do this once its sound is in it, or the film gets its picture alone.
+4. **Look at it** alone with `sequence` in `render_sheet`, `render_png`, `timeline_inspect` or `render_range`; then in the film, without.
+
+Here `film.toma` is at revision 1, with `talk` from 0 to 8 s and `next` from 8 to 12 s.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"A scene for the break","ops":[
+  {"op":"set_sequence","id":"break","name":"The break"}]}
+edit_apply {"project":"film.toma","expected_revision":2,"sequence":"break","label":"Its title and music","ops":[
+  {"op":"add_text","id":"title","text":"Later that day","font":"DM Sans 700","size_px":120,"x":960,"y":560,"align":"center","start":1,"duration":3},
+  {"op":"add_clip","id":"music","media":"<hash of music.wav>","stream":"audio","track":0,"start":0,"duration":4}]}
+edit_apply {"project":"film.toma","expected_revision":3,"label":"The break goes in at 8 s","ops":[
+  {"op":"shift_from","at":8,"by":4},
+  {"op":"add_clip","id":"pause","media":"sequence:break","stream":"video","start":8,"duration":4,"sound":true}]}
+render_sheet {"project":"film.toma","sequence":"break"}
+```
+
+- **Room:** `shift_from` moves all that begins at `at` or later. Clips that lie across it, such as music, stay: the reply names them in `stayed`. To close a hole, shorten first, then `shift_from` with `by` below 0.
+- **Two agents:** each in a scene of its own. An edit there still goes through when the film moved on elsewhere; the notes say what came between.
+- **Undo** with `sequence` takes back the last edit in that scene alone.
+- **Back into the film:** `remove_sequence` with `apart: true`.
+- **Whose words are where:** `timeline_inspect` with `find` names the `sequence` of each. `sequences` in it lists the scenes.
+
+**Not possible yet:** a scene in a scene; a speed, effect, mask, keys, size or transition on a scene. Make the change inside it.
+
+**Usual mistakes**
+- An edit without `sequence`: it lands in the film, over the scene.
+- Times of the film inside a scene. Take off where its clip starts, and add its `source_in`.
+- A longer scene, and its clip as before: `trim_clip` it, after `shift_from`.
+
 === titles | Titles and motion | text, keyframes, counters, shapes, groups
 - `add_text`: `x`, `y` is a point on its baseline, in canvas pixels from the top left; `align` says which part of the line sits there. Fonts go by name: `DM Sans 700`, `Noto Sans 400`, or a font file you imported.
 - **New wording:** `update_text` with `text`. `edit_text` only replaces characters `start` to `end`.
@@ -279,20 +316,20 @@ render_png {"project":"film.toma","frame":112}
 - A strong grade on skin. Keep the midtones near grey.
 
 === 3d | 3D | a product, a model, a logo, a word with depth or a cup, over footage
-- **`set_scene`** with `layer` and `scene` makes the layer; later ones change only what they name, and `null` removes a part.
-- **A part** is one of: `model` (hash of a .glb from `asset_import`, `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; holes go the other way round), `profile` (points `[radius, height]` turned round), or `shape` `box`, `ball` or `cylinder` with `size` `[width, height, depth]`.
-- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `glow`; `metal`, `rough`, `coat`, 0 to 1. `round`, `corner`: a box's edges; `depth`: of a word or outline.
-- **A picture on it:** `picture`, the hash of a PNG; `color` shows where it is clear. It fills the front: leave room round a logo. `wrap` true: all round a cup or ball. `side` `top`: a box's top alone. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
-- **`camera`:** `eye`, `at`, `fov`, `blur` (0.02: a soft background). Without `eye` and `at` all is in view. Over the top: key `camera.roll` 0 to 180.
+- **`set_scene`** with `layer` and `scene` makes the layer; later ones change what they name, `null` removes a part.
+- **A part** is one of: `model` (hash of a .glb from `asset_import`, `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; holes go the other way round), `profile` (points `[radius, height]` turned round), or `shape` `box`, `ball` or `cylinder` with `size` `[w, h, d]`.
+- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, 0 to 1; `glow`; `opacity` 0.3 for glass. `round`, `corner`: a box's edges; `depth`: of a word or outline.
+- **A picture on it:** `picture`, a PNG's hash; clear places show `color`, or with `clear` true what lies behind (models too). It fills the front: leave room round a logo. `wrap` true: all round a cup or ball. `side` `top`: a box's top. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
+- **`camera`:** `eye`, `at`, `fov`, `blur` 0.02: soft background. Without both all is in view. Over the top: key `camera.roll` 0 to 180.
 - **`ground`:** `kind` `none`, `shadow` or `table` (`size`, `color`). **`light`:** `strength`, `color`, `turn`.
-- **Rain round it:** an effect file with `inputs` `camera`, and `follow`, the layer.
-- **A label in it:** `set_layer` or `set_group` with `follow` `{"scene":"product","at":[0,1,0]}`. It goes with the camera, faces the viewer and lies over all parts. `"turn":[-90,0,0]` in it: it lies flat, as on a table. No light changes its colour. Small print at a very flat angle can't be read.
+- **Rain round it:** an effect file with `inputs` `camera`, `follow`: the layer.
+- **A label in it:** `set_layer` or `set_group`, `follow` `{"scene":"product","at":[0,1,0]}`. It goes with the camera, faces the viewer and lies over all parts. `"turn":[-90,0,0]` in it: flat as on a table, in its own colour. Small print can't be read at a very flat angle.
 - **Movement:** `set_keyframes`, `property` `scene`, `param` such as `camera.eye`, `cup.turn`. `set_shutter` 180 blurs what is fast.
 
 `film.toma` is at revision 1 and lasts at least 6 s.
 
 ```
-edit_apply {"project":"film.toma","expected_revision":1,"label":"A cup that turns","ops":[
+edit_apply {"project":"film.toma","expected_revision":1,"ops":[
   {"op":"set_scene","layer":"product","scene":{"ground":{"kind":"shadow"},"parts":{
     "cup":{"profile":[[0,0],[0.4,0],[0.45,0.05],[0.5,1],[0.46,1],[0.42,0.08],[0,0.08]],"color":"#f3efe6","rough":0.3,"coat":1},
     "handle":{"outline":"M0 0C60 0 60 70 0 70V56C40 56 40 14 0 14Z","depth":0.16,"round":0.05,"scale":0.6,"at":[0.68,0.2,0],"color":"#f3efe6","rough":0.3,"coat":1}}}},
@@ -301,15 +338,15 @@ edit_apply {"project":"film.toma","expected_revision":1,"label":"A cup that turn
 render_sheet {"project":"film.toma","of":"product"}
 ```
 
-**Check:** a large `render_png`. `layer_inspect` has the places.
+**Check:** a large `render_png`; `layer_inspect` for places.
 
-**Time:** with adapter software 1080p takes 3 to 25 s a frame. Draft: `scale` 0.33.
+**Time:** without a graphics card 1080p: 3 to 25 s a frame. Draft: `scale` 0.33; glass has 8 steps there: judge a `render_png`.
 
 **Usual mistakes**
 - `color` colours all of a model. For one: `materials` `{"<name>":{"color":"#1d4ed8"}}`; `layer_inspect` has the names.
 - Parts turn where they stand: turn the camera.
 - Many alike: topic 3d copies.
-- People, liquid, glass: topic shots.
+- People, liquid: topic shots.
 
 === 3d copies | Many in 3D | a wall or wheel of pictures, a crowd, thousands of one part, a flip book
 `copies` draws one part of a 3D scene at up to 20,000 places, as one thing to draw. Never build a .glb for that, and don't make hundreds of parts.

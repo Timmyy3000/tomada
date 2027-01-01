@@ -235,6 +235,25 @@ describe("an Editable project copy's refusals (0.37.0)", () => {
     expect(plainEngineError("media", '"logo.png" is no longer a PNG, JPEG or WebP picture').text).toBe("logo.png has changed since it was imported. Import it again to use the new version.");
   });
 
+  it("says of a scene that can't be made or taken apart what a person can do", () => {
+    const said = (message: string) => plainEngineError("invalid_op", `ops[0]: ${message}. Nothing was committed; branch "main" is still at revision 4`).text;
+    expect(said('clip "c7" is drawn over layer "title" at 187/2 s, and would be under the whole scene. Name it too, or take it below video track 0 with move_clip')).toBe("A clip that isn’t selected lies between them in the picture at 1:33. Select it too, or move it away.");
+    expect(said('clip "c7" lies on video track 1 at 12 s, where the scene would. Name it too, or take it to another track with move_clip')).toBe("Another clip is on V2 at 0:12, where the scene would lie. Select it too, or move it to another track.");
+    expect(said('layer "a" is drawn under clip "b" at 3 s, and would be over it with the scene between them. Give both the same below_track with set_layer first')).toBe("Two things that lie over each other at 0:03 would change places in the picture. Move one of them away first.");
+    expect(said('caption "q1" would go into the scene, and the caption track is locked; unlock it with set_caption_track first')).toBe("The captions are locked. Unlock them first.");
+    expect(said('the caption track of sequence "one" is locked, and its captions would come into the film; unlock it with set_caption_track first, in the scene')).toBe("The captions in this scene are locked. Open the scene and unlock them first.");
+    expect(said('the captions of sequence "one" would come into the film, whose caption track is locked; unlock it with set_caption_track first')).toBe("The film’s captions are locked. Unlock them first.");
+    expect(said('transition "t1" goes from clip "a" to clip "b", and only "a" would go into the scene. Name "b" too, or remove the transition first')).toMatch(/^A transition joins one of these clips/);
+    expect(said('layer "x" follows clip "a", which does not. Name both, or neither')).toBe("Something here moves along with something that isn’t selected. Select both, or neither.");
+  });
+
+  it("says of something held in a 3D scene what is in the way", () => {
+    const said = (message: string) => plainEngineError("invalid_op", message).text;
+    expect(said('layer "price" holds on to a point of "ad", and there is no such layer. In the same edit let go of it with set_layer or set_group and follow null, give it a point of another scene, or remove it')).toBe("Something is held at a point in this 3D scene. Let go of it first, or delete both together.");
+    expect(said('group "Sign" holds on to a point of a 3D scene as one, and without it its layers would lie elsewhere; let go first with set_group and follow null')).toBe("“Sign” is held at a point in a 3D scene. Let go of it first, then ungroup.");
+    expect(said('group "Sign" holds on to a point of a 3D scene, and only texts and drawings can do that: clip "c" is in it. Take that out with group_range, or let go with set_group and follow null')).toBe("“Sign” is held at a point in a 3D scene, so only text and graphics can be in it.");
+  });
+
   it("says which kinds of file it reads, in whatever words the engine lists them", () => {
     // The engine's own sentence, as this tree has it.
     const reads = /const READS: &str = "([^"]+)"/.exec(engineMedia)![1]!;

@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import { LogIn } from "lucide-react";
 import { beyond, type PlacedScene } from "../../domain/scenes";
+import { useScenePicture } from "./useScenePicture";
 import { timeToX } from "../timeline/timelineMath";
 import css from "./Scenes.module.css";
 
@@ -21,6 +22,7 @@ export const fitSays = (more: number, fps: number) => `Fit: moves what comes aft
  */
 export function SceneFace({ of, dur, ppf, width, height, fps, lively, lit, onOpen, onFit }: { of: PlacedScene; dur: number; ppf: number; width: number; height: number; fps: number; /** Pointed at or selected: it shows how to go in. */ lively: boolean; lit?: ReactNode; onOpen: () => void; onFit: () => void }) {
   const { scene, n, clip } = of;
+  const shot = useScenePicture(scene);
   const empty = scene.runs === 0;
   // As the place is while it is being trimmed.
   const more = beyond({ scene, clip }) + clip.duration - dur;
@@ -30,7 +32,7 @@ export function SceneFace({ of, dur, ppf, width, height, fps, lively, lit, onOpe
   return (
     <span className={css.face} data-empty={empty || undefined}>
       <span className={css.body} aria-hidden>
-        {scene.picture && !empty && <span className={css.picture} data-fills={!wide || undefined} style={{ backgroundImage: `url("${scene.picture}")` }} />}
+        {shot && !empty && <span className={css.picture} data-fills={!wide || undefined} style={{ backgroundImage: `url("${shot}")` }} />}
         {empty && width >= 60 && <span className={css.none}>Empty</span>}
         {wide && scene.inside && (
           <span className={css.inside}>

@@ -21,23 +21,30 @@
 .fit[data-longer] { background: color-mix(in srgb, var(--color-canvas) 82%, transparent); color: var(--color-text); font-weight: 600; }
 .bare { position: absolute; z-index: 1; top: 17px; right: 1px; bottom: 1px; border-left: 1.5px solid var(--color-warning); background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--color-warning) 22%, var(--color-panel)) 0 4px, var(--color-panel) 4px 8px); pointer-events: none; }
 
-/* Where one is: in the timeline's head, always at the same place. With room, it is said in full and the agent's line gives way. */
-.place { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; min-width: 0; margin: 0 8px 0 -8px; }
+/* Where one is: in the timeline's head, always at the same place. Where there isn't room for all of it the name gives way first, down to a few letters (--name), then the agent's words. The number, the lock and the way back stay whole. */
+.place { --name: 52px; display: inline-flex; align-items: center; gap: 2px; flex: 0 1000 auto; min-width: calc(var(--name) + 15px); margin: 0 8px 0 -8px; }
+.place:has(.back) { min-width: calc(var(--name) + 81px); }
+.place:has(~ [data-agent-line]) { --name: 96px; }
+@container (max-width: 640px) { .place { --name: 96px; } }
+.place:has(.here svg + svg) { --name: 114px; }
 .place > div, .place > span:not(.rule) { display: inline-flex; min-width: 0; }
 .place svg { flex: none; }
 .back, .here { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px 0 6px; border: 0; border-radius: 8px; background: transparent; color: var(--color-text); font: inherit; font-size: 13px; font-weight: 600; white-space: nowrap; min-width: 0; }
 .back { flex: none; padding-right: 11px; background: var(--color-accent); color: var(--color-canvas); }
-.here { min-width: 52px; max-width: 100%; padding: 0 6px 0 8px; }
+.here { min-width: var(--name); max-width: 100%; padding: 0 6px 0 8px; }
 .here:hover, .here[aria-expanded="true"] { background: var(--color-hover); }
 .here > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .here b, .naming b { flex: none; color: var(--color-accent); font-variant-numeric: tabular-nums; }
 .naming { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 6px 0 8px; font-size: 13px; font-weight: 600; }
 .naming input { min-width: 0; height: 24px; padding: 0 5px; border: 0; border-radius: 5px; background: var(--color-field); color: var(--color-text); font: inherit; }
 .rule { flex: none; width: 1px; height: 18px; margin: 0 10px 0 4px; background: var(--color-control-border); }
-@container (max-width: 640px) { .place { flex-shrink: 1; } }
-/* Beside it the agent's line begins sooner; in a narrow panel its picture alone says who, and the number alone which scene is open. */
+/* Beside it the agent's line begins sooner; in a narrow panel its picture alone says who. */
 .place ~ [data-agent-line] { margin-left: 8px; }
-@container (max-width: 640px) { .place:has(.back) ~ [data-agent-line] { flex-shrink: 0; max-width: 45%; } .place:has(.back) ~ [data-agent-line] b { display: none; } .place:has(.back):has(~ [data-agent-line]) .here > span { display: none; } }
+@container (max-width: 700px) { .place:has(.back) ~ [data-agent-line] b { display: none; } }
+/* A panel hardly wider than the tools: the agent's line goes, then the name, and at last the word on the way back. */
+@container (max-width: 480px) { .place ~ [data-agent-line] { display: none; } }
+@container (max-width: 420px) { .place { --name: 40px; } .place:has(.here svg + svg) { --name: 64px; } .place:has(.back) .here > span { display: none; } }
+@container (max-width: 380px) { .place { min-width: var(--name); } .place:has(.back) { min-width: calc(var(--name) + 30px); } .rule { display: none; } .back { gap: 0; padding: 0 6px; font-size: 0; } }
 
 .list { width: 316px; max-height: min(560px, 80vh); overflow: auto; }
 .film, .row { display: grid; grid-template-columns: 22px 40px minmax(0, 1fr) auto; align-items: center; gap: 9px; flex: none; width: 100%; height: 32px; padding: 0 9px 0 5px; border: 0; border-radius: 7px; background: transparent; color: var(--color-text); font: inherit; font-size: 13px; text-align: left; }
@@ -62,3 +69,20 @@
 .plain p, .warn p { margin: 0 0 8px; }
 .plain { margin: 2px 0; color: var(--color-text-muted); }
 .warn { margin: 6px 0 2px; padding: 9px 10px; border-radius: 9px; background: color-mix(in srgb, var(--color-warning) 14%, transparent); color: var(--color-text); }
+
+/* Bringing a project in. */
+.files { display: flex; flex-direction: column; gap: 2px; max-height: min(330px, 46vh); margin: 4px -8px 14px; overflow: auto; }
+.file { display: grid; grid-template-columns: 74px minmax(0, 1fr) auto; align-items: center; gap: 12px; flex: none; width: 100%; padding: 6px 14px 6px 6px; border: 0; border-radius: 10px; background: transparent; color: var(--color-text); font: inherit; text-align: left; }
+.file:hover:not([data-off]) { background: var(--color-hover); }
+.file[aria-checked="true"] { background: var(--color-hover); }
+.file b { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 6px; box-shadow: inset 0 0 0 1.5px var(--color-control-border); }
+.file[aria-checked="true"] b { background: var(--color-accent); color: var(--color-on-accent); box-shadow: none; }
+.file[data-off] { cursor: default; }
+.file[data-off] i, .file[data-off] strong { opacity: 0.55; }
+.file i { display: grid; place-items: center; height: 42px; border-radius: 6px; background: var(--color-field) center / cover; color: var(--color-text-muted); }
+.file strong, .file small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file small { color: var(--color-text-muted); font-size: 12.5px; }
+.note, .lacks { margin: 0; color: var(--color-text-muted); font-size: 13px; line-height: 19px; }
+.note + .note { margin-top: 8px; }
+.lacks { margin-bottom: 10px; color: var(--color-warning); }
+.lacks p { margin: 0; }

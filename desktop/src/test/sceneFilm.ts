@@ -45,7 +45,7 @@ export function sceneFilm(): { film: Project; scenes: Map<Id, Sequence> } {
   let at = 0;
   for (const [i, long] of LONG.entries()) {
     const n = i + 1;
-    const place = { scene: { id: sceneIdOf(n) }, assetId: `scene:${sceneIdOf(n)}`, start: s(at), sourceIn: 0, duration: s(long) };
+    const place = { scene: { id: sceneIdOf(n) }, assetId: `sequence:${sceneIdOf(n)}`, start: s(at), sourceIn: 0, duration: s(long) };
     clips.push({ id: `c-${n}`, trackId: "t-V1", ...place, ...(MUTE.has(n) ? {} : { linkId: `l-${n}` }) });
     if (!MUTE.has(n)) clips.push({ id: `a-${n}`, trackId: "t-A1", ...place, linkId: `l-${n}` });
     at += long;

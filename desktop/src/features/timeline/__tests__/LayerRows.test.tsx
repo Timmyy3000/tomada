@@ -174,6 +174,31 @@ describe("text and graphics on the timeline", () => {
     expect(store.getState().selectedLayerIds).toEqual([]);
   });
 
+  it("says that a text is held in a 3D scene, lets no hand drag it, and lets go of it", async () => {
+    const room = { id: "room", kind: "scene", start: "0", duration: "8", scene: { parts: { cup: { model: "m" } } } };
+    const { store } = await setup(null, [room, ...RAW.map((l) => (l.id === "line-are-3" ? { ...l, follow: { scene: "room", at: [0, 1, 0], unit: 100 } } : l))]);
+    const edit = vi.spyOn(store.getState().client, "applyEdit");
+    click(500, 150);
+    await vi.waitFor(() => expect(store.getState().selectedLayerIds).toEqual(["line-are-3"]));
+    await vi.waitFor(() => expect(document.querySelector("[data-layer-box]")).not.toBeNull());
+    expect(document.querySelectorAll("[data-corner], [data-turn], [data-editable]")).toHaveLength(0);
+    // Its place is the camera's to say: no numbers for it, but its size can change.
+    expect(screen.queryByRole("textbox", { name: "Position X in pixels" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Size in pixels" })).toBeEnabled();
+    expect(screen.getByText(/^It stays at its point in the 3D scene as the camera moves\./)).toBeInTheDocument();
+    click(500, 150);
+    fireEvent.pointerMove(window, { clientX: 560, clientY: 190, buttons: 1 });
+    fireEvent.pointerUp(window, { clientX: 560, clientY: 190 });
+    expect(store.getState().toast?.text).toMatch(/^It’s held at a point in a 3D scene, so it can’t be dragged\./);
+    expect(edit).not.toHaveBeenCalled();
+    expect(store.getState().selectedLayerIds).toEqual(["line-are-3"]);
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Let go" })));
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(store.getState().project!.sequence.layers!.find((l) => l.id === "line-are-3")!.holds).toBeUndefined();
+    expect(screen.queryByRole("button", { name: "Let go" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Position X in pixels" })).toBeEnabled();
+  });
+
   it("has a row for every layer, whatever track it was put below", async () => {
     const at = (el: HTMLElement) => parseFloat(el.closest<HTMLElement>("[class*=row]")!.style.top);
     const under = (n: number) => ({ id: `deep${n}x`, kind: "text", text: `UNDER ${n}`, x: 0, y: 0, start: "0", duration: "2", below_track: n });

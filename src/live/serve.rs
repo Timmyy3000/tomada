@@ -453,7 +453,7 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut outpu
             }
         };
         match ask {
-            Ask::Open { id, project, width, height, shared, root } => {
+            Ask::Open { id, project, sequence, width, height, shared, root } => {
                 // What was open is let go of first: its memory may be the app's to free.
                 let shared = shared.map(Handed);
                 if let Some(root) = root {
@@ -471,6 +471,7 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut outpu
                 if opened.take().is_some_and(|before| before.project != project) {
                     ws.live_closed();
                 }
+                ws.set_sequence(sequence.as_deref());
                 match open(ws, &desk, project, (width, height), shared) {
                     Ok((mut now, said, film)) => {
                         say(id, said)?;

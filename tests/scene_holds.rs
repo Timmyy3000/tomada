@@ -148,6 +148,23 @@ fn a_layer_moves_and_grows_with_the_camera_and_comes_back() {
     assert_eq!(s.frame(5).0, before);
 }
 
+/// In the preview it is where an export has it: at rest, from frame to frame, and after a jump there and back.
+#[test]
+fn the_preview_has_it_where_an_export_has_it() {
+    let mut s = Studio::new("preview");
+    s.edit(json!([square("a"), hold("a", [1.0, 0.5, 0.0]), square("b"), { "op": "set_layer", "layer": "b", "group": "sign" }, { "op": "set_group", "group": "sign", "follow": { "scene": "room", "at": [-1, 0, 0] } }]));
+    // As the live engine opens it: one of its own, without a cache.
+    let mut ws = Workspace::without_cache(&s.root).unwrap();
+    let film = ws.live_film("film.toma", None).unwrap();
+    ws.live_prepare(&film, || false);
+    for k in [0, 1, 2, 3, 12, 5, 0] {
+        let live = ws.live_frame(&film, k, (W as u32, H as u32)).unwrap();
+        let still = s.ws.render_frame_pixels_clean("film.toma", None, k).unwrap().1;
+        let off = live.chunks(4).flat_map(|p| &p[..3]).zip(&still).map(|(a, b)| a.abs_diff(*b));
+        assert_eq!((live.len() / 4 * 3, off.clone().max(), off.filter(|d| *d > 0).count()), (still.len(), Some(0), 0), "frame {k}: its size, the largest difference and how many there are");
+    }
+}
+
 #[test]
 fn what_it_does_itself_comes_on_top() {
     let mut s = Studio::new("own");
@@ -325,6 +342,33 @@ fn what_would_lose_or_spoil_a_hold_is_refused_or_told() {
     assert!(s.red(5).unwrap().2 > 200.0);
 }
 
+/// A label lies over all parts, also over glass and what is clear in front of its place, and is as red there as without.
+#[test]
+fn a_label_lies_over_glass_in_front_of_it() {
+    let mut s = Studio::new("glass");
+    s.edit(json!([square("label"), hold("label", [0.0, 0.0, 0.0])]));
+    let alone = s.red(0).unwrap();
+    let raw = [255u8, 255, 255, 128].repeat(16);
+    std::fs::write(s.root.join("raw"), raw).unwrap();
+    assert!(Command::new("ffmpeg").current_dir(&s.root).args(["-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "4x4", "-i", "raw", "half.png"]).status().unwrap().success());
+    let half = s.call("asset_import", json!({ "path": "half.png", "kind": "image" })).unwrap()["hash"].clone();
+    for (what, part) in [
+        ("glass", json!({ "shape": "box", "color": "#ffffff", "opacity": 0.5 })),
+        ("clear", json!({ "shape": "box", "picture": half, "clear": true })),
+        ("both", json!({ "shape": "box", "picture": half, "clear": true, "opacity": 0.5 })),
+        ("solid", json!({ "shape": "box", "color": "#ffffff" })),
+    ] {
+        let mut part = part;
+        (part["size"], part["at"], part["glow"]) = (json!([4, 4, 0.01]), json!([0, -2, 1]), json!(1));
+        s.edit(json!([{ "op": "set_scene", "layer": "room", "scene": { "parts": { "pane": part } } }]));
+        let (_, px) = s.frame(0);
+        let beside = px[(H / 2 * W + W / 2 + 25) * 3..][..3].to_vec();
+        assert!(beside[0] > 40 && beside[0] == beside[1], "{what}: the pane is there: {beside:?}");
+        near(s.red(0), alone);
+        s.edit(json!([{ "op": "set_scene", "layer": "room", "scene": { "parts": { "pane": null } } }]));
+    }
+}
+
 #[test]
 fn a_clip_and_a_scene_do_not_both_move_it() {
     let mut s = Studio::new("clip");
@@ -412,4 +456,57 @@ fn a_forged_hold_is_a_plain_error() {
     forge(&s, &layer(json!({ "scene": "room", "at": [0, 0, 0], "unit": 0 })));
     s.edit(json!([hold("a", [0.0, 0.0, 0.0])]));
     assert!(s.red(5).is_some());
+}
+
+/// In a scene of a film that begins later there: as the scene alone, each time it is shown, by itself, in a group and in one
+/// that is blurred as a whole. And no edit in the scene takes away what something holds on to.
+#[test]
+fn in_a_scene_of_a_film_it_holds_on_as_alone() {
+    let mut s = Studio::new("inside");
+    let inside = |s: &mut Studio, ops: Value| -> tomada::Result<Value> {
+        let done = s.call("edit_apply", json!({ "expected_revision": s.head, "sequence": "part", "ops": ops }))?;
+        s.head = done["revision"].as_i64().unwrap();
+        Ok(done)
+    };
+    // The film has a `room` and an `a` of its own, which hold on elsewhere.
+    s.edit(json!([square("a"), hold("a", [-2.0, 0.0, 0.0]), { "op": "set_sequence", "id": "part" }]));
+    inside(&mut s, json!([
+        { "op": "set_scene", "layer": "room", "scene": { "camera": { "eye": [0, 0, 10], "at": [0, 0, 0], "fov": 30 }, "parts": { "far": { "shape": "ball", "size": [0.01, 0.01, 0.01], "at": [0, 0, -50] } } } },
+        { "op": "set_layer", "layer": "room", "start": "1/2", "duration": 2 },
+        way(10.0, 5.0),
+        square("a"), hold("a", [1.0, 0.5, 0.0]),
+        square("b"), { "op": "set_layer", "layer": "b", "group": "sign" }, { "op": "set_group", "group": "sign", "follow": { "scene": "room", "at": [2, -0.5, 0] } }
+    ])).unwrap();
+    // From 2.3 s on, and once more without its first 0.4 s.
+    s.edit(json!([
+        { "op": "add_clip", "id": "first", "media": "sequence:part", "stream": "video", "track": 0, "start": "23/10", "source_in": 0, "duration": 2 },
+        { "op": "add_clip", "id": "again", "media": "sequence:part", "stream": "video", "track": 0, "start": 5, "source_in": "4/10", "duration": "16/10" }
+    ]));
+    let alone = |s: &mut Studio, k: i64| s.call("render_png", json!({ "frame": k, "sequence": "part", "output": "alone.png", "overwrite": true })).unwrap()["pixels_sha256"].as_str().unwrap().to_string();
+    let same = |s: &mut Studio, what: &str| {
+        for k in [0, 5, 7, 9, 12, 19] {
+            let own = alone(s, k);
+            assert_eq!(s.frame(23 + k).0, own, "{what}: frame {k}");
+            if k >= 4 {
+                assert_eq!(s.frame(50 + k - 4).0, own, "{what}: frame {k}, shown again");
+            }
+        }
+    };
+    same(&mut s, "as made");
+    let was = s.frame(32).0;
+    assert_ne!(s.frame(32).0, s.frame(35).0, "the camera goes");
+    inside(&mut s, json!([{ "op": "set_shutter", "group": "sign", "shutter": 360 }])).unwrap();
+    assert_ne!(s.frame(32).0, was);
+    same(&mut s, "blurred as a whole");
+    inside(&mut s, json!([{ "op": "set_layer", "layer": "room", "hidden": true }])).unwrap();
+    same(&mut s, "with its scene hidden");
+    let was = s.frame(32).0;
+    inside(&mut s, json!([way(10.0, 20.0)])).unwrap();
+    assert_ne!(s.frame(32).0, was, "another camera takes it along");
+    same(&mut s, "with another camera");
+    // The film's own is where it was.
+    near(s.red(5), (96.0 - 2.0 * one(7.5), 54.0, 100.0 * (10f64 / 7.5).powi(2)));
+
+    let e = inside(&mut s, json!([{ "op": "remove_layer", "id": "room" }])).unwrap_err();
+    assert!(e.code == Code::InvalidOp && e.message.contains("layer \"a\", group \"sign\" hold on to a point of \"room\""), "{e}");
 }

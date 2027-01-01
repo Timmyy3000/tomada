@@ -1,3 +1,4 @@
+import { scenesIn } from "../../domain/scenes";
 import { AudioLines, Film, Image, Plus } from "lucide-react";
 import { Button } from "../../components/Button";
 import { MenuItem } from "../../components/Menu";
@@ -26,7 +27,9 @@ export function AssetProperties({ project, asset }: { project: Project; asset: M
     .sort((a, b) => a.start - b.start);
   /** 3D scenes that show it on something. */
   const scenes = (seq.layers ?? []).filter((l) => l.shows?.includes(asset.id)).map((l) => pathTo(groupsOf(seq.layers!, fps), l.id).at(-1)!);
-  const times = uses.length + scenes.length;
+  /** Scenes of the film that use it. */
+  const inside = scenesIn(seq).filter((s) => s.scene.uses?.includes(asset.id));
+  const times = uses.length + scenes.length + inside.length;
   const add = () => void api.getState().insertAtPlayhead(asset.id);
   const { kind, Icon } = KINDS[asset.kind];
   return (
@@ -56,6 +59,9 @@ export function AssetProperties({ project, asset }: { project: Project; asset: M
             ))}
             {scenes.map((b) => (
               <Item key={b.key} icon={<LayerIcon of={b.layers} size={15} />} name={b.label} detail={tenths(b.start, fps)} onClick={() => api.getState().selectLayers(b.layers.map((l) => l.id), b.key)} />
+            ))}
+            {inside.map(({ n, scene, clip }) => (
+              <Item key={clip.id} name={`Scene ${n}, ${scene.name}`} detail={tenths(clip.start, fps)} onClick={() => void api.getState().openScene(scene.id, clip.id)} />
             ))}
           </Items>
         </Fold>

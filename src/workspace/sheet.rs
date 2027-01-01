@@ -8,7 +8,7 @@ use crate::contract::*;
 use crate::effects::strip::{Sheet, PAPER};
 use crate::image::{self, Rgba};
 use crate::state::sha256_hex;
-use crate::{groups, order, picture, pose, store, timeline};
+use crate::{groups, order, picture, pose, timeline};
 
 /// Most frames on one sheet: more would be too small to see anything in.
 const MOST: usize = 60;
@@ -306,8 +306,8 @@ impl Workspace {
         clean: bool,
     ) -> Result<FrameSheet> {
         let conn = self.open(project)?;
-        let (revision, state, state_hash) = store::replay(&conn, revision)?;
-        let state = crate::footage::shown(state);
+        let (revision, state, state_hash) = self.film(&conn, revision)?;
+        let state = crate::placed::seen(state)?;
         let rate = timeline::of(&state)?.frame_rate;
         let library = self.library(&conn)?;
         let Chosen { frames, why, next } = moments.chosen(&state)?;

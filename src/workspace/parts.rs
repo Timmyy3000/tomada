@@ -27,12 +27,17 @@ fn invalid(what: impl Into<String>) -> Error {
     Error::new(Code::InvalidRequest, what)
 }
 
+fn name(item: &DrawnItem) -> &str {
+    let (DrawnItem::Layer(id) | DrawnItem::Clip(id)) = item;
+    id
+}
+
 /// Refuse a name nothing in the state has.
 fn known(state: &State, items: &[DrawnItem]) -> Result<()> {
     for item in items {
         let found = match item {
             DrawnItem::Layer(id) => state.layers.iter().any(|l| l.id() == id),
-            DrawnItem::Clip(id) => state.timeline.iter().flat_map(|tl| &tl.clips).any(|c| c.id == *id && c.stream == Stream::Video),
+            DrawnItem::Clip(id) => state.timeline.iter().any(|tl| tl.placed.iter().any(|p| p.clip == *id) || tl.clips.iter().any(|c| c.id == *id && c.stream == Stream::Video)),
         };
         if !found {
             let (kind, id) = match item {
@@ -50,6 +55,18 @@ fn known(state: &State, items: &[DrawnItem]) -> Result<()> {
 /// in if it is the one coming in, as it does in the frame.
 fn picked(state: &State, keep: impl Fn(&DrawnItem) -> bool) -> State {
     let mut state = state.clone();
+    // All of a scene goes with the clip that shows it, its groups and captions too.
+    if let Some(tl) = state.timeline.as_mut().filter(|tl| !tl.placed.is_empty()) {
+        let (mut gone, all) = (tl.clone(), std::mem::take(&mut tl.placed));
+        (tl.placed, gone.placed) = all.into_iter().partition(|p| keep(&DrawnItem::Clip(p.clip.clone())));
+        let stays = |id: &str| crate::placed::of(&gone, id).is_none();
+        state.layers.retain(|l| stays(l.id()));
+        state.layer_groups.retain(|g| stays(&g.group));
+        tl.clips.retain(|c| stays(&c.id));
+    }
+    let films = state.timeline.clone().filter(|tl| !tl.placed.is_empty());
+    // What is of a scene that stays, stays.
+    let keep = |item: &DrawnItem| films.as_ref().is_some_and(|tl| crate::placed::of(tl, name(item)).is_some()) || keep(item);
     // A scene that something left here follows still lends it its camera, unseen.
     let led = crate::effects::stored::leaders(state.layers.iter().filter(|l| keep(&DrawnItem::Layer(l.id().to_string()))).filter_map(Layer::staging).flat_map(|s| &s.effects).chain(state.layer_groups.iter().flat_map(|g| &g.effects)).chain(state.timeline.iter().flat_map(|tl| &tl.clips).flat_map(|c| &c.effects)));
     let kept = |l: &Layer| keep(&DrawnItem::Layer(l.id().to_string()));
@@ -142,6 +159,11 @@ fn clip_box(state: &State, library: &timeline::Library, item: DrawnItem, k: i64)
         unreachable!("layers have boxes of their own")
     };
     let tl = timeline::of(state)?;
+    if let Some(p) = tl.placed.iter().find(|p| p.clip == *id) {
+        let (x1, y1) = (state.canvas.width as f64, state.canvas.height as f64);
+        let locked = crate::locks::video_track(tl, p.tracks.0).locked;
+        return Ok(ItemBox { kind: None, group: None, bounds: Rect { x0: 0.0, y0: 0.0, x1, y1 }, corners: [[0.0, 0.0], [x1, 0.0], [x1, y1], [0.0, y1]], locked, item });
+    }
     let index = tl
         .clips
         .iter()
@@ -208,6 +230,14 @@ impl Workspace {
             DrawnItem::Clip(id) => !clear.contains(&id.as_str()),
             DrawnItem::Layer(id) => !faded.contains(id.as_str()),
         });
+        // Of a scene the clip that shows it, once, where the lowest of it is.
+        for i in order.iter_mut() {
+            if let Some(p) = crate::placed::of(tl, name(i)) {
+                *i = DrawnItem::Clip(p.clip.clone());
+            }
+        }
+        let mut told = std::collections::HashSet::new();
+        order.retain(|i| tl.placed.iter().all(|p| p.clip != name(i)) || told.insert(name(i).to_string()));
         Ok(order)
     }
 
@@ -244,8 +274,8 @@ impl Workspace {
         clean: bool,
     ) -> Result<Render> {
         let conn = self.open(project)?;
-        let (revision, state, state_hash) = store::replay(&conn, revision)?;
-        let state = crate::footage::shown(state);
+        let (revision, state, state_hash) = self.film(&conn, revision)?;
+        let state = crate::placed::seen(state)?;
         known(&state, items)?;
         if frame.is_none() && items.iter().any(|i| matches!(i, DrawnItem::Clip(_))) {
             return Err(invalid("a clip is drawn at a frame: give frame"));
@@ -385,8 +415,8 @@ impl Workspace {
     /// nothing is drawn.
     pub fn boxes(&mut self, project: &str, revision: Option<i64>, frame: Option<i64>) -> Result<Boxes> {
         let conn = self.open(project)?;
-        let (revision, state, _) = store::replay(&conn, revision)?;
-        let state = crate::footage::shown(state);
+        let (revision, state, _) = self.film(&conn, revision)?;
+        let state = crate::placed::seen_in(state, frame.map(|k| (k, k + 1)))?;
         let canvas = state.canvas;
         let library = if frame.is_some() { self.library(&conn)? } else { Default::default() };
         if let Some(k) = frame {

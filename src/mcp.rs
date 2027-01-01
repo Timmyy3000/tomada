@@ -47,6 +47,9 @@ fn op_summary(ops: &Value) -> String {
     let variants = ops["items"]["oneOf"].as_array().cloned().unwrap_or_default();
     let line = |v: &Value| {
         let name = v["properties"]["op"]["const"].as_str().unwrap_or("?").to_string();
+        if name == OLD {
+            return (name, "id,...".to_string());
+        }
         let required: Vec<&str> = v["required"].as_array().map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
         let mut fields: Vec<String> = v["properties"].as_object().map(|p| p.keys().filter(|k| *k != "op").map(|k| if required.contains(&k.as_str()) { k.clone() } else { format!("{k}?") }).collect()).unwrap_or_default();
         // What several have in common is written out once.
@@ -56,14 +59,26 @@ fn op_summary(ops: &Value) -> String {
                 fields.insert(0, called.into());
             }
         }
-        format!("{name}({})", fields.join(","))
+        (name, fields.join(","))
     };
+    // Those that take the same are told of together.
+    let mut lines: Vec<(String, String)> = Vec::new();
+    for (name, fields) in variants.iter().map(line) {
+        match lines.iter_mut().find(|(_, of)| *of == fields) {
+            Some((names, _)) => *names = format!("{names}|{name}"),
+            None => lines.push((name, fields)),
+        }
+    }
     let shared = SHARED.map(|(called, all)| format!("{called} = {all}")).join("; ");
-    format!("{shared}. {}", variants.iter().map(line).collect::<Vec<_>>().join(";"))
+    format!("{shared}. {}", lines.iter().map(|(names, fields)| format!("{names}({fields})")).collect::<Vec<_>>().join(";"))
 }
 
+/// Only for the titles of old films, which nothing makes any more. It takes what `update_text` does, so the list has no
+/// room for its fields: they are in its schema, and in what is said when one does not fit.
+const OLD: &str = "update_title";
+
 /// Fields that several operations have, by the name they go by in [`op_summary`].
-const SHARED: [(&str, &str); 4] = [("STACK", "bypass?,clip?,follow?,group?,index?,layer?,params?,radius?"), ("SPAN", "below_track?,duration?,end?,group?,start?"), ("KEY", "clip?,effect?,layer?,param?,property"), ("TEXT", "align?,color?,direction?,fallback?,line_height?,number?,opacity?,ranges?,tracking_px?,word_times?")];
+const SHARED: [(&str, &str); 5] = [("PLACE", "opacity?,scale?,x?,y?"), ("STACK", "bypass?,clip?,follow?,group?,index?,layer?,params?,radius?"), ("SPAN", "below_track?,duration?,end?,group?,start?"), ("KEY", "clip?,effect?,layer?,param?,property"), ("TEXT", "align?,color?,direction?,fallback?,line_height?,number?,opacity?,ranges?,tracking_px?,word_times?")];
 
 /// What an agent is told of each tool, in as few words as fresh agents were found to need: it is
 /// read into the context of every one of them. The words are in `tools.json`, one operation a
@@ -553,10 +568,15 @@ mod tests {
                 assert!(description.chars().count() <= 3_200, "edit_apply's description is {} characters", description.chars().count());
                 for op in t["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap() {
                     let name = op["properties"]["op"]["const"].as_str().unwrap();
-                    assert!(description.contains(&format!("{name}(")), "{name} is named in edit_apply's description");
+                    // Beside others that take the same, or by itself.
+                    let mut lines = description.split([';', ' ']).filter_map(|l| l.split_once('('));
+                    let (_, fields) = lines.find(|(names, _)| names.split('|').any(|n| n == name)).unwrap_or_else(|| panic!("{name} is named in edit_apply's description"));
+                    if name == OLD {
+                        assert_eq!(fields.split_once(')').unwrap().0, "id,...");
+                        continue;
+                    }
                     // With all its fields, those written out once put back.
-                    let (_, rest) = description.split_once(&format!("{name}(")).unwrap();
-                    let mut told = rest.split_once(')').unwrap().0.to_string();
+                    let mut told = fields.split_once(')').unwrap().0.to_string();
                     SHARED.iter().for_each(|(called, all)| told = told.replace(called, all));
                     let told: std::collections::BTreeSet<&str> = told.split(',').map(|f| f.trim_end_matches('?')).filter(|f| !f.is_empty()).collect();
                     let fields: std::collections::BTreeSet<&str> = op["properties"].as_object().unwrap().keys().map(String::as_str).filter(|k| *k != "op").collect();

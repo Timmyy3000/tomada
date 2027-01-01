@@ -37,7 +37,7 @@ A part is exactly one of these:
 | `profile` | 2 to 256 points `[radius, height]`, turned round the upright axis: a cup, a vase, a lamp. |
 | `shape`, `size` | `box`, `ball` or `cylinder`, so wide, high and deep. |
 
-And each has `at`, `turn` (degrees: tipped about the axis to the right, turned about the upright one, rolled about the one to the viewer), `scale`, `color`, `metal`, `rough` and `coat` from 0 to 1, and `glow` from 0 to 10. `round` is the radius of the edges, `corner` that of a box's four upright ones. `picture`, the hash of an imported PNG, lies over the part's `color`, which shows where the picture is clear; with `glow` it is a screen, shown as it is. [`video`](#a-video-on-a-surface) goes there instead.
+And each has `at`, `turn` (degrees: tipped about the axis to the right, turned about the upright one, rolled about the one to the viewer), `scale`, `color`, `metal`, `rough` and `coat` from 0 to 1, `glow` from 0 to 10, and [`opacity`](#what-is-clear) above 0 and up to 1. `round` is the radius of the edges, `corner` that of a box's four upright ones. `picture`, the hash of an imported PNG, lies over the part's `color`, which shows where the picture is clear, or with [`clear`](#what-is-clear) what lies behind; with `glow` it is a screen, shown as it is. [`video`](#a-video-on-a-surface) goes there instead.
 
 - **On a box, word or outline** it covers the front and the back.
 - **On one side of a box** (contract 0.99.0): `side` is `front`, `back`, `left`, `right`, `top` or `bottom`, as the box stands before it is turned, left and right being the viewer's. The picture or video is on that side alone, and the others have the part's colour. It is upright seen from outside, and goes as far as the middle of a round edge: a large `round` or `corner` takes a little off its borders. On `top` its lower edge is the one near the viewer, so a page that lies on a table is `{ "shape": "box", "size": [0.7, 0.01, 1], "picture": "<hash>", "side": "top" }`.
@@ -119,6 +119,22 @@ A camera that never comes that near is held level, as ever. How it is held comes
 
 An effect file of yours can see through this camera, for rain, dust or an endless floor round the parts: it lists `camera` in its `inputs`, and `follow` names the scene. See [the camera of a 3D scene](effect-files.md#the-camera-of-a-3d-scene).
 
+## What is clear
+
+Contract 0.105.0. With `"clear": true` on a part, what lies behind it shows where the part is clear: letters on a window, a sign with a soft edge, a leaf cut out of a picture.
+
+```json
+{ "op": "set_scene", "layer": "shop", "scene": { "parts": {
+  "sign": { "shape": "box", "size": [1.6, 0.6, 0.01], "round": 0, "picture": "<hash>", "clear": true, "at": [0, 1, 0] } } } }
+```
+
+- **Of a part with a `picture` or `video`** only that is there, as clear as it is. Sides that have none of it aren't drawn, and the edit says so: a box with a `side`, the back of a ball without `wrap`, the lids of a cylinder.
+- **Glass** takes no picture: `opacity` under 1 makes any part see-through all over, on every side, such as `{ "shape": "box", "color": "#7dd3fc", "opacity": 0.3, "coat": 1 }`. It multiplies what a picture or model with `clear` has, and takes no keys. **A label on glass** is a second part: a flat clear box just in front.
+- **Of a model** each material is as its file says: solid, half clear (`BLEND`) or cut out (`MASK`). `asset_import` names those that aren't solid in `clear_materials`, and an edit says so when they are drawn as solid as the rest.
+- **Parts behind each other** come out right in any order, and shadows and mirror images are as clear as the part.
+- **It has 32 steps,** with a fine grain between them. **A draft has 8 and no grain:** a pane of 30 % is there to 25 % in it, and soft edges show bands. The film and a `render_png` have it right.
+- **Not shown:** light bent or coloured on its way through.
+
 ## Texts and drawings at a place in the scene
 
 **Contract 0.100.0.** A text, a drawing or a group of them holds on to a point of a scene, and goes with its camera. It is worked out for every frame, so a new camera move takes it along:
@@ -186,14 +202,14 @@ Times and the speed are whole numbers or fractions, such as `"3/2"`. With `glow`
 - **For a screen of a model,** lay a thin box on it: a model has its own pictures.
 - **At most 16 in a scene.** Each is read by a program of its own, which takes 60 to 180 MB of memory. Up to 4 may be of any size, and each is used at up to 2048 pixels a side. More than 4 may have 33 million pixels a frame together in their files, as many as four in 4K or 16 in 1080p, and share 19 million pixels as they are used: from the tenth on 1080p is used at half its width and height, and 720p always at its own. A sheet, or one with transparency, keeps its size.
 - **A wall of more screens** is one video with the small films beside each other, as a [`sheet`](#one-part-at-many-places) on copies of one part. It counts as one: `ffmpeg` with `xstack` or `tile` makes it.
-- One with transparency shows the part's `color` where it is clear.
+- One with transparency shows the part's `color` where it is clear, or with [`clear`](#what-is-clear) what lies behind.
 - Not yet: other speeds on the way, backwards, keys on these values, and a `start` that hangs on a moment.
 - Which frame of the file shows is worked out from the project and the frame's time, as for a clip. In a preview that can't keep up frames are left out.
 - `replace_media` changes clips. If a scene shows the old file too, the notes name it: `set_scene` with the new `media`.
 
 ## How it is drawn
 
-A frame is the mean of 32 simple looks at the scene. Each is taken from another point of the lens and the pixel, with another part of the key light and another part of the sky. A look follows four lines to its part of each, so the shadows of all looks run into each other. So shadows are soft, corners are darker where less light comes, edges are smooth, and nothing is noisy. It isn't path tracing: things mirror the studio and the table, not each other, and nothing is seen through glass. [Drafts](reference.md#a-smaller-quicker-draft), and a preview below full quality while it plays or is scrubbed, have fewer looks and quicker shadows, in which you can see faint edges.
+A frame is the mean of 32 simple looks at the scene. Each is taken from another point of the lens and the pixel, with another part of the key light and another part of the sky. A look follows four lines to its part of each, so the shadows of all looks run into each other. So shadows are soft, corners are darker where less light comes, edges are smooth, and nothing is noisy. It isn't path tracing: things mirror the studio and the table, not each other, and light goes straight through what is [clear](#what-is-clear). [Drafts](reference.md#a-smaller-quicker-draft), and a preview below full quality while it plays or is scrubbed, have fewer looks and quicker shadows, in which you can see faint edges.
 
 - **Always the same.** Which looks are taken depends on their number alone, and what is seen on the project and the frame's time. A frame is the same in any order, alone, in a range, and after a restart. As with every other frame, that holds for the same graphics card and driver, but for the 1 of 255 that a pixel can be off [in 4K](reference.md#rendering-profile).
 - **Preview and export are one picture.** While playing at full quality, frames are left out when the card can't keep up, as with other heavy frames; none is drawn with fewer looks.
@@ -210,7 +226,7 @@ A `.glb` of glTF 2.0: triangles with their materials' colour, metal, roughness, 
 - At most 16 MB a file. How much a scene takes of all its models: [below](#how-much-a-scene-holds).
 - One model in several places is read and kept once.
 - Refused: compressed geometry (Draco, meshopt), KTX2 pictures, sparse accessors.
-- Not shown: animation, skins and morphs, lights and cameras in the file, clear materials.
+- Not shown: animation, skins and morphs, lights and cameras in the file, glass that is only said to let light through (`KHR_materials_transmission`). Clear materials are shown solid without [`clear`](#what-is-clear).
 
 **A file from somewhere else** can only be refused. Every place in it is checked before it is read, what it asks for is counted before room is made, nothing in it is run, and links to other files or the web aren't followed.
 
@@ -230,6 +246,6 @@ A `.glb` of glTF 2.0: triangles with their materials' colour, metal, roughness, 
 
 ## Not yet
 
-A text or drawing that goes behind a part, one that holds on to a part that moves, animation inside models, lights of your own, glass, and one part held by another. Render people, liquids and full realism in a 3D program such as Blender, and import the clip.
+A text or drawing that goes behind a part, one that holds on to a part that moves, animation inside models, lights of your own, light that glass bends, and one part held by another. Render people, liquids and full realism in a 3D program such as Blender, and import the clip.
 
-An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.85.0 to one with a `roll`, and one before 0.89.0 to one with copies or a sheet, and one before 0.99.0 to one with a picture on a named `side`. A scene that is larger than an engine before 0.94.0 has room for, with more than 4 videos or 1,000,000 triangles as they were counted then, says so in the project (`large`, which Tomada sets itself), and is refused by those in the same way. So does one whose pictures an engine before 0.96.0 has no room for, as it used them larger than they are seen (`more_pictures`). And one before 0.100.0 to one with a layer or group that holds on to a point of a scene. And one before 0.999.0 to one in which such a layer or group has a `turn`. That goes for a project that once had one, too, as its history still has it. One that has none is stored as before.
+An engine before 0.68.0 answers `newer_format` to a project that has a scene, and one before 0.74.0 to one with a video in it or one that changes single materials, and one before 0.85.0 to one with a `roll`, and one before 0.89.0 to one with copies or a sheet, and one before 0.99.0 to one with a picture on a named `side`, and one before 0.105.0 to one with a part that is `clear` or has an `opacity` (Tomada 0.9.11 is the last that can't open it). A scene that is larger than an engine before 0.94.0 has room for, with more than 4 videos or 1,000,000 triangles as they were counted then, says so in the project (`large`, which Tomada sets itself), and is refused by those in the same way. So does one whose pictures an engine before 0.96.0 has no room for, as it used them larger than they are seen (`more_pictures`). And one before 0.100.0 to one with a layer or group that holds on to a point of a scene. And one before 0.999.0 to one in which such a layer or group has a `turn`. That goes for a project that once had one, too, as its history still has it. One that has none is stored as before.

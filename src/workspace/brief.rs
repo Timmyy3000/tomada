@@ -27,11 +27,23 @@ pub(super) fn ops(asked: &[Op], commit: &Commit, seen: Option<&Seen>) -> Option<
             short["keys"] = json!(format!("{} keys", keys.len()));
             short
         }
+        Op::SetSequence { holds: Some(scene), .. } => {
+            // All of a project: said by how much there is.
+            let mut short = json!(op);
+            short["holds"] = json!(format!("{} layers, {} clips", scene.layers.len(), scene.clips.len()));
+            short
+        }
+        // The film as it is then is in the state; the op says which scene.
+        Op::SetSequence { patch: Some(_), .. } | Op::RemoveSequence { patch: Some(_), .. } => {
+            let mut short = json!(op);
+            short.as_object_mut().expect("an op is an object").remove("patch");
+            short
+        }
         _ => json!(op),
     };
-    if !asked.iter().any(|op| matches!(op, Op::TakeOut { .. } | Op::SetPlot { .. })) {
+    if !asked.iter().any(|op| matches!(op, Op::TakeOut { .. } | Op::SetPlot { .. } | Op::ShiftFrom { .. })) {
         let keys: usize = commit.ops.iter().map(|op| if let Op::SetKeyframes { keys, .. } = op { keys.len() } else { 0 }).sum();
-        if keys > KEYS || commit.ops.iter().any(|op| matches!(op, Op::FollowMoments { .. })) {
+        if keys > KEYS || commit.ops.iter().any(|op| matches!(op, Op::FollowMoments { .. } | Op::SetSequence { holds: Some(_), .. } | Op::SetSequence { patch: Some(_), .. } | Op::RemoveSequence { patch: Some(_), .. })) {
             return Some(commit.ops.iter().map(row).collect());
         }
         return None;
@@ -51,6 +63,25 @@ pub(super) fn ops(asked: &[Op], commit: &Commit, seen: Option<&Seen>) -> Option<
             let made: Vec<&String> = steps.iter().filter_map(|op| if let Op::AddText { id: Some(id), .. } | Op::AddVector { id: Some(id), .. } = op { Some(id) } else { None }).collect();
             let mut one = row(&asked[i]);
             one["layers"] = json!(made);
+            out.push(one);
+            out.extend(steps.iter().filter(|op| matches!(op, Op::FollowMoments { .. })).map(row));
+            continue;
+        }
+        if matches!(asked[i], Op::ShiftFrom { .. }) {
+            // All of a long film can move.
+            let (mut clips, mut captions, mut layers, mut in_groups) = (0, 0, 0, Vec::new());
+            for op in steps {
+                match op {
+                    Op::ShiftClips { clips: all, .. } => clips += all.len(),
+                    Op::ShiftBeside { cues, layers: all, groups, .. } => {
+                        (captions, layers) = (captions + cues.len(), layers + all.len());
+                        in_groups.extend(groups.iter().take(10).cloned());
+                    }
+                    _ => {}
+                }
+            }
+            let mut one = row(&asked[i]);
+            one["moved"] = json!({ "clips": clips, "captions": captions, "layers": layers, "groups": in_groups });
             out.push(one);
             out.extend(steps.iter().filter(|op| matches!(op, Op::FollowMoments { .. })).map(row));
             continue;
