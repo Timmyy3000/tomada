@@ -156,6 +156,11 @@ def holds(e, f, group=False):
     e.edit(f, {"op": "set_group", "group": "tag", "follow": {"scene": "things", "at": [0, 1, 0]}} if group else {"op": "set_layer", "layer": "label", "follow": {"scene": "things", "at": [0, 1, 0]}})
 
 
+def scene_of_film(e, f):
+    e.edit(f, {"op": "set_sequence", "id": "s1", "name": "One"}, {"op": "add_clip", "id": "shown", "media": "sequence:s1", "stream": "video", "track": 1, "start": 0, "duration": 2})
+def lies(e, f):
+    e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"parts": {"b": {"shape": "box", "size": [1, 1, 1], "color": "#c02020"}}}}); e.edit(f, LABEL)
+    e.edit(f, {"op": "set_layer", "layer": "label", "follow": {"scene": "s", "at": [0, 0.01, 1], "turn": [-90, 0, 0]}})
 def smooth(e, f):
     """An effect that asks for smooth lines: the older one opens the film, edits it and draws no picture with it."""
     e.call("effect_create", f, source=FX.replace("far_floor", "smooth_floor").replace('"inputs": ["camera"]', '"inputs": [], "samples": 4').replace("let way = ray(uv); ", "").replace("way.y < 0.0", "uv.y > 0.5"))
@@ -163,7 +168,7 @@ def smooth(e, f):
 
 
 # The older one opens a film with these and can't draw the picture they are in; it says that it is too old for that.
-UNDRAWN = (smooth,)
+UNDRAWN = ()  # 0.9.11 draws smooth lines itself
 
 
 def asked(e, f):
@@ -275,11 +280,17 @@ CASES = {
     "a picture on one side of a box in a 3D scene": (True, on_top),
     "a version without changes of its own used as the main one": (True, lambda e, f: version(e, f, main=True, own=False)),
     # For 0.9.11.
-    "a label held at a point of a 3D scene": (False, holds),
-    "a group held at a point of a 3D scene": (False, lambda e, f: holds(e, f, True)),
+    "a label held at a point of a 3D scene": (True, holds),
+    "a group held at a point of a 3D scene": (True, lambda e, f: holds(e, f, True)),
     "a graph without its formula, point and value": (True, lambda e, f: e.edit(f, {"op": "set_plot", "group": "wave", "y": "sin(x)", "x": [0, "2*pi"], "start": 1, "draw": 3, "formula": False, "point": False, "value": False})),
     "an effect with samples 4": (True, smooth),
     "a caption with the narrow French space": (True, lambda e, f: e.edit(f, dict(CUE, text="Attends\u202f!"))),
+    # For 0.10.0.
+    "a scene of a film": (False, scene_of_film),
+    "a part of a film made a scene": (False, lambda e, f: e.edit(f, {"op": "set_sequence", "id": "part", "name": "Part", "clips": ["one"]})),
+    "a part of a 3D scene that is see-through": (False, lambda e, f: e.edit(f, {"op": "set_scene", "layer": "s", "scene": {"parts": {"back": {"shape": "box", "size": [1, 1, 0.1], "color": "#c02020"}, "pane": {"shape": "box", "size": [1, 1, 0.05], "at": [0, 0, 1], "color": "#7dd3fc", "opacity": 0.3}}}})),
+    "a text that lies in a 3D scene": (False, lambda e, f: lies(e, f)),
+    "everything after a point moved": (True, lambda e, f: (e.edit(f, LABEL), e.edit(f, {"op": "shift_from", "at": 0, "by": 1}))),
 }
 def reader_again(f):
     """What the older one says to a picture once the person has allowed the effect."""
