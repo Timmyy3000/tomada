@@ -169,6 +169,19 @@ export interface FrameParts {
   runs: (FramePart & { moves: boolean })[];
 }
 
+/** What another project would be as a scene of this one, read without opening it for changes. */
+export interface ProjectFit {
+  /** How long it is. */
+  seconds: number;
+  layers: number;
+  clips: number;
+  sounds: number;
+  /** The level of its whole mix in dB, when it has one: as a scene it plays at that. */
+  gainDb?: number;
+  /** Why it can't come in, in a sentence; null when it can. */
+  why: string | null;
+}
+
 /** A step made elsewhere, by its revision, and what its maker calls itself. */
 export interface BroughtStep {
   revision: number;
@@ -245,7 +258,11 @@ export interface TomadaClient {
   /** How many films have taken the place of the one that was first in this project's file, as far as was read. */
   filmsAt?(projectId: Id): number;
   /** What that engine is to open and draw: the project's file from its root, and the revision shown. Null when the project isn't open, or its files aren't all allowed. */
-  livePicture?(projectId: Id): { project: string; revision: number; /** Goes up when another film takes the file's place. */ copy?: number } | null;
+  /** Whether the film of the project at the path `file` can be a scene of this one. */
+  projectFits?(projectId: Id, file: string): Promise<ProjectFit>;
+  /** A small picture of a scene of the film, as `stamp` names what is in it (FilmScene). Null when there is none to have. */
+  scenePicture?(projectId: Id, scene: Id, stamp: string, signal?: AbortSignal): Promise<string | null>;
+  livePicture?(projectId: Id): { /** The scene that is shown alone; absent for the film. */ sequence?: string; project: string; revision: number; /** Goes up when another film takes the file's place. */ copy?: number } | null;
 
   /** Where a text or graphics layer's ink is in a timeline frame, in canvas pixels; null when it draws nothing there. */
   layerBox?(projectId: Id, layerId: Id, frame: number): Promise<{ x0: number; y0: number; x1: number; y1: number; mid?: { x: number; y: number } } | null>;
@@ -278,6 +295,8 @@ export interface TomadaClient {
   /** Home's native pickers, giving paths: [] or null when cancelled. Absent (demo): the browser's file inputs. */
   pickMediaPaths?(): Promise<string[]>;
   pickProjectPath?(): Promise<string | null>;
+  /** Projects to bring in as scenes, several at once. They aren't opened, and don't come into Recent. */
+  pickProjectPaths?(): Promise<string[]>;
   /** The project a file is, for openProject; null for one outside the workspace, which this app can't open. */
   projectAt?(path: string): Id | null;
   /** Show the workspace folder in the file manager. */

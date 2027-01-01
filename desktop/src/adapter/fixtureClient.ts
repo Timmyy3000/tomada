@@ -1,10 +1,12 @@
 import { DEFAULT_FRAME } from "../domain/properties";
 import { applyEdit } from "../domain/edits";
 import { effectProblem } from "../domain/effects";
-import { sceneAsset, sceneFacts } from "../domain/scenes";
+import { clipName } from "../domain/clips";
+import { apartProblem, chosenFor, groupNameFor, makeProblem, makeScene, placeImports, takeSceneApart, type SceneImport, type SceneMaking } from "../domain/sceneEdits";
+import { sceneFacts, soundRowFor, withScenes } from "../domain/scenes";
 import { fileOf, filmOf, MAIN, nameFor, sceneId, sceneOf, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
 import { PERSON, type HistoryRow } from "../domain/history";
-import type { Id, MediaAsset, Project, RecentProject } from "../domain/types";
+import type { Clip, Id, MediaAsset, Project, RecentProject } from "../domain/types";
 import type { ProviderEvent, Reply } from "../../agent-host/events";
 import type {
   AgentSendResult,
@@ -16,6 +18,7 @@ import type {
   ExportSettings,
   ImportResult,
   NewProject,
+  ProjectFit,
   ProjectCopyResult,
   TomadaClient,
   TranscribeProgress,
@@ -66,7 +69,7 @@ export class FixtureClient implements TomadaClient {
   readonly defaultFolder = "~/Tomada";
 
   unsupported(cap: Capability): string | null {
-    if ((cap === "addScene" || cap === "fitScene" || cap === "nameScene") && !this.scenes) return "Demo mode has no scenes.";
+    if ((cap === "addScene" || cap === "fitScene" || cap === "nameScene" || cap === "sceneSound" || cap === "makeScene" || cap === "apartScene" || cap === "importScenes") && !this.scenes) return "Demo mode has no scenes.";
     if (cap === "sharing") return "Demo mode sends nothing.";
     if (cap === "importPaths") return "Demo mode imports files chosen in the browser.";
     return null;
@@ -85,16 +88,63 @@ export class FixtureClient implements TomadaClient {
     if (!film.scenes) return film;
     const scenes = film.scenes.map((s) => {
       const has = this.projects.get(sceneId(id, s.id))?.sequence;
-      return has ? { ...s, ...sceneFacts(has) } : s;
+      if (!has) return s;
+      const sounds = new Set(has.tracks.filter(isAudioTrack).map((t) => t.id));
+      return { ...s, uses: [...new Set([...has.clips.map((c) => c.assetId), ...(has.layers ?? []).flatMap((l) => l.shows ?? [])])], ...sceneFacts({ fps: has.fps, clips: has.clips.map((c) => ({ start: c.start, duration: c.duration, sound: sounds.has(c.trackId) })), layers: (has.layers ?? []).map((l) => ({ start: l.start, end: l.end, text: l.kind === "text" })) }) };
     });
-    const audio = new Set(film.tracks.filter(isAudioTrack).map((t) => t.id));
-    const assets = new Map(scenes.flatMap((s) => [true, false].map((sound) => [`${s.id}/${sound}`, { id: sceneAsset(s.id), name: s.name, kind: sound ? "audio" : "image", duration: s.runs, hasAudio: sound, status: "ready", addedAt: 0, ...(s.picture && !sound ? { url: s.picture, thumbnailUrl: s.picture, width: 1920, height: 1080 } : {}) } satisfies MediaAsset])));
-    return { ...film, scenes, clips: film.clips.map((c) => {
-      const asset = c.scene && assets.get(`${c.scene.id}/${audio.has(c.trackId)}`);
-      // Its place can be longer than there is of it, and is trimmed from there: there is nothing to see in the rest.
-      return asset ? { ...c, scene: { id: c.scene!.id, asset: { ...asset, duration: Math.max(asset.duration, c.sourceIn + c.duration) } } } : c;
-    }) };
+    return withScenes(film, scenes);
   }
+  /** The film after one of these, as the engine makes it; what is in a new scene is put down here. */
+  private sceneMade(id: Id, film: Project["sequence"], op: SceneMaking): Project["sequence"] {
+    const named = (c: Clip) => clipName(this.require(id).media, c, "A clip");
+    const put = (scene: Id, sequence: Project["sequence"]) => void this.projects.set(sceneId(id, scene), { ...this.require(id), id: sceneId(id, scene), sequence });
+    if (op.type === "makeScene") {
+      const why = makeProblem(film, chosenFor(film, op.clipIds, op.group), named);
+      if (why) throw new Error(why);
+      const made = makeScene(film, op);
+      put(op.id, made.inside);
+      return made.film;
+    }
+    if (op.type === "apartScene") {
+      const clip = film.clips.find((c) => c.id === op.clipId);
+      const inside = clip?.scene && this.projects.get(sceneId(id, clip.scene.id));
+      if (!clip || !inside) throw new Error("That scene isn’t in the film any more.");
+      const why = apartProblem(film, clip);
+      if (why) throw new Error(why);
+      return takeSceneApart(film, clip, inside.sequence, groupNameFor(film, film.scenes!.find((s) => s.id === clip.scene!.id)!.name));
+    }
+    const all = op.scenes.map((s) => ({ s, from: this.at(s.file) }));
+    const lost = all.find((x) => !x.from);
+    if (lost) throw new Error(`${lost.s.name} couldn’t be read.`);
+    const { film: made, problem } = placeImports(film, op, named);
+    if (problem) throw new Error(problem);
+    return all.reduce<Project["sequence"]>((now, { s, from }) => this.broughtIn(id, now, s, from!), made);
+  }
+  /** Another project's files and film put down here, and its sound beside its picture. */
+  private broughtIn(id: Id, made: Project["sequence"], op: SceneImport, from: Project): Project["sequence"] {
+    const project = this.require(id);
+    project.media.push(...from.media.filter((m) => !project.media.some((x) => x.id === m.id)));
+    this.projects.set(sceneId(id, op.id), { ...project, id: sceneId(id, op.id), sequence: structuredClone({ ...from.sequence, fps: made.fps, frame: made.frame }) });
+    return op.sound ? applyEdit(made, { type: "sceneSound", clipId: op.clipId, track: soundRowFor(made, made.clips.find((c) => c.id === op.clipId)!) }, () => Number.MAX_SAFE_INTEGER) : made;
+  }
+
+  /** A project by where its file is. */
+  private at(path: string): Project | undefined {
+    return [...this.projects.values()].find((p) => p.path === path && sceneOf(p.id) === null);
+  }
+
+  async projectFits(id: Id, file: string): Promise<ProjectFit> {
+    await pause(0);
+    const [film, from] = [this.require(id).sequence, this.at(file)];
+    const none = { seconds: 0, layers: 0, clips: 0, sounds: 0 };
+    if (!from) return { ...none, why: "It couldn’t be read." };
+    const { sequence: s } = from;
+    const heard = new Set(s.tracks.filter(isAudioTrack).map((t) => t.id));
+    const sounds = s.clips.filter((c) => heard.has(c.trackId)).length;
+    const why = s.fps !== film.fps ? `It has ${s.fps} frames a second, this film ${film.fps}.` : s.frame.width !== film.frame.width || s.frame.height !== film.frame.height ? `It is ${s.frame.width} × ${s.frame.height}, this film ${film.frame.width} × ${film.frame.height}.` : s.scenes?.length ? "It has scenes of its own, and a scene can’t hold others yet." : sequenceDuration(s) === 0 ? "Nothing is in it yet." : null;
+    return { seconds: sequenceDuration(s) / s.fps, layers: s.layers?.length ?? 0, clips: s.clips.length - sounds, sounds, why };
+  }
+
   private recents: RecentProject[];
   private projects = new Map<Id, Project>();
   private history = new Map<Id, { past: Project["sequence"][]; future: Project["sequence"][] }>();
@@ -302,7 +352,7 @@ export class FixtureClient implements TomadaClient {
     }
     const now = sceneOf(projectId) === null ? this.filmNow(projectId) : project.sequence;
     const durations = new Map([...this.require(filmOf(projectId)).media.map((m) => [m.id, m.duration] as const), ...now.clips.flatMap((c) => (c.scene?.asset ? [[c.assetId, c.scene.asset.duration] as const] : []))]);
-    const next = applyEdit(now, op, (id) => durations.get(id) ?? Number.MAX_SAFE_INTEGER);
+    const next = op.type === "makeScene" || op.type === "apartScene" || op.type === "importScenes" ? this.sceneMade(projectId, now, op) : applyEdit(now, op, (id) => durations.get(id) ?? Number.MAX_SAFE_INTEGER);
     // An edit that changes nothing (a trim clamped to zero) is not a step to undo.
     if (JSON.stringify(next) === JSON.stringify(now)) return { ...this.result(projectId, project.sequence), changed: false };
     if (op.type === "addScene") this.projects.set(sceneId(projectId, op.id), { ...project, id: sceneId(projectId, op.id), sequence: { ...this.blank("", "").sequence, fps: next.fps, frame: next.frame } });

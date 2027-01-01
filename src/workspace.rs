@@ -1,6 +1,7 @@
 //! The SDK: typed calls over projects inside one workspace root. The MCP
 //! service calls [`Workspace::execute`], which dispatches to these same methods.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
@@ -25,6 +26,7 @@ use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
 use crate::paths::{from_beside, placed, portable_name, room_for, Kept, Root};
 use crate::picture::Look;
+use crate::placed::Placed as InFilm;
 use crate::telling::{Reading, Telling};
 use crate::pictures::{Pictures, Wanted};
 use crate::watch::Watches;
@@ -39,6 +41,7 @@ use crate::sounds::shape::Chain;
 use crate::{cutout, groups, locks, mask, order, audio, export, image, media, limiter, listen, peaks, take::{Take, BLOCK}, resample, shape, stall, store, svg, text, timing, whole, yuv, yuv_pass};
 
 mod brief;
+mod bringing;
 mod effects;
 mod following;
 mod forecast;
@@ -1258,6 +1261,8 @@ pub struct Workspace {
     author: Option<String>,
     /// What stands for the request the calls are for: [`store::request_mark`].
     request: Option<String>,
+    /// The scene the calls that follow are for. `None`: the film. See [`Workspace::set_sequence`].
+    sequence: Option<String>,
     /// Only where the program gave one: see [`crate::telemetry`].
     pub telemetry: Option<crate::telemetry::Telemetry>,
     /// The projects this workspace watches for commits by anyone.
@@ -1302,6 +1307,8 @@ pub struct Workspace {
     /// Whose pictures were unpacked ahead last: the project, its revision and the frame its next scenes begin at. And
     /// for which project and revision its triangles were counted.
     scene_ahead: Option<(String, i64, i64)>,
+    /// The last film with scenes a live preview showed, as drawn, by the hash of its state.
+    live_seen: Option<(String, State)>,
     scenes_counted: Option<(String, i64)>,
     /// The card had no room for scenes that are not on screen, or was lost with them: see [`Workspace::live_scenes`].
     scenes_unready: bool,
@@ -1572,7 +1579,7 @@ struct Over<'a> {
 ///
 /// Revision numbers, clip ids, clip positions and the range being rendered
 /// are not in the key, so the same picture is one entry wherever it appears.
-fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: &Scene, seats: &[Option<usize>], frame: i64, plan: &whole::Plan, films: &[(usize, &str, String, i64)]) -> Result<Key> {
+fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: &Scene, seats: &Seats, frame: i64, plan: &whole::Plan, films: &[(usize, &str, String, i64)]) -> Result<Key> {
     let mut h = base.clone();
     match under {
         Under::Black => field(&mut h, "black", &[]),
@@ -1627,12 +1634,19 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         field(&mut h, "video on a surface", format!("{layer} {part} {media} {source}").as_bytes());
         field(&mut h, "decoder of that", decoder.as_bytes());
     }
-    for (layer, seat) in scene.layers.iter().zip(seats) {
-        let Some(seat) = seat.filter(|_| layer.covers(frame)) else { continue };
+    for (i, (lain, seat)) in scene.layers.iter().zip(seats.iter()).enumerate() {
+        let Some(seat) = seat.filter(|_| lain.covers(frame)) else { continue };
         if seat != over.len() {
             field(&mut h, "over pictures", &(seat as u64).to_le_bytes());
         }
-        match (&layer.rig, layer.pose_in(frame, &plan.lifted)?) {
+        // On its own clock: where a scene lies in the film changes nothing about its pictures.
+        let (layer, film) = (&*lain.drawn, frame);
+        let Some(frame) = lain.own(film) else { continue };
+        let (lifted, carried) = (&*lain.round(&plan.lifted), &*lain.round(&plan.carried));
+        if !scene.placed.is_empty() {
+            field(&mut h, "among scenes", &scene.tier(i, film).to_le_bytes());
+        }
+        match (&layer.rig, layer.pose_in(frame, lifted)?) {
             (Some(_), pose) => {
                 field(&mut h, "moving layer", &layer.stored);
                 field(&mut h, "at frame", &frame.to_le_bytes());
@@ -1650,7 +1664,7 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         if let Laid::Scene(laid, _) = &layer.laid {
             field(&mut h, "its shapes", laid.made().as_bytes());
             if laid.moves() {
-                if let Some(solid) = layer.solid(Some(frame), &plan.lifted, &BTreeMap::new(), scene.coarse)? {
+                if let Some(solid) = layer.solid(Some(frame), lifted, &BTreeMap::new(), scene.coarse)? {
                     field(&mut h, "scene at that time", &solid.key);
                 }
             }
@@ -1661,7 +1675,7 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         if let Some(tint) = layer.tint(frame)? {
             field(&mut h, "coloured", &tint.bits());
         }
-        let smear = layer.smear(frame, &plan.carried)?;
+        let smear = layer.smear(frame, carried)?;
         if !smear.is_empty() {
             field(&mut h, "while the shutter is open", &smear.iter().flatten().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
         }
@@ -1669,13 +1683,16 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         if let Some(told) = layer.told(frame)? {
             field(&mut h, "reads", &told.name);
         }
-        if let Some(looks) = layer.looks(Some(frame), &scene.files, &plan.lifted)? {
+        if let Some(looks) = layer.looks(Some(frame), scene.files_of(lain), lifted)? {
             for step in &looks.steps {
                 field(&mut h, "layer effect", &step.identity());
             }
         }
     }
     for cue in scene.captions.iter().filter(|c| c.covers(frame)) {
+        if let Some(of) = cue.of {
+            field(&mut h, "of a scene", &[seats.scenes[of] as u64, u64::from(scene.scene_tier(of, frame))].map(u64::to_le_bytes).concat());
+        }
         field(&mut h, "caption", &cue.stored);
         if let Some(words) = &cue.laid.spoken {
             field(&mut h, "caption's words", &words.state(&cue.spoken, frame, cue.rate).iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
@@ -1709,6 +1726,27 @@ struct Assets<'a> {
     conn: &'a Connection,
     bytes: HashMap<String, Arc<Vec<u8>>>,
     fonts: &'a mut Fonts,
+}
+
+/// The cameras that effects follow, by the layer each is of.
+type Cameras = HashMap<String, look::Seen>;
+
+/// The 3D scenes that something holds on to: as the film as drawn calls them and on its clock, and those of each scene
+/// that is placed in it as they are called there, on the clock there.
+#[derive(Default)]
+struct Held {
+    film: Leads,
+    scenes: Vec<Leads>,
+    none: Leads,
+}
+
+impl Held {
+    /// Those for what is laid out in the scene `whose`, or in the film itself. Two clips that show one scene have the same.
+    fn of_scene(&self, film: &State, whose: Option<&str>) -> &Leads {
+        let Some(whose) = whose else { return &self.film };
+        let there = film.timeline.as_ref().and_then(|tl| tl.placed.iter().position(|p| p.sequence == whose));
+        there.and_then(|i| self.scenes.get(i)).unwrap_or(&self.none)
+    }
 }
 
 /// Fonts kept from call to call, by the hash of what is in them. One for
@@ -1759,7 +1797,10 @@ impl<'a> Assets<'a> {
 /// and the still background.
 struct Scene {
     canvas: Canvas,
-    layers: Vec<Arc<Drawn>>,
+    layers: Vec<Lain>,
+    /// The scenes of the film where they lie, and for each what its layers' effects draw with: their
+    /// files are those of `files`, and the cameras are its own, on its clock.
+    placed: Vec<(Arc<InFilm>, look::Files)>,
     /// The cues of the caption track a range of frames shows, laid out.
     captions: Vec<CueDrawn>,
     background: Option<image::Rgba>,
@@ -1778,6 +1819,80 @@ struct Scene {
     paths: Vec<Option<String>>,
     /// Output frames a second, on a timeline.
     rate: Option<Time>,
+}
+
+/// A layer as a frame of the film has it. One of a scene is laid out there, and asked about the scene's frame.
+struct Lain {
+    drawn: Arc<Drawn>,
+    /// The scene it is of, by its place in [`Scene::placed`], and how that lies.
+    of: Option<(usize, Arc<InFilm>)>,
+    /// One of the film itself: the track it is below.
+    below: Option<u32>,
+}
+
+impl Lain {
+    /// The frame it is asked about on its own clock. `None`: its scene does not show then.
+    fn own(&self, frame: i64) -> Option<i64> {
+        match &self.of {
+            None => Some(frame),
+            Some((_, p)) => p.covers(frame).then(|| frame - p.frames),
+        }
+    }
+
+    /// The same of a frame or of being at rest. `None`: it does not show.
+    fn at(&self, frame: Option<i64>) -> Option<Option<i64>> {
+        frame.map_or(Some(None), |k| self.own(k).map(Some))
+    }
+
+    /// Of the groups named as the film has them those round it, as its scene has them.
+    fn round<'a>(&self, groups: &'a [String]) -> Cow<'a, [String]> {
+        match &self.of {
+            None => Cow::Borrowed(groups),
+            Some((_, p)) => Cow::Owned(groups.iter().filter_map(|g| p.own(g).map(str::to_string)).collect()),
+        }
+    }
+
+    fn covers(&self, frame: i64) -> bool {
+        self.own(frame).is_some_and(|k| self.drawn.covers(k))
+    }
+
+    fn made_in(&self, frame: Option<i64>, canvas: Option<Canvas>, lifted: &[String]) -> Result<Option<Posed>> {
+        match self.at(frame) {
+            Some(k) => self.drawn.made_in(k, canvas, &self.round(lifted)),
+            None => Ok(Some(Posed { made: Vec::new(), blur: 0.0 })),
+        }
+    }
+
+    fn solid(&self, frame: Option<i64>, lifted: &[String], shown: &BTreeMap<String, crate::solid::Shown>, coarse: Option<Coarse>) -> Result<Option<Arc<crate::solid::draw::Frame>>> {
+        self.at(frame).map_or(Ok(None), |k| self.drawn.solid(k, &self.round(lifted), shown, coarse))
+    }
+
+    fn posed_key(&self, frame: i64) -> Result<Option<Vec<u8>>> {
+        self.own(frame).map_or(Ok(None), |k| self.drawn.posed_key(k))
+    }
+
+    fn smear(&self, frame: i64, carried: &[String]) -> Result<Vec<svg::Affine>> {
+        self.own(frame).map_or(Ok(Vec::new()), |k| self.drawn.smear(k, &self.round(carried)))
+    }
+
+    fn seconds(&self, frame: i64) -> Result<Option<Time>> {
+        self.drawn.poser.as_ref().zip(self.own(frame)).map(|(p, k)| p.seconds(k)).transpose()
+    }
+}
+
+/// Over how many pictures of a frame each layer lies, and each scene as a whole.
+#[derive(Default)]
+struct Seats {
+    layers: Vec<Option<usize>>,
+    /// Of what is over all of a scene, as its captions are, in the order of [`Scene::placed`].
+    scenes: Vec<usize>,
+}
+
+impl std::ops::Deref for Seats {
+    type Target = [Option<usize>];
+    fn deref(&self) -> &[Option<usize>] {
+        &self.layers
+    }
 }
 
 fn glyphs(lines: &[crate::shape::Line]) -> Vec<&crate::text::Shape> {
@@ -1804,6 +1919,8 @@ struct CueDrawn {
     /// The frames its words are spoken from, when its look goes by them, and frames a second.
     spoken: Vec<i64>,
     rate: f64,
+    /// The scene whose caption it is, by its place in [`Scene::placed`].
+    of: Option<usize>,
 }
 
 impl CueDrawn {
@@ -1873,6 +1990,8 @@ enum Laid {
 
 struct Drawn {
     id: String,
+    /// The scene of the film it is of, by its id. `None`: the film itself.
+    whose: Option<String>,
     laid: Laid,
     /// The layer's own colour and opacity. Vector paths bring their own colour.
     color: [f32; 4],
@@ -1970,6 +2089,11 @@ fn tinted(c: Rgb, alpha: f64) -> [f32; 4] {
 const MASK: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 
 impl Drawn {
+    /// The scene it is of, and its id there.
+    fn called(&self) -> (Option<&str>, &str) {
+        (self.whose.as_deref(), &self.id)
+    }
+
     /// Of a 3D scene where its camera is so many seconds after it appears.
     fn camera(&self, t: Time) -> Result<look::Camera> {
         match &self.laid {
@@ -1981,7 +2105,7 @@ impl Drawn {
     /// What stands for a layer that is on screen only outside the frames asked for. It keeps the place of
     /// the layer among the others, and when it shows; every frame it is asked about it is not on screen.
     fn away(span: rig::Span) -> Drawn {
-        Drawn { id: String::new(), laid: Laid::Away, color: [0.0; 4], rig: None, figure: None, telling: None, inks: Vec::new(), span: Some(span), poser: None, stack: None, stored: Vec::new() }
+        Drawn { id: String::new(), whose: None, laid: Laid::Away, color: [0.0; 4], rig: None, figure: None, telling: None, inks: Vec::new(), span: Some(span), poser: None, stack: None, stored: Vec::new() }
     }
 
     /// Whether the layer is on screen at an output frame.
@@ -2294,7 +2418,40 @@ impl Drawn {
 
 impl Scene {
     fn moving(&self) -> bool {
-        !self.wholes.is_empty() || self.layers.iter().any(|l| l.span.is_some() || l.stack.is_some() || l.changes())
+        !self.wholes.is_empty() || self.layers.iter().any(|l| l.of.is_some() || l.drawn.span.is_some() || l.drawn.stack.is_some() || l.drawn.changes())
+    }
+
+    /// Where a layer lies among the scenes that show at a frame. All 0 in a film without scenes.
+    fn tier(&self, layer: usize, frame: i64) -> u32 {
+        let layer = &self.layers[layer];
+        crate::placed::tier(self.placed.iter().map(|(p, _)| p), layer.of.as_ref().map(|(_, p)| &**p), layer.below, frame)
+    }
+
+    /// The same of a scene and all in it.
+    fn scene_tier(&self, of: usize, frame: i64) -> u32 {
+        crate::placed::tier(self.placed.iter().map(|(p, _)| p), Some(&self.placed[of].0), None, frame)
+    }
+
+    /// The layers with a seat, by their number, in the order they are drawn in.
+    fn drawn(&self, seats: &[Option<usize>], frame: Option<i64>) -> Vec<(usize, usize)> {
+        let mut seated: Vec<(usize, usize)> = seats.iter().enumerate().filter_map(|(i, s)| Some((i, (*s)?))).collect();
+        // Stable: layers in one place stay in paint order.
+        seated.sort_by_key(|(i, seat)| (*seat, frame.map_or(0, |k| self.tier(*i, k))));
+        seated
+    }
+
+    /// Give the effects the cameras they follow, and those in a scene the files of the film.
+    fn led_by(files: &mut look::Files, placed: &mut [(Arc<InFilm>, look::Files)], cameras: Cameras, inside: Vec<Cameras>) {
+        for ((_, own), cameras) in placed.iter_mut().zip(inside) {
+            *own = files.clone();
+            own.cameras = cameras;
+        }
+        files.cameras = cameras;
+    }
+
+    /// What the effects of a layer are drawn with.
+    fn files_of(&self, layer: &Lain) -> &look::Files {
+        layer.of.as_ref().map_or(&self.files, |(of, _)| &self.placed[*of].1)
     }
 
     fn seconds(&self, frame: Option<i64>) -> Result<Option<Time>> {
@@ -2316,17 +2473,16 @@ impl Scene {
             return Ok(whole::Plan::default());
         }
         // The layers as [`Scene::groups`] has them: those with a seat, by it.
-        let mut seated: Vec<(usize, usize)> = seats.iter().enumerate().filter_map(|(i, s)| Some((i, (*s)?))).collect();
-        seated.sort_by_key(|(_, seat)| *seat);
+        let seated = self.drawn(seats, frame);
         let boxed = |i: usize| -> Result<Option<Rect>> {
             let layer = &self.layers[i];
             // Nor where it is while the shutter is open, nor how far the shadows of a scene go.
-            if layer.stack.is_some() || matches!(layer.laid, Laid::Scene(..)) || !frame.map_or(Ok(Vec::new()), |k| layer.smear(k, &[]))?.is_empty() {
+            if layer.drawn.stack.is_some() || matches!(layer.drawn.laid, Laid::Scene(..)) || !frame.map_or(Ok(Vec::new()), |k| layer.smear(k, &[]))?.is_empty() {
                 return Ok(None);
             }
             let empty = Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 };
             Ok(Some(match layer.made_in(frame, Some(self.canvas), &[])? {
-                None => layer.paints().iter().flat_map(|p| &p.shapes).filter(|s| !s.is_empty()).fold(None, |u, s| union(u, s.bounds)).unwrap_or(empty),
+                None => layer.drawn.paints().iter().flat_map(|p| &p.shapes).filter(|s| !s.is_empty()).fold(None, |u, s| union(u, s.bounds)).unwrap_or(empty),
                 Some(posed) => {
                     let reach = rig::blur_reach(posed.blur) as f64;
                     posed.bounds().map_or(empty, |b| Rect { x0: b.x0 - reach, y0: b.y0 - reach, x1: b.x1 + reach, y1: b.y1 + reach })
@@ -2345,13 +2501,13 @@ impl Scene {
             }
             // One that is off screen lies between nothing.
             if frame.is_none_or(|k| self.layers[*i].covers(k)) {
-                items.push(whole::Item { path: self.paths[*i].as_deref(), place: whole::Place::Group(n), bounds: &*boxes[n], tied: false, shutter: self.layers[*i].poser.as_ref().map_or((None, false), Poser::shutter), blends: self.layers[*i].stack.as_ref().is_some_and(|s| !s.blend.is_normal()) });
+                items.push(whole::Item { path: self.paths[*i].as_deref(), place: whole::Place::Group(n), bounds: &*boxes[n], tied: false, shutter: self.layers[*i].drawn.poser.as_ref().map_or((None, false), Poser::shutter), blends: self.layers[*i].drawn.stack.as_ref().is_some_and(|s| !s.blend.is_normal()) });
             }
         }
         for (p, lie) in plates.iter().zip(&lie).enumerate().skip(next).map(|(i, x)| ((i, x.0), x.1)) {
             items.push(whole::Item { path: p.1.0, place: whole::Place::Plate(p.0), bounds: &**lie, tied: p.1.2, shutter: p.1.3, blends: false });
         }
-        if let Some(cue) = self.captions.iter().find(|c| frame.is_some_and(|k| c.covers(k))) {
+        if let Some(cue) = self.captions.iter().find(|c| c.of.is_none() && frame.is_some_and(|k| c.covers(k))) {
             items.push(whole::Item { path: cue.group.as_deref(), place: whole::Place::Caption(seated.len()), bounds: &anywhere, tied: false, shutter: (None, false), blends: false });
         }
         self.wholes.plan(&items, frame.zip(self.rate), &self.files)
@@ -2364,7 +2520,7 @@ impl Scene {
 
     /// Per layer, what its effects do at `frame`. See [`Drawn::looks`].
     fn looks(&self, frame: Option<i64>, lifted: &[String]) -> Result<Vec<Option<Looks>>> {
-        self.layers.iter().map(|l| l.looks(frame, &self.files, lifted)).collect()
+        self.layers.iter().map(|l| l.at(frame).map_or(Ok(None), |k| l.drawn.looks(k, self.files_of(l), &l.round(lifted)))).collect()
     }
 
     /// Per layer, the 3D scene it is at `frame`.
@@ -2381,26 +2537,15 @@ impl Scene {
 
     /// Everything to paint, in drawing order: each layer as made, or at rest,
     /// over as many pictures as its seat says. A layer without one is behind a clip.
-    fn groups<'a>(&'a self, made: &'a [Option<Posed>], looks: Vec<Option<Looks>>, smears: Vec<Vec<svg::Affine>>, solids: Vec<Option<Arc<crate::solid::draw::Frame>>>, seats: &[Option<usize>]) -> Vec<Group<'a>> {
-        let mut groups: Vec<Group> = self
-            .layers
-            .iter()
-            .zip(made)
-            .zip(looks)
-            .zip(smears)
-            .zip(solids)
-            .zip(seats)
-            .filter_map(|(((((layer, posed), looks), smear), solid), seat)| {
-                let over = (*seat)?;
-                Some(match posed {
-                    None => Group { paints: layer.paints(), blur: 0.0, over, looks, smear, solid },
-                    Some(posed) => Group { paints: posed.paints(None), blur: posed.blur, over, looks, smear, solid },
-                })
-            })
-            .collect();
-        // Stable: layers in one place stay in paint order.
-        groups.sort_by_key(|g| g.over);
-        groups
+    fn groups<'a>(&'a self, made: &'a [Option<Posed>], mut looks: Vec<Option<Looks>>, mut smears: Vec<Vec<svg::Affine>>, mut solids: Vec<Option<Arc<crate::solid::draw::Frame>>>, seats: &[Option<usize>], frame: Option<i64>) -> Vec<Group<'a>> {
+        let group = |(i, over): (usize, usize)| {
+            let (looks, smear, solid) = (looks[i].take(), std::mem::take(&mut smears[i]), solids[i].take());
+            match &made[i] {
+                None => Group { paints: self.layers[i].drawn.paints(), blur: 0.0, over, looks, smear, solid },
+                Some(posed) => Group { paints: posed.paints(None), blur: posed.blur, over, looks, smear, solid },
+            }
+        };
+        self.drawn(seats, frame).into_iter().map(group).collect()
     }
 }
 
@@ -2412,7 +2557,7 @@ fn union(a: Option<Rect>, b: Rect) -> Option<Rect> {
 /// long-form prefix and takes forward slashes: `file:///C:/clips/a.mp4`.
 /// The difference between two states, as [`Workspace::timeline_diff`] gives it.
 fn diff(from: i64, to: i64, state_hash: String, before: &State, after: &State) -> TimelineDiff {
-    let empty = Timeline { frame_rate: Time::int(1), audio_rate: 0, clips: Vec::new(), audio_tracks: Vec::new(), video_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new() };
+    let empty = Timeline { frame_rate: Time::int(1), audio_rate: 0, clips: Vec::new(), audio_tracks: Vec::new(), video_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new(), placed: Vec::new(), scenes: Vec::new(), lasts: None };
     let (a, b) = (before.timeline.as_ref().unwrap_or(&empty), after.timeline.as_ref().unwrap_or(&empty));
     let mut clips = ClipChanges::default();
     for clip in &b.clips {
@@ -2460,7 +2605,7 @@ fn diff(from: i64, to: i64, state_hash: String, before: &State, after: &State) -
     if a.captions != b.captions {
         sections.push("captions".to_string());
     }
-    TimelineDiff { from, to, state_hash, reset: false, clips, audio_tracks, tracks, sections }
+    TimelineDiff { from, to, state_hash, reset: false, clips, audio_tracks, tracks, sections, sequences: crate::history::scenes(before, after) }
 }
 
 fn file_url(path: &str, windows: bool) -> String {
@@ -2665,7 +2810,7 @@ impl Workspace {
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
         let root = Root::new(root.as_ref())?;
         OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, scenes_counted: None, scenes_unready: false, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), laid_in: None, laid_all: None, led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, live_seen: None, scenes_counted: None, scenes_unready: false, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, sequence: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), laid_in: None, laid_all: None, led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2877,7 +3022,7 @@ impl Workspace {
     /// A project with a timeline at an exact frame rate, such as
     /// `Time::int(30)` or 30000/1001. `audio_rate` defaults to 48000.
     pub fn project_create_timeline(&mut self, project: &str, width: u32, height: u32, frame_rate: Time, audio_rate: Option<u32>) -> Result<ProjectStatus> {
-        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new(), audio_tracks: Vec::new(), video_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new() }))
+        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new(), audio_tracks: Vec::new(), video_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new(), placed: Vec::new(), scenes: Vec::new(), lasts: None }))
     }
 
     fn create(&mut self, project: &str, width: u32, height: u32, timeline: Option<Timeline>) -> Result<ProjectStatus> {
@@ -2921,6 +3066,9 @@ impl Workspace {
             })),
             "hint": "Call project_status with detail=full for state, branches, assets and media."
         });
+        if !state.sequences.is_empty() {
+            out["sequences"] = state.sequences.iter().map(|s| serde_json::json!({ "id": s.id, "name": s.name })).collect();
+        }
         if let Some(asked) = asked {
             out["branch"] = serde_json::json!(asked);
         }
@@ -2951,6 +3099,7 @@ impl Workspace {
             head_revision: store::tip(conn, branch.unwrap_or(store::MAIN))?,
             branch: branch.and_then(|name| branches.iter().find(|b| b.name == name).cloned()),
             state_hash,
+            scenes: state.sequences.iter().map(|s| crate::contract::SceneMark { id: s.id.clone(), name: s.name.clone(), hash: s.hash().to_string() }).collect(),
             state,
             embedded_bytes: assets.iter().map(|a| a.bytes).sum(),
             assets,
@@ -3729,8 +3878,9 @@ impl Workspace {
     /// Commit a batch at the tip of a branch. `expected_revision` must be that tip.
     pub fn edit_apply_on(&mut self, project: &str, branch: &str, expected_revision: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>) -> Result<Commit> {
         let (author, request) = self.by();
-        let measured = self.followed(project, branch, expected_revision, ops, batch_id)?;
-        Ok(self.committing(project, |conn| store::commit_seen(conn, branch, expected_revision, ops, measured.as_ref(), batch_id, label, store::By { author: author.as_deref(), request: request.as_deref() }), |c| c.0.revision)?.0)
+        let sequence = self.sequence.clone();
+        let measured = self.followed(project, branch, sequence.as_deref(), expected_revision, ops, batch_id)?;
+        Ok(self.committing(project, |conn| store::commit_seen(conn, branch, sequence.as_deref(), expected_revision, ops, measured.as_ref(), batch_id, label, store::By { author: author.as_deref(), request: request.as_deref() }), |c| c.0.revision)?.0)
     }
 
     /// Run a commit with the watch list held, and mark what it made as this
@@ -3764,6 +3914,27 @@ impl Workspace {
     /// caller says nothing of it. Set [`Workspace::set_author`] before.
     pub fn set_request(&mut self, request: Option<&str>) {
         self.request = request.and_then(|r| store::request_mark(self.author.as_deref().map(str::trim), r));
+    }
+
+    /// Edit, undo, read, draw and mix a scene of the film alone, by its id, as
+    /// if it were the project: its own clock, layers and tracks, in the size and
+    /// rates of the film. `None`: the film. Such an edit goes on whatever was
+    /// done elsewhere since the revision it expects.
+    pub fn set_sequence(&mut self, sequence: Option<&str>) {
+        if self.sequence.as_deref() != sequence {
+            // Known by the revision or the state of the film alone, which are the same.
+            (self.scene_ahead, self.scenes_counted, self.live_seen, self.laid_all) = (None, None, None, None);
+        }
+        self.sequence = sequence.map(str::to_string);
+    }
+
+    /// What the calls are for at a revision: the film, or the scene that is set.
+    fn film(&self, conn: &Connection, revision: Option<i64>) -> Result<(i64, State, String)> {
+        let (revision, state, hash) = store::replay(conn, revision)?;
+        Ok(match &self.sequence {
+            Some(id) => (revision, crate::sequence::inside(&state, id)?, hash),
+            None => (revision, state, hash),
+        })
     }
 
     fn by(&self) -> (Option<String>, Option<String>) {
@@ -3819,7 +3990,7 @@ impl Workspace {
         let before = match read.replay(Some(from_revision)) {
             Ok((_, state, _)) => state,
             Err(e) if e.code == Code::NotFound => {
-                return Ok(TimelineDiff { from: from_revision, to, state_hash, reset: true, clips: ClipChanges::default(), audio_tracks: AudioTrackChanges::default(), tracks: TrackTops::default(), sections: Vec::new() });
+                return Ok(TimelineDiff { from: from_revision, to, state_hash, reset: true, clips: ClipChanges::default(), audio_tracks: AudioTrackChanges::default(), tracks: TrackTops::default(), sections: Vec::new(), sequences: Vec::new() });
             }
             Err(e) => return Err(e),
         };
@@ -3837,8 +4008,8 @@ impl Workspace {
 
     /// Take back the edit `from` and all since, as one. See [`store::undo`].
     pub fn edit_undo_from(&mut self, project: &str, branch: &str, expected_revision: i64, from: Option<i64>) -> Result<Undo> {
-        let (author, request) = self.by();
-        self.committing(project, |conn| store::undo(conn, branch, expected_revision, from, store::By { author: author.as_deref(), request: request.as_deref() }), |u| u.revision)
+        let ((author, request), sequence) = (self.by(), self.sequence.clone());
+        self.committing(project, |conn| store::undo(conn, branch, sequence.as_deref(), expected_revision, from, store::By { author: author.as_deref(), request: request.as_deref() }), |u| u.revision)
     }
 
     /// Make everything as it was at revision `to`, as one new edit. See [`store::restore`].
@@ -3847,6 +4018,9 @@ impl Workspace {
     }
 
     pub fn edit_restore_on(&mut self, project: &str, branch: &str, expected_revision: i64, to: i64, batch_id: Option<&str>) -> Result<Restored> {
+        if self.sequence.is_some() {
+            return Err(Error::new(Code::InvalidRequest, "to makes the whole film as it was at a revision: leave out sequence. Without to, an undo with sequence takes back edits in that scene alone"));
+        }
         let (author, request) = self.by();
         self.committing(project, |conn| store::restore(conn, branch, expected_revision, to, batch_id, store::By { author: author.as_deref(), request: request.as_deref() }), |r| r.revision)
     }
@@ -3857,8 +4031,8 @@ impl Workspace {
     }
 
     pub fn edit_redo_on(&mut self, project: &str, branch: &str, expected_revision: i64) -> Result<Redo> {
-        let (author, request) = self.by();
-        self.committing(project, |conn| store::redo(conn, branch, expected_revision, store::By { author: author.as_deref(), request: request.as_deref() }), |r| r.revision)
+        let ((author, request), sequence) = (self.by(), self.sequence.clone());
+        self.committing(project, |conn| store::redo(conn, branch, sequence.as_deref(), expected_revision, store::By { author: author.as_deref(), request: request.as_deref() }), |r| r.revision)
     }
 
     /// Start a named version at any saved revision. Existing branches are untouched.
@@ -4103,7 +4277,7 @@ impl Workspace {
         let json = serde_json::to_vec(&order::pictured(layer)).expect("a layer serialises");
         let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
         let mut drawn = match layer {
-            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&assets.bytes(&t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, figure: None, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json },
+            Layer::Title(t) => Drawn { id, whose: None, laid: Laid::Title(text::layout(&assets.bytes(&t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, figure: None, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json },
             Layer::Text(t) => {
                 let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| assets.font(hash)).collect::<Result<Vec<_>>>()?;
                 let rest = crate::telling::at_rest(t);
@@ -4114,7 +4288,7 @@ impl Workspace {
                 };
                 let arrives = Self::arrives(layer, state, rate)?;
                 let telling = rate.and_then(|rate| Telling::new(t, fonts, t.motion.clone().zip(span).map(|(m, span)| (m, span, canvas, rate)), arrives));
-                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, figure: None, telling, inks: Vec::new(), span, poser: None, stack: None, stored: json }
+                Drawn { id, whose: None, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, figure: None, telling, inks: Vec::new(), span, poser: None, stack: None, stored: json }
             }
             Layer::Vector(v) => {
                 let doc = svg::parse(&assets.bytes(&v.svg)?)?;
@@ -4124,12 +4298,12 @@ impl Workspace {
                     _ => None,
                 };
                 let figure = if rate.is_some() { crate::figure::Rig::new(&doc, v, &paths)? } else { None };
-                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, figure, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json }
+                Drawn { id, whose: None, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, figure, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json }
             }
             Layer::Scene(s) => {
                 // Models are large: none of their files is kept for the next.
                 let laid = crate::solid::Laid::with(&s.scene, &s.staging.keyframes, crate::solid::canvas(state, s), |hash| Ok(Arc::new(store::asset_bytes(assets.conn, hash)?)), Some(&files_of(assets.conn)))?;
-                Drawn { id, laid: Laid::Scene(laid, canvas), color: [0.0, 0.0, 0.0, 1.0], rig: None, figure: None, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json }
+                Drawn { id, whose: None, laid: Laid::Scene(laid, canvas), color: [0.0, 0.0, 0.0, 1.0], rig: None, figure: None, telling: None, inks: Vec::new(), span, poser: None, stack: None, stored: json }
             }
         };
         let bounds = drawn.line_box(layer);
@@ -4146,58 +4320,92 @@ impl Workspace {
 
     /// The cameras of the 3D scenes that effects follow or layers hold on to, also of a hidden one: `state` is
     /// with its hidden layers. Asked before [`Workspace::scene`], which then has these laid out already.
-    fn cameras(&mut self, conn: &Connection, state: &State) -> Result<(HashMap<String, look::Seen>, Leads)> {
+    fn cameras(&mut self, conn: &Connection, state: &State) -> Result<(Cameras, Vec<Cameras>, Held)> {
+        let film = state;
         let mut before = std::mem::take(&mut self.led);
         let followed = crate::effects::stored::all_leaders(state);
         let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
         let held: std::collections::BTreeSet<&String> = hold::leaders(state).filter(|_| rate.is_some()).collect();
-        let (mut cameras, mut leads) = (HashMap::new(), Leads::new());
-        for layer in state.layers.iter().filter(|l| followed.contains(l.id())) {
+        let count = state.timeline.as_ref().map_or(0, |tl| tl.placed.len());
+        let (mut out, mut inside) = (HashMap::new(), vec![HashMap::new(); count]);
+        let mut leads = Held { scenes: vec![Leads::new(); count], ..Held::default() };
+        for flat in state.layers.iter().filter(|l| followed.contains(l.id())) {
+            let (layer, state, of) = Self::laid_in_its_own(state, flat);
             let Layer::Scene(s) = layer else { continue };
             // A scene holds on to nothing.
             let key = Self::laid_key(conn, layer, state, rate, &Leads::new());
-            let drawn = match self.laid.get(&key).cloned().or_else(|| before.remove(&key)) {
+            // One that two clips show was laid out for the first of them.
+            let drawn = match self.laid.get(&key).or_else(|| self.led.get(&key)).cloned().or_else(|| before.remove(&key)) {
                 Some(drawn) => drawn,
-                None => Arc::new(Self::lay_with(&mut Assets::new(conn, &mut self.fonts), layer, state, rate, &Leads::new())?),
+                None => Arc::new(Drawn { whose: of.map(|p| p.sequence.clone()), ..Self::lay_with(&mut Assets::new(conn, &mut self.fonts), layer, state, rate, &Leads::new())? }),
             };
-            if held.contains(&s.id) {
-                leads.insert(s.id.clone(), Self::lead(&key, &drawn, layer)?);
+            let there = of.and_then(|p| timeline::of(film).ok()?.placed.iter().position(|q| Arc::ptr_eq(p, q)));
+            if held.iter().any(|h| *h == flat.id()) {
+                let lead = Self::lead(&key, &drawn, layer)?;
+                if let Some(there) = there {
+                    // What is in the scene holds on there, on its clock. A group that goes as one is drawn in the film, on that of the film.
+                    let lies = Poser::new(flat, drawn.line_box(flat), rate.expect("nothing holds on without")).grouped(film, flat);
+                    let (own, by) = (lead.seen.clone(), of.expect("it is there").by);
+                    leads.film.insert(flat.id().to_string(), Lead { name: lead.name.clone(), seen: Arc::new(move |t| own(t.minus(by)?)), lies: Arc::new(lies), path: groups::of(flat).map(Arc::from) });
+                    leads.scenes[there].insert(s.id.clone(), lead);
+                } else {
+                    leads.film.insert(s.id.clone(), lead);
+                }
             }
             self.led.insert(key, drawn.clone());
+            let seen = |start: Time| -> look::Seen {
+                let drawn = drawn.clone();
+                Arc::new(move |now| drawn.camera(now.map_or(Ok(Time::ZERO), |now| now.minus(start))?))
+            };
             let start = s.staging.start;
-            let seen: look::Seen = Arc::new(move |now| drawn.camera(now.map_or(Ok(Time::ZERO), |now| now.minus(start))?));
-            cameras.insert(s.id.clone(), seen);
+            if let Some((p, there)) = of.zip(there) {
+                inside[there].insert(layer.id().to_string(), seen(start));
+                out.insert(flat.id().to_string(), seen(start.plus(p.by)?));
+            } else {
+                out.insert(layer.id().to_string(), seen(start));
+            }
         }
-        Ok((cameras, leads))
+        Ok((out, inside, leads))
     }
 
     /// Only what layers hold on to, of the same: nothing is laid out for a film without that.
-    fn leads(&mut self, conn: &Connection, state: &State) -> Result<Leads> {
+    fn leads(&mut self, conn: &Connection, state: &State) -> Result<Held> {
         if hold::leaders(state).next().is_none() {
-            return Ok(Leads::new());
+            return Ok(Held::default());
         }
-        Ok(self.cameras(conn, state)?.1)
+        Ok(self.cameras(conn, state)?.2)
     }
 
     /// The layers of `state` laid out: with a range, only those on screen in some of its frames, and of the others when
     /// they are. One laid out before, for a frame or for the boxes asked for since, is as it was. What is known of
     /// a layer that is not on screen now is kept for when it is: at most one way for each layer the project has.
-    fn lay_out(&mut self, conn: &Connection, state: &State, leads: &Leads, range: Option<(i64, i64)>) -> Result<Vec<Arc<Drawn>>> {
+    fn lay_out(&mut self, conn: &Connection, state: &State, leads: &Held, range: Option<(i64, i64)>) -> Result<Vec<Lain>> {
         let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
         self.laid_for(conn);
         let mut assets = Assets::new(conn, &mut self.fonts);
         let mut layers = Vec::with_capacity(state.layers.len());
         let (mut now, mut away, mut failed) = (HashMap::new(), HashSet::new(), None);
-        for layer in &state.layers {
+        let film = state;
+        let placed = state.timeline.as_ref().map_or(&[][..], |tl| &tl.placed);
+        for flat in &state.layers {
+            // One of a scene is laid out as it is there, wherever that lies.
+            let (layer, state, of) = Self::laid_in_its_own(state, flat);
+            let whose = of.map(|p| p.sequence.as_str());
+            let leads = leads.of_scene(film, whose);
             if failed.is_some() {
-                away.insert(layer.id());
+                away.insert((whose, layer.id()));
                 continue;
             }
+            let range = range.map(|(first, end)| of.map_or((first, end), |p| (first.max(p.first) - p.frames, end.min(p.end) - p.frames)));
+            let lain = |drawn| Lain { drawn, of: of.map(|p| (placed.iter().position(|q| Arc::ptr_eq(p, q)).expect("it is one of them"), p.clone())), below: if of.is_none() { layer.staging().and_then(|s| s.below_track) } else { None } };
             let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
-            if let Some((span, (first, end))) = span.zip(range).filter(|(s, (first, end))| s.first >= *end || s.end.is_some_and(|e| e <= *first)) {
+            // Its scene does not show at all, or it does not in what shows of that.
+            let nowhere = of.is_some() && range.is_some_and(|(first, end)| first >= end);
+            let whole = rig::Span::over(Time::ZERO, None, Time::int(1))?;
+            if let Some((span, (first, end))) = span.or(nowhere.then_some(whole)).zip(range).filter(|(s, (first, end))| nowhere || s.first >= *end || s.end.is_some_and(|e| e <= *first)) {
                 debug_assert!(!(first..end).any(|k| span.covers(k)));
-                layers.push(Arc::new(Drawn::away(span)));
-                away.insert(layer.id());
+                layers.push(lain(Arc::new(Drawn::away(span))));
+                away.insert((whose, layer.id()));
                 continue;
             }
             let key = Self::laid_key(conn, layer, state, rate, leads);
@@ -4205,7 +4413,7 @@ impl Workspace {
             let drawn = match self.laid.get(&key).or_else(|| self.led.get(&key)) {
                 Some(drawn) => drawn.clone(),
                 None => match Self::lay_with(&mut assets, layer, state, rate, leads) {
-                    Ok(drawn) => Arc::new(drawn),
+                    Ok(drawn) => Arc::new(Drawn { whose: whose.map(str::to_string), ..drawn }),
                     // What was laid out for this before is let go of all the same.
                     Err(e) => {
                         failed = Some(e);
@@ -4213,16 +4421,16 @@ impl Workspace {
                     }
                 },
             };
-            layers.push(drawn.clone());
+            layers.push(lain(drawn.clone()));
             if self.laid.insert(key.clone(), drawn).is_none() {
                 (self.laid_all, self.scenes_counted) = (None, None);
             }
-            now.insert(layer.id(), key);
+            now.insert((whose, layer.id()), key);
         }
         // One that holds on to a scene has that with it, which is large: as it was before an edit it is not kept.
-        let outdated = |drawn: &Drawn| drawn.poser.as_ref().is_some_and(|p| p.outdated(leads));
+        let outdated = |drawn: &Drawn| drawn.poser.as_ref().is_some_and(|p| p.outdated(leads.of_scene(state, drawn.whose.as_deref())));
         let held = self.laid.len();
-        self.laid.retain(|key, drawn| now.get(drawn.id.as_str()).map_or_else(|| away.contains(drawn.id.as_str()) && !outdated(drawn), |k| k == key));
+        self.laid.retain(|key, drawn| now.get(&drawn.called()).map_or_else(|| away.contains(&drawn.called()) && !outdated(drawn), |k| k == key));
         if self.laid.len() < held {
             self.laid_all = None;
         }
@@ -4239,24 +4447,37 @@ impl Workspace {
         let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
         let mut assets = Assets::new(conn, &mut self.fonts);
         let (mut now, mut left) = (HashMap::new(), HashSet::new());
-        for layer in &state.layers {
+        let film = state;
+        for flat in &state.layers {
+            let (layer, state, of) = Self::laid_in_its_own(state, flat);
+            let whose = of.map(|p| p.sequence.as_str());
+            let leads = leads.of_scene(film, whose);
             if !left.is_empty() || stop() {
-                left.insert(layer.id());
+                left.insert((whose, layer.id()));
                 continue;
             }
             let key = Self::laid_key(conn, layer, state, rate, leads);
             if !self.laid.contains_key(&key) {
                 let known = self.led.get(&key).cloned();
-                let Some(drawn) = known.or_else(|| Self::lay_with(&mut assets, layer, state, rate, leads).ok().map(Arc::new)) else { continue };
+                let Some(drawn) = known.or_else(|| Self::lay_with(&mut assets, layer, state, rate, leads).ok().map(|d| Arc::new(Drawn { whose: whose.map(str::to_string), ..d }))) else { continue };
                 self.laid.insert(key.clone(), drawn);
                 self.scenes_counted = None;
             }
-            now.insert(layer.id(), key);
+            now.insert((whose, layer.id()), key);
         }
-        let outdated = |drawn: &Drawn| drawn.poser.as_ref().is_some_and(|p| p.outdated(leads));
+        let outdated = |drawn: &Drawn| drawn.poser.as_ref().is_some_and(|p| p.outdated(leads.of_scene(state, drawn.whose.as_deref())));
         // Of those it came to, only the way they are now is kept, also when it was ended.
-        self.laid.retain(|key, drawn| now.get(drawn.id.as_str()).map_or_else(|| left.contains(drawn.id.as_str()) && !outdated(drawn), |k| k == key));
+        self.laid.retain(|key, drawn| now.get(&drawn.called()).map_or_else(|| left.contains(&drawn.called()) && !outdated(drawn), |k| k == key));
         left.is_empty()
+    }
+
+    /// A layer where it is laid out: one of a scene that is placed in the film in that scene, and any other in the film.
+    fn laid_in_its_own<'a>(state: &'a State, layer: &'a Layer) -> (&'a Layer, &'a State, Option<&'a Arc<InFilm>>) {
+        let of = state.timeline.as_ref().and_then(|tl| crate::placed::of(tl, layer.id()));
+        match of.and_then(|p| Some((p, p.layer(p.own(layer.id())?)?))) {
+            Some((p, own)) => (own, &p.state, Some(p)),
+            None => (layer, state, None),
+        }
     }
 
     /// The layers kept are those of this project from here on. The 3D scenes of another are large, and never of use again.
@@ -4269,7 +4490,7 @@ impl Workspace {
     }
 
     /// `leads` are those of the state with its hidden layers. With a range, only the layers on screen in some of its frames are laid out.
-    fn scene(&mut self, conn: &Connection, state: &State, leads: &Leads, range: Option<(i64, i64)>) -> Result<Scene> {
+    fn scene(&mut self, conn: &Connection, state: &State, leads: &Held, range: Option<(i64, i64)>) -> Result<Scene> {
         let background = match &state.background {
             Some(hash) => Some(match parts::still(hash) {
                 Some(still) => still,
@@ -4278,17 +4499,16 @@ impl Workspace {
             None => None,
         };
         let layers = self.lay_out(conn, state, leads, range)?;
-        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), files: Default::default(), masks: HashMap::new(), shown: Default::default(), coarse: self.coarse, wholes: whole::Wholes::of(state, leads)?, paths: state.layers.iter().map(|l| groups::of(l).map(str::to_string)).collect(), rate: state.timeline.as_ref().map(|tl| tl.frame_rate) })
+        Ok(Scene { canvas: state.canvas, layers, placed: state.timeline.iter().flat_map(|tl| &tl.placed).map(|p| (p.clone(), look::Files::default())).collect(), captions: Vec::new(), background, still: state.background.clone(), files: Default::default(), masks: HashMap::new(), shown: Default::default(), coarse: self.coarse, wholes: whole::Wholes::of(state, &leads.film)?, paths: state.layers.iter().map(|l| groups::of(l).map(str::to_string)).collect(), rate: state.timeline.as_ref().map(|tl| tl.frame_rate) })
     }
 
     /// The cues that show on output frames `first .. end`, laid out, unless
     /// the caption track is hidden.
     fn lay_captions(&mut self, conn: &Connection, tl: &Timeline, canvas: Canvas, first: i64, end: i64) -> Result<Vec<CueDrawn>> {
-        let Some(track) = tl.captions.as_ref().filter(|c| !c.hidden) else { return Ok(Vec::new()) };
         let mut out = Vec::new();
         // Each imported font is read once.
         let mut read: HashMap<String, Vec<u8>> = HashMap::new();
-        for cue in &track.cues {
+        for (track, cue) in tl.captions.iter().filter(|c| !c.hidden).flat_map(|track| track.cues.iter().map(move |cue| (track, cue))) {
             let (a, b) = (timeline::frame_at_or_after(tl, cue.start)?, timeline::frame_at_or_after(tl, cue.end)?);
             if b <= first || a >= end || a >= b {
                 continue;
@@ -4316,7 +4536,17 @@ impl Workspace {
                 }
             };
             let spoken = spoken_frames(tl, cue, &style)?;
-            out.push(CueDrawn { first: a, end: b, laid, stored, group: cue.group.clone(), spoken, rate: tl.frame_rate.as_f64() });
+            out.push(CueDrawn { first: a, end: b, laid, stored, group: cue.group.clone(), spoken, rate: tl.frame_rate.as_f64(), of: None });
+        }
+        // Those of the scenes that show, on the film's clock, for as long as their scene is there.
+        for (i, p) in tl.placed.iter().enumerate().filter(|(_, p)| p.first < end && p.end > first) {
+            let inner = timeline::of(&p.state)?;
+            for mut cue in self.lay_captions(conn, inner, canvas, first.max(p.first) - p.frames, end.min(p.end) - p.frames)? {
+                (cue.first, cue.end) = ((cue.first + p.frames).max(p.first), (cue.end + p.frames).min(p.end));
+                cue.spoken.iter_mut().for_each(|k| *k += p.frames);
+                (cue.group, cue.of) = (cue.group.map(|g| p.named(&g)), Some(i));
+                out.push(cue);
+            }
         }
         Ok(out)
     }
@@ -4327,23 +4557,28 @@ impl Workspace {
     /// without one, every layer is at rest. With a frame, the cues
     /// that show on it are drawn over everything. `seats` says how many
     /// pictures of `over` lie below each layer.
-    fn composite(&mut self, scene: &Scene, picture: Option<Image>, over: &[Picture], seats: &[Option<usize>], frame: Option<i64>, plan: &whole::Plan) -> Result<Vec<u8>> {
+    fn composite(&mut self, scene: &Scene, picture: Option<Image>, over: &[Picture], seats: &Seats, frame: Option<i64>, plan: &whole::Plan) -> Result<Vec<u8>> {
         let drawing = self.composite_ahead(scene, picture, over, seats, frame, plan)?;
         self.landed(drawing)
     }
 
     /// [`Workspace::composite`], returning while the card draws.
-    fn composite_ahead(&mut self, scene: &Scene, picture: Option<Image>, over: &[Picture], seats: &[Option<usize>], frame: Option<i64>, plan: &whole::Plan) -> Result<Drawing> {
+    fn composite_ahead(&mut self, scene: &Scene, picture: Option<Image>, over: &[Picture], seats: &Seats, frame: Option<i64>, plan: &whole::Plan) -> Result<Drawing> {
         let clock = timing::start();
         let made = scene.made(frame, &plan.lifted)?;
-        for ((layer, made), _) in scene.layers.iter().zip(&made).zip(seats).filter(|(_, seat)| seat.is_some()) {
-            layer.paintable(made.as_ref(), scene.canvas)?;
+        for ((layer, made), _) in scene.layers.iter().zip(&made).zip(seats.iter()).filter(|(_, seat)| seat.is_some()) {
+            layer.drawn.paintable(made.as_ref(), scene.canvas)?;
         }
         let cues: Vec<(&CueDrawn, Vec<text::Shape>, Option<crate::spoken::Shown>)> = scene.captions.iter().filter(|c| frame.is_some_and(|k| c.covers(k))).map(|c| match c.shown(frame) {
             None => (c, c.laid.outline_shadow(), None),
             shown => (c, Vec::new(), shown),
         }).collect();
-        let mut groups = scene.groups(&made, scene.looks(frame, &plan.lifted)?, scene.smears(frame, &plan.carried)?, scene.solids(frame, &plan.lifted)?, seats);
+        let mut groups = scene.groups(&made, scene.looks(frame, &plan.lifted)?, scene.smears(frame, &plan.carried)?, scene.solids(frame, &plan.lifted)?, seats, frame);
+        // By what the groups are in order, while there is anything of a scene to put between them.
+        let mut order: Vec<(usize, u32)> = match frame.filter(|_| cues.iter().any(|(c, ..)| c.of.is_some())) {
+            Some(k) => scene.drawn(seats, frame).into_iter().map(|(i, over)| (over, scene.tier(i, k))).collect(),
+            None => Vec::new(),
+        };
         let mut scopes = plan.scopes.clone();
         timing::add("cpu: pose the layers", clock);
         for (cue, cast, shown) in &cues {
@@ -4351,14 +4586,29 @@ impl Workspace {
             if fade <= 0.0 {
                 continue;
             }
-            let from = groups.len();
-            match shown {
-                Some(shown) => groups.extend(cue.spoken_groups(shown, over.len())),
-                None => groups.extend(cue.groups(cast, over.len())),
+            // Those of a scene lie over all of it, and under what the film has over that.
+            let place = cue.of.zip(frame).map(|(of, k)| (seats.scenes[of], scene.scene_tier(of, k)));
+            let from = place.map_or(groups.len(), |place| order.partition_point(|at| *at <= place));
+            let over = place.map_or(over.len(), |(over, _)| over);
+            let these = match shown {
+                Some(shown) => cue.spoken_groups(shown, over),
+                None => cue.groups(cast, over),
+            };
+            let many = these.len();
+            if from < groups.len() {
+                for scope in &mut scopes {
+                    // One that ends or begins here is of something else.
+                    let past = |at: usize, by: usize| if at > by { at + many } else { at };
+                    scope.groups = if scope.groups.start >= from { scope.groups.start + many..scope.groups.end + many } else { scope.groups.start..past(scope.groups.end, from) };
+                }
+            }
+            groups.splice(from..from, these);
+            if let Some(place) = place {
+                order.splice(from..from, std::iter::repeat_n(place, many));
             }
             // Its shadow, outline and letters fade as one.
             if fade < 1.0 {
-                scopes.push(Scope { plates: 0..0, groups: from..groups.len(), steps: Vec::new(), fade: fade as f32, smear: Vec::new() });
+                scopes.push(Scope { plates: 0..0, groups: from..from + many, steps: Vec::new(), fade: fade as f32, smear: Vec::new() });
             }
         }
         let plates: Vec<Plate> = over
@@ -4372,11 +4622,11 @@ impl Workspace {
         self.effects.spent.clear();
         let all = state;
         let state = &*order::shown(state);
-        let (cameras, leads) = self.cameras(conn, all)?;
+        let (cameras, inside, leads) = self.cameras(conn, all)?;
         let mut scene = self.scene(conn, state, &leads, None)?;
         scene.files = self.effect_files(conn, state, &[], None, None)?;
-        scene.files.cameras = cameras;
-        let seats = vec![Some(0); scene.layers.len()];
+        Scene::led_by(&mut scene.files, &mut scene.placed, cameras, inside);
+        let seats = Seats { layers: vec![Some(0); scene.layers.len()], scenes: Vec::new() };
         let plan = scene.plan(&[], &seats, None)?;
         self.composite(&scene, None, &[], &seats, None, &plan)
     }
@@ -4527,7 +4777,7 @@ impl Workspace {
         let stacks = stacks;
         stall::clips(stacks.first().map_or(0, Vec::len));
         let clock = timing::add("prepare: find the clips of each frame", clock);
-        let (cameras, leads) = self.cameras(conn, all)?;
+        let (cameras, inside, leads) = self.cameras(conn, all)?;
         let mut scene = self.scene(conn, state, &leads, Some((first, end)))?;
         scene.captions = self.lay_captions(conn, tl, scene.canvas, first, end)?;
         let clock = timing::add("prepare: lay out the layers that show", clock);
@@ -4562,9 +4812,9 @@ impl Workspace {
         }
         let clock = timing::add("prepare: check the media files", clock);
         stall::stage("reading the effect files");
-        let mut effect_files = self.effect_files(conn, state, &stacks, Some((first, end)), these)?;
-        effect_files.cameras = cameras;
-        scene.files = effect_files.clone();
+        scene.files = self.effect_files(conn, state, &stacks, Some((first, end)), these)?;
+        Scene::led_by(&mut scene.files, &mut scene.placed, cameras, inside);
+        let effect_files = scene.files.clone();
         stall::stage("placing the clips");
         // The matte each masked clip reads, a file like any other.
         let mut mattes: HashMap<usize, Source> = HashMap::new();
@@ -4634,12 +4884,14 @@ impl Workspace {
         };
         // Over how many of those pictures each layer is drawn. The one that is
         // the canvas exactly is under them all, and hides what is below it.
-        let seats: Vec<Vec<Option<usize>>> = stacks
+        let seats: Vec<Seats> = stacks
             .iter()
             .enumerate()
             .map(|(offset, stack)| {
                 let base = split(offset, stack).0.is_some() as usize;
-                Ok(order::seats(state, library, stack, first + offset as i64)?.into_iter().map(|seat| seat.map(|n| n - base)).collect())
+                let layers = order::seats(state, library, stack, first + offset as i64)?.into_iter().map(|seat| seat.map(|n| n - base)).collect();
+                let below = |track: u32| stack.iter().filter(|(clip, _)| tl.clips[*clip].track < track).count();
+                Ok(Seats { layers, scenes: tl.placed.iter().map(|p| below(p.tracks.1).saturating_sub(base)).collect() })
             })
             .collect::<Result<_>>()?;
         // The videos on the surfaces of 3D scenes, files like any other.
@@ -4744,7 +4996,7 @@ impl Workspace {
                 let layers: Vec<usize> = (0..scene.layers.len()).filter(|i| shows(*i)).collect();
                 // What each 3D scene is there: only one that is not as in the frame before is drawn.
                 let mut now = HashMap::new();
-                for i in layers.iter().copied().filter(|i| matches!(scene.layers[*i].laid, Laid::Scene(..))) {
+                for i in layers.iter().copied().filter(|i| matches!(scene.layers[*i].drawn.laid, Laid::Scene(..))) {
                     let films: Vec<Option<i64>> = screens.iter().filter(|s| s.layer == i).map(|s| s.frames[offset]).collect();
                     if let Some(key) = scene.layers[i].posed_key(first + offset as i64)? {
                         now.insert(i, (key, films));
@@ -5351,18 +5603,18 @@ impl Workspace {
     fn screens(&mut self, scene: &Scene, library: &Library, frames: &[i64], seen: impl Fn(usize, usize) -> bool, apart: bool, folders: &mut HashMap<PathBuf, PathBuf>) -> Result<Vec<Screen>> {
         let mut out = Vec::new();
         for (i, layer) in scene.layers.iter().enumerate() {
-            let (Laid::Scene(laid, _), Some(poser)) = (&layer.laid, &layer.poser) else { continue };
+            let (Laid::Scene(laid, _), Some(_)) = (&layer.drawn.laid, &layer.drawn.poser) else { continue };
             let count = laid.videos().count();
             // An edit has checked it, a stranger's project has not.
             let pixels = laid.videos().filter_map(|(_, v)| library.get(&v.media)?.info.video.as_ref()).map(|v| v.width as u64 * v.height as u64).sum();
             crate::solid::videos_fit(count, pixels)?;
             for (part, video) in laid.videos() {
-                let missing = || Error::new(Code::NotFound, format!("part {part:?} of layer {:?} shows media {}, which is not imported in this project", layer.id, video.media));
+                let missing = || Error::new(Code::NotFound, format!("part {part:?} of layer {:?} shows media {}, which is not imported in this project", layer.drawn.id, video.media));
                 let media = library.get(&video.media).ok_or_else(missing)?;
                 let info = media.info.video.as_ref().ok_or_else(missing)?;
-                let shows = |(at, k): (usize, &i64)| match seen(at, i) && layer.covers(*k) {
-                    true => video.frame(&media.index, poser.seconds(*k)?, info.end).map(Some),
-                    false => Ok(None),
+                let shows = |(at, k): (usize, &i64)| match layer.seconds(*k)?.filter(|_| seen(at, i) && layer.covers(*k)) {
+                    Some(seconds) => video.frame(&media.index, seconds, info.end).map(Some),
+                    None => Ok(None),
                 };
                 let frames = frames.iter().enumerate().map(shows).collect::<Result<Vec<_>>>()?;
                 if let Some(shown) = frames.iter().flatten().next() {
@@ -6044,6 +6296,7 @@ impl Workspace {
     fn mix_through(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64, tracks: Option<&[u32]>, factor: f64, clean: bool, mut each: impl FnMut(&[f32]) -> Result<()>) -> Result<Mixed> {
         let whole = self.job.range;
         let Heard { spans, gains, fades, ducks, silent_tracks } = Self::heard(tl, library, first, end, tracks)?;
+        let files = Self::files_heard(tl, library, &spans)?;
         let mut all = Mixed { pcm: Vec::new(), spans, gains, fades, ducks, silent_tracks, sources: AudioReuse { mode: self.mode(clean), reused: 0, decoded: 0 }, heard: Vec::new(), decoded_clips: Vec::new(), traces: Vec::new(), exact: true };
         let (mut heard, mut decoded) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
         let block = BLOCK as i64;
@@ -6074,8 +6327,8 @@ impl Workspace {
                 if let Some(held) = self.mixing.as_mut() {
                     // A decoder is held for as long as a clip in the next block reads its file.
                     let mut wanted: HashMap<&str, usize> = HashMap::new();
-                    for s in all.spans.iter().filter(|s| s.end_sample > to && s.first_sample < to + block) {
-                        *wanted.entry(&s.media).or_default() += 1;
+                    for (media, ..) in files.iter().filter(|(_, first, end)| *end > to && *first < to + block) {
+                        *wanted.entry(media).or_default() += 1;
                     }
                     let mut keep = Vec::new();
                     for h in std::mem::take(held).into_iter().rev() {
@@ -6155,13 +6408,13 @@ impl Workspace {
         for (done, span) in spans.iter().enumerate().filter(|(_, s)| !shaped.contains(s.clip.as_str())) {
             job.check()?;
             job.progress(done as f64 / spans.len() as f64, "mixing sound");
-            let info = &library[&span.media].info;
+            let scene = Self::scene_played(tl, &span.media)?;
             let (skip, length) = reach(span);
             if length <= 0 {
                 continue;
             }
             if !ahead.contains_key(&done) {
-                let short = |span: &AudioSpan| !ramped.contains_key(span.clip.as_str()) && reach(span).1 > 0 && reach(span).1 <= PARALLEL_SOUND_SECONDS * tl.audio_rate as i64;
+                let short = |span: &AudioSpan| !ramped.contains_key(span.clip.as_str()) && !span.media.starts_with(crate::sequence::MEDIA) && reach(span).1 > 0 && reach(span).1 <= PARALLEL_SOUND_SECONDS * tl.audio_rate as i64;
                 // Not one that is read already and waits for its turn: read again it would be from the cache.
                 let mut batch: Vec<usize> = if short(span) { (done..spans.len()).filter(|i| short(&spans[*i]) && !shaped.contains(spans[*i].clip.as_str()) && !ahead.contains_key(i)).take(PARALLEL_SOUNDS).collect() } else { vec![] };
                 if self.mixing.is_some() {
@@ -6176,8 +6429,13 @@ impl Workspace {
             }
             let (mut pcm, fresh, from_start) = match (ahead.remove(&done), ramped.get(span.clip.as_str())) {
                 (Some(got), _) => got,
-                (None, Some(clip)) => self.ramped_sound(info, clip, tl.audio_rate, span.first_sample, span.end_sample, clean)?,
-                (None, None) => self.sound(info, tl.audio_rate, span.speed, from(span), length, clean)?,
+                // A scene is a mix of its own, which the clip plays as it would a file.
+                _ if scene.is_some() => {
+                    let mixed = self.mix(timeline::of(scene.expect("just asked"))?, library, from(span), from(span) + length, None, clean)?;
+                    (mixed.pcm, mixed.sources.decoded > 0, mixed.exact)
+                }
+                (None, Some(clip)) => self.ramped_sound(&library[&span.media].info, clip, tl.audio_rate, span.first_sample, span.end_sample, clean)?,
+                (None, None) => self.sound(&library[&span.media].info, tl.audio_rate, span.speed, from(span), length, clean)?,
             };
             if span.speed.is_some_and(Time::is_negative) {
                 pcm.reverse();
@@ -6291,13 +6549,39 @@ impl Workspace {
         Ok(Mixed { pcm: out, spans, gains, fades, ducks, silent_tracks, sources, heard, decoded_clips, traces, exact })
     }
 
+    /// The scene that a clip with this media plays. `None`: it plays a file.
+    fn scene_played<'a>(tl: &'a Timeline, media: &str) -> Result<Option<&'a State>> {
+        let Some(id) = media.strip_prefix(crate::sequence::MEDIA) else { return Ok(None) };
+        let scene = tl.scenes.iter().find(|(known, _)| known == id);
+        scene.map(|(_, s)| Some(&**s)).ok_or_else(|| Error::new(Code::NotFound, format!("a clip plays sequence {id:?}, which is not there")))
+    }
+
+    /// The files read for these spans and when: those of a scene for as long as that is heard.
+    fn files_heard(tl: &Timeline, library: &Library, spans: &[AudioSpan]) -> Result<Vec<(String, i64, i64)>> {
+        let mut out = Vec::new();
+        for s in spans {
+            let Some(scene) = Self::scene_played(tl, &s.media)? else {
+                out.push((s.media.clone(), s.first_sample, s.end_sample));
+                continue;
+            };
+            let by = s.first_sample - s.source_first_sample;
+            let inner = timeline::audio_spans(timeline::of(scene)?, library, s.source_first_sample, s.end_sample - by)?;
+            out.extend(inner.into_iter().map(|i| (i.media, i.first_sample + by, i.end_sample + by)));
+        }
+        Ok(out)
+    }
+
     /// Samples `.0 .. .1` of one clip with the effects on its sound, before its track's level: whether
     /// they are those of a decode from the start, and whether any of them had to be decoded. They are
     /// put together from whole blocks, a few of which are kept for whoever asks next.
     fn shaped(&mut self, tl: &Timeline, library: &Library, clip: &Clip, chain: &Chain, (a, b): (i64, i64), clean: bool) -> Result<(Vec<f32>, bool, bool)> {
         // The clip alone, as it is without them.
         let alone = Timeline { clips: vec![Clip { effects: Vec::new(), keyframes: clip.keyframes.iter().filter(|l| l.property != Animated::Effect).cloned().collect(), ..clip.clone() }], audio_tracks: Vec::new(), master_gain_db: 0.0, ..tl.clone() };
-        let id = sha256_hex(&serde_json::to_vec(&(clip, tl.audio_rate)).expect("a clip serialises"));
+        let mut id = sha256_hex(&serde_json::to_vec(&(clip, tl.audio_rate)).expect("a clip serialises"));
+        // The scene it plays can be another, under the same name.
+        if let Some(scene) = Self::scene_played(tl, &clip.media)? {
+            id.push_str(&crate::state::state_hash(scene));
+        }
         // A mix that is to come from the files alone takes only what it made of them itself.
         let in_one_go = self.in_one_go;
         let usable = |s: &Shaped| s.clip == id && s.clean == clean && (!clean || in_one_go);
@@ -6583,8 +6867,8 @@ impl Workspace {
         }
         Self::loudness_asked(options)?;
         let conn = self.open(project)?;
-        let (revision, state, state_hash) = store::replay(&conn, options.revision)?;
-        let state = crate::footage::shown(state);
+        let (revision, state, state_hash) = self.film(&conn, options.revision)?;
+        let state = crate::placed::seen(state)?;
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
         let (first, end) = Self::sample_range(&state, options.start, options.end)?;
@@ -6631,8 +6915,8 @@ impl Workspace {
         }
         let master_gain_db = Self::master(options)?;
         let conn = self.open(project)?;
-        let (revision, state, state_hash) = store::replay(&conn, options.revision)?;
-        let state = crate::footage::shown(state);
+        let (revision, state, state_hash) = self.film(&conn, options.revision)?;
+        let state = crate::placed::seen(state)?;
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
         let (first, end) = Self::sample_range(&state, options.start, options.end)?;
@@ -6677,8 +6961,8 @@ impl Workspace {
     pub fn render_pcm_window(&mut self, project: &str, revision: i64, start_sample: i64, n_samples: i64, tracks: Option<&[u32]>, master_gain_db: Option<f64>, clean: bool) -> Result<PcmWindow> {
         let master_gain_db = Self::master(&MixOptions { master_gain_db, ..MixOptions::default() })?;
         let conn = self.open(project)?;
-        let (revision, state, state_hash) = store::replay(&conn, Some(revision))?;
-        let state = crate::footage::shown(state);
+        let (revision, state, state_hash) = self.film(&conn, Some(revision))?;
+        let state = crate::placed::seen(state)?;
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
         drop(conn);
@@ -6720,8 +7004,8 @@ impl Workspace {
     /// stops at the next clip.
     pub fn audio_prewarm(&mut self, project: &str, revision: i64, start_sample: i64, n_samples: i64, tracks: Option<&[u32]>) -> Result<Prewarm> {
         let conn = self.open(project)?;
-        let (revision, state, state_hash) = store::replay(&conn, Some(revision))?;
-        let state = crate::footage::shown(state);
+        let (revision, state, state_hash) = self.film(&conn, Some(revision))?;
+        let state = crate::placed::seen(state)?;
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
         drop(conn);
@@ -6769,9 +7053,9 @@ impl Workspace {
     /// The texts of a project that hold `find`, and when they show: with a range, those that show in it.
     pub fn find_texts(&mut self, project: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, find: &str) -> Result<FoundTexts> {
         let conn = self.open(project)?;
-        let (_, state, _) = store::replay(&conn, revision)?;
+        let (revision, state, _) = self.film(&conn, revision)?;
         let range = if start.is_none() && end.is_none() { None } else { Some(timeline::frame_range(&state, start, end)?) };
-        crate::finding::find(&state, find, range)
+        crate::finding::find(&state, find, revision, range)
     }
 
     /// Resolve a revision's timeline without rendering: where every clip
@@ -6779,7 +7063,7 @@ impl Workspace {
     /// output uses, and what deserves a look.
     pub fn timeline_inspect(&mut self, project: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>) -> Result<TimelineInspection> {
         let conn = self.open(project)?;
-        let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let (revision, state, state_hash) = self.film(&conn, revision)?;
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
         let frames = timeline::frames(&state)?;
@@ -6867,6 +7151,7 @@ impl Workspace {
             hidden_layers: state.layers.iter().filter(|l| order::hidden(&state, l)).map(|l| l.id().to_string()).collect(),
             locked_layers: state.layers.iter().filter(|l| groups::locked(&state, l)).map(|l| l.id().to_string()).collect(),
             groups: groups::listed(&state)?,
+            sequences: crate::sequence::listed(&state)?,
             order: if state.layers.is_empty() { Vec::new() } else { order::spans(&seen, &library, &stacks, first_frame)? },
         })
     }
@@ -6922,8 +7207,8 @@ impl Workspace {
         let scale = options.scale.filter(|s| *s < 1.0);
         Self::loudness_asked(options)?;
         let conn = self.open(project)?;
-        let (revision, state, state_hash) = store::replay(&conn, revision)?;
-        let state = crate::footage::shown(state);
+        let (revision, state, state_hash) = self.film(&conn, revision)?;
+        let state = crate::placed::seen(state)?;
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
         let (first_frame, end_frame) = timeline::frame_range(&state, start, end)?;
@@ -7091,8 +7376,8 @@ impl Workspace {
 
     fn render_verify_staged(&mut self, project: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>) -> Result<Verification> {
         let conn = self.open(project)?;
-        let (revision, state, state_hash) = store::replay(&conn, revision)?;
-        let state = crate::footage::shown(state);
+        let (revision, state, state_hash) = self.film(&conn, revision)?;
+        let state = crate::placed::seen(state)?;
         let library = self.library(&conn)?;
         let (first_frame, end_frame) = timeline::frame_range(&state, start, end)?;
         if end_frame - first_frame > MAX_RANGE_FRAMES {
@@ -7160,10 +7445,10 @@ impl Workspace {
 
     fn render_compare_staged(&mut self, project: &str, a: i64, b: i64, start: Option<Time>, end: Option<Time>, clean: bool) -> Result<Comparison> {
         let conn = self.open(project)?;
-        let (_, state_a, _) = store::replay(&conn, Some(a))?;
-        let state_a = crate::footage::shown(state_a);
-        let (_, state_b, _) = store::replay(&conn, Some(b))?;
-        let state_b = crate::footage::shown(state_b);
+        let (_, state_a, _) = self.film(&conn, Some(a))?;
+        let state_a = crate::placed::seen(state_a)?;
+        let (_, state_b, _) = self.film(&conn, Some(b))?;
+        let state_b = crate::placed::seen(state_b)?;
         let (tl_a, tl_b) = (timeline::of(&state_a)?, timeline::of(&state_b)?);
         let library = self.library(&conn)?;
         // The range covers whichever version is longer.
@@ -7239,12 +7524,21 @@ impl Workspace {
         };
         // A layer below a track changes places when a clip changes tracks.
         let seats = |state: &State, s: &Stack, k: i64| order::seats(state, &library, s, k).ok();
-        let (cues_a, cues_b) = (shown_cues(tl_a)?, shown_cues(tl_b)?);
+        // Those of the film, and of each scene where it lies.
+        let everywhere = |tl: &Timeline| -> Result<Vec<Vec<Shown>>> {
+            let scene = |p: &Arc<crate::placed::Placed>| {
+                let cues = shown_cues(timeline::of(&p.state)?)?.into_iter().map(|(a, b, look)| ((a + p.frames).max(p.first), (b + p.frames).min(p.end), look));
+                Ok(cues.filter(|(a, b, _)| a < b).collect())
+            };
+            std::iter::once(shown_cues(tl)).chain(tl.placed.iter().map(scene)).collect()
+        };
+        let (cues_a, cues_b) = (everywhere(tl_a)?, everywhere(tl_b)?);
         fn cue_at(cues: &[Shown], k: i64) -> Option<&(String, CaptionStyle, Vec<String>, Vec<i64>)> {
             let i = cues.partition_point(|c| c.0 <= k);
             i.checked_sub(1).map(|i| &cues[i]).filter(|c| k < c.1).map(|c| &c.2)
         }
-        let affected: Vec<bool> = shown_a.iter().zip(&shown_b).enumerate().map(|(offset, (x, y))| { let k = first_frame + offset as i64; scene_differs || wholes_differ(k) || source(tl_a, x, k) != source(tl_b, y, k) || seats(&state_a, x, k) != seats(&state_b, y, k) || cue_at(&cues_a, k) != cue_at(&cues_b, k) }).collect();
+        let cues_at = |all: &[Vec<Shown>], k: i64| all.iter().filter_map(|cues| cue_at(cues, k).cloned()).collect::<Vec<_>>();
+        let affected: Vec<bool> = shown_a.iter().zip(&shown_b).enumerate().map(|(offset, (x, y))| { let k = first_frame + offset as i64; scene_differs || wholes_differ(k) || source(tl_a, x, k) != source(tl_b, y, k) || seats(&state_a, x, k) != seats(&state_b, y, k) || cues_at(&cues_a, k) != cues_at(&cues_b, k) }).collect();
 
         let (first_sample, end_sample) = (timeline::sample_at_frame(longer, first_frame)?, timeline::sample_at_frame(longer, end_frame)?);
         self.job.stage(0.9, 0.95);
@@ -7284,6 +7578,9 @@ impl Workspace {
     pub fn timeline_export(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool, absolute_media_paths: bool) -> Result<Export> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        if let Some(c) = timeline::of(&state)?.clips.iter().find(|c| c.sequence().is_some()) {
+            return Err(Error::new(Code::Unsupported, format!("clip {:?} shows a scene of this film, and a file for another editor can't hold scenes yet. Render the film with render_range, or scene by scene with sequence", c.id)));
+        }
         let state = crate::footage::written(state);
         let library = self.library(&conn)?;
         let pending = self.root.begin(output, "otio", overwrite, &self.kept(&conn, project)?)?;
@@ -7325,6 +7622,7 @@ impl Workspace {
     pub fn captions_export(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool) -> Result<Export> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let state = crate::placed::with_cues(state)?;
         let whole = timeline::of(&state)?.captions.as_ref().map_or(0, |c| c.cues.len());
         let state = crate::footage::shown(state);
         let format = match Path::new(output).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()) {
@@ -7391,8 +7689,9 @@ impl Workspace {
         let mut used = HashSet::new();
         for branch in store::branches(&copy)? {
             let (_, state, _) = store::replay(&copy, Some(branch.tip))?;
-            used.extend(state.layers.iter().filter_map(|l| if let Layer::Scene(s) = l { Some(s) } else { None }).flat_map(|s| s.scene.videos()).map(|(_, v)| v.media.clone()));
-            used.extend(state.timeline.into_iter().flat_map(|tl| tl.clips).flat_map(|c| std::iter::once(c.media).chain(c.mask.and_then(|m| m.matte))));
+            for (_, state) in crate::sequence::each(&state)? {
+                used.extend(crate::sequence::files(&state));
+            }
         }
         // What `library` readies for `locate`, without reading any frame index.
         self.stamps = (conn.path().filter(|p| !p.is_empty()).map(PathBuf::from), store::media_stamps(&conn)?);
@@ -7513,12 +7812,13 @@ impl Workspace {
         let library = self.library(&conn)?;
         let (info, clip) = match (&order.clip, &order.media) {
             (Some(id), None) => {
-                let (_, state, _) = store::replay(&conn, order.revision)?;
+                let (_, state, _) = self.film(&conn, order.revision)?;
                 let tl = timeline::of(&state)?;
                 let clip = tl.clips.iter().find(|c| c.id == *id).ok_or_else(|| Error::new(Code::NotFound, format!("no clip {id:?} at this revision")))?;
                 if clip.stream != Stream::Video {
                     return Err(invalid(format!("clip {id:?} is sound; a matte is made from a video clip")));
                 }
+                crate::sequence::is_file(clip)?;
                 (Self::media_named(&library, &clip.media)?, Some((timeline::plays(tl, clip)?, timeline::source_range(tl, clip)?)))
             }
             (None, Some(media)) => (Self::media_named(&library, media)?, None),
@@ -7689,8 +7989,8 @@ impl Workspace {
     /// Render a revision (head when `None`) to packed RGB8 without touching disk.
     pub fn render_pixels(&mut self, project: &str, revision: Option<i64>) -> Result<(Canvas, Vec<u8>)> {
         let conn = self.open(project)?;
-        let (_, state, _) = store::replay(&conn, revision)?;
-        let state = crate::footage::shown(state);
+        let (_, state, _) = self.film(&conn, revision)?;
+        let state = crate::placed::seen(state)?;
         Ok((state.canvas, self.draw(&conn, &state)?))
     }
 
@@ -7699,8 +7999,8 @@ impl Workspace {
     /// range render, whatever was rendered before.
     pub fn render_frame_pixels(&mut self, project: &str, revision: Option<i64>, frame: i64) -> Result<(Canvas, Vec<u8>)> {
         let conn = self.open(project)?;
-        let (_, state, _) = store::replay(&conn, revision)?;
-        let state = crate::footage::shown(state);
+        let (_, state, _) = self.film(&conn, revision)?;
+        let state = crate::placed::seen_in(state, Some((frame, frame + 1)))?;
         let library = self.library(&conn)?;
         Ok((state.canvas, self.frame_rgb(&conn, &state, &library, frame, false)?.rgb.to_vec()))
     }
@@ -7709,8 +8009,8 @@ impl Workspace {
     /// without the frame cache.
     pub fn render_frame_pixels_clean(&mut self, project: &str, revision: Option<i64>, frame: i64) -> Result<(Canvas, Vec<u8>)> {
         let conn = self.open(project)?;
-        let (_, state, _) = store::replay(&conn, revision)?;
-        let state = crate::footage::shown(state);
+        let (_, state, _) = self.film(&conn, revision)?;
+        let state = crate::placed::seen_in(state, Some((frame, frame + 1)))?;
         let library = self.library(&conn)?;
         Ok((state.canvas, self.frame_rgb(&conn, &state, &library, frame, true)?.rgb.to_vec()))
     }
@@ -7744,8 +8044,9 @@ impl Workspace {
     pub fn render_still(&mut self, project: &str, output: Option<&str>, look: Option<&Look>, revision: Option<i64>, overwrite: bool, frame: Option<i64>, without: &[DrawnItem], clean: bool) -> Result<Render> {
         let clock = timing::start();
         let conn = self.open(project)?;
-        let (revision, mut state, state_hash) = store::replay(&conn, revision)?;
-        state = crate::footage::shown(state);
+        let (revision, mut state, state_hash) = self.film(&conn, revision)?;
+        // What is to be left out has to be there, also where it doesn't show.
+        state = crate::placed::seen_in(state, frame.filter(|_| without.is_empty()).map(|k| (k, k + 1)))?;
         let clock = timing::add("prepare: open the project and read its history", clock);
         let version = store::data_version(&conn)?;
         let library = self.library(&conn)?;
@@ -7854,7 +8155,7 @@ impl Workspace {
             return Err(Error::new(Code::InvalidRequest, "range and path measure part of a layer at rest; leave them out when asking for a frame"));
         }
         let conn = self.open(project)?;
-        let (revision, state, _) = store::replay(&conn, revision)?;
+        let (revision, state, _) = self.film(&conn, revision)?;
         let found = state.layers.iter().find(|l| l.id() == layer).ok_or_else(|| {
             let ids: Vec<&str> = state.layers.iter().map(|l| l.id()).collect();
             Error::new(Code::NotFound, format!("no layer {layer:?} at revision {revision}; layers are {ids:?}"))
@@ -8153,7 +8454,16 @@ impl Workspace {
         }
     }
 
-    fn answer(&mut self, request: Request) -> Result<serde_json::Value> {
+    fn answer(&mut self, mut request: Request) -> Result<serde_json::Value> {
+        // One that names no scene is for whatever is set.
+        let Some(sequence) = request.take_sequence() else { return self.answered(request) };
+        let before = self.sequence.replace(sequence);
+        let answer = self.answered(request);
+        self.sequence = before;
+        answer
+    }
+
+    fn answered(&mut self, request: Request) -> Result<serde_json::Value> {
         fn out<T: serde::Serialize>(v: T) -> Result<serde_json::Value> {
             Ok(serde_json::to_value(v).expect("results serialise"))
         }
@@ -8180,37 +8490,46 @@ impl Workspace {
                 None if audio_rate.is_some() => Err(Error::new(Code::InvalidRequest, "audio_rate needs frame_rate")),
                 None => out(self.project_create(&project, width, height)?),
             },
-            Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Full) } => out(self.project_status_on(&project, branch.as_deref(), revision)?),
-            Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Start) } => self.status_to_start(&project, branch.as_deref(), revision),
-            Request::ProjectStatus { project, revision, branch, detail: None } => self.status_summary(&project, branch.as_deref(), revision),
+            Request::ProjectStatus { scenes: Some(_), detail: None | Some(StatusDetail::Start), .. } => Err(Error::new(Code::InvalidRequest, "scenes says which scenes detail full gives whole; leave it out, or give detail full")),
+            Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Full), scenes } => {
+                let mut status = self.project_status_on(&project, branch.as_deref(), revision)?;
+                if let Some(wanted) = scenes {
+                    wanted.iter().try_for_each(|id| crate::sequence::find(&status.state, id).map(|_| ()))?;
+                    status.state.sequences.retain(|s| wanted.contains(&s.id));
+                }
+                out(status)
+            }
+            Request::ProjectStatus { project, revision, branch, detail: Some(StatusDetail::Start), scenes: None } => self.status_to_start(&project, branch.as_deref(), revision),
+            Request::ProjectStatus { project, revision, branch, detail: None, scenes: None } => self.status_summary(&project, branch.as_deref(), revision),
             Request::AssetImport { project, path, kind, make_room } => out(self.asset_import_into(&project, &path, kind, make_room)?),
             Request::MediaImport { project, path } => out(self.media_import(&project, &path)?),
             Request::MediaImportMany { project, paths } => out(self.media_import_many(&project, &paths)?),
             Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),
             Request::MediaPeaks { project, media, start_s, end_s, columns, format } => out(self.media_peaks(&project, &media, start_s, end_s, columns, format)?),
             Request::ShotMake { project, name, script, settings, seconds, quality, minutes, download } => out(self.shot_make(&project, &ShotOrder { name, script, settings, seconds, quality, minutes, download })?),
-            Request::MatteMake { project, clip, media, revision, branch: _, start, end, person, points, download } => out(self.matte_make(&project, &MatteOrder { clip, media, revision, start, end, person, points, download })?),
-            Request::Transcribe { project, media, clip, revision, branch: _, start, end, download } => out(self.transcribe(&project, &SpeechOrder { media, clip, revision, start, end, download })?),
-            Request::CaptionsMake { project, expected_revision, branch, clip, start, end, line, words, replace } => {
+            Request::MatteMake { project, sequence: _, clip, media, revision, branch: _, start, end, person, points, download } => out(self.matte_make(&project, &MatteOrder { clip, media, revision, start, end, person, points, download })?),
+            Request::Transcribe { project, sequence: _, media, clip, revision, branch: _, start, end, download } => out(self.transcribe(&project, &SpeechOrder { media, clip, revision, start, end, download })?),
+            Request::CaptionsMake { project, sequence: _, expected_revision, branch, clip, start, end, line, words, replace } => {
                 out(self.captions_make_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &CaptionOrder { clip, start, end, line, words, replace })?)
             }
-            Request::SpeechTighten { project, expected_revision, branch, clip, start, end, pause, fillers, words, keep, list } => {
+            Request::SpeechTighten { project, sequence: _, expected_revision, branch, clip, start, end, pause, fillers, words, keep, list } => {
                 out(self.speech_tighten_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &TightenOrder { clip, start, end, pause, fillers, words, keep, list })?)
             }
             Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
             Request::BranchCreate { project, name, revision, title } => out(self.branch_create_titled(&project, &name, revision, title.as_deref())?),
             Request::BranchTitle { project, name, title } => out(self.branch_title(&project, &name, title.as_deref())?),
             Request::BranchToMain { project, name, expected_revision, batch_id } => out(self.branch_to_main(&project, &name, expected_revision, batch_id.as_deref())?),
-            Request::EditApply { project, expected_revision, ops, ops_file, batch_id, label, branch } => {
+            Request::EditApply { project, expected_revision, ops, ops_file, batch_id, label, branch, sequence: _ } => {
                 let ops = match ops_file {
                     Some(_) if !ops.is_empty() => return Err(Error::new(Code::InvalidRequest, "give ops or ops_file, not both")),
                     Some(file) => crate::edits::read(&self.root, &file)?,
                     None => ops,
                 };
-                let ops = crate::keysheet::read(&self.root, ops)?;
+                let ops = self.with_projects(&project, crate::keysheet::read(&self.root, ops)?)?;
                 let (branch, (author, request)) = (branch.as_deref().unwrap_or(store::MAIN), self.by());
-                let measured = self.followed(&project, branch, expected_revision, &ops, batch_id.as_deref())?;
-                let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &ops, measured.as_ref(), batch_id.as_deref(), label.as_deref(), store::By { author: author.as_deref(), request: request.as_deref() });
+                let sequence = self.sequence.clone();
+                let measured = self.followed(&project, branch, sequence.as_deref(), expected_revision, &ops, batch_id.as_deref())?;
+                let made = |conn: &mut Connection| store::commit_seen(conn, branch, sequence.as_deref(), expected_revision, &ops, measured.as_ref(), batch_id.as_deref(), label.as_deref(), store::By { author: author.as_deref(), request: request.as_deref() });
                 let (commit, seen) = self.committing(&project, made, |c| c.0.revision)?;
                 // Of what was measured, the notes say enough: there can be a key for every frame.
                 let brief = if measured.is_none() { brief::ops(&ops, &commit, seen.as_ref()) } else { Some(serde_json::json!(ops)) };
@@ -8225,19 +8544,20 @@ impl Workspace {
                 Ok(reply)
             }
             Request::EditUndo { to: Some(_), from: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "give from or to, not both: from takes back that edit and all since, to makes everything as it was at a revision")),
-            Request::EditUndo { project, expected_revision, branch, to: Some(to), batch_id, from: None } => out(self.edit_restore_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, to, batch_id.as_deref())?),
+            Request::EditUndo { project, expected_revision, branch, to: Some(to), batch_id, from: None, sequence: _ } => out(self.edit_restore_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, to, batch_id.as_deref())?),
             Request::EditUndo { to: None, batch_id: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "batch_id goes with to; any other undo takes none")),
-            Request::EditUndo { project, expected_revision, branch, to: None, batch_id: None, from } => out(self.edit_undo_from(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, from)?),
-            Request::EditRedo { project, expected_revision, branch } => out(self.edit_redo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
+            Request::EditUndo { project, expected_revision, branch, to: None, batch_id: None, from, sequence: _ } => out(self.edit_undo_from(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, from)?),
+            Request::EditRedo { project, expected_revision, branch, sequence: _ } => out(self.edit_redo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
             Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
             Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
-            Request::TimelineInspect { project, revision, branch: _, start, end, find: Some(find) } => out(self.find_texts(&project, revision, start, end, &find)?),
-            Request::TimelineInspect { project, revision, branch: _, start, end, find: None } => out(self.timeline_inspect(&project, revision, start, end)?),
-            Request::RenderRange { project, output, revision, branch: _, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, fast, scale, minutes } => {
+            Request::TimelineInspect { project, revision, branch: _, start, end, find: Some(find), sequence: _ } => out(self.find_texts(&project, revision, start, end, &find)?),
+            Request::TimelineInspect { project, revision, branch: _, start, end, find: None, sequence: _ } => out(self.timeline_inspect(&project, revision, start, end)?),
+            Request::RenderRange { project, output, revision, sequence: _, branch: _, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality, fast, scale, minutes } => {
                 out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, fast, scale, minutes: Some(minutes.unwrap_or(forecast::MINUTES)), ..MixOptions::default() })?)
             }
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, branch: _, start, end } => out(self.render_verify(&project, revision, start, end)?),
+            Request::ProjectFits { project, file } => out(self.project_fits(&project, &file)?),
             Request::FastCheck { project } => out(self.fast_check(&project)?),
             Request::CacheStatus {} => out(self.cache_status()),
             Request::Guide { topic } => out(crate::guide::read(topic.as_deref())?),
@@ -8260,12 +8580,12 @@ impl Workspace {
             Request::RenderPng { only: Some(only), .. } if only.is_empty() => Err(Error::new(Code::InvalidRequest, "only names nothing: give at least one layer or clip, or leave it out for the whole frame")),
             Request::RenderPng { only: Some(_), without, .. } if !without.is_empty() => Err(Error::new(Code::InvalidRequest, "give only or without, not both: two calls make two pictures")),
             Request::RenderSheet { output: None, picture: Some(false), .. } | Request::RenderPng { output: None, picture: Some(false), .. } => Err(Error::new(Code::InvalidRequest, "give output for a file, or leave picture out to have the picture in the reply")),
-            Request::RenderSheet { project, output, picture, revision, branch: _, frames, start, end, every, moments, of, region, overwrite, clean } => {
+            Request::RenderSheet { project, output, picture, revision, sequence: _, branch: _, frames, start, end, every, moments, of, region, overwrite, clean } => {
                 let look = picture.unwrap_or(output.is_none());
                 out(self.render_sheet(&project, output.as_deref(), look, revision, &Moments { frames, start, end, every, of_kind: moments, of }, region, overwrite, clean)?)
             }
             Request::RenderPng { only: Some(_), region: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "only is cut to what shows of its items already: leave region out")),
-            Request::RenderPng { project, output, picture, region, scale, revision, branch: _, overwrite, frame, only, without, clean } => {
+            Request::RenderPng { project, output, picture, region, scale, revision, sequence: _, branch: _, overwrite, frame, only, without, clean } => {
                 let look = picture.unwrap_or(output.is_none() || region.is_some() || scale.is_some()).then_some(Look { region, scale });
                 let (output, look) = (output.as_deref(), look.as_ref());
                 match only {
@@ -8278,21 +8598,21 @@ impl Workspace {
             Request::LayerInspect { layer: None, range, path, .. } if range.is_some() || path.is_some() => Err(Error::new(Code::InvalidRequest, "range and path are parts of one layer: name it with layer")),
             Request::LayerInspect { project, layer: None, revision, frame, .. } => out(self.boxes(&project, revision, frame)?),
             Request::AssetRead { project, asset } => out(self.asset_read(&project, &asset)?),
-            Request::LayerInspect { project, layer: Some(layer), revision, branch: _, range, path, frame, measure: None } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
+            Request::LayerInspect { project, layer: Some(layer), revision, sequence: _, branch: _, range, path, frame, measure: None } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
-            Request::RenderAudio { project, output, revision, branch: _, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
+            Request::RenderAudio { project, output, revision, sequence: _, branch: _, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
                 out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, ..MixOptions::default() })?)
             }
-            Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean } => {
+            Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean, sequence: _ } => {
                 out(self.render_pcm_window(&project, revision, start_sample, n_samples, tracks.as_deref(), master_gain_db, clean)?)
             }
-            Request::AudioPrewarm { project, revision, start_sample, n_samples, tracks } => out(self.audio_prewarm(&project, revision, start_sample, n_samples, tracks.as_deref())?),
+            Request::AudioPrewarm { project, revision, start_sample, n_samples, tracks, sequence: _ } => out(self.audio_prewarm(&project, revision, start_sample, n_samples, tracks.as_deref())?),
             Request::EffectCreate { project, source, path } => out(self.effect_create(&project, source.as_deref(), path.as_deref())?),
             Request::EffectTest { project, effect, output, branch, clip, layer, overwrite } => out(self.effect_test_in(&project, branch.as_deref(), &effect, &output, clip.as_deref(), layer.as_deref(), overwrite)?),
             Request::EffectList { project } => out(self.effect_list(project.as_deref())?),
             Request::EffectRead { effect, project } => out(self.effect_read(&effect, project.as_deref())?),
             Request::EffectAllow { project, effect } => out(self.effect_allow(&project, effect.as_deref())?),
-            Request::AudioMeasure { project, revision, branch: _, start, end, tracks, master_gain_db, clean } => {
+            Request::AudioMeasure { project, revision, sequence: _, branch: _, start, end, tracks, master_gain_db, clean } => {
                 out(self.audio_measure(&project, &MixOptions { revision, start, end, tracks, master_gain_db, clean, ..MixOptions::default() })?)
             }
         }

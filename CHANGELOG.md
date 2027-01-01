@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A long film can be made of scenes.** Each scene is a timeline of its own, with its clips, sound, captions and graphics, and lies in the film as one clip. Two agents can work in one film at the same time, each in a scene, and undo in a scene leaves the rest as it is. See [scenes of a film](docs/film-scenes.md).
+- **A film you have becomes a scene of another one:** your agent brings in a whole project of the same size and frame rate, with its clips, sound, captions and graphics. The project itself stays as it is.
+- **Making room in one step:** your agent can move everything that comes after a point, with captions, titles and sound staying together. What lies across that point, such as music, stays.
+
 ## 0.9.11 (1 January 2027)
 
 Labels stay in place in a 3D scene while the camera moves. Thin lines in your agent's effects can be smooth. And captions with accents, French spaces or long Chinese lines no longer stop a picture from being drawn.

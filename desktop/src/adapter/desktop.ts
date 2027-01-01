@@ -43,7 +43,7 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileOnDisk" | "outsideMedia" | "answerOutsideMedia"> & Partial<Pick<Host, "previewFolder" | "homeFolder">> = host,
+    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "pickProjects" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileOnDisk" | "outsideMedia" | "answerOutsideMedia"> & Partial<Pick<Host, "previewFolder" | "homeFolder">> = host,
     /** Starts another engine on this workspace for an export, so edits go on while it renders. */
     exportEngine?: () => Promise<LineTransport>,
     /** Starts the agent host for a project file, on the first agent request. */
@@ -225,6 +225,10 @@ export class DesktopEngineClient extends EngineClient {
 
   pickProjectPath(): Promise<string | null> {
     return this.os.pickProject();
+  }
+
+  pickProjectPaths(): Promise<string[]> {
+    return this.os.pickProjects();
   }
 
   showWorkspace(): Promise<void> {

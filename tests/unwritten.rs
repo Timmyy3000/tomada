@@ -205,3 +205,36 @@ fn what_the_check_of_a_caption_takes_can_be_drawn() {
         }
     }
 }
+
+/// An edit inside a scene of a film is held to the same, and what is taken there is drawn in the film as it is alone.
+#[test]
+fn in_a_scene_of_a_film_it_is_the_same() {
+    let mut d = Desk::new("in-a-scene");
+    // The film has a layer of the same name with another font: it is not what the scene is judged by.
+    let mut film = text("a", "Film");
+    (film["duration"], film["font"], film["fallback"]) = (json!(4), json!("DM Sans 400"), json!([]));
+    d.edit(json!([film, { "op": "set_sequence", "id": "part" }])).unwrap();
+    let within = |d: &mut Desk, ops: Value| {
+        let done = d.call("edit_apply", json!({ "expected_revision": d.2, "sequence": "part", "ops": ops }))?;
+        d.2 = done["revision"].as_i64().unwrap();
+        tomada::Result::Ok(done)
+    };
+    let on = d.2;
+    let long = "漢字".repeat(300);
+    let said = within(&mut d, json!([text("a", "一"), text("b", "二"), { "op": "add_cue", "start": 0, "end": 1, "text": "三" }, { "op": "set_scene", "layer": "s", "scene": { "parts": { "w": { "word": "四", "font": "DM Sans 700" } } } }])).unwrap_err();
+    assert!(said.code == Code::InvalidOp && names(&said.message, "一二三四"), "{said}");
+    assert!(within(&mut d, json!([{ "op": "add_cue", "start": 0, "end": 1, "text": long }])).unwrap_err().message.contains("Han"));
+    assert_eq!(d.call("project_status", json!({})).unwrap()["revision"], json!(on));
+
+    // Longer than a line can be drawn, with a narrow space and a letter with its mark.
+    let word = format!("{} e\u{301}t\u{202f}!", "abc-".repeat(150));
+    within(&mut d, json!([text("a", "Привет"), { "op": "set_layer", "layer": "a", "start": 0, "duration": 2 }, { "op": "add_cue", "start": 0, "end": 2, "text": word }])).unwrap();
+    d.edit(json!([{ "op": "remove_layer", "id": "a" }, { "op": "add_clip", "id": "shown", "media": "sequence:part", "stream": "video", "track": 0, "start": 1, "source_in": 0, "duration": 2 }])).unwrap();
+    let there = d.0.render_frame_pixels_clean(P, None, 15).unwrap().1;
+    d.0.set_sequence(Some("part"));
+    let alone = d.0.render_frame_pixels_clean(P, None, 5).unwrap().1;
+    d.0.set_sequence(None);
+    assert!(alone.iter().any(|v| *v > 200), "the caption shows");
+    let most = there.iter().zip(&alone).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+    assert!(most <= 1, "the film shows it as it is alone, but for {most}");
+}

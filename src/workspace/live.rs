@@ -405,17 +405,22 @@ impl Workspace {
         let path = self.root.existing(project, "toma")?;
         let stamp = stamp_of(&path);
         let kept = self.live_kept.take().filter(|k| k.path == path && Some(k.stamp) == stamp);
-        let kept = kept.and_then(|k| store::replay(&k.conn, revision).ok().map(|read| (k.conn, read)));
+        let kept = kept.and_then(|k| self.film(&k.conn, revision).ok().map(|read| (k.conn, read)));
         let held = kept.is_none();
         let (conn, (revision, state, state_hash)) = match kept {
             Some(kept) => kept,
             None => {
                 let conn = store::open(&path)?;
-                let read = store::replay(&conn, revision)?;
+                let read = self.film(&conn, revision)?;
                 (conn, read)
             }
         };
-        let state = crate::footage::shown(state);
+        // Asked for with every picture, and the same until an edit.
+        let state = match self.live_seen.take().filter(|(of, _)| *of == state_hash) {
+            Some((_, seen)) => seen,
+            None => crate::placed::seen(state)?,
+        };
+        self.live_seen = (!timeline::of(&state)?.placed.is_empty()).then(|| (state_hash.clone(), state.clone()));
         let frame_rate = timeline::of(&state)?.frame_rate;
         let frames = timeline::frames(&state)?;
         let library = self.library_of(&conn, Some(path.clone()))?;
@@ -491,7 +496,10 @@ impl Workspace {
         let (mut some, mut next, mut soon) = (false, i64::MAX, Vec::new());
         for layer in film.state.layers.iter().filter(|l| matches!(l, Layer::Scene(_))) {
             some = true;
-            let Some(first) = pose::span(layer, film.frame_rate)?.map(|s| s.first).filter(|first| *first > frame && *first <= until && *first <= next) else { continue };
+            // One of a scene comes in with that at the earliest, and not at all after it.
+            let of = crate::placed::of(timeline::of(&film.state)?, layer.id());
+            let first = pose::span(layer, film.frame_rate)?.map(|s| s.first).into_iter().chain(of.map(|p| p.first)).max().filter(|first| of.is_none_or(|p| *first < p.end));
+            let Some(first) = first.filter(|first| *first > frame && *first <= until && *first <= next) else { continue };
             if first < next {
                 (next, soon) = (first, Vec::new());
             }
@@ -504,11 +512,13 @@ impl Workspace {
         let state = &film.state;
         let mut next_laid = Vec::new();
         for layer in soon.iter().filter(|l| !order::hidden(state, l)) {
+            let (layer, state, of) = Self::laid_in_its_own(state, layer);
             let key = Self::laid_key(&film.conn, layer, state, Some(film.frame_rate), &Leads::new());
             if !self.laid.contains_key(&key) {
                 let Ok(drawn) = Self::lay_with(&mut Assets::new(&film.conn, &mut self.fonts), layer, state, Some(film.frame_rate), &Leads::new()) else { continue };
+                let drawn = Drawn { whose: of.map(|p| p.sequence.clone()), ..drawn };
                 // In place of the way it was: models are large.
-                self.laid.retain(|_, d| d.id != drawn.id);
+                self.laid.retain(|_, d| d.called() != drawn.called());
                 self.laid.insert(key.clone(), Arc::new(drawn));
                 (self.laid_all, self.scenes_counted) = (None, None);
             }
@@ -593,6 +603,7 @@ impl Workspace {
             let Layer::Scene(s) = layer else { continue };
             let span = pose::span(layer, rate)?;
             let (first, end) = (span.map_or(0, |s| s.first), span.and_then(|s| s.end).unwrap_or(frames).min(frames));
+            let (first, end) = crate::placed::of(timeline::of(state)?, layer.id()).map_or((first, end), |p| (first.max(p.first), end.min(p.end)));
             let began = layer.time().map_or(Time::ZERO, |(start, _)| start);
             // One that is not imported any more is said when it is drawn.
             let count = s.scene.videos().count();
@@ -890,11 +901,20 @@ impl Workspace {
         }
         for layer in film.state.layers.iter().filter(|l| matches!(l, crate::contract::Layer::Scene(_))) {
             let Some(span) = pose::span(layer, film.frame_rate)? else { continue };
-            near.push((if span.first > frame { span.first - frame } else { span.end.map_or(0, |end| (frame + 1 - end).max(0)) }, layer.id()));
+            let (own, _, of) = Self::laid_in_its_own(&film.state, layer);
+            // One in a scene of the film is there only while a clip shows that.
+            let first = of.map_or(span.first, |p| span.first.max(p.first));
+            let end = of.map(|p| p.end).into_iter().chain(span.end).min();
+            if end.is_some_and(|end| end <= first) {
+                continue;
+            }
+            near.push((if first > frame { first - frame } else { end.map_or(0, |end| (frame + 1 - end).max(0)) }, (of.map(|p| p.sequence.as_str()), own.id())));
         }
         near.sort();
-        let shapes = |id: &str| self.laid.values().find(|d| d.id == id).and_then(|d| if let Laid::Scene(laid, _) = &d.laid { Some(laid.drawn()) } else { None });
-        let scenes: Vec<_> = near.into_iter().filter_map(|(_, id)| shapes(id)).collect();
+        let mut known = HashSet::new();
+        let shapes = |called: (Option<&str>, &str)| self.laid.values().find(|d| d.called() == called).and_then(|d| if let Laid::Scene(laid, _) = &d.laid { Some(laid.drawn()) } else { None });
+        // A scene of the film that shows twice has its own on the card once.
+        let scenes: Vec<_> = near.into_iter().filter(|(_, called)| known.insert(*called)).filter_map(|(_, called)| shapes(called)).collect();
         let done = self.renderer.as_mut().map_or(Ok(()), |r| r.prepare(&scenes, &stop));
         self.scenes_unready = done.is_err();
         done.map_err(|e| self.let_go(e, &[]))

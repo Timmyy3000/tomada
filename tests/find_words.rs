@@ -77,7 +77,7 @@ fn words_are_found_with_where_and_when_they_show() {
     let all = d.find(json!({ "find": "every penny" }));
     assert_eq!(
         all,
-        json!({ "total": 4, "found": [
+        json!({ "revision": d.head, "total": 4, "found": [
             { "kind": "text", "id": "early", "text": "Every penny", "start": "1", "end": "3", "first_frame": 10 },
             { "kind": "caption", "id": "c1", "until": "c2", "text": "I saved every penny, really.", "start": "2", "end": "4", "first_frame": 20 },
             { "kind": "text", "id": "gone", "text": "every penny", "start": "3", "end": "4", "first_frame": 30, "hidden": true },

@@ -1,6 +1,9 @@
 import { useCallback, useRef, useState, type KeyboardEvent } from "react";
 import { ChevronRight } from "lucide-react";
-import { MenuItem, MenuSeparator } from "../../components/Menu";
+import { MenuHeading, MenuItem, MenuSeparator } from "../../components/Menu";
+import { beyond, scenesIn, unheard } from "../../domain/scenes";
+import { sceneOf } from "../../domain/versions";
+import { fitSays, tenth } from "../scenes/SceneFace";
 import { clipName } from "../../domain/clips";
 import { clipEnd } from "../../domain/edits";
 import { backwards, holds, percent, speedRange, varies } from "../../domain/speed";
@@ -47,6 +50,47 @@ export function ClipMenu({ at, back, onClose }: { at: MenuPlace; /** What has th
   const why = locked.some(Boolean) ? "It’s on a locked track." : null;
   // As the key does: what isn’t locked goes.
   const none = locked.length > 0 && locked.every(Boolean) ? "It’s on a locked track." : null;
+  const makes = !!project && sceneOf(project.id) === null && !api.getState().unsupported("makeScene");
+  const placed = project && scenesIn(project.sequence).find((s) => ids.includes(s.clip.id));
+  // A scene has a menu of its own: what a clip of a file can do, it can't.
+  if (project && placed && new Set(project.sequence.clips.filter((c) => ids.includes(c.id)).map((c) => c.linkId ?? c.id)).size === 1) {
+    const { scene, clip: shown, n } = placed;
+    const more = beyond(placed);
+    const { fps } = project.sequence;
+    return (
+      <PlacedMenu label={`Scene ${n}`} at={at} width={248} first onClose={onClose}>
+        <MenuHeading>{`Scene ${n}, ${scene.name}`}</MenuHeading>
+        <MenuItem keys="Enter" onClick={run(() => api.getState().openScene(scene.id, shown.id))}>
+          Open scene
+        </MenuItem>
+        {scene.runs > 0 && more !== 0 && (
+          <MenuItem reason={why} title={fitSays(more, fps)} onClick={run(() => api.getState().fitScene(shown.id))}>
+            {`Fit to ${tenth(shown.duration + more, fps)}`}
+          </MenuItem>
+        )}
+        {unheard(project.sequence, placed) && (
+          <MenuItem reason={why} onClick={run(() => api.getState().addSceneSound(shown.id))}>
+            Add its sound
+          </MenuItem>
+        )}
+        {!api.getState().unsupported("apartScene") && (
+          <MenuItem reason={why ?? (scene.runs === 0 ? "Nothing is in it yet." : null)} onClick={run(() => api.getState().takeSceneApart(shown.id))}>
+            Take apart
+          </MenuItem>
+        )}
+        <MenuSeparator />
+        <MenuItem keys="Ctrl+K" onClick={run(() => timelineCommands.split?.())}>
+          Split at playhead
+        </MenuItem>
+        <MenuItem keys="Shift+Del" reason={why} onClick={run(() => timelineCommands.rippleDelete?.())}>
+          Delete, close the gap
+        </MenuItem>
+        <MenuItem keys="Del" danger reason={none} onClick={run(() => timelineCommands.delete?.())}>
+          Delete scene
+        </MenuItem>
+      </PlacedMenu>
+    );
+  }
   return (
     <>
       <PlacedMenu
@@ -92,13 +136,16 @@ export function ClipMenu({ at, back, onClose }: { at: MenuPlace; /** What has th
             </div>
           </>
         )}
+        {((several && !api.getState().unsupported("group")) || makes) && <MenuSeparator />}
         {several && !api.getState().unsupported("group") && (
-          <>
-            <MenuSeparator />
-            <MenuItem keys="Ctrl+G" onClick={run(() => groupChosen(api))}>
-              Group
-            </MenuItem>
-          </>
+          <MenuItem keys="Ctrl+G" onClick={run(() => groupChosen(api))}>
+            Group
+          </MenuItem>
+        )}
+        {makes && (
+          <MenuItem keys="Ctrl+Alt+G" onClick={run(() => api.getState().makeScene())}>
+            Make a scene
+          </MenuItem>
         )}
         <MenuSeparator />
         <MenuItem keys="Shift+Del" reason={why} onClick={run(() => timelineCommands.rippleDelete?.())}>

@@ -9,7 +9,7 @@ import { fileOf, filmOf, sceneId, sceneOf, versionId, versionOf } from "../versi
 // One frame a second, so the numbers are seconds of the film.
 const track = (ref: string, more: Partial<Track> = {}) => ({ id: ref, ref, role: ref === "A3" ? "music" : ref.startsWith("V") ? "video" : "audio", ...more }) as Track;
 const clip = (id: string, trackId: string, from: number, to: number, more: Partial<Clip> = {}): Clip => ({ id, trackId, assetId: "m", start: from, sourceIn: 0, duration: to - from, ...more });
-const scene = (id: string, from: number, to: number, more: Partial<Clip> = {}) => clip(`c-${id}`, "V1", from, to, { scene: { id }, assetId: `scene:${id}`, ...more });
+const scene = (id: string, from: number, to: number, more: Partial<Clip> = {}) => clip(`c-${id}`, "V1", from, to, { scene: { id }, assetId: `sequence:${id}`, ...more });
 const cue = (id: string, from: number, to: number, more: Partial<Cue> = {}): Cue => ({ id, start: from, end: to, text: id, ...more });
 const words = (id: string, from: number, to: number, more: Partial<Layer> = {}) => ({ id, kind: "text", words: id, start: from, end: to, x: 0, y: 0, opacity: 100, ...more }) as Layer;
 const has = (id: string, runs: number): FilmScene => ({ id, name: id, runs, layers: 1, clips: 1, sounds: 0 });
