@@ -204,11 +204,11 @@ timeline_inspect {"project":"film.toma"}
 - Taking a gap out by moving clip by clip. Group what comes after and move that.
 
 === film scenes | Scenes of a film | a long film in parts, each worked on by itself, also by two agents at once
-A scene is a timeline of its own inside the film, with its own clips, sound, captions, layers and moments, from 0 s on. The film shows it with a clip. (A scene in 3D is something else: topic `3d`.)
+A scene is a timeline of its own inside the film, with its own clips, sound, captions, layers and moments, from 0 s on. The film shows it with a clip. (Not a scene in 3D: topic `3d`.)
 
-**When to use it:** a film of several minutes with parts that stand alone, or two agents at work in one film. A change in a scene is quicker, its undo takes back nothing elsewhere, and nobody has to wait. For a short film, or to move a stretch once, take groups: topic `parts`.
+**When to use it:** a film of several minutes with parts that stand alone, or two agents at work in one film. A change in a scene is quicker and nobody has to wait. For a short film take groups: topic `parts`.
 
-1. **Make it** with `set_sequence`: `id`, and the `name` people see. With `file`, a `.toma` of the same size and rates, it is a copy of that film.
+1. **Make it** with `set_sequence`: `id`, and the `name` people see. With `file`, a `.toma` of the same size and rates, it is a copy of that film. With `clips`, `layers`, `cues` or a `group` these move into it, already placed, and look the same.
 2. **Fill it** with `edit_apply` and `sequence`. Times count from the start of the scene.
 3. **Place it** in the film, without `sequence`: `add_clip` with media `sequence:<id>` and `sound: true`. Do this once its sound is in it, or the film gets its picture alone.
 4. **Look at it** alone with `sequence` in `render_sheet`, `render_png`, `timeline_inspect` or `render_range`; then in the film, without.
@@ -230,6 +230,7 @@ render_sheet {"project":"film.toma","sequence":"break"}
 - **Room:** `shift_from` moves all that begins at `at` or later. Clips that lie across it, such as music, stay: the reply names them in `stayed`. To close a hole, shorten first, then `shift_from` with `by` below 0.
 - **Two agents:** each in a scene of its own. An edit there still goes through when the film moved on elsewhere; the notes say what came between.
 - **Undo** with `sequence` takes back the last edit in that scene alone.
+- **Back into the film:** `remove_sequence` with `apart: true`.
 - **Whose words are where:** `timeline_inspect` with `find` names the `sequence` of each. `sequences` in it lists the scenes.
 
 **Not possible yet:** a scene in a scene; a speed, effect, mask, keys, size or transition on a scene. Make the change inside it.

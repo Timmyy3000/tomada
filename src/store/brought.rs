@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use super::{asset_bytes, beside, corrupt, db, effects, embed, embedded, infos, media_row, only_tables, replay, tip, Check, APPLICATION_ID, FORMAT, MAIN, MAX_ASSET_BYTES, MAX_EMBEDDED_BYTES, UPDATE};
-use crate::contract::{AssetInfo, AssetKind, Code, Error, MediaInfo, Op, Result, State};
+use crate::contract::{AssetInfo, AssetKind, Code, Error, MediaInfo, Op, Result, State, Time};
 use crate::effects::{File, MAX_FILES};
 use crate::placed::MOST_BYTES;
 use crate::sequence::{Sequence, Shared};
@@ -34,6 +34,8 @@ pub struct Brought {
     pub(crate) media: Vec<(MediaInfo, String)>,
     /// Of those, the ones that can't be read here.
     pub(crate) missing: Vec<String>,
+    /// Names of its effects that this computer doesn't draw until the person allows them.
+    pub(crate) not_allowed: Vec<String>,
     effects: Vec<Text>,
     assets: Vec<AssetInfo>,
 }
@@ -104,10 +106,33 @@ pub(crate) fn read(path: &Path, asked: &str) -> Result<Brought> {
         let (info, index) = row.ok_or_else(|| corrupt(format!("a clip plays the media {hash:?}, and the project doesn't know it")))?;
         media.push((media_row(&hash, &info, &index)?.info, index));
     }
-    Ok(Brought { asked: asked.into(), at: path.into(), state, size: written.len(), media, missing: Vec::new(), effects: texts, assets })
+    Ok(Brought { asked: asked.into(), at: path.into(), state, size: written.len(), media, missing: Vec::new(), not_allowed: Vec::new(), effects: texts, assets })
 }
 
 impl Brought {
+    /// Its effects by hash and name, without its sounds: those are not code.
+    pub(crate) fn effects(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.effects.iter().filter(|t| !t.sound).map(|t| (t.hash.as_str(), t.name.as_str()))
+    }
+
+    /// What there is to say of it as the scene `name`: that it is longer than it was to be, and what is not drawn yet.
+    fn to_know(&self, name: &str) -> Result<Vec<String>> {
+        let mut notes = Vec::new();
+        if let Some((tl, target)) = self.state.timeline.as_ref().and_then(|tl| Some((tl, tl.target_duration?))) {
+            if crate::timeline::frames(&self.state)? > crate::timeline::frame_at_or_after(tl, target)? {
+                let seconds = |t: Time| (t.as_f64() * 1000.0).round() / 1000.0;
+                let by = crate::timeline::duration(&self.state)?.minus(target)?;
+                notes.push(format!("{name:?} runs {} s past its target length of {} s. Nothing is cut: the scene is as long as the project plays", seconds(by), seconds(target)));
+            }
+        }
+        if !self.not_allowed.is_empty() {
+            let names: Vec<String> = self.not_allowed.iter().take(5).map(|n| format!("{n:?}")).collect();
+            let more = if self.not_allowed.len() > 5 { format!(" and {} more", self.not_allowed.len() - 5) } else { String::new() };
+            notes.push(format!("{name:?} uses effects that are not allowed on this computer: {}{more}. Until the person allows them, the pictures they are in can't be drawn", names.join(", ")));
+        }
+        Ok(notes)
+    }
+
     /// How much of it would be kept in the film: pictures, models, fonts and drawings, in bytes.
     pub(crate) fn bytes(&self) -> u64 {
         self.assets.iter().map(|a| a.bytes).sum()
@@ -230,22 +255,26 @@ impl Brought {
 /// `set_sequence` with a project's file, as it is stored: with all that is in the scene. And what to
 /// say of it. `None`: the op is something else.
 pub(super) fn made(tx: &Connection, film: &State, op: &Op) -> Result<Option<(Op, Vec<String>)>> {
-    let Op::SetSequence { id, name, file, made, holds, brought } = op else { return Ok(None) };
-    if *made || holds.is_some() {
-        return Err(refused("made and holds are set by the engine; leave them out"));
+    let Op::SetSequence { id, name, file, clips, layers, cues, group, clip, made, holds, patch, brought } = op else { return Ok(None) };
+    if *made || holds.is_some() || patch.is_some() {
+        return Err(refused("made, holds and patch are set by the engine; leave them out"));
     }
     let Some(file) = file else { return Ok(None) };
+    if !(clips.is_empty() && layers.is_empty() && cues.is_empty() && group.is_none() && clip.is_none()) {
+        return Err(refused("set_sequence takes a file, or clips, layers, cues and group of the film: make two scenes"));
+    }
     let brought = brought.as_ref().ok_or_else(|| refused("set_sequence with file is an edit of edit_apply, which reads the file"))?;
     if film.sequences.iter().any(|s| s.id == *id) {
         return Err(refused(format!("there is a sequence {id:?} already, and a file makes a new one: give another id")));
     }
     let fault = |e: Error| Error::new(e.code, format!("{file:?} can't be a scene of this film: {}", e.message));
     brought.against(tx, film).map_err(fault)?;
-    let (state, notes) = brought.put_in(tx).map_err(fault)?;
+    let (state, mut notes) = brought.put_in(tx).map_err(fault)?;
     let name = name.clone().unwrap_or_else(|| brought.called());
+    notes.extend(brought.to_know(&name).map_err(fault)?);
     let tl = state.timeline.expect("it was looked at");
     let holds = Sequence { id: id.clone(), name: name.clone(), layers: state.layers, clips: tl.clips, audio_tracks: tl.audio_tracks, video_tracks: tl.video_tracks, transitions: tl.transitions, captions: tl.captions, layer_groups: state.layer_groups, moments: state.moments };
-    Ok(Some((Op::SetSequence { id: id.clone(), name: Some(name), file: None, made: true, holds: Some(Shared::new(holds)), brought: None }, notes)))
+    Ok(Some((Op::SetSequence { id: id.clone(), name: Some(name), file: None, clips: Vec::new(), layers: Vec::new(), cues: Vec::new(), group: None, clip: None, made: true, holds: Some(Shared::new(holds)), patch: None, brought: None }, notes)))
 }
 
 /// Why `brought` can't be a scene of the film in `conn`, whose state is `film`: what bringing it in

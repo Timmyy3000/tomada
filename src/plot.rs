@@ -668,7 +668,7 @@ struct There {
 
 /// Whether an id is one of those the graph called `name` gives, which is `without` some: a layer that is called so is
 /// somebody's own.
-fn own(id: &str, name: &str, without: &[&str]) -> bool {
+pub(crate) fn own(id: &str, name: &str, without: &[&str]) -> bool {
     id.strip_prefix(name).and_then(|r| r.strip_prefix('-')).is_some_and(|what| {
         !without.contains(&what) && ["axes", "curve", "point", "value", "formula"].contains(&what) || what.strip_prefix(['x', 'y']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     })

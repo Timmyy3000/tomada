@@ -3,7 +3,8 @@ import { Check, Film, FolderOpen } from "lucide-react";
 import type { ProjectFit } from "../../adapter/client";
 import { Button } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
-import { byName } from "../../domain/sceneEdits";
+import { rateValue } from "../../domain/edits";
+import { byName, formatOf, formatProblem, isEmpty } from "../../domain/sceneEdits";
 import { newSceneAt, wholeFilm } from "../../domain/scenes";
 import { formatCompact } from "../../domain/time";
 import { filmOf } from "../../domain/versions";
@@ -20,8 +21,6 @@ interface Choice {
 type Fits = ProjectFit | "asking" | { failed: string };
 const nameOf = (path: string) => path.replace(/^.*[\\/]/, "").replace(/\.toma$/i, "");
 const ready = (f: Fits | undefined): f is ProjectFit => typeof f === "object" && !("failed" in f);
-/** Why it can't come; null when it can, or isn't known yet. */
-const against = (f: Fits | undefined): string | null => (typeof f !== "object" ? null : "failed" in f ? f.failed : f.why);
 
 /** Mounted with the editor; shows while the store says so. */
 export function SceneImportHost() {
@@ -69,7 +68,7 @@ function SceneImport() {
     return () => void (gone = true);
   }, [files, client, mine]);
 
-  const at = newSceneAt(wholeFilm(project), api.getState().frame);
+  const { after } = newSceneAt(wholeFilm(project), api.getState().frame);
   const choose = async () => {
     const paths = await client.pickProjectPaths!().catch((e: unknown) => (setWhy(plainError(e).text), []));
     if (!paths.length) return;
@@ -82,6 +81,17 @@ function SceneImport() {
     setWanted((w) => new Set(w.has(file) ? [...w].filter((f) => f !== file) : [...w, file]));
   };
   const picked = all.filter((c) => wanted.has(c.file)).sort(byName);
+  // An empty film takes the size and rates of the first that comes in; the others have to have the same.
+  const film = wholeFilm(project);
+  const empty = isEmpty(film);
+  const lead = !empty ? undefined : picked.find((c) => { const f = fits.get(c.file); return ready(f) && f.whyElse === null; });
+  const leads = lead && (fits.get(lead.file) as ProjectFit).format;
+  /** Why it can't come; null when it can, or isn't known yet. */
+  const against = (f: Fits | undefined): string | null => {
+    if (!f || f === "asking") return null;
+    if ("failed" in f) return f.failed;
+    return empty && f.format ? (f.whyElse ?? (leads ? formatProblem(f.format, leads, lead!.name) : null)) : f.why;
+  };
   /** Those that stay out, by the reason. */
   const out = new Map<string, string[]>();
   for (const c of picked) {
@@ -93,6 +103,9 @@ function SceneImport() {
     const fit = fits.get(c.file);
     return ready(fit) ? [{ file: c.file, name: c.name, fit }] : [];
   });
+  const over = from.filter((c) => c.fit.over);
+  const effects = [...new Set(from.flatMap((c) => c.fit.effects ?? []))];
+  const place = after ? `after scene ${after}` : empty ? "at the start" : "at the next cut";
   const can = coming.length > 0 && from.length === coming.length;
   const several = coming.length > 1;
   const bring = async () => {
@@ -148,7 +161,7 @@ function SceneImport() {
         <div className={css.lacks} role="status">
           {[...out].map(([no, names]) => (
             <p key={no}>
-              {listOf(names)} {names.length === 1 ? "stays" : "stay"} out. {no}
+              {listOf(names)} {names.length === 1 ? "stays out:" : "stay out. For each:"} {no.replace(/^It/, "it")}
             </p>
           ))}
         </div>
@@ -158,16 +171,24 @@ function SceneImport() {
           {why}
         </p>
       )}
+      {over.length > 0 && <p className={css.note}>{over.length === 1 ? `${over[0]!.name} runs ${past(over[0]!.fit.over!)} past its target length.` : `${over.length} run past their target length.`} Nothing is cut.</p>}
+      {effects.length > 0 && <p className={css.note}>{listOf(effects)} {effects.length === 1 ? "is an effect" : "are effects"} from another computer. You’ll be asked about {effects.length === 1 ? "it" : "them"} afterwards.</p>}
+      {leads && formatProblem(leads, formatOf(film), "") && (
+        <p className={css.note}>
+          The film gets the size of {lead!.name}: {leads.width} × {leads.height}, {Math.round(rateValue(leads.rate) * 1000) / 1000} frames a second.
+        </p>
+      )}
       {coming.length > 0 && (
         <p className={css.note}>
-          {several
-            ? `They go in ${at.after ? `after scene ${at.after}` : "at the next cut"}, one after the other by their names, with their media, fonts and effects. The projects themselves stay as they are, and their history stays there.`
-            : `It goes in ${at.after ? `after scene ${at.after}` : "at the next cut"}, with its media, fonts and effects. The project itself stays as it is, and its history stays there.`}
+          {several ? `They go in ${place}, in order of name. The projects themselves don’t change.` : `It goes in ${place}. The project itself doesn’t change.`}
         </p>
       )}
     </DialogFrame>
   );
 }
+
+/** "2 s", "0.04 s". */
+const past = (seconds: number) => `${seconds < 1 ? Number(seconds.toPrecision(1)) : Math.round(seconds * 10) / 10} s`;
 
 /** "Part 3", "Part 3 and Part 5", "Part 3, Part 5 and 4 others". */
 function listOf(names: readonly string[]): string {
@@ -176,7 +197,7 @@ function listOf(names: readonly string[]): string {
 }
 
 /** "0:58, 82 layers, 3 videos and pictures". */
-function told({ seconds, layers, clips }: ProjectFit): string {
-  const some = [layers && `${layers} ${layers === 1 ? "layer" : "layers"}`, clips && `${clips} ${clips === 1 ? "clip" : "clips"}`].filter(Boolean);
+function told({ seconds, layers, clips, over }: ProjectFit): string {
+  const some = [layers && `${layers} ${layers === 1 ? "layer" : "layers"}`, clips && `${clips} ${clips === 1 ? "clip" : "clips"}`, over && `${past(over)} past its target`].filter(Boolean);
   return [formatCompact(Math.round(seconds * 30), 30), ...some].join(", ");
 }

@@ -1216,17 +1216,20 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       return by > 0 ? [...shift, ...trim] : [...trim, ...shift];
     }
     case "makeScene": {
-      if (op.group !== undefined) return [{ op: "set_sequence", id: op.id, name: op.name, clip: op.clipId, group: op.group }];
-      const { clips, layers, cues } = chosenFor(ctx.seq, op.clipIds);
+      // By name, a group too: what is linked with something in it goes along, as was looked at beforehand.
+      const { clips, layers, cues } = chosenFor(ctx.seq, op.clipIds, op.group);
       const ids = (all: readonly { id: Id }[]) => all.map((o) => o.id);
-      return [{ op: "set_sequence", id: op.id, name: op.name, clip: op.clipId, clips: ids(clips), ...(layers.length ? { layers: ids(layers) } : {}), ...(cues.length ? { cues: ids(cues) } : {}) }];
+      return [{ op: "set_sequence", id: op.id, name: op.name, clip: op.clipId, ...(clips.length ? { clips: ids(clips) } : {}), ...(layers.length ? { layers: ids(layers) } : {}), ...(cues.length ? { cues: ids(cues) } : {}) }];
     }
     case "apartScene": {
       const id = sceneIn(clipOf(ctx, op.clipId).media);
       if (id === undefined) throw invalid("That is no scene.");
       return [{ op: "remove_sequence", id, apart: true }];
     }
-    case "importScenes":
+    case "importScenes": {
+      const { format, ...rest } = op;
+      // Its times are counted in the frames it has then.
+      if (format) return [...opsFor({ type: "settings", patch: format }, ctx, plan), ...opsFor(rest, { ...ctx, fps: parseTime(format.rate) }, plan)];
       // Room for all of them once, then each in its place, as an empty scene goes in.
       return opsFor({ type: "addScene", id: "", clipId: "", name: "", at: op.at, duration: op.scenes.reduce((sum, s) => sum + s.duration, 0) }, ctx, plan).flatMap((o): EngineOp[] =>
         o.op === "shift_from" ? [o] : o.op !== "add_clip" ? [] : placesOf(op).flatMap((s): EngineOp[] => [
@@ -1235,6 +1238,7 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
           ...(s.sound && s.gainDb ? [{ op: "set_clip_gain" as const, clip: soundIdFor(s.clipId), gain_db: s.gainDb }] : []),
         ]),
       );
+    }
     case "sceneSound": {
       const c = clipOf(ctx, op.clipId);
       const id = soundIdFor(c.id);

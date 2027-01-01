@@ -262,6 +262,32 @@ describe("live refresh (project_watch)", () => {
     expect(await client.changedElsewhere("p.toma")).toBe(true);
   });
 
+  it("doesn't take the files of a project it brings in as a scene for someone else's, whenever their notice comes", async () => {
+    const { client, t, film } = await watched();
+    const notice = (m: ReturnType<typeof media>) => t.emit({ jsonrpc: "2.0", method: "notifications/tomada/media", params: { project: "p.toma", added: [m], removed: [] } });
+    const answer = t.responder!;
+    let brought = false;
+    t.responder = (msg) => {
+      const said = answer(msg) as ReturnType<typeof toolResult>;
+      if (msg.params?.name === "edit_apply") {
+        brought = true;
+        Object.assign(film, { head: 2, hash: "2" });
+        notice(media(N, "part.mp4"));
+        return toolResult(msg.id!, { revision: 2, parent: 1, state_hash: "2" });
+      }
+      if (msg.params?.name !== "project_status" || !brought) return said;
+      const status = said.result.structuredContent as EngineStatus;
+      return toolResult(msg.id!, { ...status, media: [...status.media, media(N, "part.mp4")] });
+    };
+    await client.applyEdit("p.toma", { type: "importScenes", at: 60, scenes: [{ id: "one", clipId: "c-one", name: "Part", file: "part.toma", duration: 30, sound: false }] });
+    expect(await client.changedElsewhere("p.toma")).toBe(false);
+    notice(media(N, "part.mp4"));
+    expect(await client.changedElsewhere("p.toma")).toBe(false);
+    // What an agent links is news as ever.
+    notice(media("c".repeat(64), "theirs.mp4"));
+    expect(await client.changedElsewhere("p.toma")).toBe(true);
+  });
+
   it("knows two places of one file as its own, and none once the project was read with another", async () => {
     const { client, t } = await watched();
     const notice = (m: ReturnType<typeof media>) => t.emit({ jsonrpc: "2.0", method: "notifications/tomada/media", params: { project: "p.toma", added: [m], removed: [] } });

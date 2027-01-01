@@ -2,7 +2,7 @@ import { DEFAULT_FRAME } from "../domain/properties";
 import { applyEdit } from "../domain/edits";
 import { effectProblem } from "../domain/effects";
 import { clipName } from "../domain/clips";
-import { apartProblem, chosenFor, groupNameFor, makeProblem, makeScene, placeImports, takeSceneApart, type SceneImport, type SceneMaking } from "../domain/sceneEdits";
+import { apartProblem, chosenFor, formatOf, formatProblem, groupNameFor, makeProblem, makeScene, placeImports, takeSceneApart, type SceneImport, type SceneMaking } from "../domain/sceneEdits";
 import { sceneFacts, soundRowFor, withScenes } from "../domain/scenes";
 import { fileOf, filmOf, MAIN, nameFor, sceneId, sceneOf, titleOf, versionId, versionOf, type FilmVersion, type VersionNews } from "../domain/versions";
 import { PERSON, type HistoryRow } from "../domain/history";
@@ -137,12 +137,13 @@ export class FixtureClient implements TomadaClient {
     await pause(0);
     const [film, from] = [this.require(id).sequence, this.at(file)];
     const none = { seconds: 0, layers: 0, clips: 0, sounds: 0 };
-    if (!from) return { ...none, why: "It couldn’t be read." };
+    if (!from) return { ...none, why: "It couldn’t be read.", whyElse: "It couldn’t be read." };
     const { sequence: s } = from;
     const heard = new Set(s.tracks.filter(isAudioTrack).map((t) => t.id));
     const sounds = s.clips.filter((c) => heard.has(c.trackId)).length;
-    const why = s.fps !== film.fps ? `It has ${s.fps} frames a second, this film ${film.fps}.` : s.frame.width !== film.frame.width || s.frame.height !== film.frame.height ? `It is ${s.frame.width} × ${s.frame.height}, this film ${film.frame.width} × ${film.frame.height}.` : s.scenes?.length ? "It has scenes of its own, and a scene can’t hold others yet." : sequenceDuration(s) === 0 ? "Nothing is in it yet." : null;
-    return { seconds: sequenceDuration(s) / s.fps, layers: s.layers?.length ?? 0, clips: s.clips.length - sounds, sounds, why };
+    const whyElse = s.scenes?.length ? "It has scenes of its own, and a scene can’t hold others yet." : sequenceDuration(s) === 0 ? "Nothing is in it yet." : null;
+    const format = formatOf(s);
+    return { seconds: sequenceDuration(s) / s.fps, layers: s.layers?.length ?? 0, clips: s.clips.length - sounds, sounds, format, why: formatProblem(format, formatOf(film), "this film") ?? whyElse, whyElse };
   }
 
   private recents: RecentProject[];

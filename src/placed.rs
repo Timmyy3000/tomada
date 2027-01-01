@@ -87,6 +87,11 @@ fn named(clip: &str, id: &str) -> String {
     format!("{clip}{IN}{id}")
 }
 
+/// What something is called in its own scene, or in the film when it is of the film.
+pub fn own_name(id: &str) -> &str {
+    id.split_once(IN).map_or(id, |(_, own)| own)
+}
+
 /// The scene that a clip, layer or group of the film as drawn is of.
 pub fn of<'a>(tl: &'a Timeline, id: &str) -> Option<&'a Arc<Placed>> {
     if tl.placed.is_empty() {
@@ -120,7 +125,7 @@ fn held(follow: &mut Option<Follow>, clip: &str) {
     }
 }
 
-fn later(lanes: &mut [Keyframes], by: Time) -> Result<()> {
+pub(crate) fn later(lanes: &mut [Keyframes], by: Time) -> Result<()> {
     lanes.iter_mut().flat_map(|l| &mut l.keys).try_for_each(|k| {
         k.at = k.at.plus(by)?;
         Ok(())

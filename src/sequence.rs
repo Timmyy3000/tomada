@@ -7,6 +7,8 @@
 //! `sequence:<id>`, and its sound with another. All of it is one history: an
 //! edit in a sequence is stored as [`Op::Within`].
 
+mod regroup;
+
 use std::collections::BTreeSet;
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
@@ -15,7 +17,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::contract::{AudioInfo, AudioTrack, Captions, Clip, Code, Error, Layer, LayerGroup, MediaInfo, Moment, Op, Result, State, Stream, Time, Timeline, Transition, VideoInfo, VideoTrack};
 use crate::groups;
-use crate::state::{sha256_hex, valid_id};
+use crate::state::{sha256_hex, valid_id, AssetCheck};
 
 /// What a clip that shows a sequence has as its media, before the id.
 pub const MEDIA: &str = "sequence:";
@@ -237,7 +239,8 @@ pub fn takes(op: &Op) -> Result<()> {
 }
 
 /// Apply the ops there are for sequences. `None`: it is another.
-pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, new: bool) -> Result<Option<(Op, Op)>> {
+pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<Option<(Op, Op)>> {
+    let new = check.is_some();
     Ok(Some(match op {
         Op::Within { sequence, edit } => {
             if new {
@@ -257,11 +260,24 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             (within(stored), within(inverse))
         }
         Op::SetSequence { file: Some(_), .. } => return Err(invalid("set_sequence with file is an edit of edit_apply, which reads the file")),
-        Op::SetSequence { id, name, file: None, made, holds, brought: _ } => {
-            crate::timeline::of(state)?;
-            if holds.is_some() && !made {
-                return Err(invalid("holds is set by the engine; leave it out"));
+        // Of a part of the film, or what puts one back that was taken apart.
+        Op::SetSequence { id, made: true, patch: Some(patch), .. } => {
+            if new {
+                return Err(invalid("patch is set by the engine; leave it out"));
             }
+            let there = |s: &State| s.sequences.iter().any(|s| s.id == *id);
+            let was = std::mem::replace(state, crate::history::patched(state, patch)?);
+            if there(&was) || !there(state) {
+                return Err(invalid(format!("patch doesn't make sequence {id:?}")));
+            }
+            (op.clone(), Op::RemoveSequence { id: id.clone(), apart: true, patch: Some(back(state, &was)?) })
+        }
+        Op::SetSequence { id, name, file: None, clips, layers, cues, group, clip, made, holds, patch, brought: _ } => {
+            crate::timeline::of(state)?;
+            if (holds.is_some() || patch.is_some()) && !made {
+                return Err(invalid("holds and patch are set by the engine; leave them out"));
+            }
+            let chosen = regroup::Chosen { layers, clips, cues, group: group.as_deref(), clip: clip.as_deref() };
             if let Some(n) = name {
                 let count = n.chars().count();
                 if count == 0 || count > 200 || n.chars().any(char::is_control) || n.trim() != n {
@@ -269,7 +285,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                 }
             }
             match state.sequences.iter().position(|s| s.id == *id) {
-                Some(_) if holds.is_some() => return Err(invalid(format!("there is a sequence {id:?} already"))),
+                Some(_) if holds.is_some() || !chosen.is_empty() => return Err(invalid(format!("there is a sequence {id:?} already"))),
                 Some(i) => {
                     let name = name.clone().ok_or_else(|| invalid(format!("there is a sequence {id:?} already; give name to rename it, or another id for a new one")))?;
                     let mut now = Sequence::clone(&state.sequences[i]);
@@ -278,7 +294,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                     }
                     let was = std::mem::replace(&mut now.name, name.clone());
                     state.sequences[i] = Shared::new(now);
-                    let set = |name| Op::SetSequence { id: id.clone(), name: Some(name), file: None, made: false, holds: None, brought: None };
+                    let set = |name| Op::SetSequence { id: id.clone(), name: Some(name), file: None, clips: Vec::new(), layers: Vec::new(), cues: Vec::new(), group: None, clip: None, made: false, holds: None, patch: None, brought: None };
                     (set(name), set(was))
                 }
                 None => {
@@ -289,6 +305,15 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                         return Err(invalid(format!("a film has at most {MOST} scenes")));
                     }
                     let name = name.clone().unwrap_or_else(|| id.clone());
+                    if !chosen.is_empty() {
+                        if !new || holds.is_some() {
+                            return Err(invalid("a scene made of a part of the film is stored with its patch"));
+                        }
+                        let after = regroup::taken_in(state, id, &name, &chosen)?;
+                        let was = std::mem::replace(state, after);
+                        let made = Op::SetSequence { id: id.clone(), name: Some(name), file: None, clips: Vec::new(), layers: Vec::new(), cues: Vec::new(), group: None, clip: None, made: true, holds: None, patch: Some(back(&was, state)?), brought: None };
+                        return Ok(Some((made, Op::RemoveSequence { id: id.clone(), apart: true, patch: Some(back(state, &was)?) })));
+                    }
                     let made = match holds {
                         // As stored: the id and the name are those of the op.
                         Some(s) if s.id == *id && s.name == name => s.clone(),
@@ -296,16 +321,34 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                         None => Shared::new(Sequence { id: id.clone(), name: name.clone(), ..Default::default() }),
                     };
                     state.sequences.push(made);
-                    (Op::SetSequence { id: id.clone(), name: Some(name), file: None, made: true, holds: holds.clone(), brought: None }, Op::RemoveSequence { id: id.clone() })
+                    (Op::SetSequence { id: id.clone(), name: Some(name), file: None, clips: Vec::new(), layers: Vec::new(), cues: Vec::new(), group: None, clip: None, made: true, holds: holds.clone(), patch: None, brought: None }, gone(id))
                 }
             }
         }
-        Op::RemoveSequence { id } => {
+        Op::RemoveSequence { id, apart: true, patch } => {
+            let name = find(state, id)?.name.clone();
+            let after = match (check, patch) {
+                (Some(_), Some(_)) => return Err(invalid("patch is set by the engine; leave it out")),
+                (Some(check), None) => regroup::taken_apart(state, id, check)?,
+                (None, Some(patch)) => crate::history::patched(state, patch)?,
+                (None, None) => return Err(invalid("a scene that was taken apart is stored with its patch")),
+            };
+            if after.sequences.iter().any(|s| s.id == *id) {
+                return Err(invalid(format!("patch doesn't take sequence {id:?} apart")));
+            }
+            let was = std::mem::replace(state, after);
+            let made = Op::SetSequence { id: id.clone(), name: Some(name), file: None, clips: Vec::new(), layers: Vec::new(), cues: Vec::new(), group: None, clip: None, made: true, holds: None, patch: Some(back(state, &was)?), brought: None };
+            (Op::RemoveSequence { id: id.clone(), apart: true, patch: Some(back(&was, state)?) }, made)
+        }
+        Op::RemoveSequence { id, apart: false, patch } => {
+            if patch.is_some() {
+                return Err(invalid("patch is set by the engine; leave it out"));
+            }
             let i = state.sequences.iter().position(|s| s.id == *id);
             let i = if new { find(state, id).map(|_| i)? } else { i }.ok_or_else(|| invalid(format!("no sequence with id {id:?}")))?;
             let shown: Vec<String> = clips(state).filter(|c| c.sequence() == Some(id)).map(|c| format!("{:?}", c.id)).collect();
             if !shown.is_empty() {
-                return Err(invalid(format!("sequence {id:?} is shown by {}: take these off with remove_clip first, in the same edit", shown.join(", "))));
+                return Err(invalid(format!("sequence {id:?} is shown by {}: take these off with remove_clip first, in the same edit, or give apart to put what is in it in their place", shown.join(", "))));
             }
             let sequence = state.sequences.remove(i);
             (op.clone(), Op::RestoreSequence { index: i, sequence })
@@ -318,10 +361,19 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                 return Err(invalid(format!("sequence {:?} can't be put back", sequence.id)));
             }
             state.sequences.insert(*index, sequence.clone());
-            (op.clone(), Op::RemoveSequence { id: sequence.id.clone() })
+            (op.clone(), gone(&sequence.id))
         }
         _ => return Ok(None),
     }))
+}
+
+fn gone(id: &str) -> Op {
+    Op::RemoveSequence { id: id.into(), apart: false, patch: None }
+}
+
+/// What makes `to` of `from`, to be stored.
+fn back(from: &State, to: &State) -> Result<Box<crate::history::Patch>> {
+    crate::history::between(from, to).map(Box::new).ok_or_else(|| invalid("that changes nothing"))
 }
 
 fn clips(state: &State) -> impl Iterator<Item = &Clip> {
@@ -404,6 +456,17 @@ pub(crate) fn silent(before: &State, after: &State) -> Vec<String> {
     }).collect()
 }
 
+/// What to say of clips that were linked, when one went into a new scene and the other stayed.
+pub(crate) fn parted(before: &State, after: &State) -> Vec<String> {
+    let new = after.sequences.iter().filter(|s| !before.sequences.iter().any(|b| b.id == s.id));
+    let pairs = new.flat_map(|s| s.clips.iter().map(move |c| (s, c))).filter_map(|(s, c)| {
+        let link = clips(before).find(|b| b.id == c.id && b.media == c.media)?.link.as_ref()?;
+        let stays = clips(after).find(|o| o.link.as_ref() == Some(link) && clips(before).any(|b| b.id == o.id && b.link == o.link))?;
+        Some(format!("clip {:?} went into sequence {:?}, and clip {:?}, which it was linked to, stays in the film: name both in clips to keep them together", c.id, s.id, stays.id))
+    });
+    crate::notes::few(pairs.collect())
+}
+
 /// What ops reach, for the question whether two edits meet.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Touched {
@@ -462,8 +525,9 @@ fn shared(op: &Op) -> bool {
         Op::AddText { .. } | Op::UpdateText { .. } | Op::EditText { .. } | Op::SetRange { .. } | Op::RemoveRange { .. } | Op::SetScene { .. } => false,
         Op::AddVector { .. } | Op::UpdateVector { .. } | Op::UpdatePath { .. } | Op::SetFigure { .. } | Op::SetMotion { .. } => false,
         Op::Within { .. } => false,
-        // A new one is known to nobody yet, and no scene knows its own name.
-        Op::SetSequence { .. } => false,
+        // One made of a part of the film takes along what is shared by itself: captions, moments and transitions.
+        // Any other new one is known to nobody yet, and no scene knows its own name.
+        Op::SetSequence { clips, layers, cues, group, patch, .. } => patch.is_some() || group.is_some() || !(clips.is_empty() && layers.is_empty() && cues.is_empty()),
         Op::RemoveSequence { .. } | Op::RestoreSequence { .. } | Op::RestoreState { .. } => true,
         Op::SetBackground { .. } | Op::SetCanvas { .. } | Op::SetTimelineRates { .. } | Op::SetTargetDuration { .. } | Op::SetProjectName { .. } | Op::SetMasterGain { .. } => true,
         Op::AddTransition { .. } | Op::UpdateTransition { .. } | Op::RemoveTransition { .. } | Op::RestoreTransitions { .. } => true,

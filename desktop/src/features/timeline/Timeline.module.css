@@ -193,6 +193,7 @@
   border-radius: var(--radius-popover);
 }
 .emptyBed[data-over] { border: 1.5px solid var(--color-accent); background: var(--color-selected); }
+.emptyWays { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .emptyHint { font-size: var(--type-reading-size); line-height: var(--type-ui-leading); color: var(--color-text-muted); }
 
 /* Clips: what they are gives the fill and the ink (data-tone); a colour chosen for the track (data-tinted) takes their place. */
