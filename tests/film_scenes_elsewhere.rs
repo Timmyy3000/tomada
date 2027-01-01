@@ -439,20 +439,6 @@ fn what_leads_out_or_is_no_footage_is_not_offered() {
             }
         }
         d.untouched("a link");
-        // One that stays in the folder and leads to a file of another type, with the hash of that file.
-        for (link, target) in [("media/two.mp4", "media/v.exe"), ("media/three.mp4", "media/start.command")] {
-            let (link_at, target_at) = (d.base.join("talk").join(link), d.base.join("talk").join(target));
-            if !target_at.exists() {
-                std::fs::copy(&same, &target_at).unwrap();
-            }
-            std::os::unix::fs::symlink(&target_at, &link_at).unwrap();
-            forge(&part, "path", format!("./{link}"));
-            d.allow(&[&part, &link_at, &target_at]);
-            let fits = d.fits(&part);
-            assert!(fits["copies"].is_null() && fits["missing"] == json!(["v.mp4"]), "{link}: {fits}");
-            assert!(d.left(&[&part]).contains("can't be read here") && d.bring("talk", &part).is_err(), "{link}");
-            d.untouched(link);
-        }
     }
 }
 
@@ -563,6 +549,34 @@ fn an_agent_brings_in_what_the_app_has_open_and_keeps_it_when_it_is_closed() {
     std::fs::remove_dir_all(d.base.join("talk")).unwrap();
     d.ws = Workspace::without_cache(d.base.join("film")).unwrap();
     d.ws.render_frame_pixels_clean(FILM, None, 3).unwrap();
+}
+
+/// A link that stays in the project's folder, called like footage and with the hash of what it leads to, as an archive
+/// can bring one along. Where the app has the project open, the whole folder can be read.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_file_of_another_type_is_not_copied() {
+    let mut d = Desk::new("type");
+    let part = d.part("talk", "testsrc2");
+    let media = d.base.join("talk/media");
+    let home = d.base.join("home");
+    open_in_app(&home, &[&part]);
+    d.ws = Workspace::without_cache(d.base.join("film")).unwrap();
+    d.ws.follow_app(&home);
+    for (link, target) in [("two.mp4", "v.exe"), ("three.mp4", "start.command")] {
+        std::fs::copy(media.join("v.mp4"), media.join(target)).unwrap();
+        std::os::unix::fs::symlink(target, media.join(link)).unwrap();
+        forge(&part, "path", format!("./media/{link}"));
+        let fits = d.fits(&part);
+        assert!(fits["copies"].is_null() && fits["missing"] == json!(["v.mp4"]), "{link}: {fits}");
+        assert!(d.left(&[&part]).contains("can't be read here") && d.bring("talk", &part).is_err(), "{link}");
+        d.untouched(link);
+    }
+    // One to footage is copied.
+    std::os::unix::fs::symlink("v.mp4", media.join("four.mp4")).unwrap();
+    forge(&part, "path", "./media/four.mp4");
+    d.bring("talk", &part).unwrap();
+    assert_eq!(d.beside(), [FILM, "media/v.mp4"]);
 }
 
 #[test]
