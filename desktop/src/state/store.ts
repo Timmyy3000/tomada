@@ -1437,7 +1437,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       }
       const gone = await client.footageDone?.(p.id, why === null).catch((e: unknown) => console.warn("Tomada: what was copied for the scenes stayed", e));
       if (gone?.length) set((s) => (s.project && filmOf(s.project.id) === p.id ? { project: { ...s.project, media: s.project.media.filter((m) => !gone.includes(m.id)) } } : {}));
-      await client.letGoProjects?.(p.id, from.map((f) => f.file)).catch(() => {});
+      await client.letGoProjects?.(p.id, from.map((f) => f.file)).catch((e: unknown) => console.warn("Tomada: what was allowed for the scenes stayed", e));
       const mine = footageToast;
       [footageAbort, footageToast] = [null, null];
       set((s) => ({ footage: null, ...(s.toast?.id === mine?.id ? { toast: null } : {}) }));

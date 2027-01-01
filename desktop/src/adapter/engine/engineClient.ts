@@ -109,7 +109,7 @@ export interface EngineClientOptions {
    * time, so an export in this client's engine would hold every edit until it ends; in its own, edits go on. Its
    * close() must stop it at once (a render reads no input). Without it, exports run in this client's engine.
    */
-  exportEngine?: () => Promise<LineTransport>;
+  exportEngine?: (forAgent?: boolean) => Promise<LineTransport>;
   /** How long a cancelled export engine gets to stop by itself before it is stopped by force. Default 2 s. */
   cancelGraceMs?: number;
   /** Delete what a stopped export engine left beside `output` (relative to the root): its .<name>.<pid>-<n>.tmp files. */
@@ -482,7 +482,7 @@ export class EngineClient implements TomadaClient {
     const running = this.sideEngines.get(kind);
     if (running) return running;
     const started: Promise<McpClient> = (async () => {
-      const mcp = new McpClient(await spawn(), { clientName: `tomada-desktop-${kind}` });
+      const mcp = new McpClient(await spawn(kind.startsWith("agent")), { clientName: `tomada-desktop-${kind}` });
       void mcp.exitedPromise.then(() => {
         if (this.sideEngines.get(kind) === started) this.sideEngines.delete(kind);
       });

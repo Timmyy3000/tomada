@@ -482,6 +482,7 @@ pub fn run() {
                     s.remove();
                 }
                 app.state::<sidecar::Sidecars>().kill_all();
+                let _ = app.state::<bring::Bringing>().done(None);
                 log::note("Tomada closed");
             }
         });

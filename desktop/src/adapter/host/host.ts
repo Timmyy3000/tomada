@@ -93,8 +93,8 @@ export const pickProjects = (): Promise<string[]> => ask("pick_projects");
 export const lookAtProject = (path: string, ticked: boolean): Promise<boolean> => ask("look_at_project", { path, ticked });
 /** Let it read these files too, which it has said that project plays. */
 export const allowFootage = (project: string, files: string[]): Promise<void> => ask("allow_footage", { project, files });
-/** These projects are in, or stay out: the engine can read nothing of them any more. */
-export const projectsDone = (projects: string[]): Promise<void> => ask("projects_done", { projects });
+/** These projects are in, or stay out: the engine can read nothing of them any more. Without any named: of none. */
+export const projectsDone = (projects?: string[]): Promise<void> => ask("projects_done", { projects });
 
 /** Give the app access to a project the user chose, now or earlier, and its real path. Any other is refused. */
 export const openChosenProject = (path: string): Promise<string> => ask("open_chosen_project", { path });
@@ -442,7 +442,7 @@ export interface Host {
   pickProjects(): Promise<string[]>;
   lookAtProject(path: string, ticked: boolean): Promise<boolean>;
   allowFootage(project: string, files: string[]): Promise<void>;
-  projectsDone(projects: string[]): Promise<void>;
+  projectsDone(projects?: string[]): Promise<void>;
   openChosenProject(path: string): Promise<string>;
   lookAtChosenProject(path: string): Promise<string>;
   projectFiles(paths: string[]): Promise<(number | null)[]>;

@@ -233,6 +233,8 @@ describe("a project brought in as a scene", () => {
       expect(calls).toEqual([]);
       await all.user.click(other);
       await waitFor(() => expect(calls).toHaveLength(1));
+      // Looked at again with that, and its row says so.
+      await waitFor(() => expect(other).toHaveTextContent(/to copy$/));
       return { ...all, other, calls, gone, copy: () => copy };
     }
 
@@ -260,6 +262,23 @@ describe("a project brought in as a scene", () => {
       expect([scenesIn(seq())[11]!.scene.name, calls.at(-1), now().footage]).toEqual(["First walkthrough", ["done", true], null]);
       expect(now().toast?.text).toMatch(/^Brought in First walkthrough as a scene\./);
       expect(gone.at(-1)).toMatch(/First walkthrough/);
+    });
+
+    it("ends the leave to read of one that was just being looked at when the window closed", async () => {
+      const calls: string[] = [];
+      let answer!: () => void;
+      const { user, box, now } = await dialog((client) =>
+        void Object.assign(client, {
+          lookAtProject: (_id: string, file: string) => new Promise<boolean>((r) => (calls.push("look"), (answer = () => (calls.push("looked"), r(true))), file)),
+          letGoProjects: async (_id: string, files: string[]) => void calls.push(`gone ${files.length}`),
+        }),
+      );
+      await waitFor(() => expect(calls).toEqual(["look"]));
+      await user.click(within(box).getByRole("button", { name: /Close/ }));
+      expect([now().sceneImport, calls]).toEqual([false, ["look"]]);
+      await act(async () => answer());
+      // After it, not before, and no other is looked at any more.
+      await waitFor(() => expect(calls).toEqual(["look", "looked", "gone 1"]));
     });
 
     it("asks another computer about a project only once it is ticked", async () => {

@@ -4,7 +4,8 @@
 //! The engine reads nothing outside its root but what stands in the file it is started with (`--file-list`). This side
 //! alone writes that file: a project gets on it by the person picking it here, or having chosen it before; what it plays,
 //! by the engine's own reply (`project_fits`) naming it and the person ticking it or answering "Allow these files?". The
-//! list is empty when the app starts, and a project goes off it, with all it plays, once it is in or was left out.
+//! list is empty when the app starts or ends and when its page loads, and a project goes off it, with all it plays, once it
+//! is in or was left out. The engines that run an agent's calls are started without it (`sidecar.rs`).
 
 use crate::outside::{place, whole, Place};
 use crate::projects::{same, Projects};
@@ -60,7 +61,11 @@ impl Bringing {
     fn save(&self, now: &Now) -> Result<(), String> {
         let files: Vec<&PathBuf> = now.coming.iter().flat_map(|c| std::iter::once(&c.project).chain(&c.allowed)).collect();
         let Some(file) = &self.file else { return if files.is_empty() { Ok(()) } else { Err("Tomada can't keep the list of files to bring in.".into()) } };
-        write(file, &files).map_err(|e| format!("Tomada can't keep the list of files to bring in: {e}"))
+        write(file, &files).map_err(|e| {
+            // One that can't be written mustn't go on allowing what it did: without the file nothing is allowed.
+            let _ = std::fs::remove_file(file);
+            format!("Tomada can't keep the list of files to bring in: {e}")
+        })
     }
 
     fn picked(&self, project: &Path) {
@@ -98,10 +103,10 @@ impl Bringing {
         self.save(&now)
     }
 
-    /// These are in, or stay out: nothing of them may be read any more.
-    fn done(&self, projects: &[PathBuf]) -> Result<(), String> {
+    /// These are in, or stay out: nothing of them may be read any more. None: nothing of any.
+    pub fn done(&self, projects: Option<&[PathBuf]>) -> Result<(), String> {
         let mut now = self.now();
-        now.coming.retain(|c| !projects.iter().any(|p| same(p, &c.project)));
+        now.coming.retain(|c| projects.is_some_and(|all| !all.iter().any(|p| same(p, &c.project))));
         self.save(&now)
     }
 
@@ -188,8 +193,8 @@ pub fn allow_footage(bringing: State<'_, Bringing>, project: String, files: Vec<
 }
 
 #[tauri::command(async)]
-pub fn projects_done(bringing: State<'_, Bringing>, projects: Vec<String>) -> Result<(), String> {
-    bringing.done(&projects.into_iter().map(|p| plain(PathBuf::from(p))).collect::<Vec<_>>())
+pub fn projects_done(bringing: State<'_, Bringing>, projects: Option<Vec<String>>) -> Result<(), String> {
+    bringing.done(projects.map(|all| all.into_iter().map(|p| plain(PathBuf::from(p))).collect::<Vec<_>>()).as_deref())
 }
 
 #[cfg(test)]
@@ -241,7 +246,7 @@ mod tests {
         b.allow(part, &[own.clone()]).unwrap();
         b.allow(part, &[own, away]).unwrap();
         assert_eq!(list(&b), [PART, OWN, AWAY]);
-        b.done(&[part.into()]).unwrap();
+        b.done(Some(&[part.into()])).unwrap();
         assert!(list(&b).is_empty());
         // Picked in this run, it can be looked at again; what was allowed for it can't be read by that.
         b.look(part, false).unwrap();
@@ -253,8 +258,10 @@ mod tests {
         let b = bringing("others");
         b.look(PART.as_ref(), true).unwrap();
         b.look("two.toma".as_ref(), true).unwrap();
-        b.done(&[PART.into()]).unwrap();
+        b.done(Some(&[PART.into()])).unwrap();
         assert_eq!(list(&b), ["two.toma"]);
+        b.done(None).unwrap();
+        assert!(list(&b).is_empty());
     }
 
     #[test]

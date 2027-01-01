@@ -24,6 +24,9 @@ type Fits = ProjectFit | "asking" | "network" | { failed: string };
 const nameOf = (path: string) => path.replace(/^.*[\\/]/, "").replace(/\.toma$/i, "");
 const ready = (f: Fits | undefined): f is ProjectFit => typeof f === "object" && !("failed" in f);
 
+/** The last window's leave to read, on its way out: the next one asks for its own only after that. */
+let leaving: Promise<unknown> = Promise.resolve();
+
 /** Mounted with the editor; shows while the store says so. */
 export function SceneImportHost() {
   const open = useEditor((s) => s.sceneImport);
@@ -48,12 +51,22 @@ function SceneImport() {
   const close = () => !busy && api.setState({ sceneImport: false });
 
   useEffect(() => void api.getState().loadHome(), [api]);
-  // Closed, nothing of them may be read any more but what is being copied.
+  // Closed, nothing of them may be read any more but what is being copied: also of one that was just being looked at.
+  const working = useRef(new Set<Promise<unknown>>());
+  const atWork = <T,>(work: Promise<T>) => {
+    working.current.add(work);
+    return work.finally(() => working.current.delete(work));
+  };
   useEffect(() => {
-    const seen = asked.current;
+    const [seen, work] = [asked.current, working.current];
     return () => {
       const coming = api.getState().footage?.files ?? [];
-      void client.letGoProjects?.(mine, [...seen].filter((f) => !coming.includes(f))).catch(() => {});
+      const go = async () => {
+        await Promise.allSettled(work);
+        const out = [...seen].filter((f) => !coming.includes(f));
+        if (out.length) await client.letGoProjects?.(mine, out);
+      };
+      leaving = go().catch((e: unknown) => console.warn("Tomada: what was allowed for the scenes stayed", e));
     };
   }, [api, client]); // eslint-disable-line react-hooks/exhaustive-deps
   const mine = filmOf(project.id);
@@ -74,12 +87,13 @@ function SceneImport() {
   useEffect(() => {
     let gone = false;
     void (async () => {
+      await leaving;
       for (const file of files.split("\n").filter(Boolean)) {
         if (gone) return;
         if (asked.current.has(file)) continue;
         asked.current.add(file);
         say(file, "asking");
-        say(file, await look(file, false));
+        say(file, await atWork(look(file, false)));
       }
     })();
     return () => void (gone = true);
@@ -101,7 +115,7 @@ function SceneImport() {
   const opened = useRef(new Set<string>());
   const allow = async (file: string, copies: readonly FootageCopy[]) => {
     say(file, "asking");
-    const now = await client.allowFootage!(mine, file, copies.map((c) => c.path)).then(() => look(file, true), (e: unknown) => ({ failed: plainError(e).text }));
+    const now = await atWork(client.allowFootage!(mine, file, copies.map((c) => c.path)).then(() => look(file, true), (e: unknown) => ({ failed: plainError(e).text })));
     // Allowed, and still it can't be read: it is gone.
     const lacks = ready(now) ? now.copies?.find((c) => !c.allowed && copies.some((x) => x.path === c.path)) : undefined;
     const why = lacks && `${lacks.name} in it can’t be read from here.`;
@@ -111,7 +125,7 @@ function SceneImport() {
     for (const file of wanted) {
       const f = fits.get(file);
       // One on another computer is looked at only now.
-      if (f === "network") say(file, "asking"), void look(file, true).then((now) => say(file, now));
+      if (f === "network") say(file, "asking"), void atWork(look(file, true)).then((now) => say(file, now));
       const own = ready(f) ? f.copies?.filter((c) => !c.elsewhere && !c.allowed) : undefined;
       if (!client.allowFootage || !own?.length || opened.current.has(file)) continue;
       opened.current.add(file);
