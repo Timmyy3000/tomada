@@ -8,6 +8,7 @@ import { cutOf, spanOf } from "../../domain/transitions";
 import type { Clip, Frames, Id, MediaAsset, Transition } from "../../domain/types";
 import { useEditorApi, type EditorState } from "../../state/store";
 import { MAX_VOICES } from "../../domain/mix";
+import { FilmSilent } from "../scenes/HearFilm";
 import { MAX_LAYERS, mediaErrorMessage } from "./playback";
 import type { useEnginePicture } from "./useEnginePicture";
 import styles from "./Viewer.module.css";
@@ -159,6 +160,7 @@ export function FrameMessages({
           </span>
         </div>
       )}
+      {!cantShow && !source && !unheard && <FilmSilent className={styles.cantHear} />}
       {!cantShow && !cantHear && !hiddenLayers && unheard && (
         <div className={styles.cantHear} role="status" data-unheard>
           <VolumeX size={14} aria-hidden />

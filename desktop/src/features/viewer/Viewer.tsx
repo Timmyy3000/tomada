@@ -8,6 +8,7 @@ import { useEditor, useEditorApi, type EditorState, type EditorStore } from "../
 import { blurOf, effectsOf } from "../../domain/effects";
 import { cutOf, dissolveAt } from "../../domain/transitions";
 import type { StoreApi } from "zustand";
+import { heardHere } from "../scenes/HearFilm";
 import { trace, tracing } from "./trace";
 import { LOOKAHEAD_SETTLE_MS, assignElements, continues, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, nextPictures, nextVoices, picturesAt, sameMapping, withDissolve, seekTime, shouldSeek, shownOf, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
 import { heardByEngine, levelAt, masterAmp, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../../domain/mix";
@@ -422,7 +423,9 @@ function ViewerBody({ project }: { project: Project }) {
   const current = isSource ? source.frame : frame;
   const forward = playing && !reverse;
   // Scheduled preview sound (0046, behind a switch): the engine mixes the timeline, decided before Play.
-  const scheduled = useScheduledRoute(api, project, isSource, forward);
+  // In a scene with "Hear the film" on, the film is heard and nothing of the scene by itself.
+  const film = useEditor(heardHere);
+  const scheduled = useScheduledRoute(api, project, isSource, forward, film);
   /** Settles once the pictures at the playhead have presented: the first window waits for it (at most 300 ms). */
   const primed = useCallback(() => {
     if (keysNow.current.every((k) => presented.current.has(k))) return Promise.resolve();
@@ -431,7 +434,7 @@ function ViewerBody({ project }: { project: Project }) {
       setTimeout(resolve, 300);
     });
   }, []);
-  const audioDriver = useScheduledAudio(api, project, forward && scheduled, previewMuted, primed, scheduled, frame);
+  const audioDriver = useScheduledAudio(api, project, forward && scheduled, previewMuted, primed, scheduled, frame, film);
   const { heard: soundHeard, stalled } = usePlaybackClock(api, reverse ? -1 : 1, audioDriver);
   // Scheduled sound starts a little after Play or a seek (the picture's priming, the first window, the output
   // latency) and the playhead holds its frame until it is heard. Pictures start with it: started at once, a picture on
@@ -559,7 +562,7 @@ function ViewerBody({ project }: { project: Project }) {
   // What to hear: every heard sound at the engine's level, each in its own sound element for its whole clip, so a
   // picture cut never hands a sound between elements. The sounds starting next load in standby elements before they
   // start. Only a source file previewed on its own plays its sound through its picture.
-  const timelineMix = isSource ? null : mixAt(seq, project.media, frame);
+  const timelineMix = isSource || film ? null : mixAt(seq, project.media, frame);
   const carried = isSource && sourceAsset.kind !== "audio" && sourceAsset.hasAudio;
   // A sound a slow frame stepped over plays from its start for its length, after the jump: late, never silently dropped.
   const from = lastFrame.current;
@@ -586,7 +589,7 @@ function ViewerBody({ project }: { project: Project }) {
   soundItems.current = assignElements(soundItems.current, [...heard, ...upcoming], shownOf);
   const slots = soundItems.current;
   const dropped = scheduled ? 0 : (timelineMix?.dropped ?? 0);
-  const unheard = !scheduled && !isSource && heardByEngine(seq, frame);
+  const unheard = !scheduled && !isSource && (film ? forward : heardByEngine(seq, frame));
   const silent = previewMuted || reverse;
   useEffect(() => {
     if (forward) resumeMix();
