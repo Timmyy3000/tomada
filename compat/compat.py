@@ -283,7 +283,7 @@ CASES = {
 }
 def reader_again(f):
     """What the older one says to a picture once the person has allowed the effect."""
-    e = Engine(OLD, "read"); e.ask("effect_allow", f); why = e.ask("render_png", f, frame=60)[1]; e.close(); return why[:300].replace("\n", " ") or "DRAWN"
+    e = Engine(OLD, "read"); no = e.ask("effect_allow", f)[1]; why = no or e.ask("render_png", f, frame=60)[1]; e.close(); return why[:300].replace("\n", " ") or "DRAWN"
 
 
 new, old = Engine(NEW, "new"), Engine(OLD, "old")
