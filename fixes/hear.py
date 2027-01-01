@@ -17,7 +17,7 @@ for i, long, colour in ((1, 8, "#aa3030"), (2, 8, "#30aa30"), (3, 12, "#3030aa")
     ok({"op": "set_sequence", "id": f"s{i}", "name": ["Without sound", "Own tone", "Only the middle"][i - 1]})
     own = [] if i == 1 else [{"op": "add_clip", "id": "own", "media": h["own.wav" if i == 2 else "middle.wav"], "stream": "audio", "track": 0, "start": 0, "duration": long}]
     rows = [{"op": "add_clip", "id": f"v{t}", "media": h["small.mp4"], "stream": "video", "track": t, "start": f"{t}/2", "duration": 2} for t in range(7)] if i == 1 else []
-    ok({"op": "add_vector", "id": "back", "path": "M0 0H1280V720H0Z", "fill": colour, "start": 0, "duration": long}, *own, *rows, sequence=f"s{i}")
+    ok({"op": "add_vector", "id": "back", "path": "M0 0H1280V720H0Z", "fill": colour, "start": 0, "duration": long}, {"op": "add_vector", "id": "box", "path": "M0 0H160V160H0Z", "fill": "#ffffff", "x": 60, "y": 280, "start": 0, "duration": long}, {"op": "set_keyframes", "layer": "box", "property": "position", "keys": [{"at": 0, "value": {"x": 60, "y": 280}}, {"at": long, "value": {"x": 60 + 130 * long if long == 8 else 1060, "y": 280}}]}, *own, *rows, sequence=f"s{i}")
 ok(*({"op": "add_clip", "id": f"c{i}", "media": f"sequence:s{i}", "stream": "video", "track": 0, "start": at, "duration": d, "source_in": src, **({"sound": True} if i > 1 else {})} for i, at, d, src in ((1, 0, 8, 0), (2, 8, 8, 0), (3, 16, 4, 4))),
    {"op": "add_clip", "id": "voice", "media": h["voice.wav"], "stream": "audio", "track": 1, "start": 0, "duration": 20}, {"op": "add_clip", "id": "music", "media": h["music.wav"], "stream": "audio", "track": 2, "start": 0, "duration": 20})
 ok({"op": "set_track", "track": 1, "role": "voiceover"}, {"op": "set_track", "track": 2, "role": "music"})
