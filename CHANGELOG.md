@@ -3,7 +3,7 @@
 ## Unreleased
 
 - **Letters on a window:** 3D parts can be clear, so that what stands behind them shows: a sign with a soft edge, a glass box, or a model with clear materials. Tomada 0.9.11 and older can't open a film that uses this.
-- **A long film can be made of scenes.** Each scene is a timeline of its own, with its clips, sound, captions and graphics, and lies in the film as one clip. Two agents can work in one film at the same time, each in a scene, and undo in a scene leaves the rest as it is. See [scenes of a film](docs/film-scenes.md).
+- **A long film can be made of scenes.** Each scene is a timeline of its own, with its clips, sound, captions and graphics, and lies in the film as one clip. Two agents can work in one film at the same time, each in a scene, and undo in a scene leaves the rest as it is. Tomada 0.9.11 and older can't open a film that has scenes; films without them open there as before. See [scenes of a film](docs/film-scenes.md).
 - **A film you have becomes a scene of another one:** your agent brings in a whole project of the same size and frame rate, with its clips, sound, captions and graphics. The project itself stays as it is.
 - **Making room in one step:** your agent can move everything that comes after a point, with captions, titles and sound staying together. What lies across that point, such as music, stays.
 - **A caption with more than 512 characters in a row without a space,** as in Chinese, is broken into lines and drawn. Before, it was taken and then stopped every picture it was in.
