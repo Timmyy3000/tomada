@@ -391,6 +391,31 @@ describe("the app's link to the agent host", () => {
     expect(promptOf(message("Cut it"), project)).toBe('Cut it\n\n(Open project: "cut.toma", the `project` argument of the tomada tools.)');
   });
 
+  it("gives upkeep a version only for what reads one, as the same call by its own name", async () => {
+    const project = "cut.toma";
+    const { transport } = hostMaking([
+      { name: "upkeep", arguments: { do: "cache_status" } },
+      { name: "upkeep", arguments: { do: "cache_clear" } },
+      { name: "upkeep", arguments: { do: "project_replay", project } },
+      { name: "upkeep", arguments: { do: "render_verify", project } },
+      { name: "render_verify", arguments: { project } },
+      { name: "project_replay", arguments: { project } },
+    ]);
+    const ran: [string, unknown][] = [];
+    const engine = engineOf(ran);
+    const listed = async (method: string, params: unknown) => (method === "tools/list" ? { tools: [{ name: "upkeep", inputSchema: { properties: { do: {}, project: {}, branch: {} } } }] } : engine(method, params));
+    const link = new AgentLink(async () => transport, listed);
+    await link.send("c1", "C:/work/cut.toma", film("short", "Shorter opening"), message("Tidy up"), { id: "codex:gpt-a" }, () => {});
+    expect(ran).toEqual([
+      ["upkeep", { do: "cache_status" }],
+      ["upkeep", { do: "cache_clear" }],
+      ["upkeep", { do: "project_replay", project }],
+      ["upkeep", { do: "render_verify", project, branch: "short" }],
+      ["render_verify", { project, branch: "short" }],
+      ["project_replay", { project }],
+    ]);
+  });
+
   it("goes on in a version it has made, and tells the app of it", async () => {
     const project = "cut.toma";
     const { transport, sent } = hostMaking([{ name: "branch_create", arguments: { project, name: "new-opening", revision: 4 } }]);

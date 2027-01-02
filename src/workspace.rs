@@ -8494,6 +8494,7 @@ impl Workspace {
 
     /// Run any contract request. This is the single entry point the MCP service uses.
     pub fn execute(&mut self, request: Request) -> Result<serde_json::Value> {
+        let request = request.meant()?;
         let elsewhere = self.elsewhere(&request);
         let answer = self.answer(request);
         let Some(note) = elsewhere else { return answer };
@@ -8659,6 +8660,7 @@ impl Workspace {
             Request::AssetRead { project, asset } => out(self.asset_read(&project, &asset)?),
             Request::LayerInspect { project, layer: Some(layer), revision, sequence: _, branch: _, range, path, frame, measure: None } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
+            Request::Upkeep { .. } => unreachable!("execute puts the call it stands for in its place"),
             Request::RenderAudio { project, output, revision, sequence: _, branch: _, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
                 out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, ..MixOptions::default() })?)
             }

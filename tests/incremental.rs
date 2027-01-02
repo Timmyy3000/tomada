@@ -685,9 +685,9 @@ fn an_agent_reads_what_an_edit_cost() {
     let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     let shown: Vec<&str> = tomada::TOOLS.iter().copied().filter(|t| !tomada::contract::FOR_APPS.contains(t)).collect();
     assert_eq!(names, shown);
-    for tool in ["render_verify", "cache_status", "cache_clear"] {
-        assert!(names.contains(&tool));
-    }
+    // Together in one that is listed, and each by its own name as before.
+    let upkeep = &listed["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "upkeep").unwrap()["inputSchema"]["properties"]["do"]["enum"];
+    assert_eq!(upkeep, &json!(["cache_status", "cache_clear", "render_verify", "project_replay"]));
     mcp.call("project_create", json!({ "project": P, "width": WIDTH, "height": HEIGHT, "frame_rate": FPS }));
     let plate = mcp.call("media_import", json!({ "project": P, "path": PLATE }))["hash"].as_str().unwrap().to_string();
     let font = mcp.call("asset_import", json!({ "project": P, "path": FONT, "kind": "font" }))["hash"].as_str().unwrap().to_string();
@@ -700,7 +700,15 @@ fn an_agent_reads_what_an_edit_cost() {
     let second = mcp.call("render_range", json!({ "project": P, "output": "second.mp4", "frame_hashes": true }));
     assert_eq!(second["reuse"]["rendered_frames"], json!([TWO]));
     assert_eq!(second["reuse"]["reused_frames"], json!([[0, TWO[0]], [TWO[1], FRAMES]]));
-    let verified = mcp.call("render_verify", json!({ "project": P }));
+    let verified = mcp.call("upkeep", json!({ "do": "render_verify", "project": P }));
+    assert_eq!(verified, mcp.call("render_verify", json!({ "project": P })));
+    let replayed = mcp.call("upkeep", json!({ "do": "project_replay", "project": P }));
+    assert_eq!(replayed, mcp.call("project_replay", json!({ "project": P })));
+    assert_eq!(mcp.call("upkeep", json!({ "do": "cache_status" }))["entries"], mcp.call("cache_status", json!({}))["entries"]);
+    for (args, said) in [(json!({ "do": "project_replay" }), "upkeep with do \"project_replay\": missing field `project`"), (json!({ "do": "cache_clear", "project": P }), "upkeep with do \"cache_clear\": unknown field `project`"), (json!({ "do": "tidy" }), "unknown variant `tidy`, expected one of `cache_status`")] {
+        let refused = mcp.request("tools/call", json!({ "name": "upkeep", "arguments": args }));
+        assert!(refused["result"]["isError"] == true && refused["result"]["structuredContent"]["error"]["message"].as_str().unwrap().contains(said), "{refused}");
+    }
     assert_eq!((verified["identical"].as_bool(), verified["reuse"]["reused"].as_i64(), verified["mismatched_frames"].as_array().map(Vec::len)), (Some(true), Some(FRAMES), Some(0)));
     let frame = mcp.call("render_png", json!({ "project": P, "output": "f80.png", "frame": 80 }));
     assert_eq!((frame["reuse"]["reused"].as_i64(), &frame["pixels_sha256"]), (Some(1), &second["frame_hashes"][80]));
