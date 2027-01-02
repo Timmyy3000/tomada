@@ -211,6 +211,7 @@ each! {
     first_film: "first film",
     style: "style",
     cutting: "cutting",
+    music: "music",
     zoom: "zoom",
     speed: "speed",
     moments: "moments",

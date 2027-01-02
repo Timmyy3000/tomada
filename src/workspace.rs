@@ -42,6 +42,7 @@ use crate::timeline::{self, Library, Placed, Stack};
 use crate::sounds::shape::Chain;
 use crate::{cutout, groups, locks, mask, order, audio, export, image, media, limiter, listen, peaks, take::{Take, BLOCK}, resample, shape, stall, store, svg, text, timing, whole, yuv, yuv_pass};
 
+mod beating;
 mod brief;
 mod bringing;
 mod effects;
@@ -1283,6 +1284,7 @@ pub struct Workspace {
     /// The last peaks made or read, by cache key, so a call that follows
     /// on the same media reads no file, with or without a cache.
     peaks_memo: Option<(Key, Arc<Vec<i16>>)>,
+    beats_memo: Option<(Key, Arc<crate::beats::Found>)>,
     /// The cutout models, loaded, for [`MODELS_KEPT`] after their last use:
     /// a cutout is often corrected and made again.
     cutout_models: Arc<Mutex<Option<(Instant, cutout::models::Real)>>>,
@@ -2847,7 +2849,7 @@ impl Workspace {
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
         let root = Root::new(root.as_ref())?;
         OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(Workspace { root, copied_last: None, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, live_seen: None, scenes_counted: None, scenes_unready: false, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, sequence: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), laid_in: None, laid_all: None, led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root, copied_last: None, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, live_seen: None, scenes_counted: None, scenes_unready: false, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, sequence: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, beats_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), laid_in: None, laid_all: None, led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2895,6 +2897,7 @@ impl Workspace {
     pub fn cache_clear(&mut self) -> CacheCleared {
         // Peaks kept in memory go too: the next call decodes, after checking the file.
         self.peaks_memo = None;
+        self.beats_memo = None;
         // And the last PNG, so a cleared frame is drawn and kept again.
         self.png_memo = None;
         self.sources.clear();
@@ -8597,6 +8600,7 @@ impl Workspace {
                 out(self.speech_tighten_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &TightenOrder { clip, start, end, pause, fillers, words, keep, list })?)
             }
             Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
+            Request::MediaBeats { project, media, start, end } => out(self.media_beats(&project, &media, start, end)?),
             Request::BranchCreate { project, name, revision, title } => out(self.branch_create_titled(&project, &name, revision, title.as_deref())?),
             Request::BranchTitle { project, name, title } => out(self.branch_title(&project, &name, title.as_deref())?),
             Request::BranchToMain { project, name, expected_revision, batch_id } => out(self.branch_to_main(&project, &name, expected_revision, batch_id.as_deref())?),
