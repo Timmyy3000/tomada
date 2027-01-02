@@ -2,7 +2,7 @@
   "old": "v0.9.11",
   "old_sha256": "3e6a758c9c29c7383fba8b76b4d5ef34965df87082d10079a7cf78b30abd5672",
   "version": "0.10.0",
-  "run": "53306646143",
-  "public": false,
+  "run": "",
+  "public": true,
   "says": "Build a long film out of scenes, each with a timeline of its own. Two agents can work in it at once, each in a scene. And in 3D, parts can be see-through and words can lie flat on a table."
 }
