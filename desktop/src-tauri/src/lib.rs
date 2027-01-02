@@ -22,6 +22,7 @@ mod outside;
 mod preview;
 mod projects;
 mod reveal;
+mod review;
 mod scraps;
 mod session;
 mod sidecar;
@@ -441,6 +442,9 @@ pub fn run() {
             projects::reset_new_projects_folder,
             #[cfg(feature = "dev-app")]
             dev_app::dev_projects,
+            review::review_look,
+            review::review_write,
+            review::review_picture,
             reveal::reveal_path,
             reveal::play_video,
             reveal::open_release_page,

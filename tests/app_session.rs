@@ -167,6 +167,14 @@ fn the_app_s_open_projects_are_found_and_reachable() {
     assert_eq!((after.apps[0].projects[0].shown_revision, after.apps[0].projects[0].revision), (Some(0), Some(1)));
     ws.render_png(&film.project, &elsewhere.file("film.png"), None, false).unwrap();
 
+    // What the person wrote on it in the app's Review is named once it is there.
+    assert_eq!(after.apps[0].projects[0].review, None);
+    let notes = format!("{open}.review");
+    std::fs::create_dir(&notes).unwrap();
+    std::fs::write(std::path::Path::new(&notes).join("notes.json"), "{}").unwrap();
+    let named = ws.app_session().apps[0].projects[0].review.clone().unwrap();
+    assert!(named.starts_with(&notes) && named.ends_with("notes.json"), "{named}");
+
     // A second app is listed beside the first; a record that is not JSON is passed over.
     write_session(home.path(), 99, json!([]));
     std::fs::write(home.path().join("sessions/7.json"), "{ not json").unwrap();

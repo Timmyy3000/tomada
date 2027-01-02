@@ -173,6 +173,11 @@ impl Projects {
         Ok(real)
     }
 
+    /// Where a project really is that the app may work in: one of the workspace (`within`), or one the user chose.
+    pub fn opened(&self, path: &Path, within: bool) -> Result<PathBuf, String> {
+        if within { check(path) } else { self.chosen(path) }
+    }
+
     /// The user chose this project: remember it. Its real path.
     pub fn choose(&self, path: &Path) -> Result<PathBuf, String> {
         let real = check(path)?;
