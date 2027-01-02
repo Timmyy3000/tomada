@@ -33,7 +33,15 @@ pub fn read(asked: Option<&str>) -> Result<Guide> {
     match topics().find(|t| plain(t.name) == plain(asked)) {
         // An agent can type it as it stands: the engine isn't on its PATH.
         Some(t) => Ok(Guide { topic: Some(t.name.to_string()), text: t.text.replace("tomada-mcp watch", &crate::watching::command()) }),
-        None => Err(Error::new(Code::InvalidRequest, format!("the guide has no topic {asked:?}; it has\n{}", list()))),
+        // Or an operation of `edit_apply`, which the tool list may have in one line only.
+        None => match crate::mcp::operation(asked) {
+            Some(op) => {
+                let name = op["properties"]["op"]["const"].as_str().unwrap_or_default().to_string();
+                let text = format!("The operation `{name}` of `edit_apply`, as a schema; times are seconds, 2 or \"1/5\", no decimals:\n{op}");
+                Ok(Guide { topic: Some(name), text })
+            }
+            None => Err(Error::new(Code::InvalidRequest, format!("the guide has no topic {asked:?}; it has any operation of edit_apply by its name, and\n{}", list()))),
+        },
     }
 }
 
@@ -99,7 +107,7 @@ mod tests {
     /// doesn't outlive what it speaks of.
     #[test]
     fn it_speaks_only_of_what_there_is() {
-        let listed = serde_json::to_string(&crate::mcp::tools()).unwrap();
+        let listed = serde_json::to_string(&*crate::mcp::WRITTEN).unwrap();
         // What replies and refusals say, and values of fields.
         // Sorted, one to a line: two branches that each add one then seldom clash.
         let known = "
