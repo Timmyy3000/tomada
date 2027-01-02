@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.107.0";
+pub const CONTRACT_VERSION: &str = "0.108.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -3242,6 +3242,16 @@ pub enum Request {
         #[serde(default)]
         min_duration_s: Option<f64>,
     },
+    /// The beats of a piece of music: how fast it is, and where that is sure. With `start` or `end`, the beats there.
+    MediaBeats {
+        project: String,
+        media: String,
+        /// Seconds of the file.
+        #[serde(default)]
+        start: Option<Time>,
+        #[serde(default)]
+        end: Option<Time>,
+    },
     BranchCreate {
         project: String,
         name: String,
@@ -3894,6 +3904,7 @@ pub const TOOLS: &[&str] = &[
     "media_verify",
     "media_peaks",
     "media_silences",
+    "media_beats",
     "matte_make",
     "shot_make",
     "transcribe",
@@ -5702,6 +5713,35 @@ pub struct MediaSilences {
     pub total_s: f64,
     pub longest_s: f64,
     pub silences: Vec<Silence>,
+    pub cached: bool,
+}
+
+/// A stretch of music whose beats are all sure, or all not.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BeatStretch {
+    pub start: Time,
+    pub end: Time,
+    pub sure: bool,
+    /// Beats a minute of the whole stretch, also where only a part of it was asked for. Absent: too few beats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<f64>,
+    /// Only when a range was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beats: Option<Vec<Time>>,
+}
+
+/// The beats of a piece of music. Times are seconds of the file, as `source` in `set_moment` has them.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MediaBeats {
+    pub media: String,
+    pub name: String,
+    pub has_audio: bool,
+    /// In plain words: how fast, where it is sure, and what to do where it is not.
+    pub summary: String,
+    pub stretches: Vec<BeatStretch>,
+    /// There are more beats in the range: ask again from here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_start: Option<Time>,
     pub cached: bool,
 }
 

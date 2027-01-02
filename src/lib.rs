@@ -61,6 +61,7 @@ mod notes;
 mod order;
 pub mod outline;
 mod paths;
+mod beats;
 mod peaks;
 mod pose;
 pub mod picture;

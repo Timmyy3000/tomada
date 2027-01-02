@@ -49,6 +49,7 @@ mod tests {
             "first film",
             "style",
             "cutting",
+            "music",
             "zoom",
             "speed",
             "moments",
