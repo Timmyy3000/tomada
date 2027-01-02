@@ -8,6 +8,7 @@
 - **A project from any folder becomes a scene:** choose “Scene from a project…” and pick it, also on another drive. What it plays is copied into your film's folder, so your film keeps playing when the other folder goes. Tomada says before how much that is, asks about files that lie outside that project's own folder, and after Cancel nothing is left behind.
 - **No silence at the first “Hear the film”.** Switching to the film's sound while a scene plays no longer stops the sound for a moment: the new sound is made ready first and then takes over. It does the same after an edit during playback that could stop the sound in this way.
 - **Review your film:** the new switch “Edit | Review” shows it as large as the window allows. Draw on the picture or just type, and the film stops there and goes on with Enter. Each note keeps its moment, its shot and a picture, and goes along when you edit the film. “Finish review” copies what is open for any agent. What it fixes leaves the list by itself and is under “Past reviews”, where you can open it again. The notes lie in a folder beside the film, never in it. See [review notes](docs/review-notes.md).
+- **A note you are still writing** is there again even after all of Tomada, or the whole computer, stopped. Only the last moment before it can be missing.
 
 ## 0.10.0 (1 January 2027)
 

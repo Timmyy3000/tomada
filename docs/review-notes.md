@@ -30,6 +30,7 @@ The folder goes by the name of the film's file:
 
 - When you rename, move or copy a film outside Tomada, do the same with its folder. Without it the film has no notes; the old folder stays as it is.
 - An [editable copy](reference.md#export) of a project starts without notes. Those of the original stay with it.
+- A note counts once it is saved, with Enter or **Save**: then it is in the file. What you are still typing is kept too and is there again when Tomada opens, but if the whole computer stops, the last words can be gone.
 - Two Tomadas can write notes on the same film at once, and none is lost. Only on a network folder that knows no locks, one of two notes saved in the very same moment can be.
 - When a film is made anew under the same name, its notes stay, and find their shots again: by the same moment of the same file, then by the clip's id, then by the file's name.
 

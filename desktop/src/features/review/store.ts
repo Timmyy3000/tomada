@@ -5,6 +5,7 @@ import { answerName, changed, forAgent, listed, MOST_TEXT, parseReview, placeOf,
 import type { Frames, Id, Project } from "../../domain/types";
 import { fileOf, MAIN, sceneOf, versionOf } from "../../domain/versions";
 import type { EditorStore } from "../../state/store";
+import { keepFor, keptOf } from "./kept";
 import { drawnPicture, jpegOf } from "./pictures";
 
 type Api = StoreApi<EditorStore>;
@@ -56,7 +57,6 @@ export const useReview = create<ReviewState>()(() => ({ on: false, tool: "pen", 
 const { getState: get, setState: set } = useReview;
 
 const LOOK_MS = 3000;
-const KEY = "tomada.review:";
 
 /** What is on the disk, its stamp, and what isn't there yet, in the order it was done. */
 let disk: ReviewFile | null = null;
@@ -67,21 +67,7 @@ let pending: Change[] = [];
 
 function keep() {
   const { film, draft } = get();
-  if (!film) return;
-  try {
-    if (pending.length || draft) localStorage.setItem(KEY + film, JSON.stringify({ pending, draft }));
-    else localStorage.removeItem(KEY + film);
-  } catch {
-    // No storage: then it lasts as long as the window.
-  }
-}
-function kept(film: Id): { pending: Change[]; draft: Draft | null } {
-  try {
-    const v = JSON.parse(localStorage.getItem(KEY + film) ?? "null") as { pending?: Change[]; draft?: Draft | null } | null;
-    return { pending: Array.isArray(v?.pending) ? v.pending : [], draft: v?.draft ? { ...v.draft, resume: false } : null };
-  } catch {
-    return { pending: [], draft: null };
-  }
+  if (film) keepFor(film, pending.length || draft ? { pending, draft } : null);
 }
 
 const shown = () => set({ file: disk && pending.reduce(changed, disk) });
@@ -146,9 +132,14 @@ async function once(api: Api): Promise<void> {
 export function follow(api: Api, project: Id): () => void {
   const film = fileOf(project);
   [disk, stamp, pending] = [null, null, []];
-  const was = kept(film);
-  pending = was.pending;
-  set({ ...fresh, film, draft: was.draft });
+  set({ ...fresh, film });
+  // Before anything is written: what was left here goes first.
+  turn = turn.then(async () => {
+    const was = (await keptOf(film)) as { pending?: Change[]; draft?: Draft | null } | null;
+    if (get().film !== film) return;
+    if (Array.isArray(was?.pending)) pending.unshift(...was.pending);
+    if (was?.draft && !get().draft) set({ draft: { ...was.draft, resume: false } });
+  });
   void sync(api);
   const look = () => void (document.visibilityState === "visible" && sync(api));
   const timer = setInterval(() => get().on && look(), LOOK_MS);
