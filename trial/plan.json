@@ -1,8 +1,8 @@
 {
-  "old": "v0.9.11",
-  "old_sha256": "3e6a758c9c29c7383fba8b76b4d5ef34965df87082d10079a7cf78b30abd5672",
-  "version": "0.10.0",
-  "run": "",
-  "public": true,
-  "says": "Build a long film out of scenes, each with a timeline of its own. Two agents can work in it at once, each in a scene. And in 3D, parts can be see-through and words can lie flat on a table."
+  "old": "v0.10.0",
+  "old_sha256": "f0eaa528f4e71a8c1057edf34e93b4684735a9bef23ebcee2a4b5043b30967c1",
+  "version": "0.10.1",
+  "run": "53348194527",
+  "public": false,
+  "says": "Review your film: draw and write on the picture, finish the review, and any agent can fix what you marked. Exported MP4s no longer get a loud click at sharp sounds. And your agent can cut to the beat of music."
 }
