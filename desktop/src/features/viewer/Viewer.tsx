@@ -564,20 +564,25 @@ function ViewerBody({ project }: { project: Project }) {
   // What to hear: every heard sound at the engine's level, each in its own sound element for its whole clip, so a
   // picture cut never hands a sound between elements. The sounds starting next load in standby elements before they
   // start. Only a source file previewed on its own plays its sound through its picture.
-  const timelineMix = isSource || film ? null : mixAt(seq, project.media, frame);
+  // Until the engine takes over beside it (useBeside), that is the film as the page played it: as it is now, the page
+  // can't play it, and would be silent till then.
+  const mine = useRef<{ seq: Project["sequence"]; media: MediaAsset[] } | null>(null);
+  if (!beside) mine.current = isSource || film ? null : { seq, media: project.media };
+  const own = mine.current;
+  const timelineMix = own && mixAt(own.seq, own.media, frame);
   const carried = isSource && sourceAsset.kind !== "audio" && sourceAsset.hasAudio;
   // A sound a slow frame stepped over plays from its start for its length, after the jump: late, never silently dropped.
   const from = lastFrame.current;
   lastFrame.current = frame;
-  if (!forward || !timelineMix) caught.current = [];
+  if (!forward || !own) caught.current = [];
   else {
-    const fresh = from === null ? [] : jumpedVoices(seq, project.media, from, frame).filter((v) => !caught.current.some((c) => c.voice.clip.id === v.clip.id));
+    const fresh = from === null ? [] : jumpedVoices(own.seq, own.media, from, frame).filter((v) => !caught.current.some((c) => c.voice.clip.id === v.clip.id));
     caught.current = [...caught.current, ...fresh.map((voice) => ({ voice, at: frame }))].filter((c) => frame < c.at + c.voice.clip.duration);
   }
   // At the level the clip has at the point it plays now (fades, ramps, ducking), not at its first sample.
   const late: SlotVoice[] = caught.current.map(({ voice, at }) => {
     const f = voice.clip.start + frame - at;
-    return { ...voice, key: voice.clip.id, time: (voice.clip.sourceIn + frame - at) / fps, gain: levelAt(seq, voice.clip, (Math.ceil((f / fps) * MIX_RATE) + 0.5) / MIX_RATE) };
+    return { ...voice, key: voice.clip.id, time: (voice.clip.sourceIn + frame - at) / fps, gain: levelAt(own?.seq ?? seq, voice.clip, (Math.ceil((f / fps) * MIX_RATE) + 0.5) / MIX_RATE) };
   });
   const heard: SlotVoice[] = scheduled
     ? []
@@ -586,7 +591,7 @@ function ViewerBody({ project }: { project: Project }) {
     : isSource && sourceAsset.kind === "audio"
       ? [{ key: `source:${sourceAsset.id}`, asset: sourceAsset, time: source.frame / fps, gain: 1 }]
       : [];
-  const upcoming: SlotVoice[] = ahead !== null && timelineMix && !scheduled ? nextVoices(seq, project.media, ahead, total, timelineMix.voices).map((v) => ({ ...v, key: v.clip.id, standby: true })) : [];
+  const upcoming: SlotVoice[] = ahead !== null && own && timelineMix && !scheduled ? nextVoices(own.seq, own.media, ahead, total, timelineMix.voices).map((v) => ({ ...v, key: v.clip.id, standby: true })) : [];
   // Heard first: paused, a sound the playhead moved into since it settled is in both, and plays as the heard one.
   soundItems.current = assignElements(soundItems.current, [...heard, ...upcoming], shownOf);
   const slots = soundItems.current;
@@ -798,7 +803,7 @@ function ViewerBody({ project }: { project: Project }) {
             fps={fps}
             forward={forward}
             muted={silent}
-            goesOn={() => !!v?.clip && mixAt(seq, project.media, clipEnd(v.clip)).voices.some((n) => continues(shownOf(v), shownOf(n)))}
+            goesOn={() => !!v?.clip && !!own && mixAt(own.seq, own.media, clipEnd(v.clip)).voices.some((n) => continues(shownOf(v), shownOf(n)))}
             onError={(el, asset) => onElementError(el, asset, asset?.url, "sound")}
             onLoaded={(asset) => loaded(asset?.url)}
           />
