@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A note you are still writing** is there again even after all of Tomada, or the whole computer, stopped. Only the last moment before it can be missing.
+
 ## 0.10.1 (2 January 2027)
 
 Review your film: draw and write on the picture, finish the review, and any agent can fix what you marked. Exported MP4s no longer get a loud click at sharp sounds. And your agent can cut to the beat of music.
