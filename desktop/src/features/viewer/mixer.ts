@@ -140,6 +140,17 @@ export function setMasterLevel(gain: number) {
   if (ctx && master) master.gain.setTargetAtTime(gain, ctx.currentTime, SMOOTHING);
 }
 
+/** The page's own players fall silent at context time `when`, where the engine's mix comes in beside them. */
+export function pageSilentFrom(when: number) {
+  master?.gain.setTargetAtTime(0, when, END_SMOOTHING);
+}
+/** And are heard again the next time they play: by then they have been paused. */
+export function pageHeard() {
+  if (!ctx || !master) return;
+  master.gain.cancelScheduledValues(ctx.currentTime);
+  master.gain.setTargetAtTime(masterLevel, ctx.currentTime, SMOOTHING);
+}
+
 /** The context starts suspended until the page has had a gesture; play is one. */
 export function resumeMix() {
   if (ctx && ctx.state === "suspended") void ctx.resume().catch(() => {});

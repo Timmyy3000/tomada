@@ -8,7 +8,7 @@ import { useEditor, useEditorApi, type EditorState, type EditorStore } from "../
 import { blurOf, effectsOf } from "../../domain/effects";
 import { cutOf, dissolveAt } from "../../domain/transitions";
 import type { StoreApi } from "zustand";
-import { heardHere } from "../scenes/HearFilm";
+import { heardHere, placeHere } from "../scenes/HearFilm";
 import { trace, tracing } from "./trace";
 import { LOOKAHEAD_SETTLE_MS, assignElements, continues, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, nextPictures, nextVoices, picturesAt, sameMapping, withDissolve, seekTime, shouldSeek, shownOf, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
 import { heardByEngine, levelAt, masterAmp, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../../domain/mix";
@@ -20,7 +20,7 @@ import { isPrepared, useEnginePicture } from "./useEnginePicture";
 import { useLivePicture } from "../../live/useLivePicture";
 import { standsStill, usePictureLog } from "./usePictureLog";
 import { note } from "../../adapter/host/note";
-import { useScheduledAudio, useScheduledRoute, type AudioDriver } from "./useScheduledAudio";
+import { PAINT_AHEAD_MS, useBeside, useScheduledAudio, useScheduledRoute, type AudioDriver } from "./useScheduledAudio";
 
 /** Debug build for the 0046 gate (VITE_PCM_CAPTURE=1): the capture controls. Compiled out otherwise. */
 const CaptureControls = import.meta.env.VITE_PCM_CAPTURE === "1" ? lazy(() => import("./capture/CaptureControls")) : null;
@@ -54,9 +54,6 @@ export function Viewer() {
  * Drives the playhead from a wall clock while playing. External seeks during
  * playback rebase the clock; reaching the end stops playback there.
  */
-/** Paint is about one display frame after the rAF callback that draws it (ms). */
-const PAINT_AHEAD_MS = 1000 / 60;
-
 /**
  * Runs the playhead while playing. Returns whether the scheduled sound of this start has been heard yet, and whether
  * it is held in an underrun's gap.
@@ -111,7 +108,9 @@ function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: 
       setHeard(!!driver?.heard(now + PAINT_AHEAD_MS));
       setStalled(!!driver?.stalled(now + PAINT_AHEAD_MS));
       if (cur.frame !== last) base = { t: now, f: cur.frame };
-      const heardFrame = driver ? driver.frameAt(now + PAINT_AHEAD_MS) : null;
+      const at = driver ? driver.frameAt(now + PAINT_AHEAD_MS) : null;
+      // Where the sound changed over from the page to the engine, the two clocks can round to neighbouring frames.
+      const heardFrame = at === cur.frame - 1 ? cur.frame : at;
       // A busy page gets a frame stamped before this start: no time has passed yet, never less than none.
       const next = heardFrame ?? base.f + direction * Math.floor((Math.max(0, now - base.t) / 1000) * cur.fps);
       if (direction > 0 && next >= cur.max) {
@@ -428,7 +427,10 @@ function ViewerBody({ project }: { project: Project }) {
   // Scheduled preview sound (0046, behind a switch): the engine mixes the timeline, decided before Play.
   // In a scene with "Hear the film" on, the film is heard and nothing of the scene by itself.
   const film = useEditor(heardHere);
-  const scheduled = useScheduledRoute(api, project, isSource, forward, film);
+  const canHearFilm = useEditor((s) => placeHere(s) !== null);
+  const byEngine = useScheduledRoute(api, project, isSource, forward, film, canHearFilm);
+  const beside = useBeside(forward && !isSource, byEngine);
+  const scheduled = byEngine && !beside;
   /** Settles once the pictures at the playhead have presented: the first window waits for it (at most 300 ms). */
   const primed = useCallback(() => {
     if (keysNow.current.every((k) => presented.current.has(k))) return Promise.resolve();
@@ -437,7 +439,7 @@ function ViewerBody({ project }: { project: Project }) {
       setTimeout(resolve, 300);
     });
   }, []);
-  const audioDriver = useScheduledAudio(api, project, forward && scheduled, previewMuted, primed, scheduled, frame, film);
+  const audioDriver = useScheduledAudio(api, project, forward && byEngine, previewMuted, primed, byEngine || canHearFilm, frame, film, beside);
   const { heard: soundHeard, stalled } = usePlaybackClock(api, reverse ? -1 : 1, audioDriver);
   // Scheduled sound starts a little after Play or a seek (the picture's priming, the first window, the output
   // latency) and the playhead holds its frame until it is heard. Pictures start with it: started at once, a picture on
@@ -565,20 +567,25 @@ function ViewerBody({ project }: { project: Project }) {
   // What to hear: every heard sound at the engine's level, each in its own sound element for its whole clip, so a
   // picture cut never hands a sound between elements. The sounds starting next load in standby elements before they
   // start. Only a source file previewed on its own plays its sound through its picture.
-  const timelineMix = isSource || film ? null : mixAt(seq, project.media, frame);
+  // Until the engine takes over beside it (useBeside), that is the film as the page played it: as it is now, the page
+  // can't play it, and would be silent till then.
+  const mine = useRef<{ seq: Project["sequence"]; media: MediaAsset[] } | null>(null);
+  if (!beside) mine.current = isSource || film ? null : { seq, media: project.media };
+  const own = mine.current;
+  const timelineMix = own && mixAt(own.seq, own.media, frame);
   const carried = isSource && sourceAsset.kind !== "audio" && sourceAsset.hasAudio;
   // A sound a slow frame stepped over plays from its start for its length, after the jump: late, never silently dropped.
   const from = lastFrame.current;
   lastFrame.current = frame;
-  if (!forward || !timelineMix) caught.current = [];
+  if (!forward || !own) caught.current = [];
   else {
-    const fresh = from === null ? [] : jumpedVoices(seq, project.media, from, frame).filter((v) => !caught.current.some((c) => c.voice.clip.id === v.clip.id));
+    const fresh = from === null ? [] : jumpedVoices(own.seq, own.media, from, frame).filter((v) => !caught.current.some((c) => c.voice.clip.id === v.clip.id));
     caught.current = [...caught.current, ...fresh.map((voice) => ({ voice, at: frame }))].filter((c) => frame < c.at + c.voice.clip.duration);
   }
   // At the level the clip has at the point it plays now (fades, ramps, ducking), not at its first sample.
   const late: SlotVoice[] = caught.current.map(({ voice, at }) => {
     const f = voice.clip.start + frame - at;
-    return { ...voice, key: voice.clip.id, time: (voice.clip.sourceIn + frame - at) / fps, gain: levelAt(seq, voice.clip, (Math.ceil((f / fps) * MIX_RATE) + 0.5) / MIX_RATE) };
+    return { ...voice, key: voice.clip.id, time: (voice.clip.sourceIn + frame - at) / fps, gain: levelAt(own?.seq ?? seq, voice.clip, (Math.ceil((f / fps) * MIX_RATE) + 0.5) / MIX_RATE) };
   });
   const heard: SlotVoice[] = scheduled
     ? []
@@ -587,12 +594,12 @@ function ViewerBody({ project }: { project: Project }) {
     : isSource && sourceAsset.kind === "audio"
       ? [{ key: `source:${sourceAsset.id}`, asset: sourceAsset, time: source.frame / fps, gain: 1 }]
       : [];
-  const upcoming: SlotVoice[] = ahead !== null && timelineMix && !scheduled ? nextVoices(seq, project.media, ahead, total, timelineMix.voices).map((v) => ({ ...v, key: v.clip.id, standby: true })) : [];
+  const upcoming: SlotVoice[] = ahead !== null && own && timelineMix && !scheduled ? nextVoices(own.seq, own.media, ahead, total, timelineMix.voices).map((v) => ({ ...v, key: v.clip.id, standby: true })) : [];
   // Heard first: paused, a sound the playhead moved into since it settled is in both, and plays as the heard one.
   soundItems.current = assignElements(soundItems.current, [...heard, ...upcoming], shownOf);
   const slots = soundItems.current;
   const dropped = scheduled ? 0 : (timelineMix?.dropped ?? 0);
-  const unheard = !scheduled && !isSource && (film ? forward : heardByEngine(seq, frame));
+  const unheard = !byEngine && !isSource && (film ? forward : heardByEngine(seq, frame));
   const silent = previewMuted || reverse;
   useEffect(() => {
     if (forward) resumeMix();
@@ -800,7 +807,7 @@ function ViewerBody({ project }: { project: Project }) {
             fps={fps}
             forward={forward}
             muted={silent}
-            goesOn={() => !!v?.clip && mixAt(seq, project.media, clipEnd(v.clip)).voices.some((n) => continues(shownOf(v), shownOf(n)))}
+            goesOn={() => !!v?.clip && !!own && mixAt(own.seq, own.media, clipEnd(v.clip)).voices.some((n) => continues(shownOf(v), shownOf(n)))}
             onError={(el, asset) => onElementError(el, asset, asset?.url, "sound")}
             onLoaded={(asset) => loaded(asset?.url)}
           />

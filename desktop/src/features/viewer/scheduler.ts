@@ -167,33 +167,59 @@ export class Scheduler {
     return true;
   }
 
-  /** Fetch two windows of `pin` from `ahead` seconds on, and change over to them as soon as they are there. */
-  private async cross(turn: number, pin: PreviewPin, ahead: number): Promise<void> {
+  /**
+   * Come in beside another player that is sounding already, where sample `s0` of `pin` is heard at context time `t0`:
+   * it goes on until two windows are there. Resolves to the context time at which this one is heard; null when it was
+   * stopped or asked anew before.
+   */
+  join(pin: PreviewPin, t0: number, s0: number): Promise<number | null> {
+    this.stop();
+    this.generation++;
+    this.pin = pin;
+    this.sound = pin.sound?.();
+    this.picture = Promise.resolve();
+    this.primed = true;
+    this.runs = [{ t0, s0 }];
+    // Nothing of its own is placed, and the clock goes on without.
+    this.cursor = this.fetchAt = this.warmedTo = pin.total;
+    this.lastSample = -1;
+    this.stateHash = undefined;
+    this.stats = { underruns: 0, windows: [], minLead: Infinity };
+    this.inFlight = 0;
+    this.ready.clear();
+    return this.cross(++this.turn, pin, 0);
+  }
+
+  /**
+   * Fetch two windows of `pin` from `ahead` seconds on, and change over to them as soon as they are there: at the context
+   * time it resolves to, or null when that was overtaken.
+   */
+  private async cross(turn: number, pin: PreviewPin, ahead: number): Promise<number | null> {
     const g = this.generation;
     const asked = this.ctx.currentTime;
     const soon = this.sampleAt(asked + START_LEAD)!;
     // Not at the very end of what the old mix has placed: there it would have nothing left to pass out of.
     const from = Math.max(soon, Math.min(this.sampleAt(asked + START_LEAD + ahead)!, this.cursor - this.fade));
     // Of the film as it is now nothing more is heard from there on.
-    if (from >= pin.total) return this.start(pin, frameOfSample(this.sampleAt(asked)!, pin), this.picture);
+    if (from >= pin.total) return this.start(pin, frameOfSample(this.sampleAt(asked)!, pin), this.picture), asked;
     const w = windowSamples(pin.rate);
     let windows: PcmWindow[];
     try {
       windows = await Promise.all([from, from + w].filter((a) => a < pin.total).map((a) => this.source.window(pin, a, w)));
       if (windows.some((win) => win.stateHash !== windows[0]!.stateHash)) throw new Error("the project's state changed within one play");
     } catch (e) {
-      if (turn !== this.turn || g !== this.generation) return;
+      if (turn !== this.turn || g !== this.generation) return null;
       this.stop();
       this.onError(e);
-      return;
+      return null;
     }
     // Stopped, moved or edited again meanwhile.
-    if (turn !== this.turn || g !== this.generation) return;
+    if (turn !== this.turn || g !== this.generation) return null;
     const now = this.ctx.currentTime;
     // Never past the end of what the old one has placed: there the picture is held.
     const at = Math.max(from, this.sampleAt(now + START_LEAD)!);
     // The film ends before this now: nothing more of it is heard.
-    if (at >= pin.total) return this.start(pin, frameOfSample(at, pin), this.picture);
+    if (at >= pin.total) return this.start(pin, frameOfSample(at, pin), this.picture), now;
     const end = windows.at(-1)!.end;
     // They took nearly as long as they last: further ahead, with the old one going on.
     if (end < pin.total && end - at < w / 2) return this.cross(turn, pin, 2 * (now - asked));
@@ -215,6 +241,7 @@ export class Scheduler {
     trace("pcmChange", null, { revision: pin.revision, sample: at, ms: Math.round((now - asked) * 1000) });
     for (const win of windows) if (win.end > at) this.place(this.outOf(before, at, win));
     this.pump(g2);
+    return when;
   }
 
   /** FADE_S in samples. */
