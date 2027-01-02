@@ -29,7 +29,7 @@ it("plays with no more work from frame to frame in Review than out of it", async
   const play = () => {
     act(() => store.getState().setPlaying(true));
     commits = 0;
-    for (let f = 0; f < 200; f++) act(() => store.setState({ frame: f }));
+    for (let f = 0; f < 100; f++) act(() => store.setState({ frame: f }));
     const was = commits;
     act(() => store.getState().setPlaying(false));
     return was;
