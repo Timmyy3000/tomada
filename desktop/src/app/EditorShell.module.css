@@ -35,14 +35,6 @@
 .splitTimeline { grid-area: tsplit; }
 
 .top { grid-area: top; display: flex; align-items: center; gap: 6px; margin-right: calc(var(--space-8) * -1); min-width: 0; }
-/* As wide as each other, so that what stands between them is in the middle while there is room. */
-.topLeft, .topRight { display: flex; flex: 1 1 0; align-items: center; gap: 6px; min-width: 0; }
-.topRight { min-width: max-content; }
-/* Then the names take what room there is. */
-@media (max-width: 1240px) {
-  .topLeft { flex: 1 1 auto; }
-  .topRight { flex: none; }
-}
 .save { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text-dim); font-size: var(--type-ui-size); white-space: nowrap; }
 /* Before the film's names are cut. */
 .save:is([data-kind="saved"], [data-kind="saving"]) { flex-shrink: 100000; min-width: min-content; }
@@ -53,7 +45,6 @@
 .save svg { flex: none; }
 .why { flex: 1 1 84px; min-width: 0; max-width: max-content; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 16px; overflow-wrap: anywhere; }
 .save { margin-left: var(--space-8); }
-.spacer { flex: 1; }
 .panelButton[aria-expanded="true"]:not(:hover) { background: transparent; color: var(--color-text-muted); }
 /* The two digits and the sign, whichever they are. */
 .percent { display: inline-grid; justify-items: start; margin-left: calc(4px - 7px); font-variant-numeric: tabular-nums; }

@@ -230,7 +230,6 @@ export function EditorShell() {
       <div ref={rootRef} className={styles.window} style={sizes} data-resizing={live?.target} data-review={review || undefined}>
         <ReviewKeys />
         <header className={styles.top} data-tauri-drag-region>
-          <div className={styles.topLeft} data-tauri-drag-region>
           <HomeMark onClick={() => s.goHome()} />
           <ProjectMenu />
           <VersionMenu />
@@ -267,11 +266,7 @@ export function EditorShell() {
           </span>
           )}
           <ActionStatus />
-          <span className={styles.spacer} data-tauri-drag-region />
-          </div>
           <ReviewSwitch />
-          <div className={styles.topRight} data-tauri-drag-region>
-          <span className={styles.spacer} data-tauri-drag-region />
           {mode === "demo" && (
             <DemoBadge />
           )}
@@ -316,7 +311,6 @@ export function EditorShell() {
             )}
           </Button>}
           <WindowControls className={styles.windowControls} />
-          </div>
         </header>
 
         <nav className={styles.rail} aria-label="Tools">

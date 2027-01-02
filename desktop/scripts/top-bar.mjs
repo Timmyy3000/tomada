@@ -89,6 +89,8 @@ try {
               // A click at both ends and in the middle of each button reaches it. "Later" of an update is one of them.
               for (const b of header.querySelectorAll("button")) {
                 const r = box(b);
+                // In the fullest bar "Edit | Review" has only the one of the other side.
+                if (!r.width && b.closest("[role=group]")) continue;
                 for (const x of [r.left + 4, (r.left + r.right) / 2, r.right - 4]) {
                   const hit = document.elementFromPoint(x, (r.top + r.bottom) / 2);
                   if (!b.contains(hit)) { faults.push(`a click on “${said(b)}” meets ${hit ? `“${said(hit.closest("button") ?? hit)}”` : "nothing"}`); break; }

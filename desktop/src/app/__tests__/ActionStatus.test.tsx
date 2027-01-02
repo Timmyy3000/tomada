@@ -53,7 +53,7 @@ describe("Action status (decision 0037)", () => {
     expect(el).toHaveTextContent("Deleted street.mov");
     const header = el.closest("header")!;
     expect(header).not.toBeNull();
-    const kids = Array.from(el.parentElement!.children);
+    const kids = Array.from(header.children);
     const save = kids.findIndex((k) => /Not saved to disk|Saved/.test(k.textContent ?? ""));
     expect(kids.indexOf(el)).toBe(save + 1);
     // The spacer follows, so the controls on the right keep their places.

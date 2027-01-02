@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, MoveUpRight, Pencil, Settings, Square, Trash2, Undo2 } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, MessageSquare, MoveUpRight, Pencil, Settings, Square, SquarePen, Trash2, Undo2, type LucideIcon } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Switch } from "../../components/Switch";
 import { usePanelSlot } from "../../app/layout/panels";
@@ -15,20 +15,26 @@ import { FIELD_ID } from "./ReviewViewer";
 import { copyAgain, discard, edit, editShot, enterReview, finish, leaveReview, placesOf, remove, reopen, save, select, selectNext, sync, tick, undoLine, unremove, useReview, write } from "./store";
 import styles from "./Review.module.css";
 
-/** At the top in the middle, in both: where one came in is where one goes out. */
+/** At the top in the middle, in both: where one came in is where one goes out. It stands in the bar's empty stretch, and is as wide as that lets it. */
 export function ReviewSwitch() {
   const api = useEditorApi();
   const on = useReview((s) => s.on);
   const can = useEditor((s) => s.client.reviewLook !== undefined);
-  if (!can) return null;
+  const side = (label: string, Icon: LucideIcon, here: boolean, key: string, says: string, go: () => void) => (
+    <button type="button" aria-label={label} aria-pressed={here} {...(here ? {} : { "aria-keyshortcuts": key, title: `${says}  ${key === "Escape" ? "Esc" : key}` })} onClick={go}>
+      <Icon size={16} aria-hidden />
+      <span>{label}</span>
+      {!here && <kbd>{key === "Escape" ? "Esc" : key}</kbd>}
+    </button>
+  );
   return (
-    <div className={styles.modes} role="group" aria-label="Edit or review">
-      <button type="button" aria-pressed={!on} aria-keyshortcuts={on ? "Escape" : undefined} title={on ? "Back to editing, at this picture  Esc" : undefined} onClick={leaveReview}>
-        Edit {on && <kbd>Esc</kbd>}
-      </button>
-      <button type="button" aria-pressed={on} aria-keyshortcuts={on ? undefined : "R"} title={on ? undefined : "Watch the film, and draw and write on it  R"} onClick={() => void enterReview(api)}>
-        Review {!on && <kbd>R</kbd>}
-      </button>
+    <div className={styles.middle} data-tauri-drag-region>
+      {can && (
+        <div className={styles.modes} role="group" aria-label="Edit or review">
+          {side("Edit", SquarePen, !on, "Escape", "Back to editing, at this picture", leaveReview)}
+          {side("Review", MessageSquare, on, "R", "Watch the film, and draw and write on it", () => void enterReview(api))}
+        </div>
+      )}
     </div>
   );
 }
