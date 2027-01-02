@@ -21,6 +21,9 @@ function fakeHost(over: Partial<Host> = {}): Host {
     pickMedia: async () => [],
     pickProject: async () => null,
     pickProjects: async () => [],
+    lookAtProject: async () => true,
+    allowFootage: async () => {},
+    projectsDone: async () => {},
     openChosenProject: async (path) => path,
     lookAtChosenProject: async (path) => path,
     projectFiles: async (paths) => paths.map(() => null),
@@ -119,7 +122,8 @@ describe("startDesktopEngine", () => {
     expect(client.backgroundExport).toBe(true);
     const options = (client as unknown as { options: { exportEngine(): Promise<unknown>; removeExportScraps(o: string): Promise<void> } }).options;
     await options.exportEngine();
-    expect(spawn.mock.calls).toEqual([[ROOT], [ROOT]]);
+    // Not for an agent: this one may read what is being brought in.
+    expect(spawn.mock.calls.map((c: unknown[]) => [c[0], !!c[1]])).toEqual([[ROOT, false], [ROOT, false]]);
     await options.removeExportScraps("exports/Cut.mp4");
     expect(os.removeExportScraps).toHaveBeenCalledWith(ROOT, "exports/Cut.mp4");
     expect(new DesktopEngineClient(engine(), ROOT, os).backgroundExport).toBe(false);

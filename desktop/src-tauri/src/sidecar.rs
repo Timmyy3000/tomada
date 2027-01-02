@@ -4,6 +4,7 @@
 //! and streams the child's stdout lines back over a channel. A script in the webview can't pick the program, its
 //! arguments or its environment, and can only point it at a folder the app was already granted.
 
+use crate::bring::Bringing;
 use crate::log::{from_engine, note};
 use crate::outside::Listed;
 use serde::Serialize;
@@ -213,6 +214,7 @@ fn with_bundled_ffmpeg(engine: Command) -> Result<Command, String> {
 /// Start a sidecar for `kind` on `path` and stream it to `on_event`. Returns its id for writing and stopping.
 /// - "engine": tomada-mcp on the workspace folder `path` (`--root <path> --no-app`). It keeps the app's own
 ///   environment, as the app was started (ffmpeg, adapter and GPU settings reach it); the webview can't change that.
+/// - "agent-engine": the same for an agent's calls. It reads nothing the person is bringing in from elsewhere.
 /// - "look": the same program for Home, which can write to no project.
 /// - "live": the same program drawing the live preview, on the same folder.
 /// - "agent": tomada-agent on the folder of the project file `path`, with the environment the app started with.
@@ -224,11 +226,16 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
     let in_scope = |p: &Path| scope.is_allowed(p);
     let mut engine_root = None;
     let command = match kind.as_str() {
-        "engine" => {
+        "engine" | "agent-engine" => {
             work_folder(Path::new(&path), home.as_deref(), &os, &in_scope)?;
             engine_root = Some(PathBuf::from(&path));
             // The folder as the webview names it: the engine's paths must match the ones the webview builds.
             let engine = app.shell().sidecar("tomada-mcp").map_err(|e| e.to_string())?.args(["--root", path.as_str(), "--no-app"]);
+            // What it may read outside that folder, while projects come into a film from elsewhere (bring.rs).
+            let engine = match app.state::<Bringing>().file() {
+                Some(list) if kind == "engine" => engine.args([OsString::from("--file-list"), list.into()]),
+                _ => engine,
+            };
             with_bundled_ffmpeg(engine)?
         }
         // Looks at projects for Home: it writes to none of them, and keeps nothing beside them.
@@ -262,6 +269,7 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
         *next
     };
     if let Some(root) = engine_root {
+        app.state::<Bringing>().started(id, root.clone());
         app.state::<Listed>().started(id, root);
     }
     state.children.lock().unwrap().insert(id, Running { child, live: kind == "live" });
@@ -275,6 +283,7 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
                     for line in take_lines(&mut out) {
                         // Before the webview hears it, so what it then asks about is known.
                         app.state::<Listed>().received(id, &line);
+                        app.state::<Bringing>().received(id, &line);
                         let _ = on_event.send(SidecarEvent::Line { line });
                     }
                 }
@@ -297,6 +306,7 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
                     }
                     note(&format!("{kind} {id} ended, exit code {}", p.code.map_or("none".into(), |c| c.to_string())));
                     app.state::<Listed>().ended(id);
+                    app.state::<Bringing>().ended(id);
                     app.state::<Sidecars>().children.lock().unwrap().remove(&id);
                     let _ = on_event.send(SidecarEvent::Exit { code: p.code, stderr: String::from_utf8_lossy(&err).into_owned() });
                     break;
@@ -311,7 +321,7 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
 /// Write one line to a sidecar's stdin. A live engine gets what was read of it, and only what moves it within the project
 /// it has open: which folder and project that is, `live_open` says.
 #[tauri::command]
-pub fn sidecar_write(state: State<'_, Sidecars>, listed: State<'_, Listed>, id: u32, line: String) -> Result<(), String> {
+pub fn sidecar_write(state: State<'_, Sidecars>, listed: State<'_, Listed>, bringing: State<'_, Bringing>, id: u32, line: String) -> Result<(), String> {
     if line.contains('\n') {
         return Err("a line can't contain a newline".into());
     }
@@ -319,6 +329,7 @@ pub fn sidecar_write(state: State<'_, Sidecars>, listed: State<'_, Listed>, id: 
         return state.write(id, &crate::live::within(&line)?);
     }
     listed.sent(id, &line);
+    bringing.sent(id, &line);
     state.write(id, &line)
 }
 

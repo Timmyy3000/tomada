@@ -19,8 +19,8 @@ export type BridgeCancel = { type: "mcp.cancel"; callId: string };
 /** The app's answer: the engine's MCP result as it is, or why it couldn't run. */
 export type BridgeResult = { cmd: "mcp.result"; callId: string; result?: unknown; error?: string };
 
-/** Engine tools for an app's own session, not for an agent. Whether a stranger's effects may run is the person's to say. */
-const HIDDEN = new Set(["project_watch", "project_unwatch", "effect_allow"]);
+/** Engine tools for an app's own session, not for an agent. Whether a stranger's effects may run, and which projects come in from elsewhere, is the person's to say. */
+const HIDDEN = new Set(["project_watch", "project_unwatch", "effect_allow", "footage_copy"]);
 /** What a provider is told of the tools before it has seen any: the names of things people ask for, and what to ask them first. */
 const INSTRUCTIONS =
   "Tomada edits the video project open in the app. Read project_status with detail \"start\" before the first edit: it says what the project holds, and which fonts and effects there are; detail \"full\" has every setting. Every edit names the revision it was made on. " +

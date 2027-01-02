@@ -43,21 +43,26 @@ export function AllowMedia() {
 
 function Question({ name, files }: { name: string; files: Asking[] }) {
   const api = useEditorApi();
+  return <AllowFiles name={name} files={files.map((f) => f.asks)} onAnswer={async (allow) => void (await api.getState().answerOutsideMedia(files.map((f) => f.id), allow))} />;
+}
+
+/** The question itself, of files that `name` plays outside its own folder. */
+export function AllowFiles({ name, files, onAnswer }: { name: string; files: readonly { path: string; network: boolean }[]; onAnswer: (allow: boolean) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
-  const network = files.filter((f) => f.asks.network);
-  const local = files.filter((f) => !f.asks.network);
-  const computers = [...new Set(network.map((f) => computerOf(f.asks.path)))];
+  const network = files.filter((f) => f.network);
+  const local = files.filter((f) => !f.network);
+  const computers = [...new Set(network.map((f) => computerOf(f.path)))];
   const answer = async (allow: boolean) => {
     setBusy(true);
-    await api.getState().answerOutsideMedia(files.map((f) => f.id), allow);
+    await onAnswer(allow);
     setBusy(false);
   };
 
-  const list = (of: Asking[]) => (
+  const list = (of: typeof files) => (
     <ul className={styles.list}>
       {of.map((f) => (
-        <li key={f.id} className="selectable">
-          {f.asks.path}
+        <li key={f.path} className="selectable">
+          {f.path}
         </li>
       ))}
     </ul>

@@ -4,6 +4,7 @@
 
 - **Cutting to music:** your agent can find the beats and the speed of a piece of music, and put cuts, titles and movement on them. It works for steady music with drums. It says in which stretches it isn't sure: there you name the beats, or cut by ear.
 - **An edit that moves many moments** says so in one line, not in one for each.
+- **A project from any folder becomes a scene:** choose “Scene from a project…” and pick it, also on another drive. What it plays is copied into your film's folder, so your film keeps playing when the other folder goes. Tomada says before how much that is, asks about files that lie outside that project's own folder, and after Cancel nothing is left behind.
 
 ## 0.10.0 (1 January 2027)
 

@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.109.0";
+pub const CONTRACT_VERSION: &str = "0.110.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -3557,6 +3557,15 @@ pub enum Request {
         project: String,
         file: String,
     },
+    /// Copy the footage of the projects `files` beside the film and link it, so that [`Op::SetSequence`] can bring
+    /// them in. For an app. What no revision uses goes again with `undo`, the next such call, or the end of this process.
+    FootageCopy {
+        project: String,
+        #[serde(default)]
+        files: Vec<String>,
+        #[serde(default)]
+        undo: bool,
+    },
     CacheStatus {},
     /// How to use Tomada, a topic at a time; without one, the topics. By the name of an operation of `edit_apply`, all its fields.
     Guide {
@@ -3882,7 +3891,7 @@ pub struct Guide {
 
 /// Tools that are served like the others and left out of `tools/list`: those an app calls by name and an agent has no
 /// use for, and those that an agent finds together in `upkeep`.
-pub const FOR_APPS: &[&str] = &["cache_status", "cache_clear", "render_verify", "project_replay", "render_pcm_window", "audio_prewarm", "effect_allow", "project_watch", "project_unwatch", "timeline_diff", "fast_check", "project_fits", "telemetry"];
+pub const FOR_APPS: &[&str] = &["cache_status", "cache_clear", "render_verify", "project_replay", "render_pcm_window", "audio_prewarm", "effect_allow", "project_watch", "project_unwatch", "timeline_diff", "fast_check", "project_fits", "footage_copy", "telemetry"];
 
 /// MCP tool names, one per [`Request`] variant. Those in `tools/list`, which
 /// are all but [`FOR_APPS`], are listed in this order.
@@ -3938,6 +3947,7 @@ pub const TOOLS: &[&str] = &[
     "timeline_diff",
     "fast_check",
     "project_fits",
+    "footage_copy",
     "guide",
     "feedback",
     "telemetry",
@@ -4007,9 +4017,64 @@ pub struct ProjectFits {
     /// same. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects_not_allowed: Vec<String>,
-    /// Why it can't be brought in. Absent: it can.
+    /// Why it can't be brought in. Absent: it can, once every file of `copies` is allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The footage that has to be copied beside the film, because it lies where the engine can't count on reading it.
+    /// Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<FootageToCopy>,
+    /// Bytes that can be copied beside the film, with some left for everything else. Absent: the system doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<u64>,
+}
+
+/// A media file of another project that the film doesn't have.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FootageToCopy {
+    pub hash: String,
+    pub name: String,
+    /// Where that project says it is, written out whole.
+    pub path: String,
+    pub bytes: u64,
+    /// It is not in the project's own folder.
+    pub elsewhere: bool,
+    /// It is on another computer, by its path.
+    pub network: bool,
+    /// This engine may read it. If not, nothing was looked at but, in the project's own folder, whether it is there.
+    pub allowed: bool,
+}
+
+/// What [`Request::FootageCopy`] did.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct FootageCopied {
+    /// What the film now has beside it, each file once.
+    pub copied: Vec<CopiedFile>,
+    pub bytes: u64,
+    /// The projects that were left out, because something is wrong with them. Nothing was copied for these alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<ProjectLeft>,
+    /// With `undo`: the hashes of what was taken back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taken_back: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ProjectLeft {
+    /// The project, as it was asked for.
+    pub file: String,
+    /// The footage that is at fault, if it is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub why: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CopiedFile {
+    pub hash: String,
+    pub name: String,
+    pub path: String,
+    pub bytes: u64,
 }
 
 /// An asset that a project no longer holds.

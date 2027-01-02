@@ -43,9 +43,9 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "pickProjects" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileOnDisk" | "outsideMedia" | "answerOutsideMedia"> & Partial<Pick<Host, "previewFolder" | "homeFolder">> = host,
+    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "pickProjects" | "lookAtProject" | "allowFootage" | "projectsDone" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileOnDisk" | "outsideMedia" | "answerOutsideMedia"> & Partial<Pick<Host, "previewFolder" | "homeFolder">> = host,
     /** Starts another engine on this workspace for an export, so edits go on while it renders. */
-    exportEngine?: () => Promise<LineTransport>,
+    exportEngine?: (forAgent?: boolean) => Promise<LineTransport>,
     /** Starts the agent host for a project file, on the first agent request. */
     agentHost: (project: string) => Promise<LineTransport> = spawnAgentHost,
     /** Starts the engine that draws the live preview. */
@@ -231,6 +231,19 @@ export class DesktopEngineClient extends EngineClient {
     return this.os.pickProjects();
   }
 
+  /** The engine reads nothing outside its folder that the native side hasn't let it (src-tauri/src/bring.rs). */
+  lookAtProject(_projectId: string, file: string, ticked: boolean): Promise<boolean> {
+    return this.os.lookAtProject(file, ticked);
+  }
+
+  allowFootage(_projectId: string, file: string, paths: string[]): Promise<void> {
+    return this.os.allowFootage(file, paths);
+  }
+
+  letGoProjects(_projectId: string, files: string[]): Promise<void> {
+    return this.os.projectsDone(files);
+  }
+
   showWorkspace(): Promise<void> {
     return this.os.showWorkspace();
   }
@@ -331,7 +344,7 @@ const live = (folder: string) => () => spawnLiveEngine(folder);
  */
 export async function startDesktopEngine(
   os: Host = host,
-  spawn: (root: string) => Promise<LineTransport> = spawnEngine,
+  spawn: (root: string, forAgent?: boolean) => Promise<LineTransport> = spawnEngine,
   /** A workspace given at launch (VITE_TOMADA_WORKSPACE); wins over the remembered one. Null means none (undefined would fall back to the env). */
   given: string | null = launchWorkspace(),
 ): Promise<DesktopEngineClient> {
@@ -343,7 +356,7 @@ export async function startDesktopEngine(
   await os.ensureWorkspace(root);
   os.rememberWorkspace(root);
   void os.reportRoots([root]);
-  const client = new DesktopEngineClient(await spawn(root), root, os, () => spawn(root), undefined, live(root));
+  const client = new DesktopEngineClient(await spawn(root), root, os, (forAgent) => spawn(root, forAgent), undefined, live(root));
   try {
     await client.connect();
   } catch (e) {
@@ -354,11 +367,13 @@ export async function startDesktopEngine(
 }
 
 /** The app's client: the workspace, and projects the user chose anywhere else (projects.ts). */
-export async function startDesktop(os: Host = host, spawn: (root: string) => Promise<LineTransport> = spawnEngine): Promise<TomadaClient> {
+export async function startDesktop(os: Host = host, spawn: (root: string, forAgent?: boolean) => Promise<LineTransport> = spawnEngine): Promise<TomadaClient> {
+  // The page can have loaded anew in the middle of bringing a project in: nobody waits for what it was allowed.
+  await os.projectsDone().catch((e: unknown) => console.warn("Tomada: the list of files to bring in stayed", e));
   const base = await startDesktopEngine(os, spawn);
   const looks = new HomeLooks(spawnLookEngine, smallPicture);
   const elsewhere = async (folder: string) => {
-    const client = new DesktopEngineClient(await spawn(folder), folder, os, () => spawn(folder), undefined, live(folder));
+    const client = new DesktopEngineClient(await spawn(folder), folder, os, (forAgent) => spawn(folder, forAgent), undefined, live(folder));
     try {
       await client.connect();
     } catch (e) {

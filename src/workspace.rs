@@ -14,6 +14,7 @@ use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
 use crate::contract::*;
+use crate::copying::{Beside, Copies};
 use crate::effects::Rgb;
 use crate::frames::Frames;
 use crate::hold::{self, Lead, Leads};
@@ -25,7 +26,7 @@ use crate::sheet::{self as lying, Sheet};
 use crate::ramp;
 use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
-use crate::paths::{from_beside, placed, portable_name, room_for, Kept, Root};
+use crate::paths::{clone_file, from_beside, placed, portable_name, room_for, room_in, Kept, Root};
 use crate::picture::Look;
 use crate::placed::Placed as InFilm;
 use crate::telling::{Reading, Telling};
@@ -1221,6 +1222,8 @@ pub struct Workspace {
     stamps: (Option<PathBuf>, HashMap<String, store::Stamp>),
     /// The GPU being started on another thread; see [`Workspace::start_gpu_early`].
     gpu_starting: Option<std::thread::JoinHandle<Result<Renderer>>>,
+    /// What [`Workspace::footage_copy`] copied last.
+    copied_last: Option<Copies>,
     /// A fault for a test to meet after so many more drawn frames.
     gpu_fault: Option<(u32, GpuFault)>,
     /// The last frame written as a PNG. See [`PngMemo`].
@@ -2737,7 +2740,7 @@ fn file_sha256_until(file: &Path, stop: impl Fn() -> bool) -> std::io::Result<St
 }
 
 /// Nanoseconds since the Unix epoch; before it counts down.
-fn nanos(t: SystemTime) -> i64 {
+pub(crate) fn nanos(t: SystemTime) -> i64 {
     match t.duration_since(std::time::UNIX_EPOCH) {
         Ok(d) => d.as_nanos() as i64,
         Err(e) => -(e.duration().as_nanos() as i64),
@@ -2846,7 +2849,7 @@ impl Workspace {
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
         let root = Root::new(root.as_ref())?;
         OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(Workspace { root, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, live_seen: None, scenes_counted: None, scenes_unready: false, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, sequence: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, beats_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), laid_in: None, laid_all: None, led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root, copied_last: None, forms: Default::default(), long: None, planes_starts: 0, live_scenes: (0, 0), scene_ahead: None, live_seen: None, scenes_counted: None, scenes_unready: false, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, request: None, sequence: None, telemetry: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, beats_memo: None, shaped: Vec::new(), dry: Vec::new(), in_one_go: false, effects: Default::default(), matrices: HashMap::new(), view: None, coarse: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, live_asked: None, live_kept: None, live_part: 1.0, halved: HashMap::new(), passing: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), laid_in: None, laid_all: None, led: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -7777,7 +7780,7 @@ impl Workspace {
         let mut bytes = 0;
         for (info, from, named) in &found {
             let to = dir.join(named);
-            let hash = self.copy_file(from, &to, bytes, total.max(1))?;
+            let hash = self.copy_file(from, &to, bytes, total.max(1), u64::MAX)??;
             if hash != info.hash {
                 return Err(Error::new(Code::NotFound, format!("the file at {:?} has changed since it was imported (sha256 is now {hash}); media {:?} (sha256 {}) is needed and a different file is never used in its place", info.path, info.name, info.hash)));
             }
@@ -7796,29 +7799,47 @@ impl Workspace {
     }
 
     /// Copy a file with its modified time and return the SHA-256 of what was
-    /// written. `done` of `total` bytes were copied before it.
-    fn copy_file(&self, from: &Path, to: &Path, mut done: u64, total: u64) -> Result<String> {
+    /// written. `done` of `total` bytes were copied before it. The inner error is a fault of the file that is read,
+    /// such as having more than `most` bytes.
+    fn copy_file(&self, from: &Path, to: &Path, mut done: u64, total: u64, most: u64) -> Result<Result<String>> {
         let reading = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", from.display()));
         let writing = |e: std::io::Error| Error::new(Code::Io, format!("writing {}: {e}", to.display()));
-        let mut source = std::fs::File::open(from).map_err(reading)?;
-        let mut target = std::fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(writing)?;
-        let (mut hasher, mut buf) = (Sha256::new(), vec![0u8; 1 << 20]);
+        // A copy that takes no room is read all the same, for its hash.
+        let cloned = clone_file(from, to);
+        let mut source = match std::fs::File::open(if cloned { to } else { from }) {
+            Ok(source) => source,
+            Err(e) => return Ok(Err(reading(e))),
+        };
+        let mut target = if cloned { None } else { Some(std::fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(writing)?) };
+        let (mut hasher, mut buf, before) = (Sha256::new(), vec![0u8; 1 << 20], done);
         loop {
             self.job.check()?;
-            let n = source.read(&mut buf).map_err(reading)?;
+            let n = match source.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) => return Ok(Err(reading(e))),
+            };
             if n == 0 {
                 break;
             }
-            hasher.update(&buf[..n]);
-            target.write_all(&buf[..n]).map_err(writing)?;
             done += n as u64;
+            if done - before > most {
+                return Ok(Err(Error::new(Code::NotFound, format!("{} has changed: it is larger than the {most} bytes that were said of it", from.display()))));
+            }
+            hasher.update(&buf[..n]);
+            if let Some(target) = &mut target {
+                target.write_all(&buf[..n]).map_err(writing)?;
+            }
             self.job.progress(done as f64 / total as f64, "copying media");
         }
-        if let Ok(modified) = source.metadata().and_then(|m| m.modified()) {
-            let _ = target.set_modified(modified);
+        if let Some(target) = target {
+            if let Ok(modified) = source.metadata().and_then(|m| m.modified()) {
+                let _ = target.set_modified(modified);
+            }
+            target.sync_all().map_err(writing)?;
+        } else {
+            source.sync_all().map_err(writing)?;
         }
-        target.sync_all().map_err(writing)?;
-        Ok(hex(&hasher.finalize()))
+        Ok(Ok(hex(&hasher.finalize())))
     }
 
     /// Cut people out of a stretch of video: everyone, or the one person at
@@ -8589,12 +8610,14 @@ impl Workspace {
                     Some(file) => crate::edits::read(&self.root, &file)?,
                     None => ops,
                 };
-                let ops = self.with_projects(&project, crate::keysheet::read(&self.root, ops)?)?;
+                let ops = crate::keysheet::read(&self.root, ops)?;
+                let (ops, copies) = self.with_projects(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, ops)?;
                 let (branch, (author, request)) = (branch.as_deref().unwrap_or(store::MAIN), self.by());
                 let sequence = self.sequence.clone();
                 let measured = self.followed(&project, branch, sequence.as_deref(), expected_revision, &ops, batch_id.as_deref())?;
                 let made = |conn: &mut Connection| store::commit_seen(conn, branch, sequence.as_deref(), expected_revision, &ops, measured.as_ref(), batch_id.as_deref(), label.as_deref(), store::By { author: author.as_deref(), request: request.as_deref() });
                 let (commit, seen) = self.committing(&project, made, |c| c.0.revision)?;
+                self.keep_footage(&project, copies);
                 // Of what was measured, the notes say enough: there can be a key for every frame.
                 let brief = if measured.is_none() { brief::ops(&ops, &commit, seen.as_ref()) } else { Some(serde_json::json!(ops)) };
                 let clock = timing::start();
@@ -8622,6 +8645,9 @@ impl Workspace {
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, branch: _, start, end } => out(self.render_verify(&project, revision, start, end)?),
             Request::ProjectFits { project, file } => out(self.project_fits(&project, &file)?),
+            Request::FootageCopy { project, files, undo: false } => out(self.footage_copy(&project, &files)?),
+            Request::FootageCopy { project, files, undo: true } if files.is_empty() => out(self.footage_take_back(&project)?),
+            Request::FootageCopy { .. } => Err(Error::new(Code::InvalidRequest, "give files or undo, not both")),
             Request::FastCheck { project } => out(self.fast_check(&project)?),
             Request::CacheStatus {} => out(self.cache_status()),
             Request::Guide { topic } => out(crate::guide::read(topic.as_deref())?),
