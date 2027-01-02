@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import type { FootageLeft } from "../../../adapter/client";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import type { Project, Sequence } from "../../../domain/types";
 import { scenesIn } from "../../../domain/scenes";
@@ -199,6 +200,168 @@ describe("a project brought in as a scene", () => {
     expect(now().toast?.text).toMatch(/^Brought in 3 projects as scenes\. 2 clips run across them and stayed\./);
     await act(async () => void (await now().undo()));
     expect(seq()).toEqual(before);
+  });
+
+  describe("from another folder", () => {
+    const GB = 1e9;
+    /** "First walkthrough" plays two files of its own folder and one from elsewhere. */
+    async function far({ room = 50 * GB, elsewhere = true } = {}) {
+      const allowed = new Set<string>();
+      let copy!: { onProgress: (p: { percent: number; stage: string }) => void; done: (left: FootageLeft[]) => void; signal: AbortSignal };
+      const calls: unknown[] = [];
+      const gone: string[] = [];
+      const all = await dialog((client) => {
+        const fits = client.projectFits.bind(client);
+        const file = (name: string, bytes: number, away = false) => ({ hash: name, name, path: `${away ? "E:\\Stock" : "D:\\Boats\\media"}\\${name}`, bytes, elsewhere: away, network: false, allowed: allowed.has(away ? "all" : "own") });
+        Object.assign(client, {
+          projectFits: async (id: string, path: string) => ({ ...(await fits(id, path)), ...(path.includes("Slow") ? {} : { room, copies: [file("a.mp4", 1.2 * GB), file("b.mp4", 0.6 * GB), ...(elsewhere ? [file("gulls.wav", 0.3 * GB, true)] : [])] }) }),
+          allowFootage: async (_id: string, path: string, paths: string[]) => void (calls.push(["allow", path.split("/").at(-1), paths.length]), allowed.add(paths.some((p) => p.startsWith("E:")) ? "all" : "own")),
+          letGoProjects: async (_id: string, files: string[]) => void gone.push(...files),
+          copyFootage: (_id: string, files: string[], o: { signal: AbortSignal; onProgress: (p: { percent: number; stage: string }) => void }) => {
+            calls.push(["copy", files.length]);
+            return new Promise<FootageLeft[]>((done, stop) => {
+              copy = { ...o, done };
+              o.signal.addEventListener("abort", () => stop(new Error("stopped")));
+            });
+          },
+          footageDone: async (_id: string, keep: boolean) => (calls.push(["done", keep]), []),
+        });
+      });
+      const other = within(all.box).getByRole("checkbox", { name: /First walkthrough/ });
+      await waitFor(() => expect(other).toHaveTextContent(elsewhere ? /2\.1 GB to copy$/ : /1\.8 GB to copy$/));
+      // Nothing of it is allowed before it is ticked.
+      expect(calls).toEqual([]);
+      await all.user.click(other);
+      await waitFor(() => expect(calls).toHaveLength(1));
+      // Looked at again with that, and its row says so.
+      await waitFor(() => expect(other).toHaveTextContent(/to copy$/));
+      return { ...all, other, calls, gone, copy: () => copy };
+    }
+
+    it("says how much is copied, asks for what lies elsewhere, and copies while one goes on working", async () => {
+      const { now, seq, user, box, calls, gone, copy } = await far();
+      expect(calls).toEqual([["allow", "First walkthrough.toma", 2]]);
+      expect(await within(box).findByText("3 files, 2.1 GB, will be copied into this film’s folder.")).toBeInTheDocument();
+      await user.click(within(box).getByRole("button", { name: "Bring in" }));
+      const question = await screen.findByRole("dialog", { name: "Allow these files?" });
+      expect(within(question).getByText("E:\\Stock\\gulls.wav")).toBeInTheDocument();
+      expect(within(question).queryByText(/a\.mp4/)).toBeNull();
+      await user.click(within(question).getByRole("button", { name: "Allow file" }));
+      await waitFor(() => expect(calls.at(-1)).toEqual(["copy", 1]));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      act(() => copy().onProgress({ percent: 57.2, stage: "" }));
+      expect(now().toast).toMatchObject({ text: "Copying 1.2 of 2.1 GB", cancellable: true });
+      // What is being copied may still be read, and nothing else the window looked at.
+      expect([gone.length > 0, gone.some((f) => f.includes("First walkthrough"))]).toEqual([true, false]);
+      // Edits don't wait for it.
+      await act(async () => void (await now().edit({ type: "nameScene", id: sceneIdOf(3), name: "Ice" }, "Renamed", "Rename")));
+      expect(seq().scenes!.find((x) => x.id === sceneIdOf(3))!.name).toBe("Ice");
+      expect(seq().scenes).toHaveLength(16);
+      await act(async () => copy().done([]));
+      await waitFor(() => expect(seq().scenes).toHaveLength(17));
+      expect([scenesIn(seq())[11]!.scene.name, calls.at(-1), now().footage]).toEqual(["First walkthrough", ["done", true], null]);
+      expect(now().toast?.text).toMatch(/^Brought in First walkthrough as a scene\./);
+      expect(gone.at(-1)).toMatch(/First walkthrough/);
+    });
+
+    it("ends the leave to read of one that was just being looked at when the window closed", async () => {
+      const calls: string[] = [];
+      let answer!: () => void;
+      const { user, box, now } = await dialog((client) =>
+        void Object.assign(client, {
+          lookAtProject: (_id: string, file: string) => new Promise<boolean>((r) => (calls.push("look"), (answer = () => (calls.push("looked"), r(true))), file)),
+          letGoProjects: async (_id: string, files: string[]) => void calls.push(`gone ${files.length}`),
+        }),
+      );
+      await waitFor(() => expect(calls).toEqual(["look"]));
+      await user.click(within(box).getByRole("button", { name: /Close/ }));
+      expect([now().sceneImport, calls]).toEqual([false, ["look"]]);
+      await act(async () => answer());
+      // After it, not before, and no other is looked at any more.
+      await waitFor(() => expect(calls).toEqual(["look", "looked", "gone 1"]));
+    });
+
+    it("asks another computer about a project only once it is ticked", async () => {
+      const looks: [string, boolean][] = [];
+      const { user, box } = await dialog((client) =>
+        void Object.assign(client, { lookAtProject: async (_id: string, file: string, ticked: boolean) => (looks.push([file.split("/").at(-1)!, ticked]), ticked || !file.includes("First walkthrough")) }),
+      );
+      const row = within(box).getByRole("checkbox", { name: /First walkthrough/ });
+      await waitFor(() => expect(row).toHaveTextContent("On the network. Tick it to look at it."));
+      await user.click(row);
+      await waitFor(() => expect(row).toHaveTextContent(/clips?$/));
+      expect(looks.filter(([f]) => f.startsWith("First"))).toEqual([["First walkthrough.toma", false], ["First walkthrough.toma", true]]);
+    });
+
+    it("leaves out what isn't allowed, and stops without a trace", async () => {
+      const { now, seq, user, box, other, calls } = await far();
+      await user.click(within(box).getByRole("button", { name: "Bring in" }));
+      await user.click(within(await screen.findByRole("dialog", { name: "Allow these files?" })).getByRole("button", { name: "Don’t allow" }));
+      // Said once, in its row, which keeps its empty box.
+      expect(await screen.findByText(/It plays files that you didn’t allow\./)).toBeInTheDocument();
+      expect(screen.getByRole("checkbox", { name: /First walkthrough/ })).not.toBeChecked();
+      expect(screen.getByRole("checkbox", { name: /First walkthrough/ })).not.toHaveAttribute("aria-disabled");
+      expect(screen.getByRole("button", { name: "Bring in" })).toBeDisabled();
+      expect(calls).toHaveLength(1);
+      // Clicked again, it is asked about again.
+      await user.click(screen.getByRole("checkbox", { name: /First walkthrough/ }));
+      await user.click(screen.getByRole("button", { name: "Bring in" }));
+      await user.click(within(await screen.findByRole("dialog", { name: "Allow these files?" })).getByRole("button", { name: "Allow file" }));
+      await waitFor(() => expect(calls.at(-1)).toEqual(["copy", 1]));
+      await act(async () => now().cancelFootage());
+      await waitFor(() => expect(calls.at(-1)).toEqual(["done", false]));
+      expect([now().toast?.text, seq().scenes!.length, now().footage]).toEqual(["Stopped. Nothing was brought in.", 16, null]);
+      expect(other).toBeDefined();
+    });
+
+    it("says when there is no room, before anything is copied", async () => {
+      const { box } = await far({ room: 1.4 * GB, elsewhere: false });
+      expect(await within(box).findByText("This needs 1.8 GB, and 1.4 GB is free on this film’s drive. Make room first.")).toBeInTheDocument();
+      expect(within(box).getByRole("button", { name: "Bring in" })).toBeDisabled();
+    });
+
+    /** Brings it in as far as the copying. */
+    async function copying() {
+      const all = await far({ elsewhere: false });
+      await all.user.click(within(all.box).getByRole("button", { name: "Bring in" }));
+      await waitFor(() => expect(all.calls.at(-1)).toEqual(["copy", 1]));
+      return all;
+    }
+    const gone = "a.mp4 isn’t there any more.";
+
+    it("leaves out one whose file went meanwhile, and says so", async () => {
+      const { now, seq, copy } = await copying();
+      await act(async () => copy().done([{ file: now().recents.find((r) => r.name === "First walkthrough")!.path, why: gone }]));
+      await waitFor(() => expect(now().footage).toBeNull());
+      expect([now().toast?.text, seq().scenes!.length]).toEqual([`Nothing was brought in. First walkthrough stayed out: ${gone}`, 16]);
+    });
+
+    it("stops when another film is opened, and says so there", async () => {
+      const { now, calls } = await copying();
+      await act(async () => void (await now().openProject("p-launch")));
+      await waitFor(() => expect(now().footage).toBeNull());
+      expect([now().project!.id, calls.at(-1)]).toEqual(["p-launch", ["done", false]]);
+      expect(now().toast?.text).toMatch(/^Copying into .+ was stopped\. Nothing was brought in\.$/);
+      expect(localStorage.getItem("tomada.copying")).toBe("");
+    });
+
+    it("stops when Tomada closes, and the next start says so", async () => {
+      const { now, seq } = await copying();
+      await act(async () => void (await now().cancelFootage(true)));
+      expect([now().toast, seq().scenes!.length]).toEqual([null, 16]);
+      const next = createEditorStore(new FixtureClient());
+      expect(next.getState().toast?.text).toMatch(/^Copying into .+ was stopped\. Nothing was brought in\.$/);
+      expect(createEditorStore(new FixtureClient()).getState().toast).toBeNull();
+    });
+
+    it("goes on while one is in a scene, or on Home", async () => {
+      const { now, copy } = await copying();
+      await act(async () => void (await now().openScene(sceneIdOf(3))));
+      act(() => now().goHome());
+      await act(async () => copy().done([]));
+      await waitFor(() => expect(now().footage).toBeNull());
+      expect([now().screen, now().project!.sequence.scenes!.length]).toEqual(["home", 17]);
+    });
   });
 
   it("starts an empty film with them, in the size and rate of the first, as one step", async () => {

@@ -11,9 +11,9 @@ import { PreviewStore, type PreviewFolder } from "./previewStore";
 import { pinOf, PreviewAudio, type PreviewPin } from "./previewAudio";
 import { sequenceDuration } from "../../domain/edits";
 import { markParts } from "../../domain/parts";
-import type { ProviderEvent } from "../../../agent-host/events";
+import { LONGEST_CALL_MS, type ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Frames, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
-import type { AgentSendResult, Capability, EditResult, ExportQuality, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, ProjectFit, TomadaClient, FramePart, FrameParts } from "../client";
+import type { AgentSendResult, Capability, EditResult, ExportQuality, ExportResult, ImportResult, ExportProgress, FootageLeft, LackingOriginal, NewProject, ProjectCopyResult, ProjectFit, TomadaClient, FramePart, FrameParts } from "../client";
 import { CAPTION_FONT, CAPTION_LOOK, CLIP_GROUPS, CLIP_SPEED, exportOutsideRoot, factsOf, graphicsEnd, pictureEnd, HELD_KEYS, LAYER_STATE, LINKS, layerGroupsOf, layersOf, mediaInLayers, mergeLocal, momentsOf, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
@@ -23,7 +23,7 @@ import { enginePeaks } from "../peakSource";
 import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
 import type { FeedbackSent, Sharing } from "../../domain/sharing";
-import type { BranchNotice, EngineBranch, EngineClip, EngineCommit, EngineFit, EngineGraph, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineSequence, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
+import type { BranchNotice, EngineBranch, EngineClip, EngineCommit, EngineFit, EngineFootage, EngineGraph, EngineLayerGroup, EngineMedia, EngineMoment, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineSequence, EngineStatus, EngineTelemetry, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
 import { formatOf, formatProblem, type FilmFormat } from "../../domain/sceneEdits";
 import { hash } from "../../domain/hash";
 import { sceneAsset, sceneIn, withScenes, type FilmPlace } from "../../domain/scenes";
@@ -109,7 +109,7 @@ export interface EngineClientOptions {
    * time, so an export in this client's engine would hold every edit until it ends; in its own, edits go on. Its
    * close() must stop it at once (a render reads no input). Without it, exports run in this client's engine.
    */
-  exportEngine?: () => Promise<LineTransport>;
+  exportEngine?: (forAgent?: boolean) => Promise<LineTransport>;
   /** How long a cancelled export engine gets to stop by itself before it is stopped by force. Default 2 s. */
   cancelGraceMs?: number;
   /** Delete what a stopped export engine left beside `output` (relative to the root): its .<name>.<pid>-<n>.tmp files. */
@@ -202,6 +202,8 @@ export function whyNot(r: EngineFit, film: FilmFormat): Pick<ProjectFit, "format
   const format: FilmFormat = { width: r.width, height: r.height, rate: String(r.frame_rate), audioRate: r.audio_rate ?? 48000 };
   if (r.why === undefined) return { format, ...both(null) };
   const { missing } = r;
+  // Whether all that is chosen fits beside the film is the window's to say.
+  if (/^its footage takes /.test(r.why)) return { format, ...both(formatProblem(format, film, "this film")), whyElse: null };
   const lacks = !missing.length ? null : missing.length === 1 ? `${missing[0]} in it can’t be read from here.` : `${missing.length} files in it can’t be read from here: ${missing.slice(0, 2).join(", ")}${missing.length > 2 ? " …" : ""}.`;
   const other = formatProblem(format, film, "this film");
   if (other) return { format, why: other, whyElse: lacks };
@@ -245,7 +247,7 @@ const PICTURE_TIMEOUT_MS = 120_000;
 /** A project that was left keeps the engines beside its own so long (ms), for whoever comes straight back. */
 const REST_MS = 60_000;
 
-type SideEngine = "peaks" | "agent" | "agent-claude" | "agent-codex" | "picture" | "layers";
+type SideEngine = "footage" | "peaks" | "agent" | "agent-claude" | "agent-codex" | "picture" | "layers";
 
 /** The engine's own picture of a project at the revision shown (render_png, render_range). */
 export interface EnginePicture {
@@ -480,7 +482,7 @@ export class EngineClient implements TomadaClient {
     const running = this.sideEngines.get(kind);
     if (running) return running;
     const started: Promise<McpClient> = (async () => {
-      const mcp = new McpClient(await spawn(), { clientName: `tomada-desktop-${kind}` });
+      const mcp = new McpClient(await spawn(kind.startsWith("agent")), { clientName: `tomada-desktop-${kind}` });
       void mcp.exitedPromise.then(() => {
         if (this.sideEngines.get(kind) === started) this.sideEngines.delete(kind);
       });
@@ -588,7 +590,43 @@ export class EngineClient implements TomadaClient {
     const [seconds, target] = [r.duration, r.target_duration].map((t) => (t === undefined ? 0 : toNumber(parseTime(t)))) as [number, number];
     // Less than a frame past it is on it, as the engine counts.
     const over = target && Math.round((seconds - target) * toNumber(parseTime(r.frame_rate ?? 1))) > 0 ? seconds - target : 0;
-    return { seconds, ...(over ? { over } : {}), ...(r.effects_not_allowed?.length ? { effects: r.effects_not_allowed } : {}), layers: r.layers, clips: r.clips, sounds: r.sounds, ...(r.master_gain_db ? { gainDb: r.master_gain_db } : {}), ...whyNot(r, formatOf(p.seq)) };
+    return { seconds, ...(over ? { over } : {}), ...(r.effects_not_allowed?.length ? { effects: r.effects_not_allowed } : {}), layers: r.layers, clips: r.clips, sounds: r.sounds, ...(r.master_gain_db ? { gainDb: r.master_gain_db } : {}), ...(r.copies?.length ? { copies: r.copies, ...(r.room === undefined ? {} : { room: r.room }) } : {}), ...whyNot(r, formatOf(p.seq)) };
+  }
+
+  /** In an engine of its own: edits don't wait, and it takes back what it copied. */
+  async copyFootage(projectId: Id, files: string[], { signal, onProgress }: { signal: AbortSignal; onProgress: (p: ExportProgress) => void }): Promise<FootageLeft[]> {
+    const p = await this.require(projectId);
+    const engine = this.closing ? null : this.sideEngine("footage", "copying engine");
+    if (!engine) throw new EngineError("unsupported", "Copying needs an engine of its own, which this app can’t start.");
+    const named = new Map(files.map((f) => [relativeTo(this.root, f) ?? f, f]));
+    return this.whileLinking(async () => {
+      const r = await (await engine).callTool<EngineFootage>("footage_copy", { project: p.rel, files: [...named.keys()] }, { signal, timeoutMs: LONGEST_CALL_MS, onProgress });
+      for (const m of r.copied) this.linkedHere(p.rel, m);
+      // Its own words are for an agent.
+      return (r.left ?? []).map(({ file, name, why }) => ({ file: named.get(file) ?? file, why: !name ? "It, or a file it plays, changed or is gone." : /is not the one the project plays/.test(why) ? `${name} is another file now.` : `${name} can’t be read any more.` }));
+    });
+  }
+
+  /** Its engine goes: what no step of the film uses by then goes with it. */
+  async footageDone(projectId: Id, keep: boolean): Promise<Id[]> {
+    const engine = await this.sideEngines.get("footage")?.catch(() => null);
+    if (!engine) return [];
+    try {
+      if (keep) return [];
+      return await this.whileLinking(async () => {
+        const p = await this.require(projectId);
+        const { taken_back: gone = [] } = await engine.callTool<EngineFootage>("footage_copy", { project: p.rel, undo: true });
+        for (const hash of gone) {
+          for (const o of this.open.values()) if (o.rel === p.rel) o.media.delete(hash);
+          this.linkedIn(p.rel).delete(hash);
+          this.takenBack.add(hash);
+        }
+        return gone;
+      });
+    } finally {
+      this.sideEngines.delete("footage");
+      engine.close();
+    }
   }
 
   /** A small picture of a scene as it is now, from a third into it: by then most have begun. Drawn once for each `stamp`, and kept. */
@@ -1108,6 +1146,8 @@ export class EngineClient implements TomadaClient {
   private linking = 0;
   /** Where this app linked each file of a project, the last place last: the same file can lie at two. */
   private readonly linked = new Map<string, Map<string, string[]>>();
+  /** What it copied for projects that then didn’t come in: that it went again is no news. */
+  private readonly takenBack = new Set<string>();
   private linkedIn(rel: string): Map<string, string[]> {
     let own = this.linked.get(rel);
     if (!own) this.linked.set(rel, (own = new Map()));
@@ -1565,7 +1605,7 @@ export class EngineClient implements TomadaClient {
       // An import makes no step, so its notice can't say whose it was: this app knows its own by what it linked. All go
       // or all stay, for the last one about a file counts.
       const own = this.linkedIn(p.rel);
-      const theirs = w.media.filter((n) => n.removed.length > 0 || n.added.some((m) => !own.get(m.hash)?.includes(m.path)));
+      const theirs = w.media.filter((n) => n.removed.some((hash) => !this.takenBack.has(hash)) || n.added.some((m) => !own.get(m.hash)?.includes(m.path)));
       if (!this.linking) {
         if (!theirs.length) {
           w.media = [];

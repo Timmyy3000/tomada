@@ -45,6 +45,12 @@ export function formatBytes(n: number): string {
   return `${Math.max(1, Math.round(n / 1e6))} MB`;
 }
 
+/** "1.2 of 2.1 GB", both in the unit of the whole. */
+export function bytesOf(done: number, all: number): string {
+  const [unit, per, digits] = all >= 1e9 ? ["GB", 1e9, 1] : ["MB", 1e6, 0];
+  return `${(Math.min(done, all) / (per as number)).toFixed(digits as number)} of ${formatBytes(all).replace(` ${unit}`, "")} ${unit}`;
+}
+
 /** "About 12 seconds left" from the percent done and the time it took; null until there's enough to go on. */
 export function timeLeft(percent: number, elapsedMs: number): string | null {
   if (percent < 3 || percent >= 100 || elapsedMs <= 0) return null;

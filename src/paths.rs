@@ -231,6 +231,12 @@ impl Root {
         self.app.as_deref()
     }
 
+    /// Whether the file really at `real` is in a folder this engine was given for good. What is allowed by itself, or
+    /// because an app has a project open, can be read now and perhaps not later.
+    pub fn lasts(&self, real: &Path) -> bool {
+        self.folders.iter().any(|f| real.starts_with(&f.real))
+    }
+
     /// Every folder a path may be in, now: the first root, those added, and
     /// the folders of the projects a followed app has open.
     pub fn all(&self) -> Vec<PathBuf> {
@@ -348,8 +354,13 @@ impl Root {
     /// Whether `name` in the first root is there and stays in the roots, a
     /// link judged by where it leads. For folders the engine opens by itself.
     pub fn folder(&self, name: &str) -> Option<PathBuf> {
+        self.folder_in(&self.main, name)
+    }
+
+    /// [`Root::folder`] for `name` in the real folder `from`, which is allowed.
+    pub fn folder_in(&self, from: &Path, name: &str) -> Option<PathBuf> {
         let allowed = self.look();
-        let at = allowed.follow_links(self.main.clone(), vec![name.to_string()], name, false).ok()?;
+        let at = allowed.follow_links(from.to_path_buf(), vec![name.to_string()], name, false).ok()?;
         fs::canonicalize(at).ok().filter(|real| real.is_dir() && allowed.holds(real))
     }
 
@@ -871,6 +882,50 @@ const SPARE: u64 = 64 << 20;
 /// Refuse to write `need` bytes to a disk without room for them.
 pub fn room_for(dir: &Path, need: u64) -> Result<()> {
     room(free_disk(dir), need)
+}
+
+/// How many bytes can be written to the disk of `dir`, by [`room_for`]. `None`: the system doesn't say.
+pub fn room_in(dir: &Path) -> Option<u64> {
+    free_disk(dir).map(|free| free.saturating_sub(SPARE))
+}
+
+/// Make `to` the same file as `from` without writing its bytes a second time, where the disk can do that: APFS, Btrfs,
+/// XFS. False: it can't, and nothing is at `to`.
+#[cfg(target_os = "macos")]
+pub fn clone_file(from: &Path, to: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let name = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).ok();
+    let (Some(from), Some(to)) = (name(from), name(to)) else { return false };
+    // SAFETY: both are NUL-terminated strings.
+    let done = unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), 0) } == 0;
+    if done {
+        // A locked file gives a locked copy, which could be neither renamed nor removed.
+        unsafe { libc::chflags(to.as_ptr(), 0) };
+    }
+    done
+}
+
+#[cfg(target_os = "linux")]
+pub fn clone_file(from: &Path, to: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(source) = fs::File::open(from) else { return false };
+    let Ok(target) = fs::OpenOptions::new().write(true).create_new(true).open(to) else { return false };
+    // SAFETY: both files are open for the whole call.
+    let done = unsafe { libc::ioctl(target.as_raw_fd(), libc::FICLONE as _, source.as_raw_fd()) } == 0;
+    if done {
+        if let Ok(modified) = source.metadata().and_then(|m| m.modified()) {
+            let _ = target.set_modified(modified);
+        }
+    } else {
+        drop(target);
+        let _ = fs::remove_file(to);
+    }
+    done
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn clone_file(_: &Path, _: &Path) -> bool {
+    false
 }
 
 fn room(free: Option<u64>, need: u64) -> Result<()> {

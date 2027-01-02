@@ -197,6 +197,7 @@ fn main() {
     // A preview writes no output, and the app has an engine beside it that does.
     if let Some(dir) = tomada::session::local().filter(|_| !live) {
         leftovers::keep_in(dir.join("writing"));
+        tomada::copying::keep_in(dir.join("copying"));
     }
     // Small copies of footage are the app's own, and stay out of the person's folders.
     if let Some(dir) = tomada::session::local().filter(|_| live) {

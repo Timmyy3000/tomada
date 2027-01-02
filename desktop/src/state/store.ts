@@ -25,6 +25,7 @@ import { audioStamp, captionTrack, cuesFromWords } from "../domain/captions";
 import { follow, type Layer } from "../domain/layers";
 import { ROLE_LABEL } from "../features/timeline/trackStyle";
 import { plainError } from "../adapter/engine/errors";
+import { bytesOf } from "../features/export/exportMath";
 import { clampFrame, formatCompact } from "../domain/time";
 import { cutOf, droppedTransitions, transitionsOf } from "../domain/transitions";
 import { rateValue, sequenceDuration, withLinked, type EditOp, type SettingsPatch } from "../domain/edits";
@@ -78,6 +79,9 @@ const save = (key: string, value: string) => {
     // Storage refused: the choice still applies for this session.
   }
 };
+/** The film files were being copied for when Tomada ended: the next start says that nothing came of it. */
+const COPYING_KEY = "tomada.copying";
+const copyingStopped = (film: string) => `Copying into ${film} was stopped. Nothing was brought in.`;
 const ROW_KEY = "tomada.rows.";
 /** Whether the film is heard in its scenes. Once it was offered there is an answer, also when none was given. */
 const HEAR_KEY = "tomada.hearFilm.";
@@ -178,6 +182,9 @@ export interface SourcePreview {
 }
 
 /** The editor's one transient action status (decision 0037): what the last action did, or why it was refused. */
+/** Projects to bring in, in their order. */
+type ScenesFrom = readonly { file: string; name: string; fit: ProjectFit }[];
+
 export interface Toast {
   id: number;
   text: string;
@@ -402,7 +409,11 @@ export interface EditorActions {
   /** What is in a scene goes back into the film in its place, as a group with its name. */
   takeSceneApart(clipId: Id): Promise<boolean>;
   /** Bring the films of these projects in as scenes, in this order, behind the one under the playhead or at the next cut: one step. An empty film takes the size and rates of the first. Says why it couldn't, or null. */
-  importScenes(from: readonly { file: string; name: string; fit: ProjectFit }[]): Promise<string | null>;
+  importScenes(from: ScenesFrom): Promise<string | null>;
+  /** Files of projects on their way in are being copied into the film's folder, `film`. */
+  footage: { film: Id; percent: number; files: readonly string[] } | null;
+  /** Stops the copying; resolves once its copies are gone. `closing`: Tomada ends, and the next start says so. */
+  cancelFootage(closing?: boolean): Promise<void>;
   /** In a scene, what the film plays there is heard in place of the scene's own sound. Kept for the film on this computer. */
   hearFilm: boolean;
   setHearFilm(on: boolean): void;
@@ -732,8 +743,15 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     let copyAbort: AbortController | null = null;
     /** The running copy's status, with its Cancel: it follows the user to Home and to other projects. */
     let copyToast: Toast | null = null;
-    /** The status of what runs in the background, a video export or a project copy (never both), or null. */
-    const workToast = () => (get().exporting ? exportToast : get().projectCopy?.status === "running" ? copyToast : null);
+    /** Aborted with "closing" or "elsewhere" when it wasn't Cancel. */
+    let footageAbort: AbortController | null = null;
+    let footageJob = Promise.resolve();
+    const cutShort = saved(COPYING_KEY);
+    if (cutShort) save(COPYING_KEY, "");
+    /** The same of files being copied for projects that come in. */
+    let footageToast: Toast | null = null;
+    /** The status of what runs in the background, a video export, a project copy or files for a scene (one at a time), or null. */
+    const workToast = () => (get().exporting ? exportToast : get().projectCopy?.status === "running" ? copyToast : get().footage ? footageToast : null);
     /** What a film is called where it isn't the one on screen: with its version, unless that is main. */
     const filmName = (p: Project) => {
       const name = versionOf(p.id);
@@ -1367,6 +1385,73 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       return get().edit(op, roomSays(says, plan.across), undo, p.id);
     };
 
+    /** The projects' films as scenes, in one step, where the one at `frame` ends. Says why not, or null. */
+    const planImports = (p: Project, from: ScenesFrom, frame: Frames) => {
+      const { at } = newSceneAt(p.sequence, frame);
+      const own = from[0]!.fit.format;
+      const format = own && isEmpty(p.sequence) && formatProblem(own, formatOf(p.sequence), "") ? own : undefined;
+      const fps = format ? rateValue(format.rate) : p.sequence.fps;
+      const op = { type: "importScenes" as const, at, ...(format ? { format } : {}), scenes: from.map(({ file, name, fit }) => ({ id: uid("scene"), clipId: uid("c"), name: name.slice(0, 60), file, duration: Math.max(1, Math.round(fit.seconds * fps)), sound: fit.sounds > 0, ...(fit.gainDb ? { gainDb: fit.gainDb } : {}) })) };
+      return { op, ...placeImports(p.sequence, op, (c) => clipName(p.media, c)) };
+    };
+    const bringIn = async (from: ScenesFrom, frame: Frames): Promise<string | null> => {
+      const p = get().project!;
+      const { op, across, problem } = planImports(p, from, frame);
+      const [what, as, it] = from.length === 1 ? [from[0]!.name, "a scene", "it"] : [`${from.length} projects`, "scenes", "them"];
+      if (problem) return problem;
+      const why = await get().tryEdit(op, roomSays(`Brought in ${what} as ${as}.`, across, it), `Bring in ${what}`, p.id);
+      if (why !== null) return why;
+      const now = get().project;
+      const made = new Set(op.scenes.map((s) => s.clipId));
+      const clips = now?.sequence.clips.filter((c) => made.has(c.id)) ?? [];
+      // Their files came along: Media has them once they are read.
+      if (now) set({ project: { ...now, media: (await client.openProject(now.id, { quick: true })).media } });
+      if (clips.length) get().selectClips(withLinked(get().project!.sequence, clips.map((c) => c.id))), get().seek(op.at);
+      if (now && from.some((f) => f.fit.effects?.length)) set({ effectsAsk: { projectId: now.id, frame: get().frame } });
+      void get().lookAgain();
+      return null;
+    };
+
+    /** Their files first, beside everything else, and then the scenes. */
+    const copyFirst = async (p: Project, from: ScenesFrom, frame: Frames, bytes: number) => {
+      const abort = new AbortController();
+      footageAbort = abort;
+      save(COPYING_KEY, p.name);
+      const says = (percent: number) => `Copying ${bytesOf((bytes * percent) / 100, bytes)}`;
+      const show = (percent: number) => {
+        footageToast = { id: footageToast?.id ?? ++toastId, text: says(percent), undoable: false, startedAt: footageToast?.startedAt ?? Date.now(), cancellable: true, from: p.id, elsewhere: `${says(percent)} for ${p.name}` };
+        const mine = footageToast;
+        // Another status in its place stays there.
+        set((s) => ({ footage: { film: p.id, percent, files: from.map((f) => f.file) }, ...(!s.toast || s.toast.id === mine.id || percent === 0 ? { toast: readAt(mine, shownId()) } : {}) }));
+      };
+      show(0);
+      let why: string | null;
+      try {
+        const left = await client.copyFootage!(p.id, from.map((f) => f.file), { signal: abort.signal, onProgress: ({ percent }) => !abort.signal.aborted && show(percent) });
+        const stayed = left.length < 3 ? left.map((l) => `${from.find((f) => f.file === l.file)!.name} stayed out: ${l.why}`).join(" ") : `${left.length} stayed out, because files they play changed or are gone.`;
+        // From inside a scene back to the film: that is where they go, and where one sees them.
+        if (sceneOf(get().project!.id) !== null) {
+          if (onFilm(p.id)) await get().openScene(null);
+          else set({ project: await client.openProject(p.id, { quick: true }) });
+        }
+        const rest = from.filter((f) => !left.some((l) => l.file === f.file));
+        why = !rest.length ? stayed : await bringIn(rest, frame);
+        if (why === null && stayed) set((s) => (s.toast ? { toast: { ...s.toast, text: `${s.toast.text} ${stayed}`, keep: true } } : {}));
+      } catch (e) {
+        why = abort.signal.aborted ? "" : plainError(e).text;
+      }
+      const gone = await client.footageDone?.(p.id, why === null).catch((e: unknown) => console.warn("Tomada: what was copied for the scenes stayed", e));
+      if (gone?.length) set((s) => (s.project && filmOf(s.project.id) === p.id ? { project: { ...s.project, media: s.project.media.filter((m) => !gone.includes(m.id)) } } : {}));
+      await client.letGoProjects?.(p.id, from.map((f) => f.file)).catch((e: unknown) => console.warn("Tomada: what was allowed for the scenes stayed", e));
+      const mine = footageToast;
+      [footageAbort, footageToast] = [null, null];
+      set((s) => ({ footage: null, ...(s.toast?.id === mine?.id ? { toast: null } : {}) }));
+      if (abort.signal.reason === "closing") return;
+      save(COPYING_KEY, "");
+      if (abort.signal.reason === "elsewhere") sayOutcome("failed", p.id, copyingStopped(p.name), copyingStopped(p.name));
+      else if (why !== null) sayOutcome(why ? "failed" : "ok", p.id, why ? `Nothing was brought in. ${why}` : "Stopped. Nothing was brought in.", why ? `Nothing was brought into ${p.name}. ${why}` : `Stopped. Nothing was brought into ${p.name}.`);
+    };
+
     /** A scene that was made and filled gets the length it needs in the film, and its sound beside it: one step. */
     const giveRoom = async (s: PlacedScene) => {
       const p = get().project!;
@@ -1392,6 +1477,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       // A transcription belongs to the project it was started in.
       captionAbort?.abort();
       captionAbort = null;
+      // Files for scenes are for the film one is in: nothing changes one that nobody looks at.
+      if (filmOf(project.id) !== (get().footage?.film ?? filmOf(project.id))) footageAbort?.abort("elsewhere");
       // Not waited for: its program takes a second to start, and the project shows without it.
       const agents = client.agentConnection(project.id);
       const history = await client.historyState(project.id);
@@ -1520,7 +1607,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       canUndo: false,
       canRedo: false,
       undoLabel: null,
-      toast: null,
+      toast: cutShort ? { id: ++toastId, text: copyingStopped(cutShort), undoable: false, keep: true, outcome: "failed" } : null,
       selectedClipIds: [],
       selectedAssetId: null,
       playTarget: "timeline",
@@ -1693,6 +1780,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
       namingScene: false,
       sceneClip: null,
+      footage: null,
+      cancelFootage: (closing) => {
+        footageAbort?.abort(closing ? "closing" : undefined);
+        return footageJob;
+      },
       hearFilm: false,
       setHearFilm: (on) => {
         const p = get().project;
@@ -1833,24 +1925,15 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const p = get().project;
         if (!p) return "No project is open.";
         if (!from.length) return null;
-        const { at } = newSceneAt(p.sequence, get().frame);
-        const own = from[0]!.fit.format;
-        const format = own && isEmpty(p.sequence) && formatProblem(own, formatOf(p.sequence), "") ? own : undefined;
-        const fps = format ? rateValue(format.rate) : p.sequence.fps;
-        const op = { type: "importScenes" as const, at, ...(format ? { format } : {}), scenes: from.map(({ file, name, fit }) => ({ id: uid("scene"), clipId: uid("c"), name: name.slice(0, 60), file, duration: Math.max(1, Math.round(fit.seconds * fps)), sound: fit.sounds > 0, ...(fit.gainDb ? { gainDb: fit.gainDb } : {}) })) };
-        const { across, problem } = placeImports(p.sequence, op, (c) => clipName(p.media, c));
-        const [what, as, it] = from.length === 1 ? [from[0]!.name, "a scene", "it"] : [`${from.length} projects`, "scenes", "them"];
+        const files = new Map(from.flatMap((f) => f.fit.copies ?? []).map((c) => [c.hash, c.bytes]));
+        if (!files.size) return bringIn(from, get().frame);
+        if (!client.copyFootage) return "This version of Tomada can’t bring in projects from another folder.";
+        const busy = get().exporting ? "It waits until your export is done." : get().projectCopy?.status === "running" ? "It waits until your project is copied." : get().footage ? "It waits until the files before it are copied." : null;
+        if (busy) return busy;
+        const { problem } = planImports(p, from, get().frame);
         if (problem) return problem;
-        const why = await get().tryEdit(op, roomSays(`Brought in ${what} as ${as}.`, across, it), `Bring in ${what}`, p.id);
-        if (why !== null) return why;
-        const now = get().project;
-        const made = new Set(op.scenes.map((s) => s.clipId));
-        const clips = now?.sequence.clips.filter((c) => made.has(c.id)) ?? [];
-        // Their files came along: Media has them once they are read.
-        if (now) set({ project: { ...now, media: (await client.openProject(now.id, { quick: true })).media } });
-        if (clips.length) get().selectClips(withLinked(get().project!.sequence, clips.map((c) => c.id))), get().seek(at);
-        if (now && from.some((f) => f.fit.effects?.length)) set({ effectsAsk: { projectId: now.id, frame: get().frame } });
-        void get().lookAgain();
+        // Nothing waits for it: where the scenes go is where the playhead was when they were asked for.
+        footageJob = copyFirst(p, from, get().frame, [...files.values()].reduce((a, b) => a + b, 0));
         return null;
       },
       newScene: async () => {
@@ -2128,6 +2211,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const s = get();
         if (s.exporting) return "It waits until your export is done.";
         if (s.projectCopy?.status === "running") return "It waits until your project is copied.";
+        if (s.footage) return "It waits until the files for your scenes are copied.";
         if (everyChat().some((c) => agentWorking(c.messages))) return "It waits until the chat is done.";
         if (s.captionJob?.status === "running") return "It waits until your captions are done.";
         // Home says itself what it does: a project being made from files, or opened.

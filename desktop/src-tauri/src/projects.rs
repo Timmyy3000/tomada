@@ -188,7 +188,7 @@ impl Projects {
         Ok(real)
     }
 
-    fn remembered(&self, path: &Path) -> Option<PathBuf> {
+    pub fn remembered(&self, path: &Path) -> Option<PathBuf> {
         let saved = self.saved.lock().unwrap_or_else(|e| e.into_inner());
         saved.projects.iter().find(|p| same(&p.path, path)).map(|p| p.path.clone())
     }

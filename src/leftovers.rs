@@ -132,7 +132,7 @@ fn clear(folder: &Path, young: Duration) {
 }
 
 /// Whether a path is one an engine gives a temporary file: see [`crate::paths::Root::begin`].
-fn ours(file: &Path) -> bool {
+pub(crate) fn ours(file: &Path) -> bool {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
     // The journal of one that is a project: see `store::left`.

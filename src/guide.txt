@@ -59,6 +59,7 @@ A picture and its sound placed with `sound: true` are linked: `move_clip`, `trim
 - **Take out a middle part:** split at both ends, remove the piece, move the rest up. All in one batch, with `new_id` so you can name the pieces.
 - **Cut by what is said:** `transcribe` first, with `clip`: every word with its start and end on the timeline, in thousandths of a second. Its first use needs the person's yes to a download, see topic captions. Cut in the pause between two words, where one ends before the next starts, never through a word. Where they touch there is no pause: look at `media_peaks` there, and ask the person to listen to that cut.
 - **Take out ums and long pauses:** `transcribe`, then `speech_tighten` with `list: true`: show the person what would go. Without `list` it cuts, in one edit, and all that comes after moves up with its captions and titles. `pause` is the longest pause to leave. Like, so and you know are words: name them in `words` only if the person did. What it was unsure of stays and is in `left`: say so.
+- **Cut to music:** topic music.
 - **Cut other pauses:** `media_silences` gives quiet stretches from the first sample. Source time = `source_start` + that time. Leave about 0.1 s of air on both sides.
 - **J or L cut** (sound before or after its picture): put the sound on another audio track, then trim it with `alone: true`. The two stay linked at that distance. Don't tell the person that they are unlinked.
 - **Unlink:** `link_clips` with `linked: false`. Link again: the same without `linked`. Neither moves a clip.
@@ -85,6 +86,36 @@ render_sheet {"project":"film.toma","moments":"cuts"}
 - Leaving a hole after `remove_clip`: later clips don't move up by themselves.
 - Music that is longer than the picture gives black at the end. Trim it and give it a `set_fade`.
 - If a locked track, a taken place or a fade at the cut is in the way, nothing changes. The refusal names it.
+
+=== music | Cutting to music | cuts, titles and movement on the beat
+`media_beats` finds how fast a piece of music is and where its beats are. It works for steady music with drums. Music that is played freely, such as a piano alone, mostly isn't sure.
+
+1. **Ask without a range:** the speed, and which stretches are sure. The speed may really be half or double that: take every second beat, or the middle between two.
+2. **Ask with `start` and `end`** for the beats there, at most 64 at a time. All times are seconds of the music's file.
+3. **Titles, keys and level dips:** name only the beats you need, with `set_moment`: `clip` is the music, `source` the beat. Hang starts, ends and keys on them. They go along when the music is moved or trimmed.
+4. **Cuts between clips:** the start of a clip can't hang on a moment. While the music plays at normal speed, a beat is on the timeline at: beat - `source_in` of the music + its `start`. Begin the clip there. If the music moves later, move the clips too.
+
+Here `film.toma` is at revision 1, with `talk` from 0 to 6 s. The beats that `media_beats` gave are 51/50, 51/25 and 153/50.
+
+```
+media_import {"project":"film.toma","path":"music.wav"}
+media_beats {"project":"film.toma","media":"music.wav"}
+media_beats {"project":"film.toma","media":"music.wav","start":0,"end":8}
+edit_apply {"project":"film.toma","expected_revision":1,"label":"On the beat","ops":[
+  {"op":"add_clip","id":"music","media":"<hash of music.wav>","stream":"audio","track":1,"start":0,"duration":6},
+  {"op":"set_moment","id":"b1","clip":"music","source":"51/50"},
+  {"op":"set_moment","id":"b2","clip":"music","source":"51/25"},
+  {"op":"split_clip","id":"talk","at":"153/50","new_id":"rest"},
+  {"op":"add_text","id":"go","text":"GO","font":"DM Sans 700","size_px":160,"x":960,"y":540,"align":"center","start":{"moment":"b1"},"end":{"moment":"b2"}},
+  {"op":"set_keyframes","layer":"go","property":"scale","on":{"moment":"b1"},"keys":[{"at":0,"value":{"x":1.3,"y":1.3}},{"at":"1/5","value":{"x":1,"y":1},"ease":"ease_out"}]}]}
+```
+
+**Where it isn't sure:** say so. Ask the person for the times of two beats there and count on from them, or go by the peaks in `media_peaks` and have them listen. Its times count from the first sample: source time = `source_start` + that time.
+
+**Usual mistakes**
+- A cut on every beat. It soon tires: every second or fourth, and more only where the music rises.
+- Taking a beat for the first of a bar. It doesn't say which that is: ask the person, or try.
+- Saying that it sits well. You have not heard it: ask the person to watch it with sound.
 
 === zoom | Zooming in | closer to a face or a detail, and out again
 `set_transform` with `zoom` brings a point of the picture to the middle over time. It works out the keys; you name what you see.
@@ -143,7 +174,7 @@ The hold is a clip of its own: `next`, `next-hold`, `next-after`.
 === moments | Moments | keep titles, shakes and level dips on a word, also after a new take
 A moment is a name for a time. Keys and the start or end of a layer hang on it, and follow when it moves.
 
-**When to use it:** while you build the film, for all that waits for a word, a cut or a place in a shot: a reveal, its sound, the title after it. Then a later line or a longer pause takes it along. For a word, `transcribe` the file first; with no speech model, take `clip` and `source`, the word's time in the voice file.
+**When to use it:** while you build the film, for all that waits for a word, a beat (topic music), a cut or a place in a shot: a reveal, its sound, the title after it. Then a later line or a longer pause takes it along. For a word, `transcribe` the file first; with no speech model, take `clip` and `source`, the word's time in the voice file.
 
 1. Name it with `set_moment`: `word` (with `clip`, and `nth` from 0 if it is said more than once), or `clip` and `source` for a place in its file, or `clip` and `edge`, or only `at`.
 2. Write `{"moment":"boom","offset":"-1/5"}` where a key's `at` or a layer's `start` goes. As a layer's `end`, in place of `duration`, it takes the layer away on the word. For a gesture of many keys give `on` once in `set_keyframes`; each `at` then counts from the moment.
@@ -204,16 +235,16 @@ timeline_inspect {"project":"film.toma"}
 - Taking a gap out by moving clip by clip. Group what comes after and move that.
 
 === film scenes | Scenes of a film | a long film in parts, each worked on by itself, also by two agents at once
-A scene is a timeline of its own inside the film, with its own clips, sound, captions, layers and moments, from 0 s on. The film shows it with a clip. (Not a scene in 3D: topic `3d`.)
+A scene is a timeline of its own in the film, with its own clips, sound, captions, layers and moments, from 0 s on. A clip shows it. (Not a 3D scene: topic `3d`.)
 
-**When to use it:** a film of several minutes with parts that stand alone, or two agents at work in one film. A change in a scene is quicker and nobody has to wait. For a short film take groups: topic `parts`.
+**When to use it:** a film of several minutes with parts that stand alone, or two agents in one film. A change in a scene is quicker. For a short film take groups: topic `parts`.
 
-1. **Make it** with `set_sequence`: `id`, and the `name` people see. With `file`, a `.toma` of the same size and rates, it is a copy of that film. With `clips`, `layers`, `cues` or a `group` these move into it, already placed, and look the same.
-2. **Fill it** with `edit_apply` and `sequence`. Times count from the start of the scene.
-3. **Place it** in the film, without `sequence`: `add_clip` with media `sequence:<id>` and `sound: true`. Do this once its sound is in it, or the film gets its picture alone.
-4. **Look at it** alone with `sequence` in `render_sheet`, `render_png`, `timeline_inspect` or `render_range`; then in the film, without.
+1. **Make it** with `set_sequence`: `id`, and the `name` people see. With `file`, a `.toma` of the same size and rates, it is a copy of that film. In another folder: the person takes "Scene from a project" in the app, or, if they want it, you copy it and its footage into the film's folder and `media_import` the footage. With `clips`, `layers`, `cues` or a `group` these move into it, already placed, and look the same.
+2. **Fill it** with `edit_apply` and `sequence`.
+3. **Place it** in the film, without `sequence`: `add_clip` with media `sequence:<id>` and `sound: true`. Do it once its sound is in it, or only the picture comes.
+4. **Look at it** with `sequence` in `render_sheet`, `render_png` or `timeline_inspect`; then in the film, without.
 
-Here `film.toma` is at revision 1, with `talk` from 0 to 8 s and `next` from 8 to 12 s.
+Here `film.toma` is at revision 1, with a clip from 0 to 8 s and one from 8 to 12 s.
 
 ```
 edit_apply {"project":"film.toma","expected_revision":1,"label":"A scene for the break","ops":[
@@ -224,11 +255,10 @@ edit_apply {"project":"film.toma","expected_revision":2,"sequence":"break","labe
 edit_apply {"project":"film.toma","expected_revision":3,"label":"The break goes in at 8 s","ops":[
   {"op":"shift_from","at":8,"by":4},
   {"op":"add_clip","id":"pause","media":"sequence:break","stream":"video","start":8,"duration":4,"sound":true}]}
-render_sheet {"project":"film.toma","sequence":"break"}
 ```
 
 - **Room:** `shift_from` moves all that begins at `at` or later. Clips that lie across it, such as music, stay: the reply names them in `stayed`. To close a hole, shorten first, then `shift_from` with `by` below 0.
-- **Two agents:** each in a scene of its own. An edit there still goes through when the film moved on elsewhere; the notes say what came between.
+- **Two agents:** each in a scene of its own. An edit there goes through when the film moved on elsewhere; the notes say what came between.
 - **Undo** with `sequence` takes back the last edit in that scene alone.
 - **Back into the film:** `remove_sequence` with `apart: true`.
 - **Whose words are where:** `timeline_inspect` with `find` names the `sequence` of each. `sequences` in it lists the scenes.

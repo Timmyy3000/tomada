@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Cutting to music:** your agent can find the beats and the speed of a piece of music, and put cuts, titles and movement on them. It works for steady music with drums. It says in which stretches it isn't sure: there you name the beats, or cut by ear.
+- **An edit that moves many moments** says so in one line, not in one for each.
+- **A project from any folder becomes a scene:** choose “Scene from a project…” and pick it, also on another drive. What it plays is copied into your film's folder, so your film keeps playing when the other folder goes. Tomada says before how much that is, asks about files that lie outside that project's own folder, and after Cancel nothing is left behind.
 - **Review your film:** the new switch “Edit | Review” shows it as large as the window allows. Draw on the picture or just type, and the film stops there and goes on with Enter. Each note keeps its moment, its shot and a picture, and goes along when you edit the film. “Finish review” copies what is open for any agent. What it fixes leaves the list by itself and is under “Past reviews”, where you can open it again. The notes lie in a folder beside the film, never in it. See [review notes](docs/review-notes.md).
 
 ## 0.10.0 (1 January 2027)

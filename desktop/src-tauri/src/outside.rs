@@ -34,7 +34,7 @@ pub struct Listed(Mutex<Heard>);
 
 /// A media path as a project gives it, made whole by its text alone: from the engine's folder, with `..` and `.` taken
 /// out as Windows would, whatever is on the disk.
-fn whole(root: &Path, path: &str) -> PathBuf {
+pub(crate) fn whole(root: &Path, path: &str) -> PathBuf {
     let mut out = PathBuf::new();
     for c in root.join(plain(PathBuf::from(path))).components() {
         match c {
@@ -118,7 +118,7 @@ impl Listed {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Place {
+pub(crate) enum Place {
     Disk,
     /// Looking at it contacts another computer.
     Network,
@@ -127,7 +127,7 @@ enum Place {
 }
 
 /// Where a path leads, by its name alone: this must not look at it.
-fn place(path: &Path) -> Place {
+pub(crate) fn place(path: &Path) -> Place {
     // "a.mp4:other" names a stream inside a file.
     if cfg!(windows) && path.components().any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().contains(':'))) {
         return Place::Neither;

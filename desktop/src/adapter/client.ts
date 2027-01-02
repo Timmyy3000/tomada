@@ -184,12 +184,35 @@ export interface ProjectFit {
   over?: number;
   /** Its effects that this computer doesn't draw until the person allows them. */
   effects?: string[];
+  /** What would have to be copied for it. */
+  copies?: FootageCopy[];
+  /** Bytes the film's drive has room for. Absent: not known. */
+  room?: number;
   /** Its size and rates. Absent: a still picture. */
   format?: FilmFormat;
   /** Why it can't come in, in a sentence; null when it can. */
   why: string | null;
   /** The same for a film that has its size and rates. */
   whyElse: string | null;
+}
+
+/** A file a project plays that isn't in reach of this film: it is copied into the film's folder when the project comes in. */
+export interface FootageCopy {
+  hash: string;
+  name: string;
+  /** Whole, as the engine reads it. Nothing has looked at it while it isn't `allowed`. */
+  path: string;
+  bytes: number;
+  /** Not in the project's own folder: the person is asked. */
+  elsewhere: boolean;
+  network: boolean;
+  allowed: boolean;
+}
+
+/** A project that stays out because a file it plays couldn't be copied, and why, in a sentence. */
+export interface FootageLeft {
+  file: string;
+  why: string;
 }
 
 /** A step made elsewhere, by its revision, and what its maker calls itself. */
@@ -285,6 +308,16 @@ export interface TomadaClient {
   /** What that engine is to open and draw: the project's file from its root, and the revision shown. Null when the project isn't open, or its files aren't all allowed. */
   /** Whether the film of the project at the path `file` can be a scene of this one. */
   projectFits?(projectId: Id, file: string): Promise<ProjectFit>;
+  /** Before projectFits, where that needs the app's leave. False: it is on another computer, which hears nothing of this unless it was `ticked`. */
+  lookAtProject?(projectId: Id, file: string, ticked: boolean): Promise<boolean>;
+  /** Let the engine read `paths` of what the project at `file` plays (ProjectFit.copies), for bringing it in. */
+  allowFootage?(projectId: Id, file: string, paths: string[]): Promise<void>;
+  /** These won't come in, or not now: nothing of them may be read any more. */
+  letGoProjects?(projectId: Id, files: string[]): Promise<void>;
+  /** Copy what these projects play into the film's folder, as one. The film doesn't change by it, and edits don't wait. Resolves to those that stay out. */
+  copyFootage?(projectId: Id, files: string[], options: { signal: AbortSignal; onProgress: (p: ExportProgress) => void }): Promise<FootageLeft[]>;
+  /** The projects are in (`keep`), or are not: then the copies go again. Resolves to the media that went. */
+  footageDone?(projectId: Id, keep: boolean): Promise<Id[]>;
   /** A small picture of a scene of the film, as `stamp` names what is in it (FilmScene). Null when there is none to have. */
   scenePicture?(projectId: Id, scene: Id, stamp: string, signal?: AbortSignal): Promise<string | null>;
   livePicture?(projectId: Id): { /** The scene that is shown alone; absent for the film. */ sequence?: string; project: string; revision: number; /** Goes up when another film takes the file's place. */ copy?: number } | null;
