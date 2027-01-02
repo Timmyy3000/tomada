@@ -2292,7 +2292,9 @@ impl Encoder {
             c.args(["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0", "-c:a", "pcm_f32le", "-f", "matroska"]);
         } else {
             h264(&mut c, format, height);
-            c.args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"]);
+            // FFmpeg's AAC encoder can put noise in the place of a sharp hiss, such as an "s", and too loud: a click that
+            // is not in the mix. Without that (`aac_pns`), and with more room, a peak stays near where the mix has it.
+            c.args(["-c:a", "aac", "-aac_pns", "0", "-b:a", "256k", "-movflags", "+faststart", "-f", "mp4"]);
         }
         c.arg(output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         Encoder::of(c, output, (format == Format::Fast).then_some(HUNG))

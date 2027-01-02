@@ -4,6 +4,7 @@
 
 - **Cutting to music:** your agent can find the beats and the speed of a piece of music, and put cuts, titles and movement on them. It works for steady music with drums. It says in which stretches it isn't sure: there you name the beats, or cut by ear.
 - **An edit that moves many moments** says so in one line, not in one for each.
+- **No more loud click in an exported MP4.** A sharp sound, such as an "s" or a clap, could come out as a click that was not in the film. The sound of an MP4 now also has 256 kbit/s in place of 192: about half a megabyte more for each minute.
 
 ## 0.10.0 (1 January 2027)
 

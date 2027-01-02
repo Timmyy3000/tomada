@@ -252,6 +252,37 @@ fn a_film_of_four_tenths_of_a_second() {
     assert!(!exact.warnings.iter().any(|w| w.contains("before it is encoded")));
 }
 
+/// Made-up hissing attacks, like an "s" or a clap, five a second. On CI, with FFmpeg 8.0.1, the film's true peak was 2.3,
+/// 2.4 and 2.0 dB over the mix's for these seeds at 192 kbit/s with the encoder's noise substitution on. Without it and
+/// at 256 kbit/s it is 0.8 dB over for the first and no higher for the others. Which seeds show it hangs on FFmpeg's version.
+#[test]
+fn a_film_has_no_click_that_is_not_in_its_mix() {
+    let since = "mod(t,0.2137)";
+    let hiss = format!("(1.6*val(0)+0.4*sin(2*PI*228*{since}))*(1-exp(-{since}/0.001))*exp(-{since}/0.035)");
+    let rises: Vec<(u32, f64)> = [103, 105, 112]
+        .into_iter()
+        .map(|seed| {
+            let noise = format!("anoisesrc=color=white:seed={seed}:amplitude=1:sample_rate={RATE}:duration=12,highpass=f=4300,highpass=f=4300,lowpass=f=9700,lowpass=f=9700");
+            let source = format!("{noise},aeval='{hiss}|0.56*{hiss}',volume=1.1,alimiter=limit=0.7:level=false:attack=1:release=20,adelay=500:all=1");
+            let pcm = decoded(&["-f", "lavfi", "-i", &source]);
+            let (root, mut ws) = placed(&format!("hiss-{seed}"), RATE, &[("hiss", pcm.clone(), 0, Time::ZERO)]);
+            ws.render_range_as(P, "hiss.mp4", false, &MixOptions::default()).unwrap();
+            let film = decoded(&["-i", root.0.join("hiss.mp4").to_str().unwrap()]);
+            let peak = |pcm: &[f32]| audio::levels(pcm, RATE).true_peak_dbtp.unwrap();
+            (seed, peak(&film) - peak(&pcm))
+        })
+        .collect();
+    // AAC always moves a peak a little.
+    assert!(rises.iter().all(|(_, rise)| *rise < 1.5), "the film's peak over its mix's, in dB, by seed: {rises:.1?}");
+}
+
+/// The sound of an input of FFmpeg's, in stereo.
+fn decoded(input: &[&str]) -> Vec<f32> {
+    let made = std::process::Command::new("ffmpeg").args(["-v", "error", "-nostdin"]).args(input).args(["-vn", "-ac", "2", "-f", "f32le", "-"]).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    made.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+}
+
 #[test]
 fn what_is_missing_is_said() {
     let root = Root::new("missing");
