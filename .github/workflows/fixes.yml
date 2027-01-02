@@ -169,7 +169,7 @@ jobs:
           "INSTALLED $((Start-Process (Get-Item $env:GITHUB_WORKSPACE\setup\*setup.exe).FullName -ArgumentList '/S' -Wait -PassThru).ExitCode)"
       - name: In the installed app
         run: |
-          $env:TOMADA_TELEMETRY = "0"; if ("${{ matrix.what }}" -eq "elsewhere") { $env:ONLY = "^(1|the list|5c)" }; if ("${{ matrix.what }}" -like "hard*") { $env:ONLY = "^5c" }
+          $env:TOMADA_TELEMETRY = "0"; if ("${{ matrix.what }}" -eq "elsewhere") { $env:ONLY = "^(1|the list|5c)" }; if ("${{ matrix.what }}" -like "hard*") { $env:ONLY = "^(1\.|the list|5c)" }
           C:\in\node.exe C:\in\sand.mjs ${{ matrix.who }} start "offers=C:/Films/All.toma" "otherexport=C:/Films/real/Long.toma,C:/Films/Texts.toma" "quickclose=C:/Films/All.toma" close start "engines=C:/Films" close
           Get-Content C:\out\${{ matrix.who }}.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -187,7 +187,7 @@ jobs:
       fail-fast: false
       matrix:
         who: ${{ fromJSON((contains(github.event.head_commit.message, 'only review') || contains(github.event.head_commit.message, 'only hard')) && '["new"]' || '["old", "new"]') }}
-        what: ${{ fromJSON(contains(github.event.head_commit.message, '[eleven]') && '["eleven", "unseen"]' || contains(github.event.head_commit.message, '[rest]') && '["rest", "lines"]' || contains(github.event.head_commit.message, 'the release') && '["replace", "rest", "lines", "soft", "jump", "rename", "unseen", "eleven"]' || contains(github.event.head_commit.message, '[playin]') && (contains(github.event.head_commit.message, 'only hard') && '["starts", "starts0100", "starts0911"]' || contains(github.event.head_commit.message, 'only review') && '["review-a", "review-b", "review-c", "review-d", "review-e", "elsewhere"]' || contains(github.event.head_commit.message, 'only smooth') && '["smooth", "smooth2", "hear", "playin"]' || contains(github.event.head_commit.message, 'only drag') && '["drag"]' || contains(github.event.head_commit.message, 'only ten0') && '["ten0"]' || '["playin", "hear"]') || contains(github.event.head_commit.message, '[ten0]') && '["ten0", "filmscenes", "again", "hear"]' || contains(github.event.head_commit.message, '[bringin]') && '["elsewhere"]' || contains(github.event.head_commit.message, '[filmscenes]') && '["filmscenes"]' || contains(github.event.head_commit.message, '[ten]') && '["unseen"]' || contains(github.event.head_commit.message, '[nine]') && '["rename"]' || contains(github.event.head_commit.message, '[soft]') && '["jump"]' || contains(github.event.head_commit.message, '[big]') && '["big"]' || '["replace"]') }}
+        what: ${{ fromJSON(contains(github.event.head_commit.message, '[eleven]') && '["eleven", "unseen"]' || contains(github.event.head_commit.message, '[rest]') && '["rest", "lines"]' || contains(github.event.head_commit.message, 'the release') && '["replace", "rest", "lines", "soft", "jump", "rename", "unseen", "eleven"]' || contains(github.event.head_commit.message, '[playin]') && (contains(github.event.head_commit.message, 'only hard') && '["hard1", "hard2", "hard3", "hard4", "hard5", "hard6"]' || contains(github.event.head_commit.message, 'only review') && '["review-a", "review-b", "review-c", "review-d", "review-e", "elsewhere"]' || contains(github.event.head_commit.message, 'only smooth') && '["smooth", "smooth2", "hear", "playin"]' || contains(github.event.head_commit.message, 'only drag') && '["drag"]' || contains(github.event.head_commit.message, 'only ten0') && '["ten0"]' || '["playin", "hear"]') || contains(github.event.head_commit.message, '[ten0]') && '["ten0", "filmscenes", "again", "hear"]' || contains(github.event.head_commit.message, '[bringin]') && '["elsewhere"]' || contains(github.event.head_commit.message, '[filmscenes]') && '["filmscenes"]' || contains(github.event.head_commit.message, '[ten]') && '["unseen"]' || contains(github.event.head_commit.message, '[nine]') && '["rename"]' || contains(github.event.head_commit.message, '[soft]') && '["jump"]' || contains(github.event.head_commit.message, '[big]') && '["big"]' || '["replace"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -206,7 +206,7 @@ jobs:
           "INSTALLED $((Start-Process (Get-Item $env:GITHUB_WORKSPACE\setup\*setup.exe).FullName -ArgumentList '/S' -Wait -PassThru).ExitCode)"
       - name: In the installed app
         run: |
-          $env:TOMADA_TELEMETRY = "0"; if ("${{ matrix.what }}" -eq "elsewhere") { $env:ONLY = "^(1|the list|5c)" }; if ("${{ matrix.what }}" -like "hard*") { $env:ONLY = "^5c" }
+          $env:TOMADA_TELEMETRY = "0"; if ("${{ matrix.what }}" -eq "elsewhere") { $env:ONLY = "^(1|the list|5c)" }; if ("${{ matrix.what }}" -like "hard*") { $env:ONLY = "^(1\.|the list|5c)" }
           $what = "${{ matrix.what }}"; if ($what -like "review-*") { $env:PART = $what[-1]; $what = "review" }; C:\in\node.exe "C:\in\$what.mjs" ${{ matrix.who }}; exit $LASTEXITCODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
