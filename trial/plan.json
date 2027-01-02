@@ -2,7 +2,7 @@
   "old": "v0.10.0",
   "old_sha256": "f0eaa528f4e71a8c1057edf34e93b4684735a9bef23ebcee2a4b5043b30967c1",
   "version": "0.10.1",
-  "run": "53348194527",
-  "public": false,
+  "run": "",
+  "public": true,
   "says": "Review your film: draw and write on the picture, finish the review, and any agent can fix what you marked. Exported MP4s no longer get a loud click at sharp sounds. And your agent can cut to the beat of music."
 }
