@@ -474,7 +474,9 @@ export class AgentLink {
     this.branching.catch(() => (this.branching = null));
     const can = await this.branching;
     const call = c.params as { name?: unknown; arguments?: Record<string, unknown> } | null;
-    if (!call?.arguments || call.arguments.branch !== undefined || call.arguments.revision !== undefined || !can.has(String(call.name))) return c;
+    // One tool stands for four in the list, of which one reads a version; the four still go by their own names too.
+    const name = call?.name === "upkeep" ? call.arguments?.do : call?.name;
+    if (!call?.arguments || call.arguments.branch !== undefined || call.arguments.revision !== undefined || !(can.has(String(name)) || name === "render_verify")) return c;
     return { ...c, params: { ...call, arguments: { ...call.arguments, branch } } };
   }
 

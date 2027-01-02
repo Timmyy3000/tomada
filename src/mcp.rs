@@ -647,7 +647,7 @@ mod tests {
                 };
                 let kind = schema["type"].as_array().map(|a| a[0].clone()).unwrap_or(schema["type"].clone());
                 let value = match (kind.as_str(), key.as_str()) {
-                    (_, "kind") => schema["enum"][0].clone(),
+                    (_, "kind" | "do") => schema["enum"][0].clone(),
                     (_, "detail") => json!("full"),
                     (_, "moments") => json!("cuts"),
                     (_, "quality") => schema["enum"].as_array().and_then(|all| all.last()).unwrap().clone(),

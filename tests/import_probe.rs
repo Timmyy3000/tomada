@@ -10,6 +10,17 @@ use std::time::Instant;
 use tomada::{Code, Time, Workspace};
 
 /// Child processes of this process whose program is ffmpeg or ffprobe.
+#[cfg(target_os = "macos")]
+fn children() -> Vec<String> {
+    let me = std::process::id().to_string();
+    let all = Command::new("ps").args(["-axo", "ppid=,comm="]).output().unwrap();
+    let all = String::from_utf8_lossy(&all.stdout).into_owned();
+    let of_mine = all.lines().filter_map(|l| l.trim().split_once(' ')).filter(|(parent, _)| *parent == me);
+    of_mine.filter_map(|(_, program)| program.trim().rsplit('/').next()).filter(|name| name.starts_with("ff")).map(str::to_string).collect()
+}
+
+/// The same, where the system tells it in files.
+#[cfg(not(target_os = "macos"))]
 fn children() -> Vec<String> {
     let me = std::process::id().to_string();
     let mut found = Vec::new();
@@ -39,6 +50,16 @@ fn a_failed_video_leaves_no_decoder_running() {
         .status()
         .expect("run ffmpeg");
     assert!(status.success());
+    assert!(children().is_empty());
+    // One that runs is seen.
+    let mut one = Command::new("ffmpeg").args(["-hide_banner", "-v", "error", "-f", "lavfi", "-i", "anullsrc", "-f", "null", "-"]).stdin(std::process::Stdio::null()).spawn().unwrap();
+    let begun = Instant::now();
+    while children().is_empty() {
+        assert!(begun.elapsed().as_secs() < 20, "it is not seen");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    one.kill().unwrap();
+    one.wait().unwrap();
     assert!(children().is_empty());
 
     let mut ws = Workspace::without_cache(&root).unwrap();

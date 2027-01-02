@@ -44,7 +44,7 @@ The handshake is two lines:
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 ```
 
-The reply to `initialize` has `serverInfo.contract`, the version of the operations this build speaks (`CONTRACT_VERSION` in `src/contract.rs`). Check it at startup. `tools/list` is what an agent reads, so it is short, and it leaves out nine tools that only an app has a use for: `project_watch`, `project_unwatch`, `timeline_diff`, `render_pcm_window`, `audio_prewarm`, `effect_allow`, `fast_check`, `project_fits` and `footage_copy`. They are served all the same. An app calls them by name and goes by `serverInfo.contract` to know what is there, not by the list.
+The reply to `initialize` has `serverInfo.contract`, the version of the operations this build speaks (`CONTRACT_VERSION` in `src/contract.rs`). Check it at startup. `tools/list` is what an agent reads, so it is short, and it leaves out nine tools that only an app has a use for: `project_watch`, `project_unwatch`, `timeline_diff`, `render_pcm_window`, `audio_prewarm`, `effect_allow`, `fast_check`, `project_fits` and `footage_copy`. Four more, `cache_status`, `cache_clear`, `render_verify` and `project_replay`, are listed together as `upkeep`. All of them are served all the same. An app calls them by name and goes by `serverInfo.contract` to know what is there, not by the list.
 
 Every operation is a `tools/call`:
 
