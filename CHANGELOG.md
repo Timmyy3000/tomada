@@ -2,9 +2,15 @@
 
 ## Unreleased
 
+- **A project from any folder becomes a scene:** choose “Scene from a project…” and pick it, also on another drive. What it plays is copied into your film's folder, so your film keeps playing when the other folder goes. Tomada says before how much that is, asks about files that lie outside that project's own folder, and after Cancel nothing is left behind.
+
+## 0.10.0 (1 January 2027)
+
+Build a long film out of scenes, each with a timeline of its own. Two agents can work in it at once, each in a scene. And in 3D, parts can be see-through and words can lie flat on a table.
+
 - **Letters on a window:** 3D parts can be clear, so that what stands behind them shows: a sign with a soft edge, a glass box, or a model with clear materials. Tomada 0.9.11 and older can't open a film that uses this.
 - **A long film can be made of scenes.** Each scene is a timeline of its own, with its clips, sound, captions and graphics, and lies in the film as one clip. Two agents can work in one film at the same time, each in a scene, and undo in a scene leaves the rest as it is. Tomada 0.9.11 and older can't open a film that has scenes; films without them open there as before. See [scenes of a film](docs/film-scenes.md).
-- **A film you have becomes a scene of another one:** your agent brings in a whole project of the same size and frame rate, with its clips, sound, captions and graphics. The project itself stays as it is. If it lies in another folder, its footage is copied beside your film, so the film keeps playing when that folder goes.
+- **A film you have becomes a scene of another one:** your agent brings in a whole project of the same size and frame rate, with its clips, sound, captions and graphics. The project itself stays as it is.
 - **A part of a film becomes a scene, and a scene becomes a part of the film again.** Your agent names the clips, texts and captions or a group. Every picture and every sound stays as it was; where that can't be, nothing is changed and you hear what is in the way.
 - **Hear the film while you work in a scene:** a button beside the loudspeaker plays what the film plays at that place, with its voice and music, in place of the scene's own sound. At the first switch during playback the sound can stop for a moment, up to a fifth of a second.
 - **Making room in one step:** your agent can move everything that comes after a point, with captions, titles and sound staying together. What lies across that point, such as music, stays.
