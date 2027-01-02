@@ -20,9 +20,9 @@ STYLE: before you plan a new film, read guide topic style.\n\
 START: project_create, with frame_rate for anything that plays; for a project that exists, project_status with detail=start says what is in it and which fonts and effects there are. \
 media_import video, sound and pictures, asset_import fonts and SVGs. Then edit_apply, all ops of a step in one batch: it commits whole or not at all. An op that changes something changes only the fields given. \
 Each call names the revision it expects; on stale_revision read project_status and retry. Times are seconds, an integer or a fraction string such as \"1/5\", never a decimal; a frame is 1/frame_rate.\n\
-LOOK: render_png shows one frame in its reply, render_sheet many at once, and the layers in edit_apply's reply say where things landed.\n\
+LOOK: render_png shows one frame in its reply, render_sheet many, and the layers in edit_apply's reply say where things landed.\n\
 CUTS: add_clip with sound true places a file's picture and its sound, linked: an edit of one is one of both. To take out a middle part, add the parts to keep one after the other, each with its source_in, or split_clip, remove_clip and move_clip. \
-add_transition dissolves over a cut. media_silences finds pauses, transcribe words, speech_tighten ums.\n\
+add_transition dissolves over a cut. media_silences finds pauses, media_beats beats, transcribe words, speech_tighten ums.\n\
 PICTURE: the video clip on the highest track is on top; set_transform scales, moves, turns or fades it. A photo or logo is a clip. \
 set_mask shows part of a clip by a shape or a matte; matte_make cuts people out and gives the matte.\n\
 TEXT: add_text needs a font: with none given, \"DM Sans 700\" or another bundled one by name. \\n breaks the line; change its words with update_text, and name parts with set_range. Words that come one by one stay one layer, with word_times; a number that counts is number with keys of property number.\n\

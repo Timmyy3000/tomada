@@ -15,6 +15,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `media_verify` | Read each media file whole and check it is the content imported: ok, missing or changed. |
 | `media_peaks` | A media file's sound as peak levels: mixed to mono, one value per millisecond from 0 to 32767, for a range or as `columns` values. Kept in the cache, so the first call decodes and later ones read. Reads only. |
 | `transcribe` | What is said in a media file, word by word with times, or as a clip or the whole timeline plays it. Heard once, on this machine, and kept in the project. Not an edit. See [speech](speech.md). |
+| `media_beats` | How fast the music in a media file is, and in which stretches its beats are sure. With `start` or `end` the beats there, at most 64, as `source` in `set_moment` takes them. See [beats](audio.md#beats). |
 | `media_silences` | The quiet stretches of a media file's sound, under a threshold (default −40 dBFS) for at least a minimum time (default 0.3 s), with a count, total, longest and a one-line summary. From the same peaks. Reads only. |
 | `matte_make` | Cut people out of a clip or a media range on this machine, everyone or the person at a point: a matte linked to the project, ready for `set_mask`, and a contact sheet with the frames most likely to be wrong first. See [cutouts](cutouts.md). |
 | `shot_make` | A 3D shot that Blender draws from a script, shut in on this machine: a video with a clear background, linked to the project, with its script and settings beside it. See [3D shots](shots.md). |

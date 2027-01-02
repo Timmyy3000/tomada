@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Cutting to music:** your agent can find the beats and the speed of a piece of music, and put cuts, titles and movement on them. It works for steady music with drums. It says in which stretches it isn't sure: there you name the beats, or cut by ear.
+- **An edit that moves many moments** says so in one line, not in one for each.
+
 ## 0.10.0 (1 January 2027)
 
 Build a long film out of scenes, each with a timeline of its own. Two agents can work in it at once, each in a scene. And in 3D, parts can be see-through and words can lie flat on a table.

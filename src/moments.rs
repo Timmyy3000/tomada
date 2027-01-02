@@ -905,24 +905,58 @@ pub(crate) fn along(was: &State, before: &State, after: &State, done: &[Op], op:
     Ok(out)
 }
 
+/// Moments that each get a note of their own. More of them share one: a film cut to music has hundreds.
+const TOLD: usize = 3;
+
+/// Several moments in a few words.
+fn several(ids: &[&str]) -> String {
+    format!("{} moments ({:?} and {} more)", ids.len(), ids[0], ids.len() - 1)
+}
+
 /// Everything where its moment says, at the end of an edit that made `after`
 /// of `before` with `done`: the op that does it, if anything is to be done,
 /// and what to tell of it.
 pub(crate) fn follow(before: &State, after: &State, done: &[Op], heard: &dyn Heard) -> Result<(Option<Op>, Vec<String>)> {
     let mut there = after.clone();
-    let mut notes = Vec::new();
+    let (mut notes, mut lost, mut stay) = (Vec::new(), Vec::new(), Vec::new());
     there.moments.clear();
     for (m, why) in now(before, after, done, heard)? {
         let old = after.moments.iter().find(|o| o.id == m.id);
         if let Some(why) = why.filter(|_| old.is_none_or(|o| !o.lost || (&o.waits_for, &o.looks_in) != (&m.waits_for, &m.looks_in))) {
-            notes.push(format!("moment {:?} is lost: {why}. It stays at {} s, with what hangs on it", m.id, m.at));
+            lost.push((m.id.clone(), why, m.at));
         }
         if let (Some(Follows::Source { media: was, .. }), Some(Follows::Source { media, clip, source })) = (old.and_then(|o| o.follows.as_ref()), &m.follows) {
             if was != media {
-                notes.push(format!("moment {:?} stays at {source} s of clip {clip:?}, which has another file now: look whether that is still the place", m.id));
+                stay.push((m.id.clone(), *source, clip.clone()));
             }
         }
         there.moments.push(m);
+    }
+    if lost.len() > TOLD {
+        let ids: Vec<&str> = lost.iter().map(|l| l.0.as_str()).collect();
+        let mut whys: Vec<&str> = Vec::new();
+        for (_, why, _) in &lost {
+            if !whys.contains(&why.as_str()) {
+                whys.push(why);
+            }
+        }
+        let more = whys.len().saturating_sub(TOLD);
+        let why = whys[..whys.len() - more].join("; ") + &if more > 0 { format!("; and {more} more reasons") } else { String::new() };
+        notes.push(format!("{} are lost: {why}. They stay where they were, with what hangs on them; project_status with detail full has them all", several(&ids)));
+    } else {
+        notes.extend(lost.iter().map(|(id, why, at)| format!("moment {id:?} is lost: {why}. It stays at {at} s, with what hangs on it")));
+    }
+    let mut clips: Vec<&str> = stay.iter().map(|(_, _, clip)| clip.as_str()).collect();
+    clips.sort_unstable();
+    clips.dedup();
+    for clip in clips {
+        let of: Vec<_> = stay.iter().filter(|s| s.2 == clip).collect();
+        if of.len() > TOLD {
+            let ids: Vec<&str> = of.iter().map(|s| s.0.as_str()).collect();
+            notes.push(format!("{} stay at their seconds of clip {clip:?}, which has another file now: look whether those are still the places", several(&ids)));
+        } else {
+            notes.extend(of.iter().map(|(id, source, clip)| format!("moment {id:?} stays at {source} s of clip {clip:?}, which has another file now: look whether that is still the place")));
+        }
     }
     hang(&mut there, before, &mut notes)?;
     // An end that was asked for in this edit, and not only taken along.
@@ -957,10 +991,23 @@ pub(crate) fn follow(before: &State, after: &State, done: &[Op], heard: &dyn Hea
             return Err(invalid(format!("moment {:?} follows the sound {clip:?}, which itself hangs on the moment {:?}: let both hang on what is in the picture, or give the sound a start in seconds", m.id, tie.moment)));
         }
     }
-    for m in &there.moments {
-        let Some(old) = before.moments.iter().find(|o| o.id == m.id && o.at != m.at) else { continue };
-        let n = count(&there, &m.id);
-        notes.push(format!("moment {:?} went from {} s to {} s, and {n} {} on it", m.id, old.at, m.at, if n == 1 { "time that hangs" } else { "times that hang" }));
+    let was: BTreeMap<&str, Time> = before.moments.iter().map(|m| (m.id.as_str(), m.at)).collect();
+    let moved: Vec<(&Moment, Time)> = there.moments.iter().filter_map(|m| was.get(m.id.as_str()).filter(|at| **at != m.at).map(|at| (m, *at))).collect();
+    if moved.len() > TOLD {
+        let by = moved.iter().map(|(m, old)| m.at.minus(*old)).collect::<Result<BTreeSet<Time>>>()?;
+        let by = match (by.first(), by.last()) {
+            (Some(least), Some(most)) if least != most => format!("by {least} to {most} s"),
+            (Some(by), _) => format!("by {by} s"),
+            _ => String::new(),
+        };
+        let ids: Vec<&str> = moved.iter().map(|(m, _)| m.id.as_str()).collect();
+        let hung: usize = hanging(&there).iter().filter(|(id, _)| ids.contains(id)).map(|(_, all)| all.len()).sum();
+        notes.push(format!("{} moved {by}, and {hung} {} on them; project_status with detail full has them all", several(&ids), if hung == 1 { "time that hangs" } else { "times that hang" }));
+    } else {
+        for (m, old) in moved {
+            let n = count(&there, &m.id);
+            notes.push(format!("moment {:?} went from {old} s to {} s, and {n} {} on it", m.id, m.at, if n == 1 { "time that hangs" } else { "times that hang" }));
+        }
     }
     // Only told: what can't be worked out for it is no reason to refuse the edit.
     notes.extend(left_behind(before, after, &there, done, heard).unwrap_or_default());
