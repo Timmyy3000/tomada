@@ -605,7 +605,7 @@ export function ExportDialog({ project: shown }: { project: Project }) {
           <li>
             <Minus size={15} aria-hidden />
             <strong>Stays here</strong>
-            <span>Chats and sign-ins</span>
+            <span>Chats, sign-ins and review notes</span>
           </li>
         </ul>
         {projectBlocked && <p className={styles.note}>{projectBlocked}</p>}

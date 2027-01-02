@@ -198,6 +198,60 @@ describe("the notes", () => {
     await waitFor(() => expect(onDisk(client, id)!.notes.map((n) => n.text).sort()).toEqual(["mine", "mine too", "theirs"]));
     await waitFor(() => expect(rows()).toHaveLength(3));
   });
+  it("an answer that is read while it is still being written counts once it is whole", async () => {
+    const { user, s, client, id, store } = await open();
+    await enter(user);
+    await add(user, s, 40, "Too dark.");
+    await waitFor(() => expect(onDisk(client, id)?.notes).toHaveLength(1));
+    const { answers } = client.reviews.get(id)!;
+    const name = `${onDisk(client, id)!.notes[0]!.id}-1.json`;
+    const { sync } = await import("../store");
+    for (const part of ["", "{", '{"fixed":"Made it li']) {
+      answers[name] = part;
+      await act(() => sync(store));
+      expect(onDisk(client, id)!.notes[0]!.state).toBe("open");
+    }
+    answers[name] = '{"fixed":"Made it lighter."}';
+    await act(() => sync(store));
+    expect(onDisk(client, id)!.notes[0]).toMatchObject({ state: "settled", settled: [{ by: "agent", says: "Made it lighter." }] });
+  });
+  it("belong to the film's file: one of another name starts without any, and theirs stay as they are", async () => {
+    const { user, s, client, id, store } = await open();
+    await enter(user);
+    await add(user, s, 40, "of the first");
+    await waitFor(() => expect(onDisk(client, id)?.notes).toHaveLength(1));
+    const was = client.reviews.get(id)!.text;
+    client.putFilm({ ...structuredClone(s().project!), id: "p-copy", name: "A copy", path: "~/Tomada/A copy.toma" }, new Map());
+    await act(() => store.getState().openProject("p-copy"));
+    await waitFor(() => expect(useReview.getState()).toMatchObject({ film: "p-copy", status: "ready" }));
+    expect(useReview.getState().file!.notes).toEqual([]);
+    expect(client.reviews.get("p-copy")!.text).toBeNull();
+    expect(client.reviews.get(id)!.text).toBe(was);
+  });
+  it("find their shots when the film is made anew under its name, with Tomada open and after it was closed", async () => {
+    const first = await open();
+    const { user, s, client, id, store } = first;
+    await enter(user);
+    const clip = s().project!.sequence.clips.find((c) => !c.still && !c.text && c.duration > 20 && s().project!.media.find((m) => m.id === c.assetId)?.kind === "video")!;
+    await add(user, s, clip.start + 10, "on this shot");
+    const own = onDisk(client, id)!.notes[0]!;
+    expect(own.clip).toMatchObject({ id: clip.id });
+    // As a script does it: all clips out and in again, with ids of its own, and everything a second later.
+    const film = structuredClone(s().project!);
+    film.sequence.clips = film.sequence.clips.map((c, i) => ({ ...c, id: `made-${i}`, start: c.start + 30 }));
+    client.putFilm(film, new Map());
+    act(() => store.setState({ project: film, replaced: s().replaced + 1 }));
+    await user.click(screen.getByRole("button", { name: /^Show the note/ }));
+    expect(s().frame).toBe(clip.start + 40);
+    expect(screen.queryByText(/This shot/)).toBeNull();
+    first.view.unmount();
+    useReview.setState({ on: false, draft: null, file: null, film: null });
+    await open(client);
+    const { placesOf } = await import("../store");
+    const { file } = useReview.getState();
+    expect(placesOf(file!, film).get(own.id)).toMatchObject({ state: "here", frame: clip.start + 40 });
+    expect(onDisk(client, id)!.notes[0]).toMatchObject({ film_frame: clip.start + 10, state: "open" });
+  });
   it("of a newer Tomada are left alone", async () => {
     const client = new FixtureClient();
     vi.spyOn(client, "reviewLook").mockResolvedValue({ film: "f.toma", folder: "f.toma.review", stamp: "1", text: '{"version":2}', answers: {} });

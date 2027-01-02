@@ -26,7 +26,11 @@ Beside `film.toma` lies `film.toma.review`:
 | `stills/` | For each note the picture as it was, and the same with the drawing |
 | `answers/` | What agents say, one file for each note they fixed |
 
-When you move or copy a film, take the folder along. An [editable copy](reference.md#export) of a project is made without it.
+The folder goes by the name of the film's file:
+
+- When you rename, move or copy a film outside Tomada, do the same with its folder. Without it the film has no notes; the old folder stays as it is.
+- An [editable copy](reference.md#export) of a project starts without notes. Those of the original stay with it.
+- When a film is made anew under the same name, its notes stay, and find their shots again: by the same moment of the same file, then by the clip's id, then by the file's name.
 
 `app_session` names `notes.json` as `review` for each film open in the app that has one.
 
@@ -73,7 +77,7 @@ For a note that is fixed, write one new file into `answers/`, named `<id>-<openi
 ```
 
 - `fixed` says what was done, as plain text of up to 500 characters. Nothing else in the file is read.
-- That settles the note. Tomada can be closed meanwhile; it reads the answers when the film is next open.
+- That settles the note. Tomada can be closed meanwhile; it reads the answers when the film is next open. One that isn't whole yet is read again a moment later.
 - When a note is opened again its `opening` goes up by one, and it waits for a new file. An old answer does nothing.
 - A note that isn't fixed gets no file.
 - An answer can't change, delete or reopen a note. Don't write to `notes.json`: what Tomada is writing at the same time would be lost.
