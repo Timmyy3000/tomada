@@ -80,14 +80,85 @@ const OLD: &str = "update_title";
 /// Fields that several operations have, by the name they go by in [`op_summary`].
 const SHARED: [(&str, &str); 5] = [("PLACE", "opacity?,scale?,x?,y?"), ("STACK", "bypass?,clip?,follow?,group?,index?,layer?,params?,radius?"), ("SPAN", "below_track?,duration?,end?,group?,start?"), ("KEY", "clip?,effect?,layer?,param?,property"), ("TEXT", "align?,color?,direction?,fallback?,line_height?,number?,opacity?,ranges?,tracking_px?,word_times?")];
 
+/// What `tools.json` says: each tool, and each operation of `edit_apply` in full.
+pub(crate) static WRITTEN: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::from_str(include_str!("tools.json")).expect("the tool list is JSON"));
+
+/// The schema of `edit_apply`'s arguments, its operations in full.
+fn edit_schema() -> &'static Value {
+    &WRITTEN.as_array().and_then(|all| all.iter().find(|t| t["name"] == "edit_apply")).expect("edit_apply is listed")["inputSchema"]
+}
+
+fn operations() -> impl Iterator<Item = &'static Value> {
+    edit_schema()["properties"]["ops"]["items"]["oneOf"].as_array().into_iter().flatten()
+}
+
+/// The forms that `of` is written with, and those that they are.
+fn forms_in(of: &Value) -> serde_json::Map<String, Value> {
+    let all = edit_schema()["$defs"].as_object().expect("the forms are an object");
+    let mut used = serde_json::Map::new();
+    let mut text = of.to_string();
+    while let Some((name, form)) = all.iter().find(|(name, _)| !used.contains_key(*name) && text.contains(&format!("\"#/$defs/{name}\""))) {
+        text += &form.to_string();
+        used.insert(name.clone(), form.clone());
+    }
+    used
+}
+
+/// An operation with all its fields, as a schema: of one that the list has in one line, and of any other. By its name,
+/// written as it may be.
+pub(crate) fn operation(name: &str) -> Option<Value> {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let mut op = operations().find(|o| o["properties"]["op"]["const"].as_str().is_some_and(|n| plain(n) == plain(name)))?.clone();
+    op.as_object_mut()?.remove("line");
+    let forms = forms_in(&op);
+    if !forms.is_empty() {
+        op["$defs"] = Value::Object(forms);
+    }
+    Some(op)
+}
+
+/// An operation that is not needed every day, in one line: what it is for, what it must have, and which fields take a
+/// list or an object. The names of all its fields are in the tool's description, the rest is in [`operation`].
+fn in_short(op: &Value) -> Value {
+    let Some(line) = op["line"].as_str() else { return op.clone() };
+    let mut fields = serde_json::Map::new();
+    for (name, field) in op["properties"].as_object().into_iter().flatten() {
+        let kind = field["$ref"].as_str().and_then(|r| r.strip_prefix("#/$defs/")).map_or(field, |form| &edit_schema()["$defs"][form])["type"].as_str();
+        match kind {
+            _ if name == "op" => { fields.insert(name.clone(), field.clone()); }
+            Some(kind @ ("array" | "object")) => { fields.insert(name.clone(), json!({ "type": kind })); }
+            _ => {}
+        }
+    }
+    let mut short = json!({ "properties": fields });
+    if !line.is_empty() {
+        short["description"] = line.into();
+    }
+    if !op["required"].is_null() {
+        short["required"] = op["required"].clone();
+    }
+    short
+}
+
+/// With a refused edit, all there is to know of the operation that it was refused for, where the list has it in one line.
+fn refused_for(args: &Value, said: &str) -> Option<Value> {
+    let at: usize = said.split_once("ops[")?.1.split_once(']')?.0.parse().ok()?;
+    let name = args.get("ops")?.get(at)?.get("op")?.as_str()?;
+    operations().any(|o| o["properties"]["op"]["const"] == name && o["line"].is_string()).then(|| operation(name)).flatten()
+}
+
 /// What an agent is told of each tool, in as few words as fresh agents were found to need: it is
 /// read into the context of every one of them. The words are in `tools.json`, one operation a
 /// line. A new feature adds a line there, not a page; the rest is for the docs and the errors.
+/// An operation with `line` is listed by that alone, and in full by [`operation`].
 pub fn tools() -> Value {
     static LISTED: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
-        let mut listed: Value = serde_json::from_str(include_str!("tools.json")).expect("the tool list is JSON");
+        let mut listed = WRITTEN.clone();
         let edit = listed.as_array_mut().and_then(|all| all.iter_mut().find(|t| t["name"] == "edit_apply")).expect("edit_apply is listed");
         let ops = op_summary(&edit["inputSchema"]["properties"]["ops"]);
+        let short: Vec<Value> = operations().map(in_short).collect();
+        edit["inputSchema"]["$defs"] = Value::Object(forms_in(&json!(short)));
+        edit["inputSchema"]["properties"]["ops"]["items"]["oneOf"] = Value::Array(short);
         let words = edit["description"].as_str().unwrap_or_default().to_string();
         // Last, so that a client that cuts long descriptions loses only this.
         edit["description"] = json!(format!("{words} Op: {{\"op\":name,...fields}}; id does for clip or layer too; ?=optional: {ops}"));
@@ -159,11 +230,12 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
                 Ok(request) => ws.execute(request),
                 Err(e) => Err(crate::Error::new(crate::Code::InvalidRequest, format!("arguments do not match the schema of {name}: {}", misfit(name, &params["arguments"], &e)))),
             };
+            let of_it = outcome.as_ref().err().filter(|_| name == "edit_apply").and_then(|e| refused_for(&params["arguments"], &e.message));
             let notice = ws.telemetry.as_mut().and_then(|t| t.called(outcome.as_ref().err().map(|e| e.code)));
             // Text to read, not data: as it is, and once.
             let mut out = match (name, &outcome) {
                 ("guide", Ok(guide)) => reply(&id, json!({ "content": [{ "type": "text", "text": guide["text"] }], "isError": false })),
-                _ => call_reply(&id, outcome),
+                _ => call_reply(&id, outcome, of_it),
             };
             // Beside the answer, which stays as it is.
             if let (Some(notice), Some(content)) = (notice, out["result"]["content"].as_array_mut()) {
@@ -244,11 +316,15 @@ fn at_field(of: &Value, with: &[&str], e: &serde_json::Error, refused: impl Fn(V
 }
 
 /// The reply to a tool call: the result, or the error as a tool error.
-fn call_reply(id: &Value, outcome: crate::Result<Value>) -> Value {
+/// `of_it`: the operation that an edit was refused for, in full.
+fn call_reply(id: &Value, outcome: crate::Result<Value>, of_it: Option<Value>) -> Value {
     let (mut body, is_error) = match outcome {
         Ok(v) => (v, false),
         Err(e) => (json!({ "error": e }), true),
     };
+    if let Some(op) = of_it {
+        body["operation"] = op;
+    }
     // Samples, peak levels and files go once, in structuredContent; the text says what they are.
     let bulky: Vec<(&str, Value)> = ["pcm", "peaks", "data"].into_iter().filter_map(|k| Some((k, body.as_object_mut()?.remove(k)?))).collect();
     // A picture to look at goes as an image. Some clients show structuredContent alone and would
@@ -439,12 +515,12 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: i
                     if let Some(at) = early.iter().position(|e| *e == id) {
                         early.remove(at);
                         drop((early, now));
-                        send(&call_reply(&msg["id"], Err(crate::Error::new(crate::Code::Cancelled, "cancelled before it started; nothing was done"))))?;
+                        send(&call_reply(&msg["id"], Err(crate::Error::new(crate::Code::Cancelled, "cancelled before it started; nothing was done")), None))?;
                         continue;
                     }
                     *now = Some((id, job.clone(), tool));
                     drop((early, now));
-                    crate::memory::begin(|| format!("{}\n", call_reply(&msg["id"], Err(crate::memory::error("The engine had to end as well: it has to be started again.")))).into_bytes());
+                    crate::memory::begin(|| format!("{}\n", call_reply(&msg["id"], Err(crate::memory::error("The engine had to end as well: it has to be started again.")), None)).into_bytes());
                 }
                 ws.set_job(job.clone());
                 let response = handle(ws, &msg);
@@ -505,9 +581,7 @@ mod tests {
     /// A new operation on one clip or layer takes `id` too, unless its `id` is something else.
     #[test]
     fn id_does_for_every_operation_on_one_thing() {
-        let listed = tools();
-        let edit = listed.as_array().unwrap().iter().find(|t| t["name"] == "edit_apply").unwrap();
-        for op in edit["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap() {
+        for op in operations() {
             let (name, fields) = (op["properties"]["op"]["const"].as_str().unwrap(), &op["properties"]);
             let own: Vec<&str> = ["clip", "layer"].into_iter().filter(|n| fields.get(n).is_some() && fields.get("id").is_none()).collect();
             assert_eq!(crate::asked::names(name), own, "{name}");
@@ -566,7 +640,7 @@ mod tests {
                 // that cuts long descriptions loses only the end of a list its schema has.
                 let description = t["description"].as_str().unwrap();
                 assert!(description.chars().count() <= 3_200, "edit_apply's description is {} characters", description.chars().count());
-                for op in t["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap() {
+                for op in operations() {
                     let name = op["properties"]["op"]["const"].as_str().unwrap();
                     // Beside others that take the same, or by itself.
                     let mut lines = description.split([';', ' ']).filter_map(|l| l.split_once('('));
@@ -586,8 +660,6 @@ mod tests {
                 assert!(schema <= 5_000, "{name}'s schema is {schema} bytes");
             }
         }
-        let text = serde_json::to_string(&listed).unwrap();
-        assert_eq!(text.matches("\"camera\"").count(), 1, "the motion schema is given once");
         // With every description gone, as Codex strips them first, an ease
         // still says its keys and ranges.
         fn strip(v: &mut Value) {
@@ -600,19 +672,149 @@ mod tests {
                 _ => {}
             }
         }
-        let mut bare = listed.clone();
-        strip(&mut bare);
-        let set_motion = bare.as_array().unwrap().iter().find(|t| t["name"] == "edit_apply").unwrap()["inputSchema"]["properties"]["ops"]["items"]["oneOf"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|o| o["properties"]["op"]["const"] == "set_motion")
-            .unwrap()
-            .clone();
+        let mut set_motion = operation("set_motion").unwrap();
+        strip(&mut set_motion);
         let ease = &set_motion["properties"]["motion"]["properties"]["blur"]["properties"]["tracks"]["items"]["properties"]["ease"]["oneOf"];
         let keys: Vec<String> = ease.as_array().unwrap().iter().map(|e| e.get("const").and_then(Value::as_str).map(String::from).or_else(|| e["required"][0].as_str().map(String::from)).unwrap()).collect();
         assert_eq!(keys, ["linear", "in", "out", "in_out", "wobble"]);
         assert_eq!((&ease[1]["properties"]["in"]["minimum"], &ease[1]["properties"]["in"]["maximum"]), (&json!(1), &json!(8)));
+    }
+
+    /// Whether a value fits a schema, as far as the tool list goes with them.
+    fn fits(v: &Value, schema: &Value, forms: &Value) -> bool {
+        if let Some(form) = schema["$ref"].as_str() {
+            return fits(v, &forms[form.strip_prefix("#/$defs/").unwrap()], forms);
+        }
+        let is = |kind: &str| match kind {
+            "string" => v.is_string(),
+            "integer" => v.is_i64() || v.is_u64(),
+            "number" => v.is_number(),
+            "boolean" => v.is_boolean(),
+            "array" => v.is_array(),
+            "object" => v.is_object(),
+            "null" => v.is_null(),
+            _ => panic!("the kind {kind}"),
+        };
+        let kind = match &schema["type"] {
+            Value::String(kind) => is(kind),
+            Value::Array(kinds) => kinds.iter().any(|k| is(k.as_str().unwrap())),
+            _ => true,
+        };
+        let fields = |o: &serde_json::Map<String, Value>| {
+            o.iter().all(|(k, v)| schema["properties"].get(k).map_or(schema["additionalProperties"] != false, |s| fits(v, s, forms))) && schema["required"].as_array().into_iter().flatten().all(|k| o.contains_key(k.as_str().unwrap()))
+        };
+        kind && schema.get("const").is_none_or(|c| c == v)
+            && schema["enum"].as_array().is_none_or(|all| all.contains(v))
+            && schema["minimum"].as_f64().is_none_or(|m| v.as_f64().is_none_or(|v| v >= m))
+            && schema["maximum"].as_f64().is_none_or(|m| v.as_f64().is_none_or(|v| v <= m))
+            && v.as_object().is_none_or(fields)
+            && v.as_array().is_none_or(|a| schema.get("items").is_none_or(|s| a.iter().all(|v| fits(v, s, forms))))
+            && schema["oneOf"].as_array().is_none_or(|all| all.iter().filter(|s| fits(v, s, forms)).count() == 1)
+    }
+
+    /// A value that fits a schema, with every field there is.
+    fn sample(schema: &Value, forms: &Value) -> Value {
+        if let Some(form) = schema["$ref"].as_str() {
+            return sample(&forms[form.strip_prefix("#/$defs/").unwrap()], forms);
+        }
+        if let Some(c) = schema.get("const").or(schema["enum"].get(0)) {
+            return c.clone();
+        }
+        if let Some(first) = schema["oneOf"].get(0) {
+            return sample(first, forms);
+        }
+        match schema["type"].as_str().or(schema["type"][0].as_str()) {
+            Some("integer") => json!(schema["minimum"].as_i64().unwrap_or(1)),
+            Some("number") => json!(schema["minimum"].as_f64().unwrap_or(1.0)),
+            Some("boolean") => json!(true),
+            Some("null") => Value::Null,
+            Some("array") => Value::Array(schema.get("items").map(|s| sample(s, forms)).into_iter().collect()),
+            Some("object") => Value::Object(schema["properties"].as_object().into_iter().flatten().map(|(k, s)| (k.clone(), sample(s, forms))).collect()),
+            _ => json!("1"),
+        }
+    }
+
+    /// A program that checks a call against the list lets through every field of every operation, also of those in one
+    /// line and those that no schema has; and those in one line are told of in full elsewhere.
+    #[test]
+    fn what_the_list_has_in_short_takes_all_its_fields() {
+        let listed = tools();
+        let edit = &listed.as_array().unwrap().iter().find(|t| t["name"] == "edit_apply").unwrap()["inputSchema"];
+        let (items, forms) = (&edit["properties"]["ops"]["items"], &edit["$defs"]);
+        let mut short = 0;
+        for op in operations() {
+            let name = op["properties"]["op"]["const"].as_str().unwrap();
+            let full = operation(name).unwrap();
+            let mut all = sample(&json!({ "type": "object", "properties": op["properties"] }), &edit_schema()["$defs"]);
+            assert!(fits(&all, &full, &full["$defs"]), "{name} in full: {all}");
+            assert!(fits(&all, items, forms), "{name} as it is listed: {all}");
+            // Every field that the engine takes, also one that is only told of in words.
+            let refused = json!({ "op": name, "no_such_field": 1 });
+            let e = serde_json::from_value::<crate::contract::Op>(refused).unwrap_err().to_string();
+            let known: Vec<String> = e.split('`').skip(3).step_by(2).map(String::from).collect();
+            assert!(!known.is_empty(), "{name}: {e}");
+            for field in known.iter().filter(|f| all.get(*f).is_none()).cloned().collect::<Vec<_>>() {
+                all[field] = json!([1, 2]);
+            }
+            assert!(fits(&all, items, forms), "{name} with every field there is: {all}");
+            let Some(line) = op["line"].as_str() else { continue };
+            short += 1;
+            // As little as it must have is enough, and less is not.
+            let must: Vec<&str> = op["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let least: serde_json::Map<String, Value> = all.as_object().unwrap().iter().filter(|(k, _)| *k == "op" || must.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+            assert!(fits(&json!(least), items, forms), "{name} with what it must have");
+            for k in must.iter().filter(|k| **k != "op") {
+                let mut fewer = least.clone();
+                fewer.remove(*k);
+                assert!(!fits(&json!(fewer), items, forms), "{name} without {k}");
+            }
+            let its = items["oneOf"].as_array().unwrap().iter().find(|o| o["properties"]["op"]["const"] == name).unwrap();
+            assert_eq!(its["description"].as_str().unwrap_or_default(), line);
+            // A list where one is taken.
+            for (k, v) in all.as_object().unwrap() {
+                let list = sample(&json!({ "type": "object", "properties": op["properties"] }), &edit_schema()["$defs"]).get(k).is_some_and(Value::is_array) && v.is_array();
+                assert!(!list || its["properties"][k]["type"] == "array", "{name} says that {k} takes a list");
+            }
+            let told = crate::guide::read(Some(name)).unwrap();
+            assert_eq!(told.topic.as_deref(), Some(name));
+            assert_eq!(serde_json::from_str::<Value>(told.text.split_once('\n').unwrap().1).unwrap(), full);
+        }
+        assert_eq!(short, 45);
+        // Every word that the engine takes where there is a choice is in the list too.
+        let mut missing = Vec::new();
+        for op in operations() {
+            for (field, schema) in op["properties"].as_object().unwrap() {
+                let choice = schema["$ref"].as_str().and_then(|r| r.strip_prefix("#/$defs/")).map_or(schema, |form| &edit_schema()["$defs"][form]);
+                let Some(words) = choice["enum"].as_array().filter(|all| all.iter().all(Value::is_string)) else { continue };
+                let mut one = sample(&json!({ "type": "object", "properties": op["properties"] }), &edit_schema()["$defs"]);
+                one[field] = json!("no_such_word");
+                let e = serde_json::from_value::<crate::contract::Op>(one).unwrap_err().to_string();
+                let Some((_, known)) = e.split_once("unknown variant `no_such_word`, expected") else { continue };
+                missing.extend(known.split('`').skip(1).step_by(2).filter(|w| !words.iter().any(|l| l == w)).map(|w| format!("{}.{field}: {w}", op["properties"]["op"]["const"])));
+            }
+        }
+        assert_eq!(missing, Vec::<String>::new());
+        assert_eq!(operation("Set Motion"), operation("set_motion"));
+        assert!(operation("no_such_thing").is_none());
+        // The rest is listed as it is written.
+        let written = operations().filter(|o| o["line"].is_null());
+        assert!(written.zip(items["oneOf"].as_array().unwrap().iter().filter(|o| operations().any(|w| w["line"].is_null() && w["properties"]["op"] == o["properties"]["op"]))).all(|(a, b)| a == b));
+    }
+
+    /// Refused for an operation that the list has in one line, an edit is told all of it; for any other, nothing more.
+    #[test]
+    fn a_refused_edit_is_told_all_of_an_operation_in_short() {
+        let args = json!({ "ops": [{ "op": "remove_layer", "id": "a" }, { "op": "set_motion", "layer": "a" }, { "op": "set_duck", "track": 1 }] });
+        assert_eq!(refused_for(&args, "arguments do not match the schema of edit_apply: ops[1] (set_motion): missing field `motion`"), operation("set_motion"));
+        assert_eq!(refused_for(&args, "ops[1]: the layer \"a\" does not exist"), operation("set_motion"));
+        for said in ["ops[2] (set_duck): missing field `by`", "ops[7]: no", "ops[x]: no", "stale"] {
+            assert_eq!(refused_for(&args, said), None, "{said}");
+        }
+        let e = || crate::Error::new(crate::Code::InvalidOp, "no");
+        let reply = call_reply(&json!(1), Err(e()), operation("remove_cue"));
+        assert_eq!(reply["result"]["structuredContent"]["operation"], operation("remove_cue").unwrap());
+        assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("remove_cue"));
+        assert!(call_reply(&json!(1), Err(e()), None)["result"]["structuredContent"].get("operation").is_none());
     }
 
     /// What an agent has no use for is taken all the same, as from an older script.

@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.108.0";
+pub const CONTRACT_VERSION: &str = "0.109.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -3558,7 +3558,7 @@ pub enum Request {
         file: String,
     },
     CacheStatus {},
-    /// How to use Tomada, a topic at a time; without one, the topics.
+    /// How to use Tomada, a topic at a time; without one, the topics. By the name of an operation of `edit_apply`, all its fields.
     Guide {
         #[serde(default)]
         topic: Option<String>,
