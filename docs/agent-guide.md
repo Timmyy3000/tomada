@@ -363,12 +363,12 @@ render_png {"project":"film.toma","frame":112}
 
 - **`set_scene`** with `layer` and `scene` makes the layer; later ones change what they name, `null` removes a part.
 - **A part** is one of: `model` (hash of a .glb from `asset_import`, `kind` `model`; longest side 1), `word` with `font`, `outline` (SVG path, longest side 1; holes go the other way round), `profile` (points `[radius, height]` turned round), or `shape` `box`, `ball` or `cylinder` with `size` `[w, h, d]`.
-- **For every part:** `at` `[x, y, z]`, y up, z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, 0 to 1; `glow`; `opacity` 0.3 for glass. `round`, `corner`: a box's edges; `depth`: of a word or outline.
+- **For every part:** `at` `[x, y, z]`, the middle of its lower side: y 0 is the ground; z to the viewer; `turn` in degrees `[tip, turn, roll]`; `scale`, `color`, `metal`, `rough`, `coat`, 0 to 1; `glow`; `opacity` 0.3 for glass. `round`, `corner`: a box's edges; `depth`: of a word or outline.
 - **A picture on it:** `picture`, a PNG's hash; clear places show `color`, or with `clear` true what lies behind (models too). It fills the front: leave room round a logo. `wrap` true: all round a cup or ball. `side` `top`: a box's top. `glow` 1: a lit screen. Or `video` `{"media":"<hash>","start":1}`, `from`, `speed`, `end` `loop`; its sound is a clip.
 - **`camera`:** `eye`, `at`, `fov`, `blur` 0.02: soft background. Without both all is in view. Over the top: key `camera.roll` 0 to 180.
 - **`ground`:** `kind` `none`, `shadow` or `table` (`size`, `color`). **`light`:** `strength`, `color`, `turn`.
 - **Rain round it:** an effect file with `inputs` `camera`, `follow`: the layer.
-- **A label in it:** `set_layer` or `set_group`, `follow` `{"scene":"product","at":[0,1,0]}`. It goes with the camera, faces the viewer and lies over all parts. `"turn":[-90,0,0]` in it: flat as on a table, in its own colour. Small print can't be read at a very flat angle.
+- **A label in it:** `set_layer` or `set_group`, `follow` `{"scene":"product","at":[0,1,0]}`. It goes with the camera, faces the viewer and lies over all parts. `"turn":[-90,0,0]` in it: flat as on a table, in its own colour.
 - **Movement:** `set_keyframes`, `property` `scene`, `param` such as `camera.eye`, `cup.turn`. `set_shutter` 180 blurs what is fast.
 
 `film.toma` is at revision 1 and lasts at least 6 s.
