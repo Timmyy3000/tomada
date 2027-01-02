@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Review your film:** the new switch “Edit | Review” shows it as large as the window allows. Draw on the picture or just type, and the film stops there and goes on with Enter. Each note keeps its moment, its shot and a picture, and goes along when you edit the film. “Finish review” copies what is open for any agent. What it fixes leaves the list by itself and is under “Past reviews”, where you can open it again. The notes lie in a folder beside the film, never in it. See [review notes](docs/review-notes.md).
+
 ## 0.10.0 (1 January 2027)
 
 Build a long film out of scenes, each with a timeline of its own. Two agents can work in it at once, each in a scene. And in 3D, parts can be see-through and words can lie flat on a table.

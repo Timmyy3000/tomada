@@ -40,6 +40,8 @@ describe("where a note is after the edit changed", () => {
   it("goes by the old id when the moment is there twice, and is unclear without it", () => {
     expect(now(n, film(clip("x", "b", 0, 60, 60), clip("two", "b", 60, 60, 60)))).toEqual(["here", 70, "two"]);
     expect(now(n, film(clip("x", "b", 0, 60, 60), clip("y", "b", 60, 60, 60)))[0]).toBe("unclear");
+    // A photo in many shots, and another one in this shot's place.
+    expect(now(n, film(clip("x", "b", 0, 60, 60), clip("two", "c", 60, 60), clip("y", "b", 120, 60, 60)))).toEqual(["replaced", 70, "two"]);
   });
   it("stays on a shot that was made again: by its id, or by the only file of its name", () => {
     expect(now(n, film(clip("two", "c", 90, 60)))).toEqual(["replaced", 100, "two"]);

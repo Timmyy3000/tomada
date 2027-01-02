@@ -34,6 +34,9 @@ import { watchExternalChanges } from "./externalChanges";
 
 const REOPEN_ID = { left: "reopen-left", right: "reopen-right" } as const;
 const holdsMedia = (column: Column) => column.stacks.some((s) => s.tabs.includes("media"));
+import { ReviewKeys, ReviewPanel, ReviewRail, ReviewSwitch } from "../features/review/Review";
+import { useNotes } from "../features/review/ReviewViewer";
+import { useReview } from "../features/review/store";
 import { ProjectMenu } from "./ProjectMenu";
 import { VersionMenu } from "./VersionMenu";
 
@@ -101,6 +104,8 @@ export function EditorShell() {
   // Engine mode: an agent's edits to this project appear without reopening it, pushed where the engine watches
   // the project and polled otherwise (app/externalChanges.ts).
   const projectId = project?.id;
+  useNotes(projectId);
+  const review = useReview((s) => s.on);
   const watches = useEditor((s) => s.client.changedElsewhere !== undefined);
   // A restarted engine has no watches: set the live refresh up again on the new one.
   const engineEpoch = useEditor((s) => s.engineEpoch);
@@ -196,9 +201,9 @@ export function EditorShell() {
 
   if (!project) return null;
   const s = api.getState();
-  // A column shows when it is open and has a stack to show.
-  const leftOpen = shownStacks(layout.left).length > 0;
-  const dockOpen = shownStacks(layout.right).length > 0;
+  // A column shows when it is open and has a stack to show. In Review neither does: their panels wait in their hosts.
+  const leftOpen = !review && shownStacks(layout.left).length > 0;
+  const dockOpen = !review && shownStacks(layout.right).length > 0;
   // Dividers say what they resize: the one panel a single stack shows, or the column's panels.
   const dividerLabel = (side: Side) => {
     const shown = shownStacks(layout[side]);
@@ -222,11 +227,15 @@ export function EditorShell() {
 
   return (
     <PanelHosts>
-      <div ref={rootRef} className={styles.window} style={sizes} data-resizing={live?.target}>
+      <div ref={rootRef} className={styles.window} style={sizes} data-resizing={live?.target} data-review={review || undefined}>
+        <ReviewKeys />
         <header className={styles.top} data-tauri-drag-region>
+          <div className={styles.topLeft} data-tauri-drag-region>
           <HomeMark onClick={() => s.goHome()} />
           <ProjectMenu />
           <VersionMenu />
+          {!review && (
+            <>
           <IconButton label="Undo" title={`${undoLabel ? `Undo ${undoLabel}` : "Undo"}  ${keyLabel("Ctrl+Z")}`} aria-keyshortcuts={ariaKeys("Ctrl+Z")} disabled={!canUndo} onClick={() => void api.getState().undo()}>
             <Undo2 size={17} />
           </IconButton>
@@ -238,6 +247,9 @@ export function EditorShell() {
               <History size={17} />
             </IconButton>
           )}
+            </>
+          )}
+          {(!review || saveState.kind === "failed") && (
           <span className={styles.save} data-kind={saveState.kind} role="status" title={saveState.kind === "failed" ? saveState.message : undefined}>
             {(saveState.kind === "saved" || saveState.kind === "saving") && (
               <GivesWay whole>
@@ -253,7 +265,12 @@ export function EditorShell() {
               </>
             )}
           </span>
+          )}
           <ActionStatus />
+          <span className={styles.spacer} data-tauri-drag-region />
+          </div>
+          <ReviewSwitch />
+          <div className={styles.topRight} data-tauri-drag-region>
           <span className={styles.spacer} data-tauri-drag-region />
           {mode === "demo" && (
             <DemoBadge />
@@ -262,7 +279,7 @@ export function EditorShell() {
           <ShortcutsHost />
           <ExportHost />
           <AllowMedia />
-          {(["left", "right"] as const).map((side) => {
+          {!review && (["left", "right"] as const).map((side) => {
             const isOpen = side === "left" ? leftOpen : dockOpen;
             // Nothing docked there: nothing to open.
             if (!isOpen && layout[side].stacks.length === 0) return null;
@@ -281,7 +298,7 @@ export function EditorShell() {
               </IconButton>
             );
           })}
-          <Button
+          {!review && <Button
             variant="primary"
             disabled={exportBlocked !== null}
             title={exportBlocked ?? (exporting ? (exported && exported.id !== filmOf(project.id) ? (fileOf(exported.id) === fileOf(project.id) ? "Exporting another version of this project." : `Exporting ${exported.name}.`) : `Exporting ${project.name} as it was when you pressed Export. Later edits won’t be included.`) : copying ? "Making an editable copy. Later edits won’t be included." : "Export a video or an editable copy of the project")}
@@ -297,16 +314,17 @@ export function EditorShell() {
             ) : (
               "Export"
             )}
-          </Button>
+          </Button>}
           <WindowControls className={styles.windowControls} />
+          </div>
         </header>
 
         <nav className={styles.rail} aria-label="Tools">
-          <ToolRail />
+          {review ? <ReviewRail /> : <ToolRail />}
         </nav>
         {/* Always mounted, so the panel keeps its state while collapsed or behind another rail tool. */}
         <section id={COLUMN_ID.left} className={styles.media} aria-label="Left panels" hidden={!leftOpen}>
-          <DockColumn side="left" onCollapse={collapseAndRefocus} />
+          {!review && <DockColumn side="left" onCollapse={collapseAndRefocus} />}
         </section>
         {leftOpen && (
           <Splitter
@@ -327,7 +345,7 @@ export function EditorShell() {
             <Viewer />
           </PanelBoundary>
         </section>
-        <Splitter
+        {!review && <Splitter
           className={styles.splitTimeline}
           orientation="horizontal"
           label="Resize timeline"
@@ -338,12 +356,19 @@ export function EditorShell() {
           onPreview={preview("timeline")}
           onCommit={(px) => resize("timeline", px)}
           onToggle={() => resize("timeline", null)}
-        />
-        <section ref={timelineRef} className={styles.timeline} aria-label="Timeline" data-sized>
+        />}
+        {!review && <section ref={timelineRef} className={styles.timeline} aria-label="Timeline" data-sized>
           <PanelBoundary name="The timeline">
             <Timeline />
           </PanelBoundary>
-        </section>
+        </section>}
+        {review && (
+          <aside className={styles.review} aria-label="Review">
+            <PanelBoundary name="Review">
+              <ReviewPanel project={project} />
+            </PanelBoundary>
+          </aside>
+        )}
 
         {dockOpen && (
           <Splitter
@@ -362,7 +387,7 @@ export function EditorShell() {
         {/* The dock stays mounted while collapsed, so the agent panel never remounts. */}
         {/* Panels live in stable hosts (PanelHosts), so collapsing or docking never remounts them. */}
         <aside id={COLUMN_ID.right} className={styles.dock} aria-label="Right panels" hidden={!dockOpen}>
-          <DockColumn side="right" onCollapse={collapseAndRefocus} />
+          {!review && <DockColumn side="right" onCollapse={collapseAndRefocus} />}
         </aside>
         <DockDragLayer />
         <DragGhost />

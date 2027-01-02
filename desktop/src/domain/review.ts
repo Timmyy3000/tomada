@@ -133,9 +133,12 @@ const read = (raw: Raw): ReviewFile => ({
   notes: list(raw.notes).flatMap((n) => noteOf(n) ?? []).sort((a, b) => a.film_frame - b.film_frame || a.written.localeCompare(b.written)),
 });
 
+/** For whoever finds the file without having been told of it. */
+const ABOUT = "What a person wrote on their film in Tomada's Review. Only Tomada writes this file. For a note with the state \"open\" that is fixed, put a new file into the folder answers beside this one, named <id>-<opening>.json, with { \"fixed\": \"what was done, in a sentence\" }: that settles it. Times are seconds in the film; points go from 0 to 1, across and down the picture.";
+
 /** What is in `notes.json`; null when there is none yet. */
 export function parseReview(text: string | null, film: Raw = {}): Parsed {
-  if (text === null) return { kind: "ready", file: read({ version: REVIEW_VERSION, film, reviews: [], notes: [] }) };
+  if (text === null) return { kind: "ready", file: read({ version: REVIEW_VERSION, about: ABOUT, film, reviews: [], notes: [] }) };
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -254,7 +257,7 @@ export interface Place {
   clip: Id | null;
   /**
    * `cut`: its moment isn't in its shot any more, and it stands at the nearest end. `replaced`: another file is in its
-   * shot's place. `gone`: its shot isn't in the film; `unclear`: it is there more than once. These two have no place, and
+   * shot's place. `gone`: its shot isn't in the film; `unclear`: its file is there more than once, and nothing says which it is. These two have no place, and
    * `frame` is where it was.
    */
   state: "here" | "cut" | "replaced" | "gone" | "unclear";
@@ -289,8 +292,9 @@ export function whereNow(n: ReviewNote, seq: Sequence, media: readonly MediaAsse
   });
   const one = there.length === 1 ? there[0] : there.find(({ c }) => c.id === id);
   if (one) return at(one.c.start + one.i, one.c.id, "here");
-  if (there.length) return at(was, null, "unclear");
-  const own = clips.find((c) => c.id === id) ?? (same.length === 1 ? same[0] : undefined);
+  const old = clips.find((c) => c.id === id);
+  if (there.length && !old) return at(was, null, "unclear");
+  const own = old ?? (same.length === 1 ? same[0] : undefined);
   const named = own ?? (name ? ((all) => (all.length === 1 ? all[0] : undefined))(clips.filter((c) => assetOf(media, c)?.name === name)) : undefined);
   if (!named) return at(was, null, same.length ? "unclear" : "gone");
   if (named.assetId !== file) return at(named.start + Math.min(offset, named.duration - 1), named.id, "replaced");
@@ -305,7 +309,7 @@ export const SHOT_SAYS: Record<Place["state"], string | null> = {
   cut: "This moment was cut from its shot",
   replaced: "This shot was replaced",
   gone: "This shot is no longer in the film",
-  unclear: "This shot is in the film more than once",
+  unclear: "It isn’t clear which shot this is now",
 };
 
 /** Where one shot goes over to the next, from 0 to the film's end. */

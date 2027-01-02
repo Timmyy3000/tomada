@@ -23,6 +23,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { action: "Mark out", keys: ["O"], tab: "Playback" },
       { action: "Expand the viewer", keys: ["F"] },
       { action: "Leave the expanded viewer", keys: ["Esc"] }, // EditorShell
+      { action: "Review the film", keys: ["R"], tab: "Playback" }, // ReviewKeys
     ],
   },
   {
