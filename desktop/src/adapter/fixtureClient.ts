@@ -23,6 +23,7 @@ import type {
   TomadaClient,
   TranscribeProgress,
   TranscribeResult,
+  ReviewLook,
 } from "./client";
 import { sequenceDuration } from "../domain/edits";
 import { isAudioTrack } from "../features/timeline/trackStyle";
@@ -73,6 +74,31 @@ export class FixtureClient implements TomadaClient {
     if (cap === "sharing") return "Demo mode sends nothing.";
     if (cap === "importPaths") return "Demo mode imports files chosen in the browser.";
     return null;
+  }
+  /** Review notes, for as long as the page is open. What lies in `answers` is what an agent said. */
+  readonly reviews = new Map<Id, { text: string | null; turn: number; answers: Record<string, string>; pictures: Map<string, string> }>();
+  private reviewOf(id: Id) {
+    const file = fileOf(id);
+    if (!this.reviews.has(file)) this.reviews.set(file, { text: null, turn: 0, answers: {}, pictures: new Map() });
+    return this.reviews.get(file)!;
+  }
+  async reviewLook(id: Id, known: string | null, waiting: string[]): Promise<ReviewLook> {
+    const r = this.reviewOf(id);
+    const film = this.projects.get(fileOf(id))?.path ?? id;
+    const stamp = r.text === null ? null : String(r.turn);
+    return { film, folder: `${film}.review`, stamp, text: stamp === known ? null : r.text, answers: Object.fromEntries(waiting.filter((n) => n in r.answers).map((n) => [n, r.answers[n]!])) };
+  }
+  async reviewWrite(id: Id, base: string | null, text: string): Promise<string | null> {
+    const r = this.reviewOf(id);
+    if (base !== (r.text === null ? null : String(r.turn))) return null;
+    Object.assign(r, { text, turn: r.turn + 1 });
+    return String(r.turn);
+  }
+  async reviewPicture(id: Id, name: string, jpeg: Blob): Promise<void> {
+    this.reviewOf(id).pictures.set(`stills/${name}`, URL.createObjectURL(jpeg));
+  }
+  reviewPictureUrl(id: Id, path: string): string {
+    return this.reviewOf(id).pictures.get(path) ?? "";
   }
   /** Whether it can do scenes: only for a film given with `putFilm`, until the engine has them. */
   private scenes = false;

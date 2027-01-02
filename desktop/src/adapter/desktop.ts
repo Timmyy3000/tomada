@@ -1,7 +1,7 @@
 import type { AgentConnection, AgentModel, ChatMessage, MediaAsset, RecentProject } from "../domain/types";
 import { fileOf, titleOf, versionOf } from "../domain/versions";
 import { AgentLink, type Answers, type ProviderEvent, type Reply, type SandboxAnswer } from "./agent";
-import type { AgentSendResult, ChatProgram, ExportProgress, ExportQuality, ExportResult, ImportResult, ProjectCopyResult } from "./client";
+import type { AgentSendResult, ChatProgram, ExportProgress, ExportQuality, ExportResult, ImportResult, ProjectCopyResult, ReviewLook } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
 import { EngineError } from "./engine/mcp";
 import { HomeLooks } from "./homeLooks";
@@ -43,7 +43,7 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "pickProjects" | "lookAtProject" | "allowFootage" | "projectsDone" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileOnDisk" | "outsideMedia" | "answerOutsideMedia"> & Partial<Pick<Host, "previewFolder" | "homeFolder">> = host,
+    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "pickProjects" | "lookAtProject" | "allowFootage" | "projectsDone" | "showWorkspace" | "reviewLook" | "reviewWrite" | "reviewPicture" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileOnDisk" | "outsideMedia" | "answerOutsideMedia"> & Partial<Pick<Host, "previewFolder" | "homeFolder">> = host,
     /** Starts another engine on this workspace for an export, so edits go on while it renders. */
     exportEngine?: (forAgent?: boolean) => Promise<LineTransport>,
     /** Starts the agent host for a project file, on the first agent request. */
@@ -251,6 +251,24 @@ export class DesktopEngineClient extends EngineClient {
   /** An exported video in the default player: the only files this app opens are its MP4s. */
   openPath(path: string): Promise<void> {
     return this.os.playVideo(path);
+  }
+
+  async reviewLook(projectId: string, known: string | null, waiting: string[]): Promise<ReviewLook> {
+    const film = stripVerbatimPrefix(this.projectFile(projectId));
+    const { folder, ...look } = await this.os.reviewLook(film, known, waiting);
+    return { film, folder: stripVerbatimPrefix(folder), ...look };
+  }
+
+  reviewWrite(projectId: string, base: string | null, text: string): Promise<string | null> {
+    return this.os.reviewWrite(this.projectFile(projectId), base, text);
+  }
+
+  async reviewPicture(projectId: string, name: string, jpeg: Blob): Promise<void> {
+    await this.os.reviewPicture(this.projectFile(projectId), name, [...new Uint8Array(await jpeg.arrayBuffer())]);
+  }
+
+  reviewPictureUrl(projectId: string, path: string): string {
+    return this.os.fileUrl(`${this.projectFile(projectId)}.review/${path}`);
   }
 
   revealPath(path: string): Promise<void> {

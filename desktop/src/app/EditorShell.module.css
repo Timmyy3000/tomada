@@ -19,6 +19,17 @@
   background: var(--color-canvas);
 }
 
+/* Review: the picture as large as it can be, and the notes. */
+.window[data-review] {
+  grid-template-columns: var(--rail-width) minmax(320px, 1fr) var(--space-8) 384px;
+  grid-template-rows: var(--toolbar-height) minmax(0, 1fr);
+  grid-template-areas:
+    "top  top    top top"
+    "rail viewer .   review";
+}
+.review { grid-area: review; min-width: 0; min-height: 0; }
+@media (max-width: 1100px) { .window[data-review] { grid-template-columns: var(--rail-width) minmax(320px, 1fr) var(--space-8) 340px; } }
+
 .splitLeft { grid-area: lsplit; }
 .splitRight { grid-area: rsplit; }
 .splitTimeline { grid-area: tsplit; }
@@ -34,7 +45,6 @@
 .save svg { flex: none; }
 .why { flex: 1 1 84px; min-width: 0; max-width: max-content; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 16px; overflow-wrap: anywhere; }
 .save { margin-left: var(--space-8); }
-.spacer { flex: 1; }
 .panelButton[aria-expanded="true"]:not(:hover) { background: transparent; color: var(--color-text-muted); }
 /* The two digits and the sign, whichever they are. */
 .percent { display: inline-grid; justify-items: start; margin-left: calc(4px - 7px); font-variant-numeric: tabular-nums; }

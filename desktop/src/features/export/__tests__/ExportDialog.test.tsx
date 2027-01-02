@@ -441,7 +441,7 @@ describe("Export: an editable project (20)", () => {
     expect(screen.getByLabelText("Folder name")).toHaveValue("First walkthrough");
     expect(dialog()).toHaveTextContent("Documents > Tomada > First walkthrough");
     expect(dialog()).toHaveTextContent(/Goes with itEvery version, the whole history and the \d+ original media files/);
-    expect(dialog()).toHaveTextContent("Stays hereChats and sign-ins");
+    expect(dialog()).toHaveTextContent("Stays hereChats, sign-ins and review notes");
     expect(await within(dialog()).findByText(/About \d/)).toBeInTheDocument();
     await user.clear(screen.getByLabelText("Folder name"));
     expect(screen.getByRole("button", { name: "Create copy" })).toBeDisabled();

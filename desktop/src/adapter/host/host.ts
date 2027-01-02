@@ -154,6 +154,13 @@ export async function onProjectFromSystem(open: (path: string, watch: Watch | nu
   void take(); // the one the app was started with
 }
 
+/** A film's review notes as they are on the disk, and the answers among `waiting` that are there (src-tauri/src/review.rs). `text` is null for what has the stamp `known`. */
+export const reviewLook = (film: string, known: string | null, waiting: string[]): Promise<{ folder: string; stamp: string | null; text: string | null; answers: Record<string, string> }> =>
+  invoke("review_look", { film, known, waiting });
+/** Writes them, and says their new stamp; null when somebody else wrote since `base`. */
+export const reviewWrite = (film: string, base: string | null, text: string): Promise<string | null> => invoke("review_write", { film, base, text });
+export const reviewPicture = (film: string, name: string, jpeg: number[]): Promise<void> => invoke("review_picture", { film, name, jpeg });
+
 /** Select a file or folder of the workspace in Explorer; anything outside it is refused (src-tauri/src/reveal.rs). */
 export const revealPath = (path: string): Promise<void> => invoke("reveal_path", { path });
 
@@ -458,6 +465,9 @@ export interface Host {
   useForNewProjects(folder: string): Promise<void>;
   folderProblem(folder: string, name: string): Promise<FolderProblem | null>;
   showWorkspace(): Promise<void>;
+  reviewLook: typeof reviewLook;
+  reviewWrite: typeof reviewWrite;
+  reviewPicture: typeof reviewPicture;
   revealPath(path: string): Promise<void>;
   playVideo(path: string): Promise<void>;
   listProjects(root: string): Promise<string[]>;
@@ -503,6 +513,9 @@ export const host: Host = {
   useForNewProjects,
   folderProblem,
   showWorkspace,
+  reviewLook,
+  reviewWrite,
+  reviewPicture,
   revealPath,
   playVideo,
   listProjects,

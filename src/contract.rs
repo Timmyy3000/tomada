@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.110.0";
+pub const CONTRACT_VERSION: &str = "0.111.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -6542,6 +6542,10 @@ pub struct OpenProject {
     /// Why the file could not be read, when it could not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The file with what the person wrote and drew on this film in the app's Review, when there is one. To be read, not
+    /// written: docs/review-notes.md says how a note is answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

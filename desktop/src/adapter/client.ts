@@ -223,6 +223,19 @@ export interface BroughtStep {
   scene?: Id;
 }
 
+/** A film's review notes as they are on the disk (domain/review.ts). */
+export interface ReviewLook {
+  /** The film's file and the notes' folder, as the system writes them. */
+  film: string;
+  folder: string;
+  /** Names what is in `notes.json`; null when there is none yet. */
+  stamp: string | null;
+  /** Its text; null for the one that is known. */
+  text: string | null;
+  /** The answers of agents that were waited for and are there, by their file's name. */
+  answers: Record<string, string>;
+}
+
 export interface TomadaClient {
   /** "demo" is surfaced in the UI so nobody mistakes fixtures for real work. */
   readonly mode: "demo" | "engine";
@@ -431,6 +444,14 @@ export interface TomadaClient {
    * no chats or credentials. `signal` cancels it, leaving nothing. With backgroundExport, edits go on meanwhile.
    */
   exportProject?(projectId: Id, folderName: string, options?: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void }): Promise<ProjectCopyResult>;
+  /** The film's review notes. `known`: the stamp of those this app has; `waiting`: the names of answers to look for. Absent: no Review. */
+  reviewLook?(projectId: Id, known: string | null, waiting: string[]): Promise<ReviewLook>;
+  /** Writes them, and resolves to their new stamp; null when somebody else wrote since `base`, and nothing was written. */
+  reviewWrite?(projectId: Id, base: string | null, text: string): Promise<string | null>;
+  /** Keeps a picture of a note under `stills/`. */
+  reviewPicture?(projectId: Id, name: string, jpeg: Blob): Promise<void>;
+  /** Where the page finds one, by its path in the notes' folder. */
+  reviewPictureUrl?(projectId: Id, path: string): string;
   /** Play a written video in its app, or show a written file or folder in its folder. Absent: this client can't. */
   openPath?(path: string): Promise<void>;
   revealPath?(path: string): Promise<void>;

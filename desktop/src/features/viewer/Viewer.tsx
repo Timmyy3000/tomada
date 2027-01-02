@@ -35,6 +35,8 @@ import { leaveField } from "../../app/spaceKey";
 import { ControlBar, SourceHeader, SourceRangeBar } from "./ViewerControls";
 import { FrameMessages, StageLabels } from "./ViewerMessages";
 import { addFromSource, markAt } from "./sourceMarks";
+import { ReviewCanvas, ReviewStrip } from "../review/ReviewViewer";
+import { useReview } from "../review/store";
 
 /** How long after a prepared video says it has a frame the picture before it still lies under it. */
 const ARRIVES_MS = 250;
@@ -341,6 +343,7 @@ function ViewerBody({ project }: { project: Project }) {
   const playing = useEditor((s) => s.playing);
   const source = useEditor((s) => s.source);
   const expanded = useEditor((s) => s.expanded);
+  const review = useReview((s) => s.on);
   const motion = useEditor((s) => s.motionPreview);
   const motionClip = motion && project.sequence.clips.find((c) => c.id === motion.clipId);
   // A motion preset shows the Scale it draws at the playhead, as the frame does (60298).
@@ -767,7 +770,8 @@ function ViewerBody({ project }: { project: Project }) {
             />
           )}
           {live.canvas(ownHere)}
-          {!isSource && !playing && !notAllowed && <LayerPicker key={project.id} project={project} frame={frame} drawn={live.covers ? live.here : engine.missing === null} />}
+          {review && !isSource && <ReviewCanvas project={project} />}
+          {!review && !isSource && !playing && !notAllowed && <LayerPicker key={project.id} project={project} frame={frame} drawn={live.covers ? live.here : engine.missing === null} />}
           {captions && <CaptionOverlay seq={seq} frame={frame} />}
           <FrameMessages
             source={sourceAsset}
@@ -804,7 +808,9 @@ function ViewerBody({ project }: { project: Project }) {
         })}
       </div>
 
-      <ControlBar
+      {review && !isSource ? (
+        <ReviewStrip project={project} total={total} playing={playing} muted={previewMuted} onForward={() => setReverse(false)} onMute={() => usePreview.setState({ muted: !previewMuted })} />
+      ) : <ControlBar
         source={isSource ? source : null}
         current={current}
         total={total}
@@ -815,7 +821,7 @@ function ViewerBody({ project }: { project: Project }) {
         onForward={() => setReverse(false)}
         onMute={() => usePreview.setState({ muted: !previewMuted })}
         film={seq.frame}
-      />
+      />}
       {isSource && <SourceRangeBar source={source} asset={sourceAsset} frame={frame} fps={fps} />}
     </div>
   );

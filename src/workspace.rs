@@ -3039,7 +3039,9 @@ impl Workspace {
             Ok((revision, title)) => (Some(revision), title, None),
             Err(e) => (None, None, Some(e.message)),
         };
-        OpenProject { path, project, branch: open.branch, title, shown_revision: open.revision, revision, note }
+        let notes = PathBuf::from(format!("{path}.review")).join("notes.json");
+        let review = notes.is_file().then(|| notes.to_string_lossy().into_owned());
+        OpenProject { path, project, branch: open.branch, title, shown_revision: open.revision, revision, note, review }
     }
 
     fn open(&self, project: &str) -> Result<Connection> {

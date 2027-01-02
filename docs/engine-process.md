@@ -149,7 +149,7 @@ What the server does with them:
 
 - The folder of each project in a live record counts as a workspace root for as long as the record lists it (a project at the top of a disk is the exception: the whole disk is never a root). This is read on every call, so a project the app has just opened is reachable at once and one it has closed is not.
 - Each of `files`, which may be left out, can be read for as long as a live record lists it: see [Single files](#single-files).
-- `app_session` returns the roots, the single files and, for each running app, its open projects: `path`, `project` (what to pass to every other tool), `branch`, `shown_revision` (what the app wrote) and `revision` (the tip of that branch in the file now, which is what the next edit must expect), and `title` when that branch has one. The server's instructions tell an agent to call it first when the user gives no path.
+- `app_session` returns the roots, the single files and, for each running app, its open projects: `path`, `project` (what to pass to every other tool), `branch`, `shown_revision` (what the app wrote) and `revision` (the tip of that branch in the file now, which is what the next edit must expect), `title` when that branch has one, and `review`, the file with the person's [review notes](review-notes.md) on that film, when there is one. The server's instructions tell an agent to call it first when the user gives no path.
 - A call that reads or edits the film without `branch` or `revision` means `main`. When the app shows another version of that project and not `main`, the reply has a line in `notes` that says which, and an error has it at the end of its message.
 - `--no-app` turns all of this off: the server reads neither record, and `app_session` reports only its roots.
 

@@ -1,3 +1,4 @@
+import { ReviewMarks } from "../review/ReviewViewer";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isAudible, sequenceDuration, withLinked } from "../../domain/edits";
 import { linkWords } from "../../domain/pairs";
@@ -492,6 +493,7 @@ function TimelineBody({ project }: { project: Project }) {
             onPlayheadPointerDown={onPlayheadPointerDown}
           >
             <DragReadouts heads={heads} project={project} fps={fps} ppf={ppf} drag={drag} pickDrag={pickDrag} trimClip={trimClip} trimAsset={trimAsset} reorder={reorder && { ...reorder, says }} slot={slot} fileSlot={fileSlot} pending={pending} />
+            {!empty && <ReviewMarks project={project} left={heads} x={(f) => timeToX(f, ppf)} />}
             {mixer && loud && <span className={mixerStyles.loudMark} style={{ left: heads + timeToX(loud.at, ppf), width: Math.max(4, timeToX(fps / 3, ppf)) }} aria-hidden />}
           </RulerBand>
           {filmRow && <FilmRow project={project} ppf={ppf} width={scale.contentWidth} headerWidth={heads} scroller={scrollerRef} />}
