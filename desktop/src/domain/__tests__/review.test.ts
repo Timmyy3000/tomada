@@ -49,6 +49,9 @@ describe("where a note is after the edit changed", () => {
     expect(now(n, film(clip("x", "b-new", 30, 60)), made)).toEqual(["replaced", 40, "x"]);
     expect(now(n, film(clip("x", "b-new", 30, 60), clip("y", "b-new", 90, 60)), made)[0]).toBe("gone");
   });
+  it("doesn't go over to another shot of the same file when its own was taken out", () => {
+    expect(now(n, film(clip("one", "a", 0, 90, 30), clip("x", "b", 90, 30, 200)))).toEqual(["unclear", 100, null]);
+  });
   it("is kept, with the time it had, when its shot is gone", () => expect(now(n, film(clip("one", "a", 0, 90, 30)))).toEqual(["gone", 100, null]));
   it("keeps to the place in the clip for a photo, and to the film's time where there is no clip", () => {
     const photos = film(clip("p", "a", 30, 60, 0, { still: true }));

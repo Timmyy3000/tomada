@@ -293,10 +293,10 @@ export function whereNow(n: ReviewNote, seq: Sequence, media: readonly MediaAsse
   const one = there.length === 1 ? there[0] : there.find(({ c }) => c.id === id);
   if (one) return at(one.c.start + one.i, one.c.id, "here");
   const old = clips.find((c) => c.id === id);
-  if (there.length && !old) return at(was, null, "unclear");
-  const own = old ?? (same.length === 1 ? same[0] : undefined);
-  const named = own ?? (name ? ((all) => (all.length === 1 ? all[0] : undefined))(clips.filter((c) => assetOf(media, c)?.name === name)) : undefined);
-  if (!named) return at(was, null, same.length ? "unclear" : "gone");
+  // Its file is in the film still, but is that its shot? One that was taken out can have left another of the same file.
+  if (same.length && !old) return at(was, null, "unclear");
+  const named = old ?? (name ? ((all) => (all.length === 1 ? all[0] : undefined))(clips.filter((c) => assetOf(media, c)?.name === name)) : undefined);
+  if (!named) return at(was, null, "gone");
   if (named.assetId !== file) return at(named.start + Math.min(offset, named.duration - 1), named.id, "replaced");
   const last = named.duration - 1;
   const nearEnd = moment === null || Math.abs(sourceAt(named, last) - moment) <= Math.abs(sourceAt(named, 0) - moment);

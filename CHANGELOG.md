@@ -3,6 +3,9 @@
 ## Unreleased
 
 - **A note you are still writing** is there again even after all of Tomada, or the whole computer, stopped. Only the last moment before it can be missing.
+- **Tomada starts again after it was closed by force.** On Windows a new start could end at once and say nothing while the old one was still on its way out. Now it waits, and says so if that takes longer than ten seconds.
+- **A review note stays with its own shot.** When you take a shot out and the same file is in another one, the note no longer goes over to that one.
+- **“Edit | Review” stays where it is** when a message appears: messages now stand to the right of it.
 
 ## 0.10.1 (2 January 2027)
 

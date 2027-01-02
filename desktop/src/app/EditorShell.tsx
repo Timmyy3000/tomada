@@ -265,8 +265,9 @@ export function EditorShell() {
             )}
           </span>
           )}
-          <ActionStatus />
+          {/* Before what comes and goes: a message doesn't push it from under the pointer. */}
           <ReviewSwitch />
+          <ActionStatus />
           {mode === "demo" && (
             <DemoBadge />
           )}

@@ -27,6 +27,8 @@ mod review;
 mod scraps;
 mod session;
 mod sidecar;
+#[cfg(windows)]
+mod start;
 mod update;
 mod usage;
 mod video;
@@ -255,6 +257,10 @@ pub fn run() {
     // Before anything reads the environment or opens a window.
     #[cfg(feature = "dev-app")]
     dev_app::separate(&context.config().identifier);
+    #[cfg(windows)]
+    if !start::free(&context.config().identifier) {
+        return;
+    }
     let video = video::Video::load(&context.config().identifier);
     for window in &mut context.config_mut().app.windows {
         window.additional_browser_args = Some(video.browser_arguments());

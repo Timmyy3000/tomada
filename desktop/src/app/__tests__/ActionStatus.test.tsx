@@ -46,7 +46,7 @@ async function setup(client: FixtureClient = new FixtureClient()) {
 const status = () => screen.getByTestId("action-status");
 
 describe("Action status (decision 0037)", () => {
-  it("sits in the top bar after the save state, before the spacer, never at the bottom", async () => {
+  it("sits in the top bar after the save state and the switch to Review, never at the bottom", async () => {
     const { store } = await setup();
     await act(() => store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted street.mov"));
     const el = status();
@@ -55,9 +55,10 @@ describe("Action status (decision 0037)", () => {
     expect(header).not.toBeNull();
     const kids = Array.from(header.children);
     const save = kids.findIndex((k) => /Not saved to disk|Saved/.test(k.textContent ?? ""));
-    expect(kids.indexOf(el)).toBe(save + 1);
-    // The spacer follows, so the controls on the right keep their places.
-    expect(kids[kids.indexOf(el) + 1]!.getAttribute("data-tauri-drag-region")).not.toBeNull();
+    // The bar's empty stretch, with the switch in it, comes first: a message takes from that, and nothing on either side moves.
+    expect(kids[save + 1]!.getAttribute("data-tauri-drag-region")).not.toBeNull();
+    expect(kids[save + 1]).toContainElement(screen.getByRole("button", { name: /^Review/ }));
+    expect(kids.indexOf(el)).toBe(save + 2);
     // Nothing is shown over the timeline any more.
     expect(screen.getByRole("region", { name: "Timeline" }).parentElement!.querySelectorAll(":scope > [role=status]")).toHaveLength(0);
   });

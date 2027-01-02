@@ -1,5 +1,5 @@
 /*
- * Decision 0037: one transient action status, right after History in the top bar.
+ * Decision 0037: one transient action status in the top bar, after the switch to Review, which it doesn't push.
  * Where the bar is short of room, its words give way before the film's names do. A percent, a time and a button never
  * give way: the slot is at least as wide as they are, or they would lie over what follows (scripts/top-bar.mjs).
  */
@@ -27,7 +27,7 @@
   animation: arrive 160ms ease-out;
   transition: opacity 180ms ease-in, transform 180ms ease-in;
 }
-/* Fades toward History, on its left. */
+/* Fades toward the left, where the work is. */
 .status[data-leaving] { opacity: 0; transform: translateX(-8px); }
 
 /* Up to two lines, so a refusal's reason (the part people need) isn't cut off. */
