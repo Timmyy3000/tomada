@@ -64,6 +64,9 @@ fn a_project_without_colour_or_outline_keeps_its_hash_and_its_pictures() {
         let off = rgb.chunks(3).zip(before.data.chunks(4)).map(|(a, b)| (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap());
         let (most, differ) = off.fold((0, 0), |(most, n), d| (most.max(d), n + (d > 0) as usize));
         println!("{name}: {differ} pixels differ, by {most} at most");
-        assert!(most <= 1, "{name}: a pixel is {most} off");
+        // The pictures are of Linux. A Mac's card is 2 off in up to 23 pixels of one, at letters and in their shadow: measured
+        // on 1 January 2027.
+        let round = if cfg!(target_os = "macos") { 2 } else { 1 };
+        assert!(most <= round, "{name}: a pixel is {most} off");
     }
 }

@@ -2,12 +2,15 @@ name: Mac
 
 # The engine on Apple silicon: its tests, and the pictures it draws beside Linux's. An Intel Mac builds, because GitHub
 # has few machines with Apple silicon free and gives a job up that waits a quarter of an hour for one; those only run what
-# was built (xcode-27 is macOS 27). Only on its own branches and by hand, so that the ordinary checks wait for no Mac. It
-# saves no cache, so that the others keep theirs.
+# was built (xcode-27 is macOS 27). On its own branches, by hand, and every night on `next`, so that the ordinary checks
+# wait for no Mac. It saves no cache, so that the others keep theirs. A night is
+# never red, or GitHub would write a mail for each: what failed that isn't KNOWN to is said by the job `night`.
 on:
   push:
     branches: ["ci/mac-engine*"]
   workflow_dispatch:
+  schedule:
+    - cron: "17 1 * * *"
 
 permissions:
   contents: read
@@ -20,10 +23,17 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
+  # What is checked out: at night the workflow runs on main, and is about next.
+  REF: ${{ github.event_name == 'schedule' && 'next' || github.sha }}
+  # Tests that are red on a Mac for now, as nextest names them: test(=one) + test(=another). Each with its reason here.
+  # each_sample_of_a_pixel_stands_alone: Apple's compiler takes 0 / 0 for 1, so an effect that comes to no number is drawn
+  # there and not clear; wgpu 24 has no switch for that.
+  KNOWN: test(=each_sample_of_a_pixel_stands_alone)
 
 jobs:
   build:
     runs-on: macos-15-intel
+    continue-on-error: ${{ github.event_name == 'schedule' || github.ref == 'refs/heads/ci/mac-engine-night' }}
     timeout-minutes: 60
     env:
       TARGET: aarch64-apple-darwin
@@ -32,6 +42,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          ref: ${{ env.REF }}
       - uses: ./.github/actions/nextest
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1, 2026-12-10
         with:
@@ -58,29 +69,34 @@ jobs:
       matrix:
         part: [1, 2]
     runs-on: xcode-27
+    continue-on-error: ${{ github.event_name == 'schedule' || github.ref == 'refs/heads/ci/mac-engine-night' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          ref: ${{ env.REF }}
       - uses: ./.github/actions/ffmpeg-pinned
       - uses: ./.github/actions/nextest
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: tests-mac
           path: ${{ runner.temp }}/tests
-      - run: >
-          cargo-nextest nextest run --profile ci --archive-file "$RUNNER_TEMP/tests/tests.tar.zst"
-          --extract-to . --extract-overwrite --workspace-remap . --partition hash:${{ matrix.part }}/2
+      # As on Linux, a test that fails gets one second try, alone, and is written down: scripts/ci_again.py.
+      - run: |
+          tests=(cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests/tests.tar.zst" --extract-to . --extract-overwrite --workspace-remap .)
+          "${tests[@]}" --profile ci --partition hash:${{ matrix.part }}/2 -E "not ($KNOWN)" || python3 scripts/ci_again.py engine -- "${tests[@]}"
 
   # One clip for all, as encoders differ from system to system.
   footage:
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.event_name == 'schedule' || github.ref == 'refs/heads/ci/mac-engine-night' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          ref: ${{ env.REF }}
       - uses: ./.github/actions/ffmpeg-pinned
       - run: ffmpeg -v error -f lavfi -i testsrc2=size=1920x1080:rate=30:duration=3 -c:v libx264 -pix_fmt yuv420p under.mp4
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -92,11 +108,13 @@ jobs:
   mac-pictures:
     needs: [build, footage]
     runs-on: xcode-27
+    continue-on-error: ${{ github.event_name == 'schedule' || github.ref == 'refs/heads/ci/mac-engine-night' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          ref: ${{ env.REF }}
       - uses: ./.github/actions/ffmpeg-pinned
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -116,11 +134,13 @@ jobs:
   linux-pictures:
     needs: footage
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.event_name == 'schedule' || github.ref == 'refs/heads/ci/mac-engine-night' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          ref: ${{ env.REF }}
       - uses: ./.github/actions/media-tools
       - uses: ./.github/actions/ffmpeg-pinned
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1, 2026-12-10
@@ -141,13 +161,38 @@ jobs:
   compare:
     needs: [mac-pictures, linux-pictures]
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.event_name == 'schedule' || github.ref == 'refs/heads/ci/mac-engine-night' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          ref: ${{ env.REF }}
       - uses: ./.github/actions/ffmpeg-pinned
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: pictures-*
       - run: python3 scripts/compare_pictures.py pictures-linux pictures-mac
+
+  # Says in one line what a night found: a warning named `Mac night`, which anyone can read without a login at
+  # /repos/<owner>/<repo>/check-runs/<this job>/annotations. The branch ci/mac-engine-night does the same by day.
+  night:
+    needs: [tests, mac-pictures, compare]
+    if: always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/ci/mac-engine-night')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          AT: repos/${{ github.repository }}
+        run: |
+          gh api "$AT/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | "\(.id) \(.name)"' > red.txt
+          said=""
+          while read -r id name; do
+            tests=$(gh api "$AT/check-runs/$id/annotations?per_page=100" --jq '[.[] | select(.title == "Failed test") | .message] | join(", ")')
+            said="$said$name: ${tests:-no test, but the job itself}; "
+          done < red.txt
+          if [ -n "$said" ]; then echo "::warning title=Mac night::RED $said"; else echo "::notice title=Mac night::green"; fi

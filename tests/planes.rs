@@ -399,13 +399,18 @@ fn scenes_blends_cutouts_and_drafts_are_the_same_too() {
 fn an_estimate_reads_clips_as_the_export_does() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = Dir::new("estimate");
-    let mut c = ffmpeg();
-    c.args(["-f", "lavfi", "-i", "testsrc2=s=4096x2304:r=30:d=1.2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast"]);
-    assert!(c.arg(dir.0.join("large.mp4")).status().unwrap().success());
     let mut ws = Workspace::without_cache(&dir.0).unwrap();
     ws.project_create_timeline(P, 320, 180, Time::int(30), Some(48000)).unwrap();
+    // With a graphics card few frames are drawn without an estimate, so the film is longer there, and its clip smaller.
+    ws.project_create("card.toma", 64, 36).unwrap();
+    ws.edit_apply("card.toma", 0, &[op(json!({ "op": "add_vector", "id": "v", "path": "M0 0H30V30Z", "fill": "#ffffff" }))], None, None).unwrap();
+    let software = ws.render_png("card.toma", "one.png", None, false).unwrap().adapter.expect("something was drawn").software;
+    let (source, duration) = if software { ("testsrc2=s=4096x2304:r=30:d=1.2", "35/30") } else { ("testsrc2=s=960x540:r=30:d=31", "31") };
+    let mut c = ffmpeg();
+    c.args(["-f", "lavfi", "-i", source, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast"]);
+    assert!(c.arg(dir.0.join("large.mp4")).status().unwrap().success());
     let media = ws.media_import(P, "large.mp4").unwrap().hash;
-    let ops = [op(json!({ "op": "add_clip", "id": "a", "media": media, "stream": "video", "track": 0, "start": 0, "duration": "35/30" })), op(json!({ "op": "set_transform", "clip": "a", "scale": 0.9 }))];
+    let ops = [op(json!({ "op": "add_clip", "id": "a", "media": media, "stream": "video", "track": 0, "start": 0, "duration": duration })), op(json!({ "op": "set_transform", "clip": "a", "scale": 0.9 }))];
     ws.edit_apply(P, 0, &ops, None, None).unwrap();
     by("2");
     let mut decoders = |minutes: Option<u32>, end: Option<Time>, scale: Option<f64>| {

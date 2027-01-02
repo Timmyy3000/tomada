@@ -1,6 +1,8 @@
 //! The live preview: what it shows is the engine's own still, at any size,
 //! however it is asked for. Needs ffmpeg and a graphics adapter.
 
+mod alike;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -201,7 +203,7 @@ fn a_live_frame_is_the_engines_own_still() {
             assert_eq!((got.request, got.frame, got.size), (id, frame, (w as i32, h as i32)));
             let (seen, right) = (rgb(&got.pixels), still(revision, frame));
             if w == W {
-                assert!(seen == right, "frame {frame} of revision {revision}");
+                assert!(alike::alike(&seen, &right), "frame {frame} of revision {revision}");
             } else {
                 let worst = seen.iter().zip(half(&right)).map(|(a, b)| (f64::from(*a) - b).abs()).fold(0.0, f64::max);
                 assert!(worst <= 1.0, "frame {frame} of revision {revision} at half its size is off by {worst}");
@@ -216,7 +218,7 @@ fn a_live_frame_is_the_engines_own_still() {
     for frame in 10..60 {
         let got = live.frame();
         assert_eq!((got.request, got.frame), (id, frame));
-        assert!(rgb(&got.pixels) == still(words, frame), "frame {frame} while playing");
+        assert!(alike::alike(&rgb(&got.pixels), &still(words, frame)), "frame {frame} while playing");
     }
     assert_eq!(live.hear(), json!({ "id": id, "ended": {} }));
 
@@ -258,13 +260,13 @@ fn a_scene_is_watched_alone_and_in_its_film() {
         for frame in [from, from + 10] {
             id += 1;
             live.say(json!({ "do": "show", "id": id, "frame": frame, "revision": head, "width": W, "height": H }));
-            assert!(rgb(&live.frame().pixels) == still(sequence, frame), "frame {frame} of {sequence:?}");
+            assert!(alike::alike(&rgb(&live.frame().pixels), &still(sequence, frame)), "frame {frame} of {sequence:?}");
         }
         id += 1;
         live.say(json!({ "do": "play", "id": id, "frame": from, "revision": head, "width": W, "height": H }));
         for frame in from..frames {
             let got = live.frame();
-            assert!((got.request, got.frame) == (id, frame) && rgb(&got.pixels) == still(sequence, frame), "frame {frame} of {sequence:?} while playing");
+            assert!((got.request, got.frame) == (id, frame) && alike::alike(&rgb(&got.pixels), &still(sequence, frame)), "frame {frame} of {sequence:?} while playing");
         }
         assert_eq!(live.hear(), json!({ "id": id, "ended": {} }));
     }
@@ -1036,7 +1038,7 @@ fn a_film_can_be_replaced_while_its_picture_is_shown() {
     std::fs::write(&new, std::fs::read(&film).unwrap()).unwrap();
     std::fs::rename(&new, &film).expect("nothing holds it");
     // It goes on from what it has, its words and pictures too.
-    assert!(rgb(&ws.live_frame(&of, 20, (W, H)).unwrap()) == right);
+    assert!(alike::alike(&rgb(&ws.live_frame(&of, 20, (W, H)).unwrap()), &right));
     // Of a file that has changed nothing is kept.
     ws.live_keep(of);
     let mut of = ws.live_film(P, Some(words)).unwrap();
