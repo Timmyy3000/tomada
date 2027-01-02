@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.106.0";
+pub const CONTRACT_VERSION: &str = "0.110.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -3040,6 +3040,27 @@ pub enum AssetKind {
     Model,
 }
 
+/// What [`Request::Upkeep`] does: the call of the same name.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Task {
+    CacheStatus,
+    CacheClear,
+    RenderVerify,
+    ProjectReplay,
+}
+
+impl Request {
+    /// The call that is meant: for [`Request::Upkeep`] the one it stands for.
+    pub(crate) fn meant(self) -> Result<Request> {
+        let Request::Upkeep { task, .. } = &self else { return Ok(self) };
+        let task = serde_json::to_value(task).expect("a task is a word");
+        let mut args = serde_json::to_value(&self).expect("a request is JSON")["args"].take();
+        args.as_object_mut().expect("arguments are an object").remove("do");
+        serde_json::from_value(serde_json::json!({ "tool": task, "args": args })).map_err(|e| Error::new(Code::InvalidRequest, format!("upkeep with do {task}: {e}")))
+    }
+}
+
 /// Every call the engine accepts. The variant name in snake_case is the MCP
 /// tool name and the fields are its arguments. All paths are relative to the
 /// workspace root.
@@ -3220,6 +3241,16 @@ pub enum Request {
         /// The shortest quiet stretch reported, in seconds. Default 0.3.
         #[serde(default)]
         min_duration_s: Option<f64>,
+    },
+    /// The beats of a piece of music: how fast it is, and where that is sure. With `start` or `end`, the beats there.
+    MediaBeats {
+        project: String,
+        media: String,
+        /// Seconds of the file.
+        #[serde(default)]
+        start: Option<Time>,
+        #[serde(default)]
+        end: Option<Time>,
     },
     BranchCreate {
         project: String,
@@ -3423,6 +3454,21 @@ pub enum Request {
         sequence: Option<String>,
     },
     ProjectReplay { project: String },
+    /// Four rare calls under one name, each with the arguments it has by its own, which goes on working.
+    Upkeep {
+        #[serde(rename = "do")]
+        task: Task,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<Time>,
+    },
     TimelineInspect {
         project: String,
         #[serde(default)]
@@ -3511,8 +3557,17 @@ pub enum Request {
         project: String,
         file: String,
     },
+    /// Copy the footage of the projects `files` beside the film and link it, so that [`Op::SetSequence`] can bring
+    /// them in. For an app. What no revision uses goes again with `undo`, the next such call, or the end of this process.
+    FootageCopy {
+        project: String,
+        #[serde(default)]
+        files: Vec<String>,
+        #[serde(default)]
+        undo: bool,
+    },
     CacheStatus {},
-    /// How to use Tomada, a topic at a time; without one, the topics.
+    /// How to use Tomada, a topic at a time; without one, the topics. By the name of an operation of `edit_apply`, all its fields.
     Guide {
         #[serde(default)]
         topic: Option<String>,
@@ -3834,9 +3889,9 @@ pub struct Guide {
     pub text: String,
 }
 
-/// Tools an app calls by name and an agent has no use for: served like the
-/// others, and left out of `tools/list`.
-pub const FOR_APPS: &[&str] = &["render_pcm_window", "audio_prewarm", "effect_allow", "project_watch", "project_unwatch", "timeline_diff", "fast_check", "project_fits", "telemetry"];
+/// Tools that are served like the others and left out of `tools/list`: those an app calls by name and an agent has no
+/// use for, and those that an agent finds together in `upkeep`.
+pub const FOR_APPS: &[&str] = &["cache_status", "cache_clear", "render_verify", "project_replay", "render_pcm_window", "audio_prewarm", "effect_allow", "project_watch", "project_unwatch", "timeline_diff", "fast_check", "project_fits", "footage_copy", "telemetry"];
 
 /// MCP tool names, one per [`Request`] variant. Those in `tools/list`, which
 /// are all but [`FOR_APPS`], are listed in this order.
@@ -3851,12 +3906,14 @@ pub const TOOLS: &[&str] = &[
     "render_png",
     "render_sheet",
     "layer_inspect",
+    "upkeep",
     "project_replay",
     "media_import",
     "media_import_many",
     "media_verify",
     "media_peaks",
     "media_silences",
+    "media_beats",
     "matte_make",
     "shot_make",
     "transcribe",
@@ -3890,6 +3947,7 @@ pub const TOOLS: &[&str] = &[
     "timeline_diff",
     "fast_check",
     "project_fits",
+    "footage_copy",
     "guide",
     "feedback",
     "telemetry",
@@ -3959,9 +4017,64 @@ pub struct ProjectFits {
     /// same. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects_not_allowed: Vec<String>,
-    /// Why it can't be brought in. Absent: it can.
+    /// Why it can't be brought in. Absent: it can, once every file of `copies` is allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The footage that has to be copied beside the film, because it lies where the engine can't count on reading it.
+    /// Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<FootageToCopy>,
+    /// Bytes that can be copied beside the film, with some left for everything else. Absent: the system doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<u64>,
+}
+
+/// A media file of another project that the film doesn't have.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FootageToCopy {
+    pub hash: String,
+    pub name: String,
+    /// Where that project says it is, written out whole.
+    pub path: String,
+    pub bytes: u64,
+    /// It is not in the project's own folder.
+    pub elsewhere: bool,
+    /// It is on another computer, by its path.
+    pub network: bool,
+    /// This engine may read it. If not, nothing was looked at but, in the project's own folder, whether it is there.
+    pub allowed: bool,
+}
+
+/// What [`Request::FootageCopy`] did.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct FootageCopied {
+    /// What the film now has beside it, each file once.
+    pub copied: Vec<CopiedFile>,
+    pub bytes: u64,
+    /// The projects that were left out, because something is wrong with them. Nothing was copied for these alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<ProjectLeft>,
+    /// With `undo`: the hashes of what was taken back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taken_back: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ProjectLeft {
+    /// The project, as it was asked for.
+    pub file: String,
+    /// The footage that is at fault, if it is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub why: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CopiedFile {
+    pub hash: String,
+    pub name: String,
+    pub path: String,
+    pub bytes: u64,
 }
 
 /// An asset that a project no longer holds.
@@ -5665,6 +5778,35 @@ pub struct MediaSilences {
     pub total_s: f64,
     pub longest_s: f64,
     pub silences: Vec<Silence>,
+    pub cached: bool,
+}
+
+/// A stretch of music whose beats are all sure, or all not.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BeatStretch {
+    pub start: Time,
+    pub end: Time,
+    pub sure: bool,
+    /// Beats a minute of the whole stretch, also where only a part of it was asked for. Absent: too few beats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<f64>,
+    /// Only when a range was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beats: Option<Vec<Time>>,
+}
+
+/// The beats of a piece of music. Times are seconds of the file, as `source` in `set_moment` has them.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MediaBeats {
+    pub media: String,
+    pub name: String,
+    pub has_audio: bool,
+    /// In plain words: how fast, where it is sure, and what to do where it is not.
+    pub summary: String,
+    pub stretches: Vec<BeatStretch>,
+    /// There are more beats in the range: ask again from here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_start: Option<Time>,
     pub cached: bool,
 }
 

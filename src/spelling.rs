@@ -156,6 +156,16 @@ impl Spelled {
         Some(Spelled { base: from.base.clone(), up: 0, parts: from.parts[..keep].iter().cloned().chain(self.parts).collect() })
     }
 
+    /// This path written out, with nothing in it to work out. `None` for a relative one.
+    pub fn whole(&self) -> Option<String> {
+        Some(match &self.base {
+            Base::Here => return None,
+            Base::Top => format!("/{}", self.parts.join("/")),
+            Base::Drive(letter) => format!("{letter}:\\{}", self.parts.join("\\")),
+            Base::Share(server, share) => format!("\\\\{server}\\{share}\\{}", self.parts.join("\\")),
+        })
+    }
+
     /// The same text for every spelling of one path.
     pub fn key(&self) -> String {
         let whole = format!("{:?}\0{}", self.base, self.parts.join("\0"));

@@ -303,3 +303,16 @@ A long mix is measured and limited in blocks, so an hour takes no more memory th
 - Rendering a short range at a loudness target costs as much as the whole programme, because the whole programme is mixed and measured on every call.
 - The decoder's identity is remembered beside the cache with the program's path, size and time of writing. If FFmpeg's shared libraries are replaced and the program file is not, the engine notices at the next decode, not before.
 - Rates other than 48 kHz are measured with the same curve at other coefficients and are tested only in unit tests.
+
+## Beats
+
+**Contract 0.108.0.** `media_beats {project, media, start?, end?}` finds the beats of a piece of music and how fast it is. It reads the media file, not the timeline, and writes nothing to the project.
+
+- **Stretches.** The music is judged ten seconds at a time, and what lies side by side and is alike is one stretch with `start`, `end`, `sure` and `bpm`. All times are seconds of the file, as `source` in `set_moment` and `source_in` of a clip have them.
+- **Beats** come only with `start` or `end`: at most 64 in one reply, with `next_start` when there are more. Those in a stretch that isn't sure are the likeliest ones, no more.
+- **Sure** means that the low, middle and high parts of the sound, each looked at alone, have the same beats, and that the beats are clearly stronger than the middles between them, in all of the sound and in the bass. Or that they are as even for a minute as only a machine or a click keeps them, and less clearly stronger. Steady music with drums mostly is; music that is played freely mostly isn't.
+- **The speed may be half or double** what a person would count. Which beat is the first of a bar isn't told.
+- **How it works.** A step is a hundredth of a second. In each, 64 bands of pitch are compared with a moment before, and what became louder is added up. Which distances repeat in that gives the speed, and one pass over the whole piece finds the likeliest row of beats. It is the engine's own code and runs on one processor core: about five seconds for three minutes of music.
+- **Kept like peaks:** in the cache, by the file's content and the decoder. A first call decodes the sound once, reports its progress and can be cancelled. Only the first 30 minutes of a file are listened to, and a minute of a made sound that goes on without end.
+
+A moment that names a beat is a place in a clip like any other, so a film cut to music opens in every engine from contract 0.62.0 on.

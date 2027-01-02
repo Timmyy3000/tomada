@@ -17,6 +17,7 @@ const STEP_LABEL: Record<string, string> = {
   project_create: "Create a project",
   project_status: "Read the project",
   project_replay: "Replay the project",
+  upkeep: "Look after the project",
   project_watch: "Watch the project",
   project_unwatch: "Stop watching the project",
   timeline_inspect: "Read the timeline",
@@ -35,6 +36,7 @@ const STEP_LABEL: Record<string, string> = {
   media_verify: "Check media",
   media_peaks: "Read audio levels",
   media_silences: "Find silences",
+  media_beats: "Find beats",
   audio_measure: "Measure loudness",
   audio_prewarm: "Prepare audio",
   render_png: "Render a frame",
@@ -85,7 +87,7 @@ const STEP_LABEL: Record<string, string> = {
 const DOES_LABEL: Record<NonNullable<AgentStep["does"]>, string> = { list: "Find ums and pauses", take_out: "Cut out a stretch" };
 /** Tools that only look. Any other may have changed something, also when it failed or was cut off. */
 const LOOKS = new Set(
-  "project_status project_watch project_unwatch timeline_inspect timeline_diff layer_inspect history_list media_verify media_peaks media_silences audio_measure audio_prewarm render_png render_sheet render_range render_compare render_verify render_audio render_pcm_window cache_status app_session guide transcribe Read Glob Grep WebFetch WebSearch ToolSearch TodoWrite".split(" "),
+  "project_status project_watch project_unwatch timeline_inspect timeline_diff layer_inspect history_list media_verify media_peaks media_silences media_beats audio_measure audio_prewarm render_png render_sheet render_range render_compare render_verify render_audio render_pcm_window cache_status upkeep app_session guide transcribe Read Glob Grep WebFetch WebSearch ToolSearch TodoWrite".split(" "),
 );
 /** It only listed, or it is done: an edit it made would be counted. */
 const cutNothing = (s: AgentStep) => s.does === "list" || (s.tool === "speech_tighten" && s.state === "done");

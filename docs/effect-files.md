@@ -217,6 +217,7 @@ A generator draws from nothing: sparks, light, a moving background. It takes no 
 ```
 
 - **Smooth lines and edges** (contract 0.102.0): with `"samples": 4` in the manifest the function is asked at four places of each pixel, the same in every frame, and the mean is drawn. For thin lines, rings, grids and hard edges, which are jagged without; what is soft by itself gains nothing. All four count as work, and a heavy effect takes up to four times as long. Drafts, and a preview below full quality, ask at one place. The file has no `var<private>` then: one sample would find in it what another left. What of a sample is no number counts as 0, and the other samples stay.
+- **Guard a division whose divisor can be 0,** with `max` or `select`. What is no valid number is clear, but a Mac takes 0 divided by 0 for 1 and may draw that place white.
 - **Work everything out from `time` and `seed`.** A frame is drawn by itself, in any order: nothing is kept from the frame before. Where a spark is follows from its number, the seed and the time.
 
 `effect_read` with `sparks` returns one to learn from.

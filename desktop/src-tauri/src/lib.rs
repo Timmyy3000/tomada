@@ -12,6 +12,7 @@
 
 #[cfg(feature = "dev-app")]
 mod dev_app;
+mod bring;
 mod chat;
 mod help;
 mod live;
@@ -333,6 +334,7 @@ pub fn run() {
             }
             app.manage(session);
             app.manage(projects::Projects::load(app.path().app_config_dir().ok()));
+            app.manage(bring::Bringing::start(app.path().app_config_dir().ok()));
             for window in &app.config().app.windows {
                 let window = &tauri::utils::config::WindowConfig { visible: !to_watch && window.visible, focus: !to_watch && window.focus, ..window.clone() };
                 let handle = app.handle().clone();
@@ -424,6 +426,10 @@ pub fn run() {
             video::video_setting,
             video::set_video_setting,
             projects::pick_project,
+            bring::pick_projects,
+            bring::look_at_project,
+            bring::allow_footage,
+            bring::projects_done,
             projects::open_chosen_project,
             projects::look_at_chosen_project,
             projects::project_files,
@@ -476,6 +482,7 @@ pub fn run() {
                     s.remove();
                 }
                 app.state::<sidecar::Sidecars>().kill_all();
+                let _ = app.state::<bring::Bringing>().done(None);
                 log::note("Tomada closed");
             }
         });

@@ -28,9 +28,10 @@ export class EngineSpawnError extends Error {
  * after checking the folder; `--no-app`: the app's own engine stays on its workspace and never follows session
  * records (its own or another app's). It keeps the app's environment as the app was started, so `PATH`,
  * `TOMADA_FFMPEG`, `TOMADA_FFPROBE` and `TOMADA_ADAPTER` reach it; the webview can't change any of it.
+ * `forAgent`: for an agent's calls. That one reads nothing the person is bringing in from elsewhere.
  */
-export function spawnEngine(root: string): Promise<LineTransport> {
-  return spawnNative("engine", stripVerbatimPrefix(root), "the Tomada engine", "Build it and run scripts/link-engine.ps1 or scripts/link-engine.sh, then restart the app.");
+export function spawnEngine(root: string, forAgent = false): Promise<LineTransport> {
+  return spawnNative(forAgent ? "agent-engine" : "engine", stripVerbatimPrefix(root), "the Tomada engine", "Build it and run scripts/link-engine.ps1 or scripts/link-engine.sh, then restart the app.");
 }
 
 /** An engine for Home, which looks at projects nobody opened: `--read-only`, so no project file changes by it. */

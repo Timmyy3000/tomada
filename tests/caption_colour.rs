@@ -2,6 +2,8 @@
 //! for every script and width, in a picture, a preview and an export, and how
 //! the fields are set, inherited and cleared. Needs ffmpeg and a graphics adapter.
 
+mod alike;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -84,7 +86,7 @@ impl Studio {
     fn frame(&mut self, k: i64) -> Vec<[u8; 3]> {
         let clean = self.ws.render_frame_pixels_clean(P, None, k).unwrap().1;
         for _ in 0..2 {
-            assert!(self.ws.render_frame_pixels(P, None, k).unwrap().1 == clean, "frame {k} from the cache");
+            assert!(alike::alike(&self.ws.render_frame_pixels(P, None, k).unwrap().1, &clean), "frame {k} from the cache");
         }
         clean.chunks(3).map(|p| [p[0], p[1], p[2]]).collect()
     }

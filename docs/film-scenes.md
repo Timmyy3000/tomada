@@ -34,14 +34,33 @@ With `file` the new scene is a copy of another project as its `main` is now: lay
 
 - It needs the size, frame rate and audio rate of the film. A project with scenes of its own, or with a background picture, is refused.
 - What it is made of, without its files, can be 64 MB at most, which is as much as is ever shown at once.
-- The videos and sounds it plays stay where they are and have to be readable from here. Pictures, fonts, models, drawings and effects are copied into the film.
+- The videos and sounds it plays stay where they are when they lie in a folder the engine was started with. From anywhere else they are copied first: see [a project from another folder](#a-project-from-another-folder). Pictures, fonts, models, drawings and effects are copied into the film.
 - Names keep their meaning. Where the project has another effect, sound or font under a name that the film has too, both are kept, a name in an edit means the film's, and the notes say so.
 - An effect that was not made on this computer has to be allowed by the person first, as in any project from elsewhere. Until then the pictures it is in are not drawn. The notes of the edit name such effects.
 - The target length is not taken over, and nothing is cut to it. If the project runs past it, the notes say by how much. The level of the whole mix isn't taken over either: if there is one, the notes give the gain for the clip.
 
 The project may be from anybody, so what it says is checked as if each part of it were a new edit. If anything in it is wrong, nothing is brought in, and the message names it.
 
-An app can ask first: `project_fits` with `project`, the film, and `file` says the project's size, rates and length, its `target_duration` if it has one, how much is in it, the level of its whole mix as `master_gain_db` where it isn't 0, which files are `missing`, which `effects_not_allowed` the person has to allow first, and `why` it can't be brought in. Without `why` it can. It changes neither file.
+An app can ask first: `project_fits` with `project`, the film, and `file` says the project's size, rates and length, its `target_duration` if it has one, how much is in it, the level of its whole mix as `master_gain_db` where it isn't 0, which files are `missing`, which `effects_not_allowed` the person has to allow first, and `why` it can't be brought in. Without `why` it can, once the files in `copies` are allowed. It changes neither file.
+
+### A project from another folder
+
+The engine reads what lies in its folders, and no call opens another one. A project from elsewhere gets in on one of two ways:
+
+- **The person picks it** in the app, with "Scene from a project".
+- **The agent copies it,** if it can run commands and the person wants that: the project and its footage into the film's folder. Then it imports that footage with `media_import` and gives the copy as `file`.
+
+What an app does for a pick:
+
+1. It puts the picked `.toma` on its engine's [`--file-list`](engine-process.md#single-files) and asks `project_fits`. `copies` lists the footage the film doesn't have: `hash`, `name`, `path`, `bytes`, whether it lies `elsewhere` than in the project's own folder, whether it is on the `network`, and whether it is `allowed` by now. `path` is written out whole. It comes from the project, which can be from anybody, so a file that isn't allowed is not looked at. Only in the project's own folder the engine sees whether a file is there. `room` is how many bytes fit beside the film.
+2. It puts the footage on the list too. What lies in the project's own folder belongs to the pick; for the rest it asks the person, with the path. A file that is on the list and still not `allowed` is gone.
+3. `footage_copy` with `project`, the film, and `files`, all projects that were picked, copies what is missing into `media` beside the film and links it, as `media_import` does: without a revision. Each file is copied once and has to have the SHA-256 the project gives; one that is there already is used. A project with a fault, such as footage that is gone or another file by now, is left out: `left` names it as `file`, with the `name` of the footage and `why`, and the others go on. The call can be followed and cancelled, and after a cancel, or when the drive is full, nothing of it is left. Run it in an engine beside the one that takes the edits, so that those don't wait.
+4. `set_sequence` with `file` makes the scene.
+5. The app ends the engine that copied, once the edit has answered, and takes everything off the list again. What a revision of the film uses stays, and the film plays from it. What none uses goes: the files, their links and the folder made for them. `footage_copy` with `undo: true` does that at once. If the engine is stopped by force, the next one that starts does it, going by a record in `copying` in Tomada's local data folder.
+
+A project that an engine reaches only because the app has it open is copied from in the same way, by `set_sequence` itself and only if the edit will be taken: once the app closes the project, a link to its footage would lead nowhere.
+
+On APFS, Btrfs and XFS a copy on the same drive shares its bytes with the original and takes no room of its own.
 
 ## Making one of a part of the film
 
